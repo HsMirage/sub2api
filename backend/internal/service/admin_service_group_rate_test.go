@@ -29,7 +29,9 @@ type userGroupRateRepoStubForGroupRate struct {
 	rpmSyncErr       error
 }
 
-type routeRateUpdateRepo struct{ userGroupRateRepoStubForGroupRate }
+type routeRateUpdateRepo struct {
+	userGroupRateRepoStubForGroupRate
+}
 
 func (*routeRateUpdateRepo) SyncUserGroupRates(context.Context, int64, map[int64]*float64) error {
 	return nil
