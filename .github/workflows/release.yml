@@ -410,10 +410,15 @@ jobs:
       # The archive includes deploy/*. Pin its examples to the matching tag.
       - name: Prepare installation templates for stable multi-arch packages
         if: ${{ env.PUBLISH_GHCR == 'true' && env.SIMPLE_RELEASE != 'true' }}
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
           if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            python3 .github/ci/deployment_versions.py "${RELEASE_TAG#v}"
+            # Use the packaging tool from this workflow, even when the release
+            # source is an earlier tag. Only the checked-out templates change.
+            git show "${WORKFLOW_SHA}:.github/ci/deployment_versions.py" |
+              python3 - "${RELEASE_TAG#v}"
           fi
 
       - name: Run GoReleaser
@@ -525,6 +530,9 @@ jobs:
 
   sync-version-file:
     needs: [resolve_release_ref, release, publish-ghcr]
+    concurrency:
+      group: sync-release-defaults
+      queue: max
     # Image-only backfills skip release. All-platform and binary-only runs
     # skip the separate publish-ghcr job, so account for both paths.
     if: >-
@@ -555,16 +563,9 @@ jobs:
             echo "Keeping stable defaults for a non-stable tag"
             exit 0
           fi
-          CURRENT_VERSION=$(cat backend/cmd/server/VERSION)
-          if [[ $(printf '%s\n' "$CURRENT_VERSION" "$VERSION" | sort -V | tail -1) != "$VERSION" ]]; then
-            echo "Keeping newer version $CURRENT_VERSION"
-            exit 0
-          fi
-
-          printf '%s\n' "$VERSION" > backend/cmd/server/VERSION
+          python3 .github/ci/deployment_versions.py "$VERSION" --sync "$MULTIARCH"
           git add -- backend/cmd/server/VERSION
           if [[ "$MULTIARCH" == true ]]; then
-            python3 .github/ci/deployment_versions.py "$VERSION"
             git add -- deploy/.env.example deploy/APPLE_CONTAINER.md deploy/apple-container.sh \
               deploy/docker-compose{,.local,.standalone}.yml
           fi

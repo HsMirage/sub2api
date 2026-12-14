@@ -149,7 +149,7 @@ jobs:
   # /bin/bash) alongside deploy compose/Caddy checks. Gated by deploy=true on
   # PRs so normal backend/frontend PRs do not pay macOS runner cost.
   shell:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.deploy == 'true'

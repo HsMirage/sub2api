@@ -30,6 +30,7 @@ assert_classify "deploy script triggers backend and deploy" $'deploy/apple-conta
 assert_classify "deploy spa contract triggers frontend and deploy" $'deploy/spa/verify-spa-bundle.mjs\n' true true true
 assert_classify "backend resources trigger deploy check" $'backend/resources/model-pricing/model_prices_and_context_window.json\n' true false true
 assert_classify "ci workflow triggers all" $'.github/workflows/backend-ci.yml\n' true true true
+assert_classify "release workflow triggers deployment checks" $'.github/workflows/release.yml\n' true false true
 assert_classify "ci helper triggers all" $'.github/ci/changed-paths.sh\n' true true true
 
 # Regression test through the real Git diff -z boundary with non-ASCII Unicode paths

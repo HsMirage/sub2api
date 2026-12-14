@@ -170,7 +170,7 @@ done
 
 VERSION="${VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	die "版本号格式不对：$VERSION（期望 2.3.153 这种三段式）"
+	die "版本号格式不对：${VERSION}（期望 2.3.153 这种三段式）"
 fi
 TAG="v$VERSION"
 
@@ -483,17 +483,13 @@ NEW_NOTES="$(mktemp "${TMPDIR:-/tmp}/sub2api-notes.XXXXXX")" ||
 	die "创建临时 notes 文件失败"
 trap 'rm -rf "$WORK_DIR" "$NEW_NOTES"' EXIT INT TERM
 
-# 上线步骤是固定模板；先落成变量，渲染时用单个 printf 写出，避免多写入者乱序。
-DEPLOY_STEPS="$(cat <<'EOF'
-### 上线步骤（蓝绿 + 1% 金丝雀）
-
-1. 从 GitHub Release 下载本版二进制与 `checksums.txt`，`sha256sum -c checksums.txt` 通过后再用（不要用本地临时构建的产物）。
-2. 新二进制先只读校验迁移：`./sub2api -check-migrations`；需要单独执行迁移时用 `./sub2api -migrate-only`（执行前做完整数据备份，不要只备份 schema）。
-3. 新端口另起一个 unit（旧实例不动）：启动后 `curl -fsS http://127.0.0.1:<新端口>/` 必须是 `200 text/html`；返回 404 通常是构建漏了 `-tags=embed`。
-4. nginx upstream 指向新端口、`weight=1`（1% 金丝雀），`nginx -t` 通过后再 reload。
-5. 观察错误率、延迟与 panic 日志；无新增异常再逐步放量到全量，旧实例保留到新版本稳定再停。
-EOF
-)"
+# 手写和自动生成的说明共用同一套上线与回滚步骤。
+DEPLOY_STEPS="$(awk '
+	/^### 上线步骤$/ { printing = 1 }
+	/^### 验证清单$/ && printing { complete = 1; exit }
+	printing { print }
+	END { if (!complete) exit 1 }
+' "$NOTES_DIR/TEMPLATE.md")" || die "发版模板缺少上线步骤或验证清单"
 
 {
 	printf '# %s\n\n' "$VERSION"
@@ -547,23 +543,13 @@ EOF
 	# 生成的文件必须由同一个写入者按顺序写完。
 	printf '%s\n\n' "$DEPLOY_STEPS"
 
-	printf '## 回滚与验证\n\n'
-	printf '### 回滚\n\n'
-	printf -- '- 流量切回上一版 `%s` 的 upstream；旧进程与资源先保留，不删。\n' "$FROM_TAG"
-	if [ "$MIGRATION_COUNT" -eq 0 ]; then
-		printf -- '- 本版无数据库迁移，代码回滚没有 schema 依赖。\n'
-	else
-		printf -- '- 本版包含数据库迁移，回滚代码前先确认迁移是否纯增量（只加列/表可共存）；改列/删列类按迁移文件说明单独处理。\n'
-	fi
-	printf -- '- 回滚后 `curl -fsS http://127.0.0.1:<端口>/` 仍须 `200 text/html`，并抽查一次真实业务请求。\n\n'
-
 	printf '### 验证清单\n\n'
 	if [ -s "$WORK_DIR/verify.md" ]; then
 		while IFS= read -r verify_line; do
 			[ -n "$verify_line" ] && printf '%s\n' "$verify_line"
 		done <"$WORK_DIR/verify.md"
 	else
-		printf -- '- 各 PR 未提供「## 验证」章节，按发版清单人工确认：首页 200、登录、后台主要页面、充值/计费各走一笔。\n'
+		printf -- '- 检查首页、登录、后台和网关。涉及充值或计费时，在隔离环境使用测试账号和模拟上游验证。\n'
 	fi
 } >"$NEW_NOTES"
 
@@ -573,7 +559,7 @@ mv "$NEW_NOTES" "$OUT_REL"
 trap 'rm -rf "$WORK_DIR"' EXIT INT TERM
 
 log "已生成 $OUT_REL"
-log "  区间：$FROM_TAG..$TO_LABEL（$COMMIT_COUNT 个提交，$PR_COUNT 个合并 PR）"
+log "  区间：$FROM_TAG..${TO_LABEL}（$COMMIT_COUNT 个提交，$PR_COUNT 个合并 PR）"
 log "  分组：新增 $(group_count feat) / 修复 $(group_count fix) / 性能 $(group_count perf) / 安全 $(group_count sec) / 运维 $(group_count ops) / 其他 $(group_count other)"
 if [ "$MIGRATION_COUNT" -eq 0 ]; then
 	log "  迁移：无"
@@ -661,7 +647,7 @@ if [ "$PUBLISH" -eq 1 ]; then
 	existing_body="$(gh release view "$TAG" --repo "$REPO" --json body --jq '.body // ""' 2>/dev/null || true)"
 	compose_publish_body "$existing_body" "$OUT_REL" >"$WORK_DIR/publish.md"
 	if [ "$DRY_RUN" -eq 1 ]; then
-		log "--- --publish --dry-run：以下内容将写入 $TAG（未实际写入）---"
+		log "--- --publish --dry-run：以下内容将写入 ${TAG}（未实际写入）---"
 		cat "$WORK_DIR/publish.md"
 		exit 0
 	fi

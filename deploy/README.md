@@ -34,7 +34,7 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 新装使用经过发布的固定镜像版本。Compose 通过 `SUB2API_VERSION` 选择版本，Apple Container 使用 `APPLE_CONTAINER_SUB2API_IMAGE`。从历史发行包部署时，应对照目标版本的正式镜像核对这些值。升级已有实例前，请保留现有环境文件、安装密钥和数据卷。
 
-常规升级优先从后台版本面板执行。涉及镜像或挂载调整时，先核对备份和迁移清单，再分阶段切换。操作步骤见[发布和升级规范](../docs/agents/release-notes.md#升级及回退)。
+常规升级优先从后台版本面板执行。涉及镜像或挂载调整时，先核对备份和迁移清单，再分阶段切换。操作步骤见[发布和升级规范](https://github.com/HsMirage/sub2api/blob/main/docs/agents/release-notes.md#升级及回退)。
 
 ## 内置充值钱包部署
 
@@ -283,9 +283,9 @@ docker compose -f docker-compose.local.yml logs -f sub2api
 # Restart Sub2API only
 docker compose -f docker-compose.local.yml restart sub2api
 
-# Update to latest version
-docker compose -f docker-compose.local.yml pull
-docker compose -f docker-compose.local.yml up -d
+# After backup and migration checks, set SUB2API_VERSION in .env to the verified release.
+docker compose -f docker-compose.local.yml pull sub2api
+docker compose -f docker-compose.local.yml up -d --no-deps sub2api
 
 # Remove all data (caution!)
 docker compose -f docker-compose.local.yml down
@@ -307,9 +307,9 @@ docker compose logs -f sub2api
 # Restart Sub2API only
 docker compose restart sub2api
 
-# Update to latest version
-docker compose pull
-docker compose up -d
+# After backup and migration checks, set SUB2API_VERSION in .env to the verified release.
+docker compose pull sub2api
+docker compose up -d --no-deps sub2api
 
 # Remove all data (caution!)
 docker compose down -v

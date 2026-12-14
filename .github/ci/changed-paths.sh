@@ -37,7 +37,7 @@ classify_path() {
       ;;
   esac
   case "$path" in
-    deploy/*|Dockerfile*|.goreleaser*|backend/resources/*|.github/workflows/backend-ci.yml|.github/ci/*)
+    deploy/*|Dockerfile*|.goreleaser*|backend/resources/*|.github/workflows/backend-ci.yml|.github/workflows/release.yml|.github/ci/*)
       deploy=true
       ;;
   esac
