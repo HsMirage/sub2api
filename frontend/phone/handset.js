@@ -4713,36 +4713,32 @@ function updateSMSChatBubbleColors(_0x3cfc9f) {
   const _0x4355fa = document.getElementById("sms-messages-container");
   _0x4355fa && (_0x4355fa.classList.remove("green-bubble"), _0x3cfc9f === "green" && _0x4355fa.classList.add("green-bubble"));
 }
+async function clearSMSRecords(ids, removeContacts) {
+  await db.transaction("rw", db.smsContacts, db.smsMessages, db.crossAppTimeline, async () => {
+    if (removeContacts) await db.smsContacts.where("characterId").anyOf(ids).delete();
+    await db.smsMessages.where("characterId").anyOf(ids).delete();
+    await db.crossAppTimeline.where("characterId").anyOf(ids).and(row => row.appType === "sms").delete();
+  });
+  // Extracted memories have no reliable SMS provenance. Keep them in the memory manager.
+  for (const id of ids) {
+    delete smsMessages[id];
+    if (!removeContacts) continue;
+    const index = smsContacts.indexOf(id);
+    if (index >= 0) smsContacts.splice(index, 1);
+    pinnedSMSConversations.delete(id);
+  }
+  if (removeContacts) localStorage.setItem("pinnedSMSConversations", JSON.stringify([...pinnedSMSConversations]));
+}
 async function clearSMSChatHistory() {
-  if (!window.currentSMSCharacter) {
-    showToast("请先选择一个短信对话", "error");
-    return;
-  }
-  const _0x518dad = window.currentSMSCharacter,
-    _0x16c4d7 = "确定要清空与 " + _0x518dad.name + " 的所有短信记录吗？\n\n此操作将同时删除：\n• 相关的所有记忆\n\n此操作不可恢复！";
-  if (confirm(_0x16c4d7)) try {
-    const _0x1e2ec2 = _0x518dad.id;
-    smsMessages[_0x1e2ec2] && delete smsMessages[_0x1e2ec2];
-    await db.smsMessages.where("characterId").equals(_0x1e2ec2).delete();
-    const _0x330bea = await db.crossAppTimeline.where("characterId").equals(_0x1e2ec2).and(_0x45c26b => _0x45c26b.appType === "sms").toArray();
-    if (_0x330bea.length > 0) {
-      const _0x62c566 = _0x330bea.map(_0x3b5b4d => _0x3b5b4d.id);
-      await db.crossAppTimeline.bulkDelete(_0x62c566), void 0;
-    }
-    const _0x2f27b3 = await db.episodicMemories.where("characterId").equals(_0x1e2ec2).toArray();
-    if (_0x2f27b3.length > 0) {
-      const _0x1630f6 = _0x2f27b3.map(_0x4cfd8b => _0x4cfd8b.id);
-      await db.episodicMemories.bulkDelete(_0x1630f6), void 0;
-    }
-    const _0x2f5d36 = await db.coreMemories.where("characterId").equals(_0x1e2ec2).toArray();
-    if (_0x2f5d36.length > 0) {
-      const _0x2fd508 = _0x2f5d36.map(_0x259015 => _0x259015.id);
-      await db.coreMemories.bulkDelete(_0x2fd508), void 0;
-    }
-    renderSMSMessages(_0x1e2ec2), renderSMSMessageList(), showToast("✅ 已清空与 " + _0x518dad.name + " 的所有短信记录和记忆", "success"), void 0;
-  } catch (_0xb53a3b) {
-    showToast("清空聊天记录失败", "error");
-  }
+  const actor = window.currentSMSCharacter;
+  if (!actor) return showToast("请先选择一个短信对话", "error");
+  if (!confirm(`清空与 ${actor.name} 的短信和短信时间线记录？其他记忆会保留。`)) return;
+  try {
+    await clearSMSRecords([actor.id], false);
+    if (window.currentSMSCharacter?.id === actor.id) renderSMSMessages(actor.id);
+    renderSMSMessageList();
+    showToast("短信已清空", "success");
+  } catch { showToast("清空短信失败，请重试", "error"); }
 }
 function renderSMSMessageList() {
   const _0x3e396d = document.getElementById("messages-list");
@@ -4807,39 +4803,18 @@ function renderSMSMessageList() {
     const _0x1791b9 = document.createElement("div"),
       _0x2f826a = pinnedSMSConversations.has(_0x17dd31),
       _0x235568 = selectedSMSConversations.has(_0x17dd31);
-    _0x1791b9.className = "sms-message-item " + (_0x2f826a ? "pinned" : "") + " " + (_0x235568 ? "selected" : ""), isSMSListMultiSelectMode ? _0x1791b9.onclick = () => toggleSMSConversationSelection(_0x17dd31) : _0x1791b9.onclick = () => startSMSChat(_0x469c2b), _0x1791b9.innerHTML = "\n                    <div class=\"sms-message-avatar\">\n                        " + (_0x469c2b.avatarUrl ? "<img src=\"" + _0x469c2b.avatarUrl + "\" alt=\"" + _0x469c2b.name + "\">" : "<div class=\"sms-avatar-placeholder\">" + _0x469c2b.name.charAt(0) + "</div>") + "\n                    </div>\n                    <div class=\"sms-message-content\">\n                        <div class=\"sms-message-header\">\n                            <div class=\"sms-message-name\">" + _0x469c2b.name + "</div>\n                            <div class=\"sms-message-time\">" + _0x4ff41e + "</div>\n                        </div>\n                        <div class=\"sms-message-preview\">" + _0x28b573 + "</div>\n                    </div>\n                    " + (!isSMSListMultiSelectMode ? "\n                        <div class=\"sms-message-arrow\">\n                            <i class=\"fas fa-chevron-right\"></i>\n                        </div>\n                    " : "") + "\n                ", _0x3e396d.appendChild(_0x1791b9);
+    _0x1791b9.className = "sms-message-item " + (_0x2f826a ? "pinned" : "") + " " + (_0x235568 ? "selected" : ""), isSMSListMultiSelectMode ? _0x1791b9.onclick = () => toggleSMSConversationSelection(_0x17dd31) : _0x1791b9.onclick = () => startSMSChat(_0x469c2b), _0x1791b9.innerHTML = "\n                    <div class=\"sms-message-avatar\">\n                        " + (_0x469c2b.avatarUrl ? "<img src=\"" + escapeHtml(_0x469c2b.avatarUrl) + "\" alt=\"" + escapeHtml(_0x469c2b.name) + "\">" : "<div class=\"sms-avatar-placeholder\">" + escapeHtml(_0x469c2b.name.charAt(0)) + "</div>") + "\n                    </div>\n                    <div class=\"sms-message-content\">\n                        <div class=\"sms-message-header\">\n                            <div class=\"sms-message-name\">" + escapeHtml(_0x469c2b.name) + "</div>\n                            <div class=\"sms-message-time\">" + _0x4ff41e + "</div>\n                        </div>\n                        <div class=\"sms-message-preview\">" + escapeHtml(_0x28b573) + "</div>\n                    </div>\n                    " + (!isSMSListMultiSelectMode ? "\n                        <div class=\"sms-message-arrow\">\n                            <i class=\"fas fa-chevron-right\"></i>\n                        </div>\n                    " : "") + "\n                ", _0x3e396d.appendChild(_0x1791b9);
   });
 }
-async function deleteSMSConversation(_0x3c5c9e) {
-  const _0xb75b3c = characters.find(_0x1a05d5 => _0x1a05d5.id === _0x3c5c9e);
-  if (!_0xb75b3c) return;
-  const _0xdce6f6 = "确定要删除与 " + _0xb75b3c.name + " 的短信对话吗？\n\n此操作将同时删除：\n• 所有短信记录\n• 相关的时间线记忆\n• 相关的情景记忆\n• 相关的核心记忆\n\n此操作不可恢复！";
-  if (confirm(_0xdce6f6)) try {
-    const _0x500177 = smsContacts.indexOf(_0x3c5c9e);
-    _0x500177 > -1 && smsContacts.splice(_0x500177, 1);
-    smsMessages[_0x3c5c9e] && delete smsMessages[_0x3c5c9e];
-    await db.transaction("rw", [db.smsContacts, db.smsMessages], async () => {
-      await db.smsContacts.where("characterId").equals(_0x3c5c9e).delete(), await db.smsMessages.where("characterId").equals(_0x3c5c9e).delete();
-    });
-    const _0x231583 = await db.crossAppTimeline.where("characterId").equals(_0x3c5c9e).and(_0x12a343 => _0x12a343.appType === "sms").toArray();
-    if (_0x231583.length > 0) {
-      const _0xc47786 = _0x231583.map(_0x5669f9 => _0x5669f9.id);
-      await db.crossAppTimeline.bulkDelete(_0xc47786), void 0;
-    }
-    const _0x1cbedb = await db.episodicMemories.where("characterId").equals(_0x3c5c9e).toArray();
-    if (_0x1cbedb.length > 0) {
-      const _0x42f2f9 = _0x1cbedb.map(_0x18401f => _0x18401f.id);
-      await db.episodicMemories.bulkDelete(_0x42f2f9), void 0;
-    }
-    const _0x2b79d1 = await db.coreMemories.where("characterId").equals(_0x3c5c9e).toArray();
-    if (_0x2b79d1.length > 0) {
-      const _0x3a6209 = _0x2b79d1.map(_0x3a17eb => _0x3a17eb.id);
-      await db.coreMemories.bulkDelete(_0x3a6209), void 0;
-    }
-    renderSMSMessageList(), window.currentSMSCharacter && window.currentSMSCharacter.id === _0x3c5c9e && hideSMSChat(), showToast("✅ 已删除与 " + _0xb75b3c.name + " 的短信对话和所有相关记忆", "success"), void 0;
-  } catch (_0x3507ca) {
-    showToast("删除短信对话失败", "error");
-  }
+async function deleteSMSConversation(id) {
+  const actor = characters.find(person => person.id === id);
+  if (!actor || !confirm(`删除与 ${actor.name} 的短信对话和短信时间线记录？其他记忆会保留。`)) return;
+  try {
+    await clearSMSRecords([id], true);
+    if (window.currentSMSCharacter?.id === id) hideSMSChat();
+    renderSMSMessageList();
+    showToast("已删除短信对话", "success");
+  } catch { showToast("删除短信对话失败，请重试", "error"); }
 }
 let isSMSListMultiSelectMode = false,
   selectedSMSConversations = new Set(),
@@ -4889,43 +4864,14 @@ function toggleSMSConversationSelection(_0x129a19) {
   selectedSMSConversations.has(_0x129a19) ? selectedSMSConversations.delete(_0x129a19) : selectedSMSConversations.add(_0x129a19), renderSMSMessageList(), selectedSMSConversations.size === 0 && exitSMSListMultiSelectMode();
 }
 async function deleteSelectedSMSConversations() {
-  if (selectedSMSConversations.size === 0) {
-    showToast("请先选择要删除的对话", "error");
-    return;
-  }
-  const _0x1e9950 = selectedSMSConversations.size,
-    _0x21705f = "确定要删除选中的 " + _0x1e9950 + " 个短信对话吗？\n\n此操作将同时删除：\n• 所有短信记录\n• 相关的时间线记忆\n• 相关的情景记忆\n• 相关的核心记忆\n\n此操作不可恢复！";
-  if (confirm(_0x21705f)) try {
-    let _0x4c9595 = 0,
-      _0x507776 = 0,
-      _0x419d9c = 0;
-    for (const _0x13317c of selectedSMSConversations) {
-      const _0x1235f7 = smsContacts.indexOf(_0x13317c);
-      _0x1235f7 > -1 && smsContacts.splice(_0x1235f7, 1);
-      smsMessages[_0x13317c] && delete smsMessages[_0x13317c];
-      await db.transaction("rw", [db.smsContacts, db.smsMessages], async () => {
-        await db.smsContacts.where("characterId").equals(_0x13317c).delete(), await db.smsMessages.where("characterId").equals(_0x13317c).delete();
-      });
-      const _0x1c4ed3 = await db.crossAppTimeline.where("characterId").equals(_0x13317c).and(_0x5da28d => _0x5da28d.appType === "sms").toArray();
-      if (_0x1c4ed3.length > 0) {
-        const _0x2afcf0 = _0x1c4ed3.map(_0x2ef5e9 => _0x2ef5e9.id);
-        await db.crossAppTimeline.bulkDelete(_0x2afcf0), _0x4c9595 += _0x1c4ed3.length;
-      }
-      const _0x2c8b51 = await db.episodicMemories.where("characterId").equals(_0x13317c).toArray();
-      if (_0x2c8b51.length > 0) {
-        const _0x17d3fb = _0x2c8b51.map(_0x4cd249 => _0x4cd249.id);
-        await db.episodicMemories.bulkDelete(_0x17d3fb), _0x507776 += _0x2c8b51.length;
-      }
-      const _0x20b745 = await db.coreMemories.where("characterId").equals(_0x13317c).toArray();
-      if (_0x20b745.length > 0) {
-        const _0x2fa81b = _0x20b745.map(_0x1b2a8c => _0x1b2a8c.id);
-        await db.coreMemories.bulkDelete(_0x2fa81b), _0x419d9c += _0x20b745.length;
-      }
-    }
-    exitSMSListMultiSelectMode(), showToast("✅ 已删除 " + _0x1e9950 + " 个短信对话和所有相关记忆", "success"), void 0;
-  } catch (_0x17751e) {
-    showToast("删除对话失败", "error");
-  }
+  const ids = [...selectedSMSConversations];
+  if (!ids.length) return showToast("请先选择要删除的对话", "error");
+  if (!confirm(`删除选中的 ${ids.length} 个短信对话和短信时间线记录？其他记忆会保留。`)) return;
+  try {
+    await clearSMSRecords(ids, true);
+    exitSMSListMultiSelectMode();
+    showToast(`已删除 ${ids.length} 个短信对话`, "success");
+  } catch { showToast("删除短信对话失败，请重试", "error"); }
 }
 async function pinSelectedSMSConversations() {
   if (selectedSMSConversations.size === 0) {
@@ -5867,7 +5813,7 @@ async function triggerBackgroundChat(_0x3ab550, _0x13c60f = false) {
         }
       }
     } else void 0;
-    const _0x84b246 = _0x43fba2.historyCount || 5,
+    const _0x84b246 = _0x43fba2.historyCount ?? 5,
       _0xd428a2 = _0x43fba2.crossWindowMemory || 3,
       _0x58c6fa = chatMessages[_0x3ab550] || [];
     let _0x2952ef;
@@ -6204,8 +6150,8 @@ async function triggerBackgroundMoments(_0x33c931, _0x4c2fec = false) {
       if (Date.now() - _0x2f06c7 < _0x5b4263) return;
     }
     const _0x128977 = chatMessages[_0x33c931] || [],
-      _0x177a82 = _0xdf83f.historyCount || 5,
-      _0x5609fa = _0x128977.slice(-_0x177a82),
+      _0x177a82 = _0xdf83f.historyCount ?? 5,
+      _0x5609fa = _0x177a82 > 0 ? _0x128977.slice(-_0x177a82) : [],
       _0x4eefed = await getVisibleMomentsForCharacter(_0x33c931, 5);
     let _0x3d2d62 = "";
     _0x5609fa.length > 0 && (_0x3d2d62 = "\n\n最近的聊天记录：\n" + _0x5609fa.map(_0x4f284b => {
@@ -6433,13 +6379,8 @@ async function generateStatusAPI(_0x549ab1, _0x1b323f) {
     return "在线";
   }
 }
-async function generateAIResponse(_0x185b22, _0x5edd87) {
-  try {
-    const _0x4d3099 = await callChatAPI(_0x185b22, _0x5edd87);
-    return _0x4d3099;
-  } catch (_0x56ba5e) {
-    return "[\"抱歉，AI响应生成失败\"]";
-  }
+async function generateAIResponse(prompt, character) {
+  return callChatAPI(prompt, character);
 }
 function isValidAvatarUrl(_0x4817ba) {
   if (!_0x4817ba || typeof _0x4817ba !== "string") return false;
@@ -6742,7 +6683,7 @@ function renderMessageList() {
       }
       let _0x104b83 = _0x365bb9.avatarUrl;
       const _0x40555f = getChatSettingsSync(_0x365bb9.id);
-      _0x40555f && _0x40555f.aiChatAvatar && (_0x104b83 = _0x40555f.aiChatAvatar), _0x41fd59.innerHTML = "\n                        " + (_0x501d7d ? "<div class=\"pin-indicator\"><i class=\"fas fa-thumbtack\"></i></div>" : "") + "\n                        " + (isMessageListMultiSelectMode ? "\n                            <div class=\"selection-checkbox " + (selectedConversations.includes(_0x365bb9.id) ? "selected" : "") + "\">\n                                " + (selectedConversations.includes(_0x365bb9.id) ? "<i class=\"fas fa-check check-icon-white\"></i>" : "") + "\n                            </div>\n                        " : "") + "\n                        <div class=\"message-avatar-container\">\n                            <div class=\"message-avatar\" style=\"background-color: " + _0x365bb9.color + "; " + (_0x104b83 ? "background-image: url(" + _0x104b83 + "); background-size: cover; background-position: center;" : "") + "\">\n                                " + (_0x104b83 ? "" : _0x4e5733.charAt(0)) + "\n                            </div>\n                            " + _0x28e96a + "\n                            " + _0x408de3 + "\n                        </div>\n                        <div class=\"message-content\">\n                            <div class=\"message-name\">" + _0x4e5733 + _0x102dd6 + "</div>\n                            <div class=\"message-preview\">" + _0x5901a2 + "</div>\n                        </div>\n                        <div class=\"message-time\">" + _0x2217e3 + "</div>\n                    ", _0x28f920.appendChild(_0x41fd59), _0x501d7d && (_0x41fd59.style.background = "rgba(0, 0, 0, 0.05)", _0x41fd59.style.borderLeft = "none");
+      _0x40555f && _0x40555f.aiChatAvatar && (_0x104b83 = _0x40555f.aiChatAvatar), _0x41fd59.innerHTML = "\n                        " + (_0x501d7d ? "<div class=\"pin-indicator\"><i class=\"fas fa-thumbtack\"></i></div>" : "") + "\n                        " + (isMessageListMultiSelectMode ? "\n                            <div class=\"selection-checkbox " + (selectedConversations.includes(_0x365bb9.id) ? "selected" : "") + "\">\n                                " + (selectedConversations.includes(_0x365bb9.id) ? "<i class=\"fas fa-check check-icon-white\"></i>" : "") + "\n                            </div>\n                        " : "") + "\n                        <div class=\"message-avatar-container\">\n                            <div class=\"message-avatar\" style=\"background-color: " + escapeHtml(_0x365bb9.color) + "; " + (_0x104b83 ? "background-image: url(" + escapeHtml(_0x104b83) + "); background-size: cover; background-position: center;" : "") + "\">\n                                " + (_0x104b83 ? "" : _0x4e5733.charAt(0)) + "\n                            </div>\n                            " + _0x28e96a + "\n                            " + _0x408de3 + "\n                        </div>\n                        <div class=\"message-content\">\n                            <div class=\"message-name\">" + escapeHtml(_0x4e5733) + _0x102dd6 + "</div>\n                            <div class=\"message-preview\">" + escapeHtml(_0x5901a2) + "</div>\n                        </div>\n                        <div class=\"message-time\">" + _0x2217e3 + "</div>\n                    ", _0x28f920.appendChild(_0x41fd59), _0x501d7d && (_0x41fd59.style.background = "rgba(0, 0, 0, 0.05)", _0x41fd59.style.borderLeft = "none");
     }
   });
   const _0x86c962 = [...groupChats].sort((_0x2d336f, _0x349293) => {
@@ -6836,7 +6777,7 @@ function renderMessageList() {
         _0x111b75 = _0x1a3a53 > 99 ? "unread-badge large-count" : "unread-badge";
       _0x277cad = "<div class=\"" + _0x111b75 + "\" title=\"" + _0x1a3a53 + "条未读消息\">" + _0x3182ea + "</div>";
     }
-    _0x1e3432.innerHTML = "\n                    " + (_0x45071e ? "<div class=\"pin-indicator\"><i class=\"fas fa-thumbtack\"></i></div>" : "") + "\n                    " + (isMessageListMultiSelectMode ? "\n                        <div class=\"selection-checkbox " + (selectedConversations.includes(_0x5495bd.id) ? "selected" : "") + "\">\n                            " + (selectedConversations.includes(_0x5495bd.id) ? "<i class=\"fas fa-check check-icon-white\"></i>" : "") + "\n                        </div>\n                    " : "") + "\n                    <div class=\"message-avatar-container\">\n                        <div class=\"message-avatar\" style=\"" + (_0x5495bd.avatarUrl ? "background-image: url(" + _0x5495bd.avatarUrl + "); background-size: cover; background-position: center;" : "background-color: #4CAF50;") + "\">\n                            " + (_0x5495bd.avatarUrl ? "" : "群") + "\n                        </div>\n                        " + _0x277cad + "\n                        " + _0x257794 + "\n                    </div>\n                    <div class=\"message-content\">\n                                                        <div class=\"message-name\">" + _0x5495bd.name + " <span class=\"group-member-count\">(" + (_0x5495bd.members ? _0x5495bd.members.length + 1 : 1) + "人)</span></div>\n                        <div class=\"message-preview\">" + _0x7873eb + "</div>\n                    </div>\n                    <div class=\"message-time\">" + _0x15c160 + "</div>\n                ", _0x28f920.appendChild(_0x1e3432), _0x45071e && (_0x1e3432.style.background = "rgba(0, 0, 0, 0.05)", _0x1e3432.style.borderLeft = "none");
+    _0x1e3432.innerHTML = "\n                    " + (_0x45071e ? "<div class=\"pin-indicator\"><i class=\"fas fa-thumbtack\"></i></div>" : "") + "\n                    " + (isMessageListMultiSelectMode ? "\n                        <div class=\"selection-checkbox " + (selectedConversations.includes(_0x5495bd.id) ? "selected" : "") + "\">\n                            " + (selectedConversations.includes(_0x5495bd.id) ? "<i class=\"fas fa-check check-icon-white\"></i>" : "") + "\n                        </div>\n                    " : "") + "\n                    <div class=\"message-avatar-container\">\n                        <div class=\"message-avatar\" style=\"" + (_0x5495bd.avatarUrl ? "background-image: url(" + escapeHtml(_0x5495bd.avatarUrl) + "); background-size: cover; background-position: center;" : "background-color: #4CAF50;") + "\">\n                            " + (_0x5495bd.avatarUrl ? "" : "群") + "\n                        </div>\n                        " + _0x277cad + "\n                        " + _0x257794 + "\n                    </div>\n                    <div class=\"message-content\">\n                                                        <div class=\"message-name\">" + escapeHtml(_0x5495bd.name) + " <span class=\"group-member-count\">(" + (_0x5495bd.members ? _0x5495bd.members.length + 1 : 1) + "人)</span></div>\n                        <div class=\"message-preview\">" + escapeHtml(_0x7873eb) + "</div>\n                    </div>\n                    <div class=\"message-time\">" + _0x15c160 + "</div>\n                ", _0x28f920.appendChild(_0x1e3432), _0x45071e && (_0x1e3432.style.background = "rgba(0, 0, 0, 0.05)", _0x1e3432.style.borderLeft = "none");
   });
   if (window.location.hash === "#test-unread") {
     const _0x12914a = characters.find(_0x4202e6 => _0x4202e6.name === "一号");
@@ -8905,6 +8846,11 @@ function renderMiragePhoto(bubble, message) {
 }
 
 async function receiveMiragePhoto(chatID, dataUrl, requestID, caption) {
+  const write = chatSave.then(() => appendMiragePhoto(chatID, dataUrl, requestID, caption));
+  chatSave = write.catch(() => {});
+  await write;
+}
+async function appendMiragePhoto(chatID, dataUrl, requestID, caption) {
   const history = chatMessages[chatID];
   if (!Array.isArray(history) || !characters.some(character => character.id === chatID && !character.isGroup)) return;
   if (!requestID || !/^data:image\/(?:png|jpeg|webp);base64,/.test(dataUrl)) throw new Error("图片格式不正确");
@@ -9222,9 +9168,11 @@ function hidePhoneRefreshLoading() {
   const _0x5b51fe = document.querySelector(".phone-refresh-btn");
   _0x5b51fe && _0x5b51fe.classList.remove("refreshing");
 }
+const phoneRefreshes = new Set();
 async function refreshCharacterPhone(_0x4c3557 = ["messages", "notes", "photos", "shopping", "search"]) {
   const person = currentChatCharacter;
-  if (!person) return;
+  if (!person || phoneRefreshes.has(person.id)) return;
+  phoneRefreshes.add(person.id);
   showPhoneRefreshLoading();
   try {
     const _0x114309 = await buildPhoneContextInfo(person),
@@ -9269,7 +9217,8 @@ async function refreshCharacterPhone(_0x4c3557 = ["messages", "notes", "photos",
   } catch (_0x79af7c) {
     showToast("❌ 生成失败: " + _0x79af7c.message, "error");
   } finally {
-    hidePhoneRefreshLoading();
+    phoneRefreshes.delete(person.id);
+    if (!phoneRefreshes.has(currentChatCharacter?.id)) hidePhoneRefreshLoading();
   }
 }
 async function showCharacterPhone() {
@@ -9320,21 +9269,51 @@ function showPhoneDataPlaceholder(_0x16dadc, _0xfb12f2) {
   const _0x3a2d01 = _0x16dadc === "photos" ? "grid-column: 1 / -1; text-align: center; padding: 40px; color: #999;" : "text-align: center; padding: 40px; color: #999;";
   _0x2f33b7.innerHTML = "\n                <div style=\"" + _0x3a2d01 + "\">\n                    <i class=\"fas fa-inbox\" style=\"font-size: 48px; margin-bottom: 15px; opacity: 0.3;\"></i>\n                    <p>" + _0xfb12f2 + "</p>\n                </div>\n            ";
 }
-function displayPhoneMessages(_0x4d1212) {
-  const _0x360e37 = document.querySelector(".phone-messages-list");
-  if (!_0x360e37 || !_0x4d1212 || !_0x4d1212.contacts) return;
-  window.phoneContactsData = _0x4d1212.contacts, window.phoneContactsChats = {}, _0x4d1212.contacts.forEach(_0x3535e7 => {
-    window.phoneContactsChats[_0x3535e7.name] = _0x3535e7.chatHistory || [];
-  });
-  const _0x32f3b8 = _0x4d1212.contacts.map(_0x548d6e => "\n                <div class=\"phone-message-item\" onclick=\"openPhoneMessage('" + _0x548d6e.name.replace(/'/g, "\\'") + "')\">\n                    <div class=\"phone-message-avatar\" style=\"background: " + (_0x548d6e.avatar?.["color"] || "#4a84c1") + ";\">\n                        <i class=\"" + (_0x548d6e.avatar?.["icon"] || "fas fa-user") + "\"></i>\n                    </div>\n                    <div class=\"phone-message-info\">\n                        <div class=\"phone-message-header\">\n                            <div class=\"phone-message-name\">" + _0x548d6e.name + "</div>\n                            <div class=\"phone-message-time\">" + (_0x548d6e.time || "") + "</div>\n                        </div>\n                        <div class=\"phone-message-preview\">" + (_0x548d6e.lastMessage || "") + "</div>\n                    </div>\n                </div>\n            ").join("");
-  _0x360e37.innerHTML = _0x32f3b8;
+function displayPhoneMessages(data) {
+  const list = document.querySelector(".phone-messages-list");
+  if (!list || !Array.isArray(data?.contacts)) return;
+  window.phoneContactsData = data.contacts;
+  window.phoneContactsChats = Object.create(null);
+  list.replaceChildren();
+  for (const contact of data.contacts) {
+    if (typeof contact?.name !== "string") continue;
+    window.phoneContactsChats[contact.name] = contact.chatHistory || [];
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "phone-message-item";
+    row.style.cssText = "width:100%;text-align:left";
+    row.innerHTML = `<span class="phone-message-avatar"><i class="fas fa-user"></i></span>
+      <span class="phone-message-info"><span class="phone-message-header"><span class="phone-message-name"></span>
+      <span class="phone-message-time"></span></span><span class="phone-message-preview"></span></span>`;
+    row.querySelector(".phone-message-avatar").style.backgroundColor = contact.avatar?.color || "#4a84c1";
+    row.querySelector(".phone-message-name").textContent = contact.name;
+    row.querySelector(".phone-message-time").textContent = contact.time || "";
+    row.querySelector(".phone-message-preview").textContent = contact.lastMessage || "";
+    row.onclick = () => openPhoneMessage(contact.name);
+    list.appendChild(row);
+  }
 }
-function displayPhoneNotes(_0x3dc1aa) {
-  const _0x112767 = document.querySelector(".phone-notes-list");
-  if (!_0x112767 || !_0x3dc1aa || !_0x3dc1aa.notes) return;
-  window.phoneNotesData = _0x3dc1aa.notes;
-  const _0x4973e7 = _0x3dc1aa.notes.map(_0x3f820a => "\n                <div class=\"phone-note-item\" onclick=\"openPhoneNoteAPI('" + _0x3f820a.title.replace(/'/g, "\\'") + "')\">\n                    <div class=\"phone-note-title\">" + _0x3f820a.title + "</div>\n                    <div class=\"phone-note-preview\">" + (_0x3f820a.preview || "") + "</div>\n                    <div class=\"phone-note-time\">" + (_0x3f820a.time || "") + "</div>\n                </div>\n            ").join("");
-  _0x112767.innerHTML = _0x4973e7;
+function displayPhoneNotes(data) {
+  const list = document.querySelector(".phone-notes-list");
+  if (!list || !Array.isArray(data?.notes)) return;
+  window.phoneNotesData = data.notes;
+  list.replaceChildren();
+  for (const note of data.notes) {
+    if (typeof note?.title !== "string") continue;
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "phone-note-item";
+    row.style.cssText = "width:100%;text-align:left";
+    for (const field of ["title", "preview", "time"]) {
+      const text = document.createElement("span");
+      text.className = `phone-note-${field}`;
+      text.style.display = "block";
+      text.textContent = note[field] || "";
+      row.appendChild(text);
+    }
+    row.onclick = () => openPhoneNoteAPI(note.title);
+    list.appendChild(row);
+  }
 }
 function displayPhonePhotos(_0x27a9f2) {
   const _0xceb634 = document.querySelector(".phone-photos-grid");
@@ -9349,8 +9328,8 @@ function displayPhoneShopping(_0x11d364) {
   let _0x3c7c04 = "";
   _0x11d364.records.forEach(_0x4acc2f => {
     const _0x2b699e = _0x4acc2f.tags || [],
-      _0x4147b9 = _0x2b699e.map(_0x12f7f4 => "<span class=\"phone-shopping-tag\">" + _0x12f7f4 + "</span>").join("");
-    _0x3c7c04 += "\n                    <div class=\"phone-shopping-item\">\n                        <div class=\"phone-shopping-header\">\n                            <div class=\"phone-shopping-store\">\n                                <i class=\"fas fa-store\"></i>\n                                " + (_0x4acc2f.store || "店铺名称") + "\n                            </div>\n                            <div class=\"phone-shopping-status\">" + (_0x4acc2f.status || "交易成功") + "</div>\n                        </div>\n                        <div class=\"phone-shopping-product\">\n                            <div class=\"phone-shopping-image\">\n                                " + (_0x4acc2f.image ? "<img src=\"" + _0x4acc2f.image + "\" alt=\"" + _0x4acc2f.item + "\">" : "<i class=\"fas fa-image\"></i>") + "\n                            </div>\n                            <div class=\"phone-shopping-info\">\n                                <div class=\"phone-shopping-title\">" + (_0x4acc2f.item || "商品名称") + "</div>\n                                " + (_0x4acc2f.spec ? "<div class=\"phone-shopping-spec\">" + _0x4acc2f.spec + "</div>" : "") + "\n                                " + (_0x4147b9 ? "<div class=\"phone-shopping-tags\">" + _0x4147b9 + "</div>" : "") + "\n                                <div class=\"phone-shopping-price-row\">\n                                    <div class=\"phone-shopping-price\">¥" + (_0x4acc2f.price || "0.00") + "</div>\n                                    <div class=\"phone-shopping-quantity\">×" + (_0x4acc2f.quantity || 1) + "</div>\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"phone-shopping-footer\">\n                            <div class=\"phone-shopping-total\">\n                                实付款<span class=\"phone-shopping-total-price\">¥" + (_0x4acc2f.totalPrice || _0x4acc2f.price || "0.00") + "</span>\n                            </div>\n                            <div class=\"phone-shopping-actions\">\n                                <button class=\"phone-shopping-btn\">评价</button>\n                                <button class=\"phone-shopping-btn primary\">再买一单</button>\n                            </div>\n                        </div>\n                    </div>\n                ";
+      _0x4147b9 = _0x2b699e.map(_0x12f7f4 => "<span class=\"phone-shopping-tag\">" + escapeHtml(_0x12f7f4) + "</span>").join("");
+    _0x3c7c04 += "\n                    <div class=\"phone-shopping-item\">\n                        <div class=\"phone-shopping-header\">\n                            <div class=\"phone-shopping-store\">\n                                <i class=\"fas fa-store\"></i>\n                                " + escapeHtml((_0x4acc2f.store || "店铺名称")) + "\n                            </div>\n                            <div class=\"phone-shopping-status\">" + escapeHtml((_0x4acc2f.status || "交易成功")) + "</div>\n                        </div>\n                        <div class=\"phone-shopping-product\">\n                            <div class=\"phone-shopping-image\">\n                                " + (_0x4acc2f.image ? "<img src=\"" + escapeHtml(_0x4acc2f.image) + "\" alt=\"" + escapeHtml(_0x4acc2f.item) + "\">" : "<i class=\"fas fa-image\"></i>") + "\n                            </div>\n                            <div class=\"phone-shopping-info\">\n                                <div class=\"phone-shopping-title\">" + escapeHtml((_0x4acc2f.item || "商品名称")) + "</div>\n                                " + (_0x4acc2f.spec ? "<div class=\"phone-shopping-spec\">" + escapeHtml(_0x4acc2f.spec) + "</div>" : "") + "\n                                " + (_0x4147b9 ? "<div class=\"phone-shopping-tags\">" + _0x4147b9 + "</div>" : "") + "\n                                <div class=\"phone-shopping-price-row\">\n                                    <div class=\"phone-shopping-price\">¥" + escapeHtml((_0x4acc2f.price || "0.00")) + "</div>\n                                    <div class=\"phone-shopping-quantity\">×" + escapeHtml((_0x4acc2f.quantity || 1)) + "</div>\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"phone-shopping-footer\">\n                            <div class=\"phone-shopping-total\">\n                                实付款<span class=\"phone-shopping-total-price\">¥" + escapeHtml((_0x4acc2f.totalPrice || _0x4acc2f.price || "0.00")) + "</span>\n                            </div>\n                            <div class=\"phone-shopping-actions\">\n                                <button class=\"phone-shopping-btn\">评价</button>\n                                <button class=\"phone-shopping-btn primary\">再买一单</button>\n                            </div>\n                        </div>\n                    </div>\n                ";
   }), _0x5dfd14.innerHTML = _0x3c7c04;
 }
 function displayPhoneSearch(_0x186688) {
@@ -9361,182 +9340,8 @@ function displayPhoneSearch(_0x186688) {
   _0x186688.searches.forEach((_0x34e7ad, _0xb4ba9b) => {
     let _0x73d5bb = "fa-search";
     if (_0x34e7ad.type === "history") _0x73d5bb = "fa-clock";else _0x34e7ad.type === "hot" && (_0x73d5bb = "fa-fire");
-    _0x48f972 += "\n                    <div class=\"phone-search-item\" onclick=\"openSearchRecordDetail(" + _0xb4ba9b + ")\">\n                        <div class=\"phone-search-icon\">\n                            <i class=\"fas " + _0x73d5bb + "\"></i>\n                        </div>\n                        <div class=\"phone-search-content\">\n                            <div class=\"phone-search-keyword\">" + (_0x34e7ad.keyword || "") + "</div>\n                            <div class=\"phone-search-time\">" + (_0x34e7ad.time || "") + "</div>\n                        </div>\n                        <div class=\"phone-search-delete\" onclick=\"event.stopPropagation();\">\n                            <i class=\"fas fa-times\"></i>\n                        </div>\n                    </div>\n                ";
+    _0x48f972 += "\n                    <div class=\"phone-search-item\" onclick=\"openSearchRecordDetail(" + _0xb4ba9b + ")\">\n                        <div class=\"phone-search-icon\">\n                            <i class=\"fas " + _0x73d5bb + "\"></i>\n                        </div>\n                        <div class=\"phone-search-content\">\n                            <div class=\"phone-search-keyword\">" + escapeHtml((_0x34e7ad.keyword || "")) + "</div>\n                            <div class=\"phone-search-time\">" + escapeHtml((_0x34e7ad.time || "")) + "</div>\n                        </div>\n                        <div class=\"phone-search-delete\" onclick=\"event.stopPropagation();\">\n                            <i class=\"fas fa-times\"></i>\n                        </div>\n                    </div>\n                ";
   }), _0x5edf5c.innerHTML = _0x48f972;
-}
-function generatePhoneData() {
-  generatePhoneMessages(), generatePhoneNotes(), generatePhonePhotos();
-}
-async function generatePhoneMessagesAPI() {
-  const _0xd0e646 = document.querySelector(".phone-messages-list");
-  if (!_0xd0e646) return;
-  try {
-    _0xd0e646.innerHTML = "\n                    <div style=\"text-align: center; padding: 40px; color: #666;\">\n                        <i class=\"fas fa-spinner fa-spin\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                        <p>正在打开" + currentChatCharacter.name + "的人际圈对话...</p>\n                    </div>\n                ";
-    const _0x4d970b = await buildPhoneContextInfo(),
-      _0x2760e6 = "请为角色\"" + currentChatCharacter.name + "\"生成手机中的人际圈对话列表。\n\n" + _0x4d970b + "\n\n🚨 严格约束条件（必须严格遵守）：\n1. 必须逐字逐句仔细阅读上述角色的完整人设描述\n2. 绝对不要添加任何角色设定中没有明确提及的身份、职业或社会地位\n3. 如果角色设定中没有提及特殊身份，就按照最基本的身份生成联系人\n4. 如果角色是学生且设定中没有提及其他身份，绝对不要生成任何工作相关联系人（助理、律师、私厨等）\n5. 如果角色设定中没有提及兄弟姐妹，绝对不要生成兄弟姐妹联系人\n6. 任何称谓都必须与角色设定中明确描述的身份完全一致，不要使用\"总\"、\"老板\"等职场称谓除非设定中明确提及\n7. 如果对角色的某个方面有疑问，宁可保守生成也不要添加设定中没有的内容\n8. 严格禁止根据角色名字、外貌等推测其社会地位或家庭背景\n\n要求：\n1. 首先仔细分析角色的完整人设描述，理解角色的真实身份、职业、社会地位、家庭背景\n2. 生成5-8个不同的联系人，联系人类型必须完全符合角色设定中描述的身份背景\n3. 每个联系人都要有合理的关系设定和个性，关系要真实可信且符合角色设定\n4. 为每个联系人生成最新的一条消息预览（20字以内）\n5. 为每个联系人生成5-10轮完整的聊天记录（包含日期分隔、收发消息、时间）\n6. 消息内容要严格符合角色设定中的身份、生活背景和社会地位，体现真实的人际关系\n7. 时间要合理（今天、昨天、2天前等）\n8. 参考角色的人设、世界书设定、记忆和最近聊天记录来生成符合角色世界观的联系人\n9. 聊天记录要自然有趣，体现角色与联系人的真实关系\n10. 绝对不要生成与角色完整设定冲突的内容，以角色的详细描述为唯一准则\n\n🔥 最后检查：生成前请再次确认：\n- 每个联系人都符合角色设定中明确描述的身份背景\n- 没有添加任何设定中未提及的身份、职业或家庭成员\n- 所有称谓都与角色的真实身份匹配\n- 如果角色只是普通学生，联系人应该是同学、朋友、家人，不应该有工作相关人员\n\n请按以下JSON格式返回：\n{\n  \"contacts\": [\n    {\n      \"name\": \"联系人姓名\",\n      \"relationship\": \"关系（如：好友、同事、家人等）\",\n      \"avatar\": {\n        \"icon\": \"fas fa-heart\",\n        \"color\": \"#FF6B6B\"\n      },\n      \"lastMessage\": \"最新消息内容\",\n      \"time\": \"时间\",\n      \"chatHistory\": [\n        {\n          \"type\": \"date\",\n          \"content\": \"今天\"\n        },\n        {\n          \"type\": \"received\",\n          \"content\": \"消息内容\",\n          \"time\": \"10:30\"\n        },\n        {\n          \"type\": \"sent\",\n          \"content\": \"回复内容\",\n          \"time\": \"10:32\"\n        }\n      ]\n    }\n  ]\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。",
-      _0x72b845 = await callPhoneAPI(_0x2760e6),
-      _0x4337e3 = cleanAndFixJSON(_0x72b845);
-    if (_0x4337e3.contacts && Array.isArray(_0x4337e3.contacts)) {
-      window.phoneContactsData = _0x4337e3.contacts, window.phoneContactsChats = {}, _0x4337e3.contacts.forEach(_0x37db5e => {
-        _0x37db5e.chatHistory && (window.phoneContactsChats[_0x37db5e.name] = _0x37db5e.chatHistory);
-      });
-      const _0x8ed7c2 = _0x4337e3.contacts.map(_0xb927ef => "\n                        <div class=\"phone-message-item\" onclick=\"openPhoneMessage('" + _0xb927ef.name + "')\">\n                            <div class=\"phone-message-avatar\" style=\"background: " + _0xb927ef.avatar.color + ";\">\n                                <i class=\"" + _0xb927ef.avatar.icon + "\"></i>\n                            </div>\n                            <div class=\"phone-message-info\">\n                                <div class=\"phone-message-header\">\n                                    <div class=\"phone-message-name\">" + _0xb927ef.name + "</div>\n                                    <div class=\"phone-message-time\">" + _0xb927ef.time + "</div>\n                                </div>\n                                <div class=\"phone-message-preview\">" + _0xb927ef.lastMessage + "</div>\n                            </div>\n                        </div>\n                    ").join("");
-      _0xd0e646.innerHTML = _0x8ed7c2, window.phoneMessagesGenerated = true, window.phoneMessagesCharacterId = currentChatCharacter.id, await savePhoneDataToDB(currentChatCharacter.id, "messages", _0x4337e3), showToast("✅ 人际圈对话成功打开", "success");
-    } else throw new Error("API返回格式错误");
-  } catch (_0x1689c7) {
-    showPhoneRegenerateButton(".phone-messages-list", generatePhoneMessagesAPI);
-  }
-}
-function generatePhoneMessages() {
-  const _0x441f13 = document.querySelector(".phone-messages-list");
-  if (!_0x441f13) return;
-  const _0x233583 = [{
-      "name": "小红",
-      "preview": "今天天气真好呢~",
-      "time": "10:30"
-    }, {
-      "name": "小明",
-      "preview": "周末一起出去玩吧",
-      "time": "昨天"
-    }, {
-      "name": "妈妈",
-      "preview": "记得按时吃饭哦",
-      "time": "昨天"
-    }, {
-      "name": "同事小李",
-      "preview": "明天的会议记得准备资料",
-      "time": "2天前"
-    }, {
-      "name": "室友",
-      "preview": "晚上一起看电影吗？",
-      "time": "3天前"
-    }],
-    _0x536573 = {
-      "小红": {
-        "icon": "fas fa-heart",
-        "color": "#FF6B6B"
-      },
-      "小明": {
-        "icon": "fas fa-gamepad",
-        "color": "#4ECDC4"
-      },
-      "妈妈": {
-        "icon": "fas fa-home",
-        "color": "#45B7D1"
-      },
-      "同事小李": {
-        "icon": "fas fa-briefcase",
-        "color": "#96CEB4"
-      },
-      "室友": {
-        "icon": "fas fa-coffee",
-        "color": "#FECA57"
-      }
-    };
-  _0x441f13.innerHTML = _0x233583.map(_0x10c752 => {
-    const _0x1c2220 = _0x536573[_0x10c752.name] || {
-      "icon": "fas fa-user",
-      "color": "#4a84c1"
-    };
-    return "\n                    <div class=\"phone-message-item\" onclick=\"openPhoneMessage('" + _0x10c752.name + "')\">\n                        <div class=\"phone-message-avatar\" style=\"background: " + _0x1c2220.color + ";\">\n                            <i class=\"" + _0x1c2220.icon + "\"></i>\n                        </div>\n                        <div class=\"phone-message-info\">\n                            <div class=\"phone-message-header\">\n                                <div class=\"phone-message-name\">" + _0x10c752.name + "</div>\n                                <div class=\"phone-message-time\">" + _0x10c752.time + "</div>\n                            </div>\n                            <div class=\"phone-message-preview\">" + _0x10c752.preview + "</div>\n                        </div>\n                    </div>\n                ";
-  }).join("");
-}
-async function generatePhoneNotesAPI() {
-  const _0x1efd2d = document.querySelector(".phone-notes-list");
-  if (!_0x1efd2d) return;
-  try {
-    _0x1efd2d.innerHTML = "\n                    <div style=\"text-align: center; padding: 40px; color: #666;\">\n                        <i class=\"fas fa-spinner fa-spin\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                        <p>正在生成" + currentChatCharacter.name + "的备忘录...</p>\n                    </div>\n                ";
-    const _0x5d5479 = await buildPhoneContextInfo(),
-      _0x39a095 = "请为角色\"" + currentChatCharacter.name + "\"生成手机中的备忘录列表。\n\n" + _0x5d5479 + "\n\n⚠️ 重要提醒：\n- 必须严格按照角色的年龄、身份、生活状态来生成备忘录类型\n- 如果角色是学生，备忘录应该是学习相关、生活相关，不要有工作计划\n- 如果角色是上班族，可以有工作相关备忘录\n- 备忘录内容要真实反映角色的日常生活\n\n要求：\n1. 生成5-7个不同类型的备忘录，类型必须符合角色身份（学生：学习笔记、作业提醒、考试安排等；上班族：工作计划、会议安排等）\n2. 每个备忘录要有合适的emoji图标\n3. 内容要严格符合角色的身份、年龄和生活背景\n4. 预览文字控制在30字以内\n5. 时间要合理分布\n6. 参考角色的人设、世界书设定、记忆和最近聊天记录来生成符合角色特点的备忘录\n7. 绝对不要生成与角色设定冲突的内容\n\n请按以下JSON格式返回：\n{\n  \"notes\": [\n    {\n      \"title\": \"📚 备忘录标题\",\n      \"preview\": \"备忘录预览内容...\",\n      \"time\": \"时间\",\n      \"content\": \"完整的备忘录内容，可以很详细\"\n    }\n  ]\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。",
-      _0x3072b8 = await callPhoneAPI(_0x39a095),
-      _0x25ac84 = cleanAndFixJSON(_0x3072b8);
-    if (_0x25ac84.notes && Array.isArray(_0x25ac84.notes)) {
-      window.phoneNotesData = _0x25ac84.notes;
-      const _0x2c7ba0 = _0x25ac84.notes.map(_0xb33a47 => "\n                        <div class=\"phone-note-item\" onclick=\"openPhoneNoteAPI('" + _0xb33a47.title + "')\">\n                            <div class=\"phone-note-title\">" + _0xb33a47.title + "</div>\n                            <div class=\"phone-note-preview\">" + _0xb33a47.preview + "</div>\n                            <div class=\"phone-note-time\">" + _0xb33a47.time + "</div>\n                        </div>\n                    ").join("");
-      _0x1efd2d.innerHTML = _0x2c7ba0, window.phoneNotesGenerated = true, window.phoneNotesCharacterId = currentChatCharacter.id, await savePhoneDataToDB(currentChatCharacter.id, "notes", _0x25ac84), showToast("✅ 备忘录生成完成", "success");
-    } else throw new Error("API返回格式错误");
-  } catch (_0x54f4b3) {
-    showPhoneRegenerateButton(".phone-notes-list", generatePhoneNotesAPI);
-  }
-}
-function generatePhoneNotes() {
-  const _0xc83d3c = document.querySelector(".phone-notes-list");
-  if (!_0xc83d3c) return;
-  const _0xa43381 = [{
-    "title": "🛒 购物清单",
-    "preview": "牛奶、面包、鸡蛋、水果、洗发水...",
-    "time": "今天 14:20"
-  }, {
-    "title": "💼 工作计划",
-    "preview": "完成项目报告，准备下周的会议，整理客户资料...",
-    "time": "昨天 16:45"
-  }, {
-    "title": "📚 读书笔记",
-    "preview": "今天读了一本很有趣的书，关于时间管理的...",
-    "time": "2天前"
-  }, {
-    "title": "✈️ 旅行计划",
-    "preview": "下个月的旅行安排：订机票、酒店、景点攻略...",
-    "time": "1周前"
-  }, {
-    "title": "🏃‍♀️ 健身记录",
-    "preview": "今天跑步5公里，做了30分钟力量训练...",
-    "time": "1周前"
-  }];
-  _0xc83d3c.innerHTML = _0xa43381.map(_0x2a1728 => "\n                <div class=\"phone-note-item\" onclick=\"openPhoneNote('" + _0x2a1728.title + "')\">\n                    <div class=\"phone-note-title\">" + _0x2a1728.title + "</div>\n                    <div class=\"phone-note-preview\">" + _0x2a1728.preview + "</div>\n                    <div class=\"phone-note-time\">" + _0x2a1728.time + "</div>\n                </div>\n            ").join("");
-}
-async function generatePhonePhotosAPI() {
-  const _0x54e20d = document.querySelector(".phone-photos-grid");
-  if (!_0x54e20d) return;
-  try {
-    _0x54e20d.innerHTML = "\n                    <div style=\"grid-column: 1 / -1; text-align: center; padding: 40px; color: #666;\">\n                        <i class=\"fas fa-spinner fa-spin\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                        <p>正在生成" + currentChatCharacter.name + "的相册...</p>\n                    </div>\n                ";
-    const _0x2f01dd = await buildPhoneContextInfo(),
-      _0x423fec = "请为角色\"" + currentChatCharacter.name + "\"生成手机相册中的照片/视频描述。\n\n" + _0x2f01dd + "\n\n⚠️ 重要提醒：\n- 必须严格按照角色的年龄、身份、生活环境来生成照片/视频类型\n- 如果角色是学生，照片应该是校园生活、学习、朋友聚会等，不要有工作场景\n- 如果角色是上班族，可以有工作相关照片\n- 照片场景要符合角色的实际生活状态和经济条件\n\n要求：\n1. 生成9张照片/视频的描述（可以包含视频）\n2. 内容要严格符合角色的生活背景、兴趣爱好和真实社交圈\n3. 每个照片/视频要有标题、拍摄时间和详细描述\n4. 类型要符合角色身份（学生：校园照、学习照、朋友合照、生活照等；上班族：可包含工作照）\n5. 描述要生动有趣，体现角色的个性，但必须真实可信\n6. 参考角色的人设、世界书设定、记忆和最近聊天记录来生成符合角色世界观的照片/视频\n7. 绝对不要生成与角色设定冲突的内容\n\n请按以下JSON格式返回：\n{\n  \"media\": [\n    {\n      \"title\": \"照片/视频标题\",\n      \"type\": \"photo\", // 或 \"video\"\n      \"time\": \"拍摄时间\",\n      \"duration\": \"0:15\", // 仅视频需要，格式如 \"0:15\" 表示15秒\n      \"description\": \"详细描述这张照片/视频的内容、背景故事、当时的心情等\"\n    }\n  ]\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。",
-      _0x5720ac = await callPhoneAPI(_0x423fec),
-      _0x570a0d = cleanAndFixJSON(_0x5720ac);
-    if (_0x570a0d.media && Array.isArray(_0x570a0d.media)) {
-      window.phonePhotosData = _0x570a0d.media;
-      const _0xc24484 = _0x570a0d.media.map((_0xe4c52, _0x366067) => "\n                        <div class=\"phone-photo-item\" data-photo-index=\"" + _0x366067 + "\" onclick=\"openPhonePhotoByIndex(" + _0x366067 + ")\">\n                            <div class=\"phone-photo-placeholder\">\n                                <i class=\"fas fa-" + (_0xe4c52.type === "video" ? "play-circle" : "image") + "\"></i>\n                            </div>\n                        </div>\n                    ").join("");
-      _0x54e20d.innerHTML = _0xc24484, window.phonePhotosGenerated = true, window.phonePhotosCharacterId = currentChatCharacter.id, await savePhoneDataToDB(currentChatCharacter.id, "photos", _0x570a0d), showToast("✅ 相册生成完成", "success");
-    } else throw new Error("API返回格式错误");
-  } catch (_0x19c684) {
-    showPhoneRegenerateButton(".phone-photos-grid", generatePhonePhotosAPI);
-  }
-}
-async function generatePhoneShopping() {
-  const _0x270bbf = document.querySelector(".phone-shopping-list");
-  if (!_0x270bbf) return;
-  try {
-    _0x270bbf.innerHTML = "\n                    <div style=\"text-align: center; padding: 40px; color: #666;\">\n                        <i class=\"fas fa-spinner fa-spin\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                        <p>正在生成" + currentChatCharacter.name + "的购物记录...</p>\n                    </div>\n                ";
-    const _0x27cf92 = await buildPhoneContextInfo(),
-      _0x2e2d7b = "请为角色\"" + currentChatCharacter.name + "\"生成手机中的购物记录（仿淘宝订单样式）。\n\n" + _0x27cf92 + "\n\n⚠️ 重要提醒：\n- 必须严格按照角色的年龄、身份、经济状况来生成购物记录\n- 如果角色是学生，购物应该是日常用品、学习用品、零食等，价格适中\n- 如果角色是上班族，可以有更多样化的购物\n- 购物内容要符合角色的实际生活状态和消费能力\n\n要求：\n1. 生成5-8条购物记录（仿淘宝订单）\n2. 每条记录包含：店铺名、商品名、规格、价格、数量、标签、状态\n3. 购物类型要符合角色身份和生活背景\n4. 价格要真实合理\n5. 参考角色的人设、生活习惯来生成真实的购物记录\n\n请按以下JSON格式返回：\n{\n  \"records\": [\n    {\n      \"store\": \"店铺名称（如：天猫官方旗舰店）\",\n      \"item\": \"商品名称\",\n      \"spec\": \"规格（如：蓝球小白款 粉普）\",\n      \"price\": \"37.64\",\n      \"quantity\": 1,\n      \"totalPrice\": \"37.64\",\n      \"tags\": [\"退货宝\", \"假一赔四\", \"极速退款\"],\n      \"status\": \"交易成功\"\n    }\n  ]\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。",
-      _0xd5cc6f = await callPhoneAPI(_0x2e2d7b),
-      _0x1e5ada = cleanAndFixJSON(_0xd5cc6f);
-    if (_0x1e5ada.records && Array.isArray(_0x1e5ada.records)) displayPhoneShopping(_0x1e5ada), await savePhoneDataToDB(currentChatCharacter.id, "shopping", _0x1e5ada), showToast("✅ 购物记录生成完成", "success");else throw new Error("API返回格式错误");
-  } catch (_0x4e3701) {
-    showPhoneRegenerateButton(".phone-shopping-list", generatePhoneShopping);
-  }
-}
-async function generatePhoneSearch() {
-  const _0x480a98 = document.querySelector(".phone-search-list");
-  if (!_0x480a98) return;
-  try {
-    _0x480a98.innerHTML = "\n                    <div style=\"text-align: center; padding: 40px; color: #666;\">\n                        <i class=\"fas fa-spinner fa-spin\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                        <p>正在生成" + currentChatCharacter.name + "的搜索记录...</p>\n                    </div>\n                ";
-    const _0xa7c15f = await buildPhoneContextInfo(),
-      _0x3448fa = "请为角色\"" + currentChatCharacter.name + "\"生成手机中的搜索记录（仿百度搜索历史样式）。\n\n" + _0xa7c15f + "\n\n⚠️ 重要提醒：\n- 必须严格按照角色的年龄、身份、兴趣爱好来生成搜索记录\n- 如果角色是学生，搜索应该是学习相关、娱乐、生活问题等\n- 如果角色是上班族，可以有工作相关搜索\n- 搜索内容要真实反映角色的关注点和日常需求\n\n要求：\n1. 生成8-12条搜索记录\n2. 每条记录包含搜索关键词、搜索时间、搜索类型\n3. 搜索内容要符合角色的身份、兴趣和生活背景\n4. 时间要合理分布（最近几天到一周内）\n5. 搜索关键词要自然真实，体现角色的个性和需求\n6. type可以是：history（历史搜索）、hot（热门搜索）\n\n请按以下JSON格式返回：\n{\n  \"searches\": [\n    {\n      \"keyword\": \"搜索关键词\",\n      \"time\": \"2小时前\",\n      \"type\": \"history\"\n    }\n  ]\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。",
-      _0xd85983 = await callPhoneAPI(_0x3448fa),
-      _0x988f49 = cleanAndFixJSON(_0xd85983);
-    if (_0x988f49.searches && Array.isArray(_0x988f49.searches)) displayPhoneSearch(_0x988f49), await savePhoneDataToDB(currentChatCharacter.id, "search", _0x988f49), showToast("✅ 搜索记录生成完成", "success");else throw new Error("API返回格式错误");
-  } catch (_0x1167c6) {
-    showPhoneRegenerateButton(".phone-search-list", generatePhoneSearch);
-  }
-}
-function generatePhonePhotos() {
-  const _0x2d7d67 = document.querySelector(".phone-photos-grid");
-  if (!_0x2d7d67) return;
-  const _0xd8b944 = ["春日樱花", "咖啡时光", "夕阳西下", "城市夜景", "美食记录", "旅行回忆"],
-    _0x315ab6 = _0xd8b944.map(_0x19c7ed => "\n                <div class=\"phone-photo-item\" onclick=\"openPhonePhoto('" + _0x19c7ed + "')\">\n                    <div class=\"phone-photo-placeholder\">\n                        <i class=\"fas fa-image\"></i>\n                    </div>\n                </div>\n            ").join("");
-  _0x2d7d67.innerHTML = _0x315ab6;
 }
 async function buildPhoneContextInfo(person = currentChatCharacter) {
   let _0x149e37 = "";
@@ -10662,7 +10467,376 @@ function exportChatHistoryAsHTML() {
     _0x3ada8d = new Date(_0x3b9e3b[_0x3b9e3b.length - 1].timestamp || Date.now());
   isNaN(_0x24d432.getTime()) && (_0x24d432 = new Date());
   isNaN(_0x3ada8d.getTime()) && (_0x3ada8d = new Date());
-  let _0x315da9 = "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>与 " + escapeHtml(_0x4f0206) + " 的聊天记录</title>\n    <style>\n        * {\n            margin: 0;\n            padding: 0;\n            box-sizing: border-box;\n        }\n        body {\n            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif;\n            background: #f0f0f0;\n            color: #333;\n            line-height: 1.6;\n            min-height: 100vh;\n        }\n        .container {\n            max-width: 800px;\n            margin: 0 auto;\n            background: white;\n            min-height: 100vh;\n            box-shadow: 0 0 10px rgba(0,0,0,0.1);\n        }\n        .header {\n            background: #007AFF;\n            color: white;\n            padding: 20px;\n            text-align: center;\n        }\n        .header h1 {\n            font-size: 24px;\n            margin-bottom: 10px;\n        }\n        .header .info {\n            font-size: 14px;\n            opacity: 0.9;\n        }\n        .chat-content {\n            padding: 20px;\n        }\n        .message {\n            margin-bottom: 15px;\n            display: flex;\n            align-items: flex-end;\n            gap: 10px;\n        }\n        .message.user {\n            flex-direction: row-reverse;\n        }\n        .message.ai {\n            flex-direction: row;\n        }\n        .message.system {\n            justify-content: center;\n            margin: 10px 0;\n        }\n        .message-bubble {\n            max-width: 70%;\n            padding: 12px 16px;\n            border-radius: 18px;\n            word-wrap: break-word;\n            position: relative;\n        }\n        .message.user .message-bubble {\n            background: #007AFF;\n            color: white;\n            border-bottom-right-radius: 6px;\n        }\n        .message.ai .message-bubble {\n            background: #e5e5ea;\n            color: #333;\n            border-bottom-left-radius: 6px;\n        }\n        .message.system .message-bubble {\n            background: #f0f0f0;\n            color: #666;\n            font-size: 12px;\n            text-align: center;\n            border-radius: 12px;\n            padding: 6px 12px;\n            margin: 0 auto;\n            max-width: 60%;\n        }\n\n        /* 🔥【新增】纪念日和约定提醒消息的特殊样式 */\n        .message-container.received .message-bubble.reminder-message {\n            background: linear-gradient(135deg, #FFE4E1, #FFF0F5) !important;\n            border: 1px solid #FFB6C1 !important;\n            box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3) !important;\n            position: relative;\n        }\n\n        .message-container.received .message-bubble.reminder-message::before {\n            content: '📅';\n            position: absolute;\n            top: -8px;\n            left: -8px;\n            background: #FF69B4;\n            color: white;\n            border-radius: 50%;\n            width: 20px;\n            height: 20px;\n            display: flex;\n            align-items: center;\n            justify-content: center;\n            font-size: 10px;\n            z-index: 10;\n        }\n\n        .message-container.received .message-bubble.reminder-message {\n            animation: reminderPulse 2s ease-in-out;\n        }\n\n        @keyframes reminderPulse {\n            0% { transform: scale(1); box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3); }\n            50% { transform: scale(1.02); box-shadow: 0 4px 16px rgba(255, 182, 193, 0.5); }\n            100% { transform: scale(1); box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3); }\n        }\n        .sender-name {\n            font-size: 12px;\n            color: #666;\n            margin-bottom: 4px;\n            padding: 0 16px;\n        }\n        .message.user .sender-name {\n            text-align: right;\n        }\n        .timestamp {\n            font-size: 11px;\n            color: #999;\n            margin-top: 4px;\n            padding: 0 16px;\n        }\n        .message.user .timestamp {\n            text-align: right;\n        }\n        .quote-block {\n            background: rgba(0,0,0,0.05);\n            border-left: 3px solid #007AFF;\n            padding: 8px 12px;\n            margin-bottom: 8px;\n            border-radius: 0 8px 8px 0;\n            font-size: 13px;\n        }\n        .message.user .quote-block {\n            border-left-color: rgba(255,255,255,0.5);\n            background: rgba(255,255,255,0.2);\n        }\n        .quote-sender {\n            font-weight: 600;\n            color: #007AFF;\n            font-size: 12px;\n            margin-bottom: 2px;\n        }\n        .message.user .quote-sender {\n            color: rgba(255,255,255,0.9);\n        }\n        .special-message {\n            font-style: italic;\n            color: #666;\n        }\n        .footer {\n            background: #f8f8f8;\n            padding: 20px;\n            text-align: center;\n            border-top: 1px solid #e0e0e0;\n            font-size: 12px;\n            color: #666;\n        }\n        .stats {\n            background: #f8f8f8;\n            padding: 15px 20px;\n            border-top: 1px solid #e0e0e0;\n            font-size: 14px;\n            color: #666;\n        }\n        @media (max-width: 600px) {\n            .container {\n                margin: 0;\n                box-shadow: none;\n            }\n            .message-bubble {\n                max-width: 85%;\n            }\n            .header h1 {\n                font-size: 20px;\n            }\n            .chat-content {\n                padding: 15px;\n            }\n        }\n\n        /* 加载动画 */\n        @keyframes spin {\n            0% { transform: rotate(0deg); }\n            100% { transform: rotate(360deg); }\n        }\n\n\n\n\n\n        /* 发帖模态框 */\n        .modal-overlay {\n            position: fixed;\n            top: 0;\n            left: 0;\n            width: 100%;\n            height: 100%;\n            background: rgba(0, 0, 0, 0.5);\n            display: flex;\n            align-items: center;\n            justify-content: center;\n            z-index: 2000;\n        }\n\n        .modal-content {\n            background: white;\n            border-radius: 12px;\n            width: 90%;\n            max-width: 500px;\n            max-height: 80vh;\n            overflow: hidden;\n            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);\n        }\n\n        .modal-header {\n            padding: 20px;\n            border-bottom: 1px solid #eee;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n        }\n\n        .modal-header h3 {\n            margin: 0;\n            font-size: 18px;\n            font-weight: 600;\n        }\n\n        .modal-close-btn {\n            background: none;\n            border: none;\n            font-size: 24px;\n            color: #666;\n            cursor: pointer;\n            padding: 0;\n            width: 30px;\n            height: 30px;\n            display: flex;\n            align-items: center;\n            justify-content: center;\n        }\n\n        .modal-body {\n            padding: 20px;\n        }\n\n        .form-group {\n            margin-bottom: 15px;\n        }\n\n        .form-group label {\n            display: block;\n            margin-bottom: 5px;\n            font-weight: 500;\n            color: #333;\n        }\n\n        .form-group input,\n        .form-group textarea {\n            width: 100%;\n            padding: 10px;\n            border: 1px solid #ddd;\n            border-radius: 6px;\n            font-size: 14px;\n            resize: vertical;\n        }\n\n        .form-group input:focus,\n        .form-group textarea:focus {\n            outline: none;\n            border-color: #007AFF;\n        }\n\n        .char-count {\n            text-align: right;\n            font-size: 12px;\n            color: #666;\n            margin-top: 5px;\n        }\n\n        .modal-footer {\n            padding: 20px;\n            border-top: 1px solid #eee;\n            display: flex;\n            justify-content: flex-end;\n            gap: 10px;\n        }\n\n        .btn-secondary,\n        .btn-primary {\n            padding: 8px 16px;\n            border: none;\n            border-radius: 6px;\n            font-size: 14px;\n            cursor: pointer;\n            transition: all 0.2s ease;\n        }\n\n        .btn-secondary {\n            background: #f5f5f5;\n            color: #333;\n        }\n\n        .btn-secondary:hover {\n            background: #e5e5e5;\n        }\n\n        .btn-primary {\n            background: #007AFF;\n            color: white;\n        }\n\n        .btn-primary:hover {\n            background: #0056CC;\n        }\n\n        /* 评论互动按钮 */\n        .reply-actions {\n            margin-top: 8px;\n            display: flex;\n            gap: 15px;\n        }\n\n        .reply-action-btn {\n            background: none;\n            border: none;\n            color: #666;\n            font-size: 12px;\n            cursor: pointer;\n            display: flex;\n            align-items: center;\n            gap: 4px;\n            padding: 4px 8px;\n            border-radius: 4px;\n            transition: all 0.2s ease;\n        }\n\n        .reply-action-btn:hover {\n            background: #f5f5f5;\n            color: #333;\n        }\n\n        .reply-action-btn.liked {\n            color: #ff3b30;\n        }\n\n        .reply-action-btn.liked i {\n            color: #ff3b30;\n        }\n\n        .like-count {\n            font-size: 11px;\n            min-width: 12px;\n        }\n    </style>\n</head>\n<body>\n    <div class=\"container\">\n        <div class=\"header\">\n            <h1>与 " + escapeHtml(_0x4f0206) + " 的聊天记录</h1>\n            <div class=\"info\">\n                导出时间：" + _0x5be77d.toLocaleString("zh-CN") + "<br>\n                共 " + _0x8aa34c + " 条消息 | " + _0x24d432.toLocaleDateString("zh-CN") + " - " + _0x3ada8d.toLocaleDateString("zh-CN") + "\n            </div>\n        </div>\n        <div class=\"chat-content\">";
+  let _0x315da9 = "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>与 " + escapeHtml(_0x4f0206) + " 的聊天记录</title>\n" +
+    "    <style>\n" +
+    "        * {\n" +
+    "            margin: 0;\n" +
+    "            padding: 0;\n" +
+    "            box-sizing: border-box;\n" +
+    "        }\n" +
+    "        body {\n" +
+    "            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif;\n" +
+    "            background: #f0f0f0;\n" +
+    "            color: #333;\n" +
+    "            line-height: 1.6;\n" +
+    "            min-height: 100vh;\n" +
+    "        }\n" +
+    "        .container {\n" +
+    "            max-width: 800px;\n" +
+    "            margin: 0 auto;\n" +
+    "            background: white;\n" +
+    "            min-height: 100vh;\n" +
+    "            box-shadow: 0 0 10px rgba(0,0,0,0.1);\n" +
+    "        }\n" +
+    "        .header {\n" +
+    "            background: #007AFF;\n" +
+    "            color: white;\n" +
+    "            padding: 20px;\n" +
+    "            text-align: center;\n" +
+    "        }\n" +
+    "        .header h1 {\n" +
+    "            font-size: 24px;\n" +
+    "            margin-bottom: 10px;\n" +
+    "        }\n" +
+    "        .header .info {\n" +
+    "            font-size: 14px;\n" +
+    "            opacity: 0.9;\n" +
+    "        }\n" +
+    "        .chat-content {\n" +
+    "            padding: 20px;\n" +
+    "        }\n" +
+    "        .message {\n" +
+    "            margin-bottom: 15px;\n" +
+    "            display: flex;\n" +
+    "            align-items: flex-end;\n" +
+    "            gap: 10px;\n" +
+    "        }\n" +
+    "        .message.user {\n" +
+    "            flex-direction: row-reverse;\n" +
+    "        }\n" +
+    "        .message.ai {\n" +
+    "            flex-direction: row;\n" +
+    "        }\n" +
+    "        .message.system {\n" +
+    "            justify-content: center;\n" +
+    "            margin: 10px 0;\n" +
+    "        }\n" +
+    "        .message-bubble {\n" +
+    "            max-width: 70%;\n" +
+    "            padding: 12px 16px;\n" +
+    "            border-radius: 18px;\n" +
+    "            word-wrap: break-word;\n" +
+    "            position: relative;\n" +
+    "        }\n" +
+    "        .message.user .message-bubble {\n" +
+    "            background: #007AFF;\n" +
+    "            color: white;\n" +
+    "            border-bottom-right-radius: 6px;\n" +
+    "        }\n" +
+    "        .message.ai .message-bubble {\n" +
+    "            background: #e5e5ea;\n" +
+    "            color: #333;\n" +
+    "            border-bottom-left-radius: 6px;\n" +
+    "        }\n" +
+    "        .message.system .message-bubble {\n" +
+    "            background: #f0f0f0;\n" +
+    "            color: #666;\n" +
+    "            font-size: 12px;\n" +
+    "            text-align: center;\n" +
+    "            border-radius: 12px;\n" +
+    "            padding: 6px 12px;\n" +
+    "            margin: 0 auto;\n" +
+    "            max-width: 60%;\n" +
+    "        }\n" +
+    "\n" +
+    "        /* 🔥【新增】纪念日和约定提醒消息的特殊样式 */\n" +
+    "        .message-container.received .message-bubble.reminder-message {\n" +
+    "            background: linear-gradient(135deg, #FFE4E1, #FFF0F5) !important;\n" +
+    "            border: 1px solid #FFB6C1 !important;\n" +
+    "            box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3) !important;\n" +
+    "            position: relative;\n" +
+    "        }\n" +
+    "\n" +
+    "        .message-container.received .message-bubble.reminder-message::before {\n" +
+    "            content: '📅';\n" +
+    "            position: absolute;\n" +
+    "            top: -8px;\n" +
+    "            left: -8px;\n" +
+    "            background: #FF69B4;\n" +
+    "            color: white;\n" +
+    "            border-radius: 50%;\n" +
+    "            width: 20px;\n" +
+    "            height: 20px;\n" +
+    "            display: flex;\n" +
+    "            align-items: center;\n" +
+    "            justify-content: center;\n" +
+    "            font-size: 10px;\n" +
+    "            z-index: 10;\n" +
+    "        }\n" +
+    "\n" +
+    "        .message-container.received .message-bubble.reminder-message {\n" +
+    "            animation: reminderPulse 2s ease-in-out;\n" +
+    "        }\n" +
+    "\n" +
+    "        @keyframes reminderPulse {\n" +
+    "            0% { transform: scale(1); box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3); }\n" +
+    "            50% { transform: scale(1.02); box-shadow: 0 4px 16px rgba(255, 182, 193, 0.5); }\n" +
+    "            100% { transform: scale(1); box-shadow: 0 2px 8px rgba(255, 182, 193, 0.3); }\n" +
+    "        }\n" +
+    "        .sender-name {\n" +
+    "            font-size: 12px;\n" +
+    "            color: #666;\n" +
+    "            margin-bottom: 4px;\n" +
+    "            padding: 0 16px;\n" +
+    "        }\n" +
+    "        .message.user .sender-name {\n" +
+    "            text-align: right;\n" +
+    "        }\n" +
+    "        .timestamp {\n" +
+    "            font-size: 11px;\n" +
+    "            color: #999;\n" +
+    "            margin-top: 4px;\n" +
+    "            padding: 0 16px;\n" +
+    "        }\n" +
+    "        .message.user .timestamp {\n" +
+    "            text-align: right;\n" +
+    "        }\n" +
+    "        .quote-block {\n" +
+    "            background: rgba(0,0,0,0.05);\n" +
+    "            border-left: 3px solid #007AFF;\n" +
+    "            padding: 8px 12px;\n" +
+    "            margin-bottom: 8px;\n" +
+    "            border-radius: 0 8px 8px 0;\n" +
+    "            font-size: 13px;\n" +
+    "        }\n" +
+    "        .message.user .quote-block {\n" +
+    "            border-left-color: rgba(255,255,255,0.5);\n" +
+    "            background: rgba(255,255,255,0.2);\n" +
+    "        }\n" +
+    "        .quote-sender {\n" +
+    "            font-weight: 600;\n" +
+    "            color: #007AFF;\n" +
+    "            font-size: 12px;\n" +
+    "            margin-bottom: 2px;\n" +
+    "        }\n" +
+    "        .message.user .quote-sender {\n" +
+    "            color: rgba(255,255,255,0.9);\n" +
+    "        }\n" +
+    "        .special-message {\n" +
+    "            font-style: italic;\n" +
+    "            color: #666;\n" +
+    "        }\n" +
+    "        .footer {\n" +
+    "            background: #f8f8f8;\n" +
+    "            padding: 20px;\n" +
+    "            text-align: center;\n" +
+    "            border-top: 1px solid #e0e0e0;\n" +
+    "            font-size: 12px;\n" +
+    "            color: #666;\n" +
+    "        }\n" +
+    "        .stats {\n" +
+    "            background: #f8f8f8;\n" +
+    "            padding: 15px 20px;\n" +
+    "            border-top: 1px solid #e0e0e0;\n" +
+    "            font-size: 14px;\n" +
+    "            color: #666;\n" +
+    "        }\n" +
+    "        @media (max-width: 600px) {\n" +
+    "            .container {\n" +
+    "                margin: 0;\n" +
+    "                box-shadow: none;\n" +
+    "            }\n" +
+    "            .message-bubble {\n" +
+    "                max-width: 85%;\n" +
+    "            }\n" +
+    "            .header h1 {\n" +
+    "                font-size: 20px;\n" +
+    "            }\n" +
+    "            .chat-content {\n" +
+    "                padding: 15px;\n" +
+    "            }\n" +
+    "        }\n" +
+    "\n" +
+    "        /* 加载动画 */\n" +
+    "        @keyframes spin {\n" +
+    "            0% { transform: rotate(0deg); }\n" +
+    "            100% { transform: rotate(360deg); }\n" +
+    "        }\n" +
+    "\n" +
+    "\n" +
+    "\n" +
+    "\n" +
+    "\n" +
+    "        /* 发帖模态框 */\n" +
+    "        .modal-overlay {\n" +
+    "            position: fixed;\n" +
+    "            top: 0;\n" +
+    "            left: 0;\n" +
+    "            width: 100%;\n" +
+    "            height: 100%;\n" +
+    "            background: rgba(0, 0, 0, 0.5);\n" +
+    "            display: flex;\n" +
+    "            align-items: center;\n" +
+    "            justify-content: center;\n" +
+    "            z-index: 2000;\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-content {\n" +
+    "            background: white;\n" +
+    "            border-radius: 12px;\n" +
+    "            width: 90%;\n" +
+    "            max-width: 500px;\n" +
+    "            max-height: 80vh;\n" +
+    "            overflow: hidden;\n" +
+    "            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-header {\n" +
+    "            padding: 20px;\n" +
+    "            border-bottom: 1px solid #eee;\n" +
+    "            display: flex;\n" +
+    "            justify-content: space-between;\n" +
+    "            align-items: center;\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-header h3 {\n" +
+    "            margin: 0;\n" +
+    "            font-size: 18px;\n" +
+    "            font-weight: 600;\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-close-btn {\n" +
+    "            background: none;\n" +
+    "            border: none;\n" +
+    "            font-size: 24px;\n" +
+    "            color: #666;\n" +
+    "            cursor: pointer;\n" +
+    "            padding: 0;\n" +
+    "            width: 30px;\n" +
+    "            height: 30px;\n" +
+    "            display: flex;\n" +
+    "            align-items: center;\n" +
+    "            justify-content: center;\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-body {\n" +
+    "            padding: 20px;\n" +
+    "        }\n" +
+    "\n" +
+    "        .form-group {\n" +
+    "            margin-bottom: 15px;\n" +
+    "        }\n" +
+    "\n" +
+    "        .form-group label {\n" +
+    "            display: block;\n" +
+    "            margin-bottom: 5px;\n" +
+    "            font-weight: 500;\n" +
+    "            color: #333;\n" +
+    "        }\n" +
+    "\n" +
+    "        .form-group input,\n" +
+    "        .form-group textarea {\n" +
+    "            width: 100%;\n" +
+    "            padding: 10px;\n" +
+    "            border: 1px solid #ddd;\n" +
+    "            border-radius: 6px;\n" +
+    "            font-size: 14px;\n" +
+    "            resize: vertical;\n" +
+    "        }\n" +
+    "\n" +
+    "        .form-group input:focus,\n" +
+    "        .form-group textarea:focus {\n" +
+    "            outline: none;\n" +
+    "            border-color: #007AFF;\n" +
+    "        }\n" +
+    "\n" +
+    "        .char-count {\n" +
+    "            text-align: right;\n" +
+    "            font-size: 12px;\n" +
+    "            color: #666;\n" +
+    "            margin-top: 5px;\n" +
+    "        }\n" +
+    "\n" +
+    "        .modal-footer {\n" +
+    "            padding: 20px;\n" +
+    "            border-top: 1px solid #eee;\n" +
+    "            display: flex;\n" +
+    "            justify-content: flex-end;\n" +
+    "            gap: 10px;\n" +
+    "        }\n" +
+    "\n" +
+    "        .btn-secondary,\n" +
+    "        .btn-primary {\n" +
+    "            padding: 8px 16px;\n" +
+    "            border: none;\n" +
+    "            border-radius: 6px;\n" +
+    "            font-size: 14px;\n" +
+    "            cursor: pointer;\n" +
+    "            transition: all 0.2s ease;\n" +
+    "        }\n" +
+    "\n" +
+    "        .btn-secondary {\n" +
+    "            background: #f5f5f5;\n" +
+    "            color: #333;\n" +
+    "        }\n" +
+    "\n" +
+    "        .btn-secondary:hover {\n" +
+    "            background: #e5e5e5;\n" +
+    "        }\n" +
+    "\n" +
+    "        .btn-primary {\n" +
+    "            background: #007AFF;\n" +
+    "            color: white;\n" +
+    "        }\n" +
+    "\n" +
+    "        .btn-primary:hover {\n" +
+    "            background: #0056CC;\n" +
+    "        }\n" +
+    "\n" +
+    "        /* 评论互动按钮 */\n" +
+    "        .reply-actions {\n" +
+    "            margin-top: 8px;\n" +
+    "            display: flex;\n" +
+    "            gap: 15px;\n" +
+    "        }\n" +
+    "\n" +
+    "        .reply-action-btn {\n" +
+    "            background: none;\n" +
+    "            border: none;\n" +
+    "            color: #666;\n" +
+    "            font-size: 12px;\n" +
+    "            cursor: pointer;\n" +
+    "            display: flex;\n" +
+    "            align-items: center;\n" +
+    "            gap: 4px;\n" +
+    "            padding: 4px 8px;\n" +
+    "            border-radius: 4px;\n" +
+    "            transition: all 0.2s ease;\n" +
+    "        }\n" +
+    "\n" +
+    "        .reply-action-btn:hover {\n" +
+    "            background: #f5f5f5;\n" +
+    "            color: #333;\n" +
+    "        }\n" +
+    "\n" +
+    "        .reply-action-btn.liked {\n" +
+    "            color: #ff3b30;\n" +
+    "        }\n" +
+    "\n" +
+    "        .reply-action-btn.liked i {\n" +
+    "            color: #ff3b30;\n" +
+    "        }\n" +
+    "\n" +
+    "        .like-count {\n" +
+    "            font-size: 11px;\n" +
+    "            min-width: 12px;\n" +
+    "        }\n" +
+    "    </style>\n" +
+    "</head>\n" +
+    "<body>\n" +
+    "    <div class=\"container\">\n" +
+    "        <div class=\"header\">\n" +
+    "            <h1>与 " + escapeHtml(_0x4f0206) + " 的聊天记录</h1>\n            <div class=\"info\">\n                导出时间：" + _0x5be77d.toLocaleString("zh-CN") + "<br>\n                共 " + _0x8aa34c + " 条消息 | " + _0x24d432.toLocaleDateString("zh-CN") + " - " + _0x3ada8d.toLocaleDateString("zh-CN") + "\n            </div>\n        </div>\n        <div class=\"chat-content\">";
   _0x3b9e3b.forEach((_0x14d5cb, _0x552926) => {
     const _0xae3306 = formatTime(_0x14d5cb.timestamp),
       _0x57485c = _0x14d5cb.sender === "sent",
@@ -13836,7 +14010,7 @@ const summarizeLastMessage = _0x23a48f => {
 };
 async function buildCharacterPrompt(_0x2effe7, _0x538cd0 = false) {
   void 0;
-  const _0x1b989e = getCurrentChatSettings();
+  const _0x1b989e = getCurrentChatSettings(_0x2effe7.id);
   let _0x5a7bd3 = "";
   if (_0x1b989e.timeAwarenessEnabled === true) {
     const _0x4b26c6 = new Date(),
@@ -13991,15 +14165,15 @@ async function buildCharacterPrompt(_0x2effe7, _0x538cd0 = false) {
             const _0x2361cc = _0x585ea1.memorySharedGroupIds || _0x585ea1.selectedMemoryChats || [],
               _0x551766 = _0x2361cc.includes(_0x2effe7.id);
             if (_0x551766) {
-              const _0x284108 = await db.coreMemory.where("characterId").equals(_0x50732c.id).reverse().limit(10).toArray(),
-                _0x41f65f = await db.episodicMemory.where("characterId").equals(_0x50732c.id).reverse().limit(10).toArray(),
+              const _0x284108 = await db.coreMemories.where("characterId").equals(_0x50732c.id).reverse().limit(10).toArray(),
+                _0x41f65f = await db.episodicMemories.where("characterId").equals(_0x50732c.id).reverse().limit(10).toArray(),
                 _0x455874 = chatMessages[_0x50732c.id] || [],
                 _0x4ad386 = calculateMessagesByRounds(_0x455874, 15);
               _0x284108.length > 0 && (_0x5bbdd4 += "\n核心记忆：\n", _0x284108.forEach((_0xcb8f59, _0x473a2d) => {
                 _0x5bbdd4 += _0x473a2d + 1 + ". " + _0xcb8f59.fact + "\n";
               }));
               _0x41f65f.length > 0 && (_0x5bbdd4 += "\n情景记忆：\n", _0x41f65f.forEach((_0x5492b2, _0x54378c) => {
-                _0x5bbdd4 += _0x54378c + 1 + ". " + _0x5492b2.event + "\n";
+                _0x5bbdd4 += _0x54378c + 1 + ". " + _0x5492b2.fact + "\n";
               }));
               try {
                 const _0xda97d = await db.anniversaries.orderBy("date").toArray(),
@@ -14108,7 +14282,7 @@ async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history)
   if (!apiSettings.configured) throw new Error("请先选择分组和模型");
   await cleanupCorruptedMessages(_0x57ceb3.id);
   !window.emergencyCleanupDone && (await emergencyCleanupAllMessages(), window.emergencyCleanupDone = true);
-  const _0x3e8968 = getCurrentChatSettings();
+  const _0x3e8968 = getCurrentChatSettings(_0x57ceb3.id);
   let _0xdd50f8 = "";
   if (_0x3e8968.enableDynamicMemory !== false) try {
     const _0x322d80 = await getVisibleMomentsForCharacter(_0x57ceb3.id, 5);
@@ -14217,7 +14391,7 @@ async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history)
   }
   const _0x1dd8b1 = window.currentSMSCharacter && window.currentSMSCharacter.id === _0x57ceb3.id;
   let _0x561a28;
-  _0x1dd8b1 ? (_0x561a28 = getSMSChatSetting("historyRounds", 50), typeof _0x561a28 === "string" && (_0x561a28 = parseInt(_0x561a28, 10))) : _0x561a28 = _0x3e8968.historyCount || 5;
+  _0x1dd8b1 ? (_0x561a28 = getSMSChatSetting("historyRounds", 50), typeof _0x561a28 === "string" && (_0x561a28 = parseInt(_0x561a28, 10))) : _0x561a28 = _0x3e8968.historyCount ?? 5;
   !chatMessages && (chatMessages = {});
   let _0x57dc27 = [];
   const _0x4d608c = history ?? chatMessages[_0x57ceb3.id] ?? [],
@@ -14391,8 +14565,8 @@ async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history)
     typeof _0x5b0aae !== "string" && !Array.isArray(_0x5b0aae) && (_0x5b0aae = String(_0x5b0aae));
     let _0x274bf7 = _0x5b0aae;
     if (_0xff0b90.id) {
-      const _0x52cdcf = typeof _0x5b0aae === "string" ? _0x5b0aae : JSON.stringify(_0x5b0aae);
-      _0x274bf7 = "[ID:" + _0xff0b90.id + "] " + _0x52cdcf;
+      const label = "[ID:" + _0xff0b90.id + "] ";
+      _0x274bf7 = Array.isArray(_0x5b0aae) ? [{ type: "text", text: label }, ..._0x5b0aae] : label + _0x5b0aae;
     }
     _0x254fa0.push({
       "role": _0x5ee959,
@@ -15015,14 +15189,14 @@ async function buildPrivateChatContextForGroup(_0x2e65f8) {
     try {
       const _0x10a615 = characters.find(_0x1ba48e => _0x1ba48e.id === _0x4f7b7e.id);
       if (!_0x10a615) continue;
-      const _0x419712 = await db.coreMemory.where("characterId").equals(_0x10a615.id).reverse().limit(10).toArray(),
-        _0x775fa4 = await db.episodicMemory.where("characterId").equals(_0x10a615.id).reverse().limit(10).toArray(),
+      const _0x419712 = await db.coreMemories.where("characterId").equals(_0x10a615.id).reverse().limit(10).toArray(),
+        _0x775fa4 = await db.episodicMemories.where("characterId").equals(_0x10a615.id).reverse().limit(10).toArray(),
         _0x5bf7e6 = chatMessages[_0x10a615.id] || [],
         _0x997933 = calculateMessagesByRounds(_0x5bf7e6, 15);
       (_0x419712.length > 0 || _0x775fa4.length > 0 || _0x997933.length > 0) && (_0x48f427 = true, _0x55614c += "\n## 以下是" + _0x4f7b7e.name + "和" + _0x1ae9ac + "的最新私聊聊天记录：\n\n", _0x419712.length > 0 && (_0x55614c += "核心记忆：\n", _0x419712.forEach((_0x4b42cd, _0x726d13) => {
         _0x55614c += _0x726d13 + 1 + ". " + _0x4b42cd.fact + "\n";
       }), _0x55614c += "\n"), _0x775fa4.length > 0 && (_0x55614c += "情景记忆：\n", _0x775fa4.forEach((_0x597a15, _0x3ac1be) => {
-        _0x55614c += _0x3ac1be + 1 + ". " + _0x597a15.event + "\n";
+        _0x55614c += _0x3ac1be + 1 + ". " + _0x597a15.fact + "\n";
       }), _0x55614c += "\n"), _0x997933.length > 0 && (_0x55614c += "最近的私聊对话：\n", _0x997933.forEach(_0x3a6317 => {
         const _0xd3dce2 = _0x3a6317.sender === "sent" ? _0x1ae9ac : _0x4f7b7e.name,
           _0xb1d520 = safeExtractMessageContent(_0x3a6317);
@@ -15605,6 +15779,7 @@ async function getAsyncChatSettings(_0x1a413d = null) {
     if (windowId) {
       const _0x3e37a0 = await db.windowChatSettings.where("[chatId+windowId]").equals([_0x2678a3, windowId]).first();
       !_0x3e37a0 && (await db.windowChatSettings.add({
+        "id": _0x2678a3 + "_" + windowId,
         "chatId": _0x2678a3,
         "windowId": windowId,
         "settings": _0x10a329,
@@ -15619,10 +15794,9 @@ async function getAsyncChatSettings(_0x1a413d = null) {
   } catch (_0x515b3d) {}
   return _0x10a329;
 }
-function getCurrentChatSettings() {
-  if (!currentChatCharacter) return {};
-  const _0x8c2c48 = currentChatCharacter.id,
-    _0x98c50c = _0x8c2c48 + "_" + (windowId || "default");
+function getCurrentChatSettings(_0x8c2c48 = currentChatCharacter?.id) {
+  if (!_0x8c2c48) return {};
+  const _0x98c50c = _0x8c2c48 + "_" + (windowId || "default");
   if (chatSettings[_0x98c50c]) return JSON.parse(JSON.stringify(chatSettings[_0x98c50c]));
   if (chatSettings[_0x8c2c48]) return chatSettings[_0x98c50c] = JSON.parse(JSON.stringify(chatSettings[_0x8c2c48])), chatSettings[_0x98c50c];
   const _0xd27382 = {
@@ -15659,18 +15833,15 @@ function getCurrentChatSettings() {
     "myChatNickname": "",
     "myChatAvatar": ""
   };
-  return chatSettings[_0x98c50c] = _0xd27382, getAsyncChatSettings().then(_0x379ffb => {
-    JSON.stringify(_0x379ffb) !== JSON.stringify(_0xd27382) ? (chatSettings[_0x98c50c] = _0x379ffb, void 0) : saveCurrentChatSettings(_0xd27382).then(() => {}).catch(_0x1f1af0 => {});
+  return chatSettings[_0x98c50c] = _0xd27382, getAsyncChatSettings(_0x8c2c48).then(_0x379ffb => {
+    JSON.stringify(_0x379ffb) !== JSON.stringify(_0xd27382) ? (chatSettings[_0x98c50c] = _0x379ffb, void 0) : saveCurrentChatSettings(_0xd27382, _0x8c2c48).then(() => {}).catch(_0x1f1af0 => {});
   }).catch(_0x1844da => {
-    saveCurrentChatSettings(_0xd27382).catch(_0x4fc967 => {});
+    saveCurrentChatSettings(_0xd27382, _0x8c2c48).catch(_0x4fc967 => {});
   }), _0xd27382;
 }
-async function saveCurrentChatSettings(_0x47f9ca) {
-  if (!currentChatCharacter) {
-    return;
-  }
-  const _0x2bb55b = currentChatCharacter.id,
-    _0x172b9f = _0x2bb55b + "_" + (windowId || "default"),
+async function saveCurrentChatSettings(_0x47f9ca, _0x2bb55b = currentChatCharacter?.id) {
+  if (!_0x2bb55b) return;
+  const _0x172b9f = _0x2bb55b + "_" + (windowId || "default"),
     _0x1e419d = {
       "historyCount": 30,
       "crossChatMemory": 3,
@@ -15713,6 +15884,7 @@ async function saveCurrentChatSettings(_0x47f9ca) {
           "settings": _0x1e419d,
           "timestamp": Date.now()
         }) : await db.windowChatSettings.add({
+          "id": _0x2bb55b + "_" + windowId,
           "chatId": _0x2bb55b,
           "windowId": windowId,
           "settings": _0x1e419d,
@@ -16360,6 +16532,7 @@ async function renderEmojiGrid() {
     const _0x1347ac = currentEmojiTab === "recent" || currentEmojiTab === "custom" && _0x5cef74.isPersonal !== false;
     if (_0x1347ac) {
       const _0x377860 = document.createElement("button");
+      _0x377860.setAttribute("aria-label", "删除表情");
       _0x377860.className = "emoji-delete-btn", _0x377860.innerHTML = "×", _0x377860.onclick = _0x4e6228 => {
         _0x4e6228.stopPropagation();
         if (currentEmojiTab === "custom") deleteCustomEmoji(_0x1b680c);else currentEmojiTab === "recent" && deleteRecentEmoji(_0x1b680c);
@@ -16439,15 +16612,12 @@ async function deleteCustomEmoji(_0x44b430) {
     saveCustomEmojis(), renderEmojiGrid(), showToast("表情包已彻底删除", "success");
   }
 }
-async function deleteRecentEmoji(_0x5750fa) {
-  if (confirm("确定要彻底删除这个表情包吗？\n\n删除后无法恢复！")) {
-    const _0x53276d = recentEmojis[_0x5750fa];
-    recentEmojis.splice(_0x5750fa, 1);
-    if (_0x53276d.id) try {
-      await db.customEmojis.delete(_0x53276d.id), await db.recentEmojis.where("id").equals(_0x53276d.id).delete(), await db.emojiLibraryItems.where("emojiId").equals(_0x53276d.id).delete();
-    } catch (_0x23a85e) {}
-    saveCustomEmojis(), renderEmojiGrid(), showToast("表情包已彻底删除", "success");
-  }
+async function deleteRecentEmoji(index) {
+  if (!recentEmojis[index] || !confirm("从最近使用中移除这个表情吗？")) return;
+  recentEmojis.splice(index, 1);
+  await saveRecentEmojis();
+  renderEmojiGrid();
+  showToast("已从最近使用中移除", "success");
 }
 function initializeEmojiUpload() {
   const _0x4359c4 = document.getElementById("emoji-upload");
@@ -20956,6 +21126,8 @@ async function processAIReply(lastUserMessage) {
     }
   }
   const turnMessage = pendingUserMessage;
+  const recipient = currentChatCharacter;
+  const sameTurn = () => currentChatCharacter?.id === _0x3bff3c && pendingUserMessage === turnMessage;
   isWaitingForReply = true;
   const _0x4c51ad = document.getElementById("smart-reply-btn");
   _0x4c51ad && (_0x4c51ad.disabled = true, _0x4c51ad.style.opacity = "0.65", _0x4c51ad.innerHTML = "<i class=\"fas fa-spinner fa-spin\"></i>");
@@ -20963,7 +21135,7 @@ async function processAIReply(lastUserMessage) {
   const _0x211722 = Math.random() * 2000 + 1000;
   await new Promise(_0x4864f8 => setTimeout(_0x4864f8, _0x211722));
   try {
-    if (currentChatCharacter?.id !== _0x3bff3c || pendingUserMessage !== turnMessage) return;
+    if (!sameTurn()) return;
     // Only a new private message can start a photo turn. Background replies,
     // retries, continuations and tools call the text model without this option.
     const text = lastUserMessage?.content;
@@ -20972,7 +21144,7 @@ async function processAIReply(lastUserMessage) {
       : typeof text === "string" ? text.trim() : "";
     const photoTurn = !currentChatCharacter.isGroup && lastUserMessageText &&
       (!lastUserMessage.type || lastUserMessage.type === "text") && !lastUserMessage.isEmoji
-      ? prepareMiragePhotoTurn(_0x3bff3c, lastUserMessageText) : null;
+      ? prepareMiragePhotoTurn(_0x3bff3c, lastUserMessageText, lastUserMessage.id) : null;
     let _0x430acc;
     void 0;
     if (pendingUserMessage.type === "forwarded_message") {
@@ -21064,13 +21236,15 @@ async function processAIReply(lastUserMessage) {
         }
       }
     }
+    if (!sameTurn()) return;
     if (photoTurn) _0x430acc = photoTurn.read(_0x430acc);
     const _0x4341fb = photoTurn && !_0x430acc ? [] : await parseAiResponse(_0x430acc);
     void 0;
     for (let _0x4a2bee = 0; _0x4a2bee < _0x4341fb.length; _0x4a2bee++) {
+      if (!sameTurn()) return;
       const _0x16696b = _0x4341fb[_0x4a2bee];
       if (typeof _0x16696b === "object" && _0x16696b !== null && _0x16696b.type === "block_user") {
-        await aiBlockUser(currentChatCharacter.id, _0x16696b.reason || "对方未说明理由");
+        await aiBlockUser(_0x3bff3c, _0x16696b.reason || "对方未说明理由");
         break;
       }
       if (typeof _0x16696b === "object" && _0x16696b !== null && _0x16696b.type === "create_anniversary") {
@@ -21093,12 +21267,14 @@ async function processAIReply(lastUserMessage) {
         await createAppointmentByCharacter(_0x3bff3c, _0x5788c0);
       }
     }
+    if (!sameTurn()) return;
     let _0x2366d7 = null;
     if (pendingUserMessage && pendingUserMessage.type === "transfer") _0x2366d7 = pendingUserMessage;else pendingUserMessage && pendingUserMessage.isMerged && pendingUserMessage.originalMessages && (_0x2366d7 = pendingUserMessage.originalMessages.find(_0x535187 => _0x535187.type === "transfer" && !_0x535187.status));
     _0x2366d7 && (await processUserTransfer(_0x2366d7, _0x4341fb, _0x3bff3c));
     const _0x42d737 = chatMessages[_0x3bff3c] || [];
     const _0x5b8873 = _0x42d737.slice().reverse().find(_0x5e96df => _0x5e96df.sender === "sent" && _0x5e96df.type === "payment_request" && !_0x5e96df.paymentStatus);
     _0x5b8873 && (await processPaymentRequestResponse(_0x5b8873, _0x4341fb, _0x3bff3c));
+    if (!sameTurn()) return;
     if (pendingUserMessage && _0x430acc) {
       let _0x779d25 = "";
       if (Array.isArray(pendingUserMessage.content)) {
@@ -21113,7 +21289,7 @@ async function processAIReply(lastUserMessage) {
       const _0x120045 = groupChats.find(_0x579bd5 => _0x579bd5.id === _0x3bff3c);
       _0x120045 && (_0x3c3873 = _0x120045);
     }
-    !_0x3c3873 && currentChatCharacter && (_0x3c3873 = currentChatCharacter);
+    !_0x3c3873 && recipient && (_0x3c3873 = recipient);
     if (_0x3c3873) {
       for (let _0x3e0bea = 0; _0x3e0bea < _0x4341fb.length; _0x3e0bea++) {
         const _0x2f8bd6 = _0x4341fb[_0x3e0bea];
@@ -21122,6 +21298,7 @@ async function processAIReply(lastUserMessage) {
     } else void 0;
     hideTypingIndicator();
     for (let _0x3ac6f0 = 0; _0x3ac6f0 < _0x4341fb.length; _0x3ac6f0++) {
+      if (!sameTurn()) return;
       const _0x445129 = _0x4341fb[_0x3ac6f0];
       let _0x3591b2;
       void 0;
@@ -21160,7 +21337,7 @@ async function processAIReply(lastUserMessage) {
                         "timestamp": Date.now() + _0x3ac6f0 * 100
                       };
                       if (_0x445129.name) {
-                        const _0x83d667 = currentChatCharacter.members.find(_0x4d8cf7 => _0x4d8cf7.name === _0x445129.name);
+                        const _0x83d667 = recipient.members.find(_0x4d8cf7 => _0x4d8cf7.name === _0x445129.name);
                         _0x83d667 && (_0x3591b2.senderId = _0x83d667.id, _0x3591b2.name = _0x445129.name, void 0);
                       }
                     } else {
@@ -21177,7 +21354,7 @@ async function processAIReply(lastUserMessage) {
                         };
                         if (_0x445129.name && isGroupChat) {
                           _0x3591b2.name = _0x445129.name;
-                          const _0xd57a7d = currentChatCharacter.members.find(_0x4bbe20 => _0x4bbe20.name === _0x445129.name);
+                          const _0xd57a7d = recipient.members.find(_0x4bbe20 => _0x4bbe20.name === _0x445129.name);
                           _0xd57a7d && (_0x3591b2.senderId = _0xd57a7d.id);
                         }
                       } else {
@@ -21191,7 +21368,7 @@ async function processAIReply(lastUserMessage) {
                             "timestamp": Date.now() + _0x3ac6f0 * 100
                           };
                           if (_0x445129.name) {
-                            const _0x17fcf8 = currentChatCharacter.members.find(_0x1aba5c => _0x1aba5c.name === _0x445129.name);
+                            const _0x17fcf8 = recipient.members.find(_0x1aba5c => _0x1aba5c.name === _0x445129.name);
                             _0x17fcf8 && (_0x3591b2.senderId = _0x17fcf8.id, _0x3591b2.name = _0x445129.name);
                           }
                         } else {
@@ -21202,7 +21379,7 @@ async function processAIReply(lastUserMessage) {
                             _0x3591b2 = {
                               "id": (Date.now() + _0x3ac6f0).toString(),
                               "sender": "system",
-                              "content": currentChatCharacter.name + "戳了戳" + _0x5f20a1 + _0x30af46,
+                              "content": recipient.name + "戳了戳" + _0x5f20a1 + _0x30af46,
                               "timestamp": Date.now() + _0x3ac6f0 * 100,
                               "isPoke": true
                             };
@@ -21241,8 +21418,8 @@ async function processAIReply(lastUserMessage) {
                                     };
                                     if (_0x445129.name) {
                                       _0x3591b2.name = _0x445129.name;
-                                      if (currentChatCharacter && currentChatCharacter.isGroup && currentChatCharacter.members) {
-                                        const _0x191caa = currentChatCharacter.members.find(_0x55e653 => _0x55e653.name === _0x445129.name);
+                                      if (recipient && recipient.isGroup && recipient.members) {
+                                        const _0x191caa = recipient.members.find(_0x55e653 => _0x55e653.name === _0x445129.name);
                                         _0x191caa ? (_0x3591b2.senderId = _0x191caa.id, void 0) : void 0;
                                       }
                                     } else void 0;
@@ -21255,7 +21432,7 @@ async function processAIReply(lastUserMessage) {
                                 } else {
                                   if (_0x445129.type === "reply_to") {
                                     void 0;
-                                    const _0x25209b = currentChatCharacter?.["id"] || _0x3bff3c,
+                                    const _0x25209b = recipient?.["id"] || _0x3bff3c,
                                       _0x50ecb2 = chatMessages[_0x25209b] || [];
                                     void 0;
                                     try {
@@ -21282,7 +21459,7 @@ async function processAIReply(lastUserMessage) {
                                         "id": _0x833b6c.id,
                                         "content": _0x1a64f8,
                                         "sender": _0x833b6c.sender,
-                                        "senderName": _0x833b6c.sender === "sent" ? "你" : _0x833b6c.name || currentChatCharacter?.["name"] || "对方"
+                                        "senderName": _0x833b6c.sender === "sent" ? "你" : _0x833b6c.name || recipient?.["name"] || "对方"
                                       };
                                       _0x3591b2 = {
                                         "id": (Date.now() + _0x3ac6f0).toString(),
@@ -21291,8 +21468,8 @@ async function processAIReply(lastUserMessage) {
                                         "replyTo": _0x39f555,
                                         "timestamp": Date.now() + _0x3ac6f0 * 100
                                       };
-                                      if (_0x445129.name && currentChatCharacter?.["isGroup"] && currentChatCharacter.members) {
-                                        const _0x5bfc1c = currentChatCharacter.members.find(_0x2a5418 => _0x2a5418.name === _0x445129.name);
+                                      if (_0x445129.name && recipient?.["isGroup"] && recipient.members) {
+                                        const _0x5bfc1c = recipient.members.find(_0x2a5418 => _0x2a5418.name === _0x445129.name);
                                         _0x5bfc1c ? (_0x3591b2.name = _0x445129.name, _0x3591b2.senderId = _0x5bfc1c.id, void 0) : void 0;
                                       }
                                     } else {
@@ -21302,8 +21479,8 @@ async function processAIReply(lastUserMessage) {
                                         "content": _0x445129.content || "",
                                         "timestamp": Date.now() + _0x3ac6f0 * 100
                                       };
-                                      if (_0x445129.name && currentChatCharacter?.["isGroup"] && currentChatCharacter.members) {
-                                        const _0x4815e6 = currentChatCharacter.members.find(_0x4c47ea => _0x4c47ea.name === _0x445129.name);
+                                      if (_0x445129.name && recipient?.["isGroup"] && recipient.members) {
+                                        const _0x4815e6 = recipient.members.find(_0x4c47ea => _0x4c47ea.name === _0x445129.name);
                                         _0x4815e6 ? (_0x3591b2.name = _0x445129.name, _0x3591b2.senderId = _0x4815e6.id, void 0) : void 0;
                                       }
                                     }
@@ -21366,21 +21543,21 @@ async function processAIReply(lastUserMessage) {
                                         if (_0x445129.type === "voice_call") {
                                           const _0x13dd1f = getCurrentChatSettings();
                                           _0x13dd1f.aiCallEnabled ? setTimeout(() => {
-                                            initiateAICall(currentChatCharacter, _0x445129.reason || "想和你聊聊");
+                                            initiateAICall(recipient, _0x445129.reason || "想和你聊聊");
                                           }, 100 + Math.random() * 200) : void 0;
                                           continue;
                                         } else {
                                           if (_0x445129.type === "video_call") {
                                             const _0x9314c8 = getCurrentChatSettings();
                                             _0x9314c8.aiCallEnabled ? setTimeout(() => {
-                                              initiateAIVideoCall(currentChatCharacter, _0x445129.reason || "想和你视频聊聊");
+                                              initiateAIVideoCall(recipient, _0x445129.reason || "想和你视频聊聊");
                                             }, 100 + Math.random() * 200) : void 0;
                                             continue;
                                           } else {
                                             if (_0x445129.name && _0x445129.message) {
                                               let _0x51029d = null;
-                                              if (currentChatCharacter && currentChatCharacter.isGroup && currentChatCharacter.members) {
-                                                const _0xf3784f = currentChatCharacter.members.find(_0x202a19 => _0x202a19.name === _0x445129.name);
+                                              if (recipient && recipient.isGroup && recipient.members) {
+                                                const _0xf3784f = recipient.members.find(_0x202a19 => _0x202a19.name === _0x445129.name);
                                                 _0xf3784f ? (_0x51029d = _0xf3784f.id, void 0) : void 0;
                                               }
                                               if (typeof _0x445129.message === "object" && _0x445129.message.type === "voice_message") _0x3591b2 = {
@@ -21501,7 +21678,7 @@ async function processAIReply(lastUserMessage) {
       } catch (_0x4d3f5d) {
         await saveChatMessages();
       }
-      if (!currentChatCharacter?.["isGroup"] && currentChatCharacter?.["id"] === _0x3bff3c) {
+      if (!recipient?.["isGroup"] && recipient?.["id"] === _0x3bff3c) {
         await ChatStreakFlameManager.recordInteraction(_0x3bff3c);
         const _0x265491 = getCurrentChatSettings();
         _0x265491.chatStreakEnabled && updateChatHeader();
@@ -21513,8 +21690,8 @@ async function processAIReply(lastUserMessage) {
           if (typeof _0x445129 === "string") _0x5f1826 = _0x445129;else {
             if (typeof _0x445129 === "object" && _0x445129.name && _0x445129.message) {
               _0x5f1826 = _0x445129.message;
-              if (currentChatCharacter && currentChatCharacter.isGroup && currentChatCharacter.members) {
-                const _0x407793 = currentChatCharacter.members.find(_0x371dcc => _0x371dcc.name === _0x445129.name);
+              if (recipient && recipient.isGroup && recipient.members) {
+                const _0x407793 = recipient.members.find(_0x371dcc => _0x371dcc.name === _0x445129.name);
                 if (_0x407793) _0x3962d4 = _0x407793.id;
               }
             } else {
@@ -21522,19 +21699,19 @@ async function processAIReply(lastUserMessage) {
             }
           }
           if (_0x5f1826 && _0x3962d4) {
-            if (currentChatCharacter?.["isGroup"]) for (const _0xba5562 of currentChatCharacter.members || []) {
-              const _0x140a20 = await shouldRecordGroupMemoryForCharacter(_0xba5562.id, currentChatCharacter.id);
+            if (recipient?.["isGroup"]) for (const _0xba5562 of recipient.members || []) {
+              const _0x140a20 = await shouldRecordGroupMemoryForCharacter(_0xba5562.id, recipient.id);
               _0x140a20 ? (await recordCrossAppEvent(_0xba5562.id, "chat", "ai_reply", {
                 "id": _0xba5562.id,
                 "type": "group_chat",
                 "sender": "ai",
                 "content": _0x5f1826,
                 "chatType": "group",
-                "groupName": currentChatCharacter.name,
-                "groupId": currentChatCharacter.id
+                "groupName": recipient.name,
+                "groupId": recipient.id
               }, _0x3591b2.id), void 0) : void 0;
             } else await recordCrossAppEvent(_0x3bff3c, "chat", "ai_reply", {
-              "id": currentChatCharacter.id,
+              "id": recipient.id,
               "type": "private_chat",
               "sender": "ai",
               "content": _0x5f1826,
@@ -21549,8 +21726,9 @@ async function processAIReply(lastUserMessage) {
       }
     }
     renderMessageList();
-    if (photoTurn) void photoTurn.send();
+    if (photoTurn && sameTurn()) void photoTurn.send();
   } catch (_0x5ee1d5) {
+    if (!sameTurn()) return;
     hideTypingIndicator();
     const _0x31c2b6 = {
       "id": Date.now().toString(),
@@ -21743,11 +21921,12 @@ async function sendApiMessage() {
   }
   if (!apiSettings.configured) { openMirageSettings(); return; }
   if (isWaitingForReply || _0x142d5c._isProcessing) return;
+  const recipient = currentChatCharacter;
   _0x142d5c._isProcessing = true;
   try {
     const _0x76bc05 = maxRenderCount !== null || currentMessageOffset > 0;
     _0x76bc05 && (maxRenderCount = null, currentMessageOffset = 0, keepCurrentOffset = false);
-    const _0x1a9e37 = Date.now().toString(),
+    const _0x1a9e37 = crypto.randomUUID(),
       _0x156823 = {
         "id": _0x1a9e37,
         "sender": "sent",
@@ -21763,58 +21942,60 @@ async function sendApiMessage() {
           "timestamp": currentReplyTo.timestamp
         } : null
       };
-    !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-    chatMessages[currentChatCharacter.id].push(_0x156823);
+    !chatMessages[recipient.id] && (chatMessages[recipient.id] = []);
+    chatMessages[recipient.id].push(_0x156823);
     try {
-      const _0x2a0369 = phoneMessageKey(currentChatCharacter.id, _0x156823);
+      const _0x2a0369 = phoneMessageKey(recipient.id, _0x156823);
       await db.chatMessages.add({
         "id": _0x2a0369,
-        "characterId": currentChatCharacter.id,
+        "characterId": recipient.id,
         "timestamp": _0x156823.timestamp,
-        "messageOrder": chatMessages[currentChatCharacter.id].length - 1,
+        "messageOrder": chatMessages[recipient.id].length - 1,
         "originalMessageId": _0x156823.id,
         "messageData": _0x156823
       }), void 0;
     } catch (_0x5051ec) {
       await saveChatMessagesImmediate();
     }
-    _0x142d5c.value = "", SoundManager.play(SoundManager.TYPES.MESSAGE_SENT, currentChatCharacter?.["id"]), cancelReply();
-    currentChatCharacter && delete chatReplyStates[currentChatCharacter.id];
+    if (currentChatCharacter?.id !== recipient.id) return;
+    _0x142d5c.value = "", SoundManager.play(SoundManager.TYPES.MESSAGE_SENT, recipient?.["id"]), cancelReply();
+    recipient && delete chatReplyStates[recipient.id];
     adjustHeartrateForMessage(_0x2e3766, true);
-    if (!currentChatCharacter.isGroup) {
-      await ChatStreakFlameManager.recordInteraction(currentChatCharacter.id);
+    if (!recipient.isGroup) {
+      await ChatStreakFlameManager.recordInteraction(recipient.id);
+      if (currentChatCharacter?.id !== recipient.id) return;
       const _0x582852 = getCurrentChatSettings();
       _0x582852.chatStreakEnabled && updateChatHeader();
     }
-    onUserMessageSent(currentChatCharacter.id);
-    _0x76bc05 ? renderChatMessagesAsync(currentChatCharacter.id) : addMessageWithAnimation(_0x156823, currentChatCharacter.id);
+    onUserMessageSent(recipient.id);
+    _0x76bc05 ? renderChatMessagesAsync(recipient.id) : addMessageWithAnimation(_0x156823, recipient.id);
     pendingUserMessage = _0x156823;
     if (localStorage.getItem("replyMode") !== "manual") triggerSmartReply();
     const _0x2c8b52 = document.getElementById("smart-reply-btn");
     _0x2c8b52 && (_0x2c8b52.style.animation = "pulse 1.5s infinite", _0x2c8b52.classList.add("waiting"), _0x2c8b52.title = "点击获取AI回复"), setTimeout(async () => {
       try {
-        const _0x4a7b96 = chatMessages[currentChatCharacter.id] || [];
-        if (currentChatCharacter?.["isGroup"]) for (const _0x29d112 of currentChatCharacter.members || []) {
-          const _0x3d35dc = await shouldRecordGroupMemoryForCharacter(_0x29d112.id, currentChatCharacter.id);
+        const _0x4a7b96 = chatMessages[recipient.id] || [];
+        if (recipient?.["isGroup"]) for (const _0x29d112 of recipient.members || []) {
+          const _0x3d35dc = await shouldRecordGroupMemoryForCharacter(_0x29d112.id, recipient.id);
           _0x3d35dc ? await recordCrossAppEvent(_0x29d112.id, "chat", "user_message", {
             "id": _0x29d112.id,
             "type": "group_chat",
             "sender": "user",
             "content": _0x2e3766,
             "chatType": "group",
-            "groupName": currentChatCharacter.name,
-            "groupId": currentChatCharacter.id
-          }, _0x4a7b96[_0x4a7b96.length - 1]?.["id"]) : void 0;
-        } else await recordCrossAppEvent(currentChatCharacter.id, "chat", "user_message", {
-          "id": currentChatCharacter.id,
+            "groupName": recipient.name,
+            "groupId": recipient.id
+          }, _0x156823.id) : void 0;
+        } else await recordCrossAppEvent(recipient.id, "chat", "user_message", {
+          "id": recipient.id,
           "type": "private_chat",
           "sender": "user",
           "content": _0x2e3766,
           "chatType": "single"
-        }, _0x4a7b96[_0x4a7b96.length - 1]?.["id"]);
+        }, _0x156823.id);
         if (_0x4a7b96.length % MEMORY_CONFIG.AI_EXTRACT_INTERVAL === 0) {
           const _0x4098bd = _0x4a7b96.slice(-MEMORY_CONFIG.AI_EXTRACT_INTERVAL);
-          await extractMemoriesWithAI(currentChatCharacter.id, _0x4098bd, currentChatCharacter.id), void 0;
+          await extractMemoriesWithAI(recipient.id, _0x4098bd, recipient.id), void 0;
         }
       } catch (_0x311aa6) {}
     }, 1000);
@@ -22522,7 +22703,7 @@ function showBottomCommentInput(_0x1fd83a, _0xac02f8 = null) {
   closeBottomCommentInput();
   const _0x4a3599 = _0xac02f8 ? "回复 " + _0xac02f8 + "..." : "写评论...",
     _0x318ccb = document.createElement("div");
-  _0x318ccb.id = "bottom-comment-input", _0x318ccb.className = "bottom-comment-input", _0x318ccb.innerHTML = "\n                <div class=\"bottom-comment-container\">\n                    <input type=\"text\"\n                           placeholder=\"" + _0x4a3599 + "\"\n                           maxlength=\"200\"\n                           id=\"bottom-comment-text\"\n                           data-moment-id=\"" + _0x1fd83a + "\"\n                           data-reply-to=\"" + (_0xac02f8 || "") + "\">\n                    <button class=\"bottom-comment-send\" onclick=\"submitBottomComment()\">发送</button>\n                </div>\n            ", document.body.appendChild(_0x318ccb);
+  _0x318ccb.id = "bottom-comment-input", _0x318ccb.className = "bottom-comment-input", _0x318ccb.innerHTML = "\n                <div class=\"bottom-comment-container\">\n                    <input type=\"text\"\n                           placeholder=\"" + escapeHtml(_0x4a3599) + "\"\n                           maxlength=\"200\"\n                           id=\"bottom-comment-text\"\n                           data-moment-id=\"" + escapeHtml(_0x1fd83a) + "\"\n                           data-reply-to=\"" + escapeHtml((_0xac02f8 || "")) + "\">\n                    <button class=\"bottom-comment-send\" onclick=\"submitBottomComment()\">发送</button>\n                </div>\n            ", document.body.appendChild(_0x318ccb);
   const _0x16455c = _0x318ccb.querySelector("#bottom-comment-text");
   setTimeout(() => {
     _0x16455c.focus(), window.scrollBy(0, 60);
@@ -22595,9 +22776,18 @@ function displayCommentUnderMoment(_0x30528b, _0x2dc54e) {
   }
   const _0x4ac65c = document.createElement("div");
   _0x4ac65c.className = "comment-item moment-comment", _0x4ac65c.setAttribute("data-timestamp", _0x2dc54e.timestamp || Date.now()), _0x4ac65c.style.cssText = "\n                display: flex;\n                gap: 8px;\n                margin-bottom: 8px;\n                align-items: flex-start;\n            ";
-  let _0x9f2fe9 = _0x2dc54e.text,
-    _0x107e10 = _0x2dc54e.nickname + "：";
-  _0x2dc54e.replyTo && (_0x107e10 = _0x2dc54e.nickname, _0x9f2fe9 = "回复<span style=\"margin: 0 2px; color: #576b95; font-weight: 600;\">" + _0x2dc54e.replyTo + "</span>: " + _0x2dc54e.text), _0x4ac65c.setAttribute("data-comment-id", _0x2dc54e.id), _0x4ac65c.innerHTML = "\n                <img src=\"" + _0x2dc54e.avatar + "\" style=\"width: 24px; height: 24px; border-radius: 50%; object-fit: cover;\">\n                <div style=\"flex: 1; line-height: 1.4; cursor: pointer;\" onclick=\"showCommentActionModal('" + _0x30528b + "', '" + escapeHtml(_0x2dc54e.nickname) + "', " + _0x2dc54e.id + ", '" + _0x2dc54e.authorId + "')\">\n                    <span style=\"color: #576b95; font-weight: 600;\">" + _0x107e10 + "</span><span class=\"comment-text-content\">" + _0x9f2fe9 + "</span>\n                    <div class=\"comment-time\">" + escapeHtml(_0x2dc54e.time) + "</div>\n                </div>\n            ", _0x22915f.appendChild(_0x4ac65c);
+  const comment = _0x2dc54e;
+  _0x4ac65c.dataset.commentId = comment.id;
+  _0x4ac65c.innerHTML = `<img alt="" style="width:24px;height:24px;border-radius:50%;object-fit:cover">
+    <div style="flex:1;line-height:1.4;cursor:pointer"><span style="color:#576b95;font-weight:600"></span><span class="comment-text-content"></span>
+    <div class="comment-time"></div></div>`;
+  const body = _0x4ac65c.querySelector("div");
+  _0x4ac65c.querySelector("img").src = comment.avatar || "";
+  body.querySelector("span").textContent = `${comment.nickname || ""}：`;
+  body.querySelector(".comment-text-content").textContent = (comment.replyTo ? `回复 ${comment.replyTo}：` : "") + (comment.text || "");
+  body.querySelector(".comment-time").textContent = comment.time || "";
+  body.onclick = () => showCommentActionModal(_0x30528b, comment.nickname, comment.id, comment.authorId);
+  _0x22915f.appendChild(_0x4ac65c);
 }
 function showCommentActionModal(_0x2d5e73, _0x3cefae, _0x296fc8, _0x51f926) {
   let _0x2fff09 = document.getElementById("comment-action-modal");
@@ -24856,6 +25046,8 @@ async function acceptVideoCall() {
   }, 1000), window.previousScreenBeforeVideoCall = null;
 }
 function rejectVideoCall() {
+  isInVideoCall = false;
+  if (!currentVideoCallCharacter) return;
   SoundManager.stopSound(SoundManager.TYPES.INCOMING_CALL), document.getElementById("incoming-video-call-avatar").classList.remove("ringing-animation"), hideApp("incoming-video-call-screen");
   const _0x3c7013 = window.previousScreenBeforeVideoCall;
   if (_0x3c7013 && _0x3c7013 !== "home-screen") showApp(_0x3c7013);else {
@@ -24898,6 +25090,8 @@ function acceptCall() {
   }, 1000), window.previousScreenBeforeCall = null;
 }
 function rejectCall() {
+  isInCall = false;
+  if (!currentCallCharacter) return;
   SoundManager.stopSound(SoundManager.TYPES.INCOMING_CALL), document.getElementById("incoming-call-avatar").classList.remove("ringing-animation"), hideApp("incoming-call-screen");
   const _0x52b6d9 = window.previousScreenBeforeCall;
   if (_0x52b6d9 && _0x52b6d9 !== "home-screen") showApp(_0x52b6d9);else {
@@ -25528,7 +25722,7 @@ async function generateCompanionAIMessage(_0x47d285) {
 }
 async function buildCompanionPrompt(_0x39368e) {
   const _0x10294c = await getAsyncChatSettings(),
-    _0x610fea = _0x10294c.historyCount || 10;
+    _0x610fea = _0x10294c.historyCount ?? 10;
   let _0x50affd = currentChatCharacter.systemPrompt || "";
   _0x50affd += "\n\n当前场景：你正在陪伴用户" + currentCompanionActivity + "。";
   _0x39368e.systemPrompt && _0x39368e.systemPrompt.trim() && (_0x50affd += "\n" + _0x39368e.systemPrompt);
@@ -25547,7 +25741,7 @@ async function buildCompanionPrompt(_0x39368e) {
   } catch (_0x1f29ec) {}
   const _0x4f9c1a = chatMessages[currentChatCharacter.id] || [],
     _0xd768a6 = _0x4f9c1a.filter(_0x1b6e0b => _0x1b6e0b.type !== "companion_start" && _0x1b6e0b.type !== "companion_end"),
-    _0x12ed1a = _0xd768a6.slice(-_0x610fea),
+    _0x12ed1a = _0x610fea > 0 ? _0xd768a6.slice(-_0x610fea) : [],
     _0x23ddc8 = [..._0x12ed1a, ...companionMessages],
     _0x5ba3b4 = _0x23ddc8.filter(_0x32b241 => _0x32b241.sender !== "system").map(_0x524e26 => {
       let _0x830bcb = "";
@@ -27847,184 +28041,121 @@ async function deleteSelectedConversations() {
 let currentForumId = null,
   worldEvent = null,
   worldEventForumId = null;
-async function handlePollVote(_0x43477a, _0x5b434c) {
-  const _0x2a7850 = _0x43477a.closest(".forum-poll");
-  if (!_0x2a7850) return;
-  const _0x50b974 = _0x2a7850.dataset.pollType || "single",
-    _0x26ef4c = window.currentPostId;
-  if (_0x50b974 === "single") {
-    const _0x576cfd = localStorage.getItem("poll_voted_" + _0x26ef4c);
-    if (_0x2a7850.classList.contains("voted") || _0x576cfd && _0x576cfd !== "null") {
-      showToast("您已经投过票了", "info");
-      return;
-    }
-    if (!_0x26ef4c) return;
-    _0x43477a.classList.add("user-voted"), _0x2a7850.classList.add("voted");
+function createForumPoll(input, title, forum, members) {
+  if (!input || !["single", "multiple"].includes(input.type) || typeof input.question !== "string" ||
+    !input.question.trim() || !Array.isArray(input.options) || input.options.length < 2 || input.options.length > 10 ||
+    !input.options.every(text => typeof text === "string" && text.trim())) return null;
+  // Simulated forum activity is generated once. Labels never serve as option identifiers.
+  let remaining = Math.floor(Math.random() * 50) + 20;
+  if (/【投票】|人气|最/.test(title)) remaining += Math.floor(Math.random() * 80);
+  const options = input.options.map((text, index) => {
+    let weight = 1;
+    if (forum.worldview?.includes("娱乐") && members.some(member => text.includes(member.name))) weight = 1.5;
+    if (forum.worldview?.includes("校园") && /食堂|图书馆|宿舍/.test(text)) weight = 1.3;
+    const average = remaining / (input.options.length - index);
+    const votes = Math.max(0, Math.min(remaining, Math.floor(average * weight) + Math.floor(Math.random() * 10) - 5));
+    remaining -= votes;
+    return { id: "option_" + (index + 1), text: text.trim(), votes };
+  });
+  while (remaining-- > 0) options[Math.floor(Math.random() * options.length)].votes++;
+  return { type: input.type, question: input.question.trim(), options };
+}
+function renderForumPoll(container, post) {
+  const poll = post.poll;
+  if (!poll || !["single", "multiple"].includes(poll.type) || typeof poll.question !== "string" ||
+    !Array.isArray(poll.options) || poll.options.length < 2 || poll.options.length > 10 ||
+    !poll.options.every((option, i) => option?.id === "option_" + (i + 1) && typeof option.text === "string" &&
+      Number.isSafeInteger(option.votes) && option.votes >= 0)) return;
+  const group = document.createElement("div");
+  group.className = "forum-poll";
+  group.dataset.pollType = poll.type;
+  const heading = document.createElement("h4");
+  heading.textContent = poll.question;
+  group.append(heading);
+  const multiple = poll.type === "multiple";
+  const selected = new Set();
+  let busy = false;
+  function update(options, voted) {
+    const total = options.reduce((sum, option) => sum + option.votes, 0);
+    group.classList.toggle("voted", voted);
+    group.querySelectorAll(".poll-option").forEach((button, i) => {
+      const { id, votes } = options[i];
+      const checked = selected.has(id);
+      const percent = total ? (votes * 100 / total).toFixed(1) : "0";
+      button.disabled = voted || busy;
+      button.classList.toggle("user-voted", checked);
+      button.dataset.selected = String(checked);
+      button.setAttribute("aria-pressed", String(checked));
+      button.querySelector(".vote-count").textContent = `${votes}票 (${percent}%)`;
+      button.querySelector(".result-bar").style.width = percent + "%";
+    });
+    if (submit) submit.disabled = voted || busy;
+  }
+  async function vote() {
+    if (busy || group.classList.contains("voted")) return;
+    if (!selected.size) return showToast("请至少选择一个选项", "info");
+    busy = true;
+    update(poll.options, false);
     try {
-      const _0x42842f = await db.forumPosts.get(_0x26ef4c);
-      if (!_0x42842f) return;
-      let _0xfb3d87 = _0x5b434c;
-      if (!_0xfb3d87) {
-        const _0x486d12 = _0x43477a.querySelector(".option-text")?.["textContent"] || "";
-        _0xfb3d87 = _0x486d12.replace(/\s+/g, "_").toLowerCase();
-      }
-      !_0x42842f.pollData && (_0x42842f.pollData = {
-        "totalVotes": 0,
-        "options": {}
+      const options = await db.transaction("rw", db.forumPosts, async () => {
+        const current = await db.forumPosts.get(post.id);
+        if (!current || JSON.stringify(current.poll) !== JSON.stringify(poll)) throw new Error("投票已更新");
+        for (const option of current.poll.options) if (selected.has(option.id)) option.votes++;
+        await db.forumPosts.put(current);
+        return current.poll.options;
       });
-      !_0x42842f.pollData.options[_0xfb3d87] && (_0x42842f.pollData.options[_0xfb3d87] = 0);
-      _0x42842f.pollData.options[_0xfb3d87]++, _0x42842f.pollData.totalVotes++, await db.forumPosts.put(_0x42842f), updatePollUI(_0x26ef4c, _0x42842f.pollData);
-      const _0x16453a = _0x43477a.querySelector(".option-text")?.["textContent"] || "";
-      saveVoteRecord(_0x26ef4c, _0xfb3d87, _0x16453a, _0x42842f.title), showToast("投票成功！", "success");
-    } catch (_0x1f5899) {
+      const labels = options.filter(item => selected.has(item.id)).map(item => item.text);
+      saveVoteRecord(post.id, JSON.stringify([...selected]), labels.join("、"), post.title);
+      update(options, true);
+      showToast("投票成功！", "success");
+    } catch {
+      busy = false;
+      if (!multiple) selected.clear();
+      update(poll.options, false);
       showToast("投票失败，请重试", "error");
     }
-  } else {
-    if (_0x50b974 === "multiple") {
-      const _0x585001 = _0x43477a.dataset.selected === "true";
-      _0x43477a.dataset.selected = !_0x585001, !_0x585001 ? _0x43477a.classList.add("user-voted") : _0x43477a.classList.remove("user-voted");
-    }
   }
-}
-async function submitMultipleChoiceVote(_0x466b1a) {
-  const _0x16f5c5 = _0x466b1a.closest(".forum-poll"),
-    _0x47a4b4 = window.currentPostId,
-    _0x59e5e6 = _0x16f5c5.querySelectorAll(".poll-option[data-selected=\"true\"]");
-  if (_0x59e5e6.length === 0) {
-    showToast("请至少选择一个选项", "info");
-    return;
-  }
-  const _0x83362d = localStorage.getItem("poll_voted_" + _0x47a4b4);
-  if (_0x16f5c5.classList.contains("voted") || _0x83362d && _0x83362d !== "null") {
-    showToast("您已经投过票了", "info");
-    return;
-  }
-  _0x466b1a.disabled = true, _0x466b1a.textContent = "正在提交...";
-  try {
-    const _0x48a543 = await db.forumPosts.get(_0x47a4b4);
-    if (!_0x48a543) return;
-    !_0x48a543.pollData && (_0x48a543.pollData = {
-      "totalVotes": 0,
-      "options": {}
+  for (const option of poll.options) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "poll-option";
+    button.dataset.optionId = option.id;
+    button.style.width = "100%";
+    button.style.textAlign = "left";
+    const background = document.createElement("span");
+    background.className = "result-bar-bg";
+    const bar = document.createElement("span");
+    bar.className = "result-bar";
+    bar.style.display = "block";
+    background.append(bar);
+    const label = document.createElement("span");
+    label.className = "option-text";
+    label.textContent = option.text;
+    const count = document.createElement("span");
+    count.className = "vote-count";
+    button.append(background, label, count);
+    button.addEventListener("click", () => {
+      if (selected.has(option.id)) selected.delete(option.id);
+      else selected.add(option.id);
+      if (multiple) update(poll.options, false);
+      else void vote();
     });
-    let _0x36f55f = [];
-    _0x59e5e6.forEach(_0x2e5706 => {
-      const _0x1ae246 = _0x2e5706.getAttribute("onclick");
-      let _0x5d0394 = "";
-      const _0x456979 = [/'([^']+)'/, /"([^"]+)"/, /handlePollVote\([^,]+,\s*['"]([^'"]+)['"]\)/];
-      for (const _0x35ae9a of _0x456979) {
-        const _0x2a3308 = _0x1ae246.match(_0x35ae9a);
-        if (_0x2a3308 && _0x2a3308[1]) {
-          _0x5d0394 = _0x2a3308[1];
-          break;
-        }
-      }
-      _0x5d0394 && (_0x36f55f.push(_0x5d0394), !_0x48a543.pollData.options[_0x5d0394] && (_0x48a543.pollData.options[_0x5d0394] = 0), _0x48a543.pollData.options[_0x5d0394]++, _0x48a543.pollData.totalVotes++);
-    }), await db.forumPosts.put(_0x48a543), saveVoteRecord(_0x47a4b4, JSON.stringify(_0x36f55f), _0x36f55f.length + "个选项", _0x48a543.title), _0x16f5c5.classList.add("voted"), updatePollUI(_0x47a4b4, _0x48a543.pollData), showToast("投票成功！", "success");
-  } catch (_0x1c2c73) {
-    showToast("投票失败，请重试", "error"), _0x466b1a.disabled = false, _0x466b1a.textContent = "投票";
+    group.append(button);
   }
-}
-function updatePollUI(_0x54b538, _0x294871) {
-  const _0xf13500 = document.querySelector(".post-full-body .forum-poll");
-  if (!_0xf13500) return;
-  const _0x23c5e5 = _0x294871.totalVotes || 0,
-    _0x9b2526 = _0xf13500.querySelectorAll(".poll-option"),
-    _0x734d36 = localStorage.getItem("poll_voted_" + _0x54b538);
-  _0x734d36 && _0x734d36 !== "null" && _0xf13500.classList.add("voted"), _0x9b2526.forEach((_0x747cbd, _0xec4631) => {
-    const _0x2211f7 = _0x747cbd.getAttribute("onclick");
-    let _0x2218e8 = "";
-    if (_0x2211f7) {
-      const _0x3d0528 = [/'([^']+)'/, /"([^"]+)"/, /handlePollVote\([^,]+,\s*['"]([^'"]+)['"]\)/];
-      for (const _0x350eb1 of _0x3d0528) {
-        const _0x5b810f = _0x2211f7.match(_0x350eb1);
-        if (_0x5b810f && _0x5b810f[1]) {
-          _0x2218e8 = _0x5b810f[1];
-          break;
-        }
-      }
-    }
-    if (!_0x2218e8) {
-      const _0x3d6a63 = _0x747cbd.querySelector(".option-text")?.["textContent"] || "";
-      _0x2218e8 = _0x3d6a63.replace(/\s+/g, "_").toLowerCase(), !_0x2211f7 && _0x747cbd.setAttribute("onclick", "handlePollVote(this, '" + _0x2218e8 + "')");
-    }
-    if (!_0x747cbd.querySelector(".result-bar-bg")) {
-      _0x747cbd.style.position = "relative";
-      const _0x3cf7ec = document.createElement("div");
-      _0x3cf7ec.className = "result-bar-bg";
-      const _0x297167 = document.createElement("div");
-      _0x297167.className = "result-bar", _0x3cf7ec.appendChild(_0x297167), _0x747cbd.insertBefore(_0x3cf7ec, _0x747cbd.firstChild);
-    }
-    let _0x5dbfa7 = _0x294871.options[_0x2218e8] || 0;
-    if (_0x5dbfa7 === 0 && Object.keys(_0x294871.options).length > 0) {
-      const _0x9b82ee = _0x747cbd.querySelector(".option-text")?.["textContent"] || "";
-      for (const [_0x87e9d9, _0x1fa71d] of Object.entries(_0x294871.options)) {
-        if (_0x87e9d9.includes(_0x9b82ee.toLowerCase()) || _0x9b82ee.toLowerCase().includes(_0x87e9d9)) {
-          _0x5dbfa7 = _0x1fa71d, _0x2218e8 = _0x87e9d9;
-          break;
-        }
-      }
-    }
-    const _0x2bf050 = _0x23c5e5 > 0 ? (_0x5dbfa7 / _0x23c5e5 * 100).toFixed(1) : 0;
-    if (_0x734d36 && _0x734d36 !== "null") try {
-      const _0xe3454c = JSON.parse(_0x734d36);
-      Array.isArray(_0xe3454c) && _0xe3454c.includes(_0x2218e8) ? _0x747cbd.classList.add("user-voted") : _0x747cbd.classList.remove("user-voted");
-    } catch (_0x51cf0d) {
-      _0x2218e8 === _0x734d36 || _0x734d36.includes(_0x2218e8) || _0x2218e8.includes(_0x734d36) ? _0x747cbd.classList.add("user-voted") : _0x747cbd.classList.remove("user-voted");
-    } else _0x747cbd.classList.remove("user-voted");
-    const _0x5dc407 = _0x747cbd.querySelector(".vote-count"),
-      _0x229b29 = _0x747cbd.querySelector(".result-bar");
-    _0x5dc407 && (_0x5dc407.textContent = _0x5dbfa7 + "票 (" + _0x2bf050 + "%)"), _0x229b29 && setTimeout(() => {
-      _0x229b29.style.width = _0x2bf050 + "%";
-    }, 100 + _0xec4631 * 50);
-  });
-}
-async function generateSmartPollData(_0x15c015, _0x132932) {
-  if (_0x132932.pollData && _0x132932.pollData.totalVotes > 0) {
-    updatePollUI(_0x15c015, _0x132932.pollData);
-    return;
+  const submit = multiple ? document.createElement("button") : null;
+  if (submit) {
+    submit.type = "button";
+    submit.className = "vote-submit-btn";
+    submit.textContent = "投票";
+    submit.addEventListener("click", vote);
+    group.append(submit);
   }
-  const _0x193f5e = document.querySelector(".post-full-body .forum-poll");
-  if (!_0x193f5e) return;
-  const _0x452b84 = _0x193f5e.querySelectorAll(".poll-option");
-  if (_0x452b84.length === 0) return;
-  const _0x4a2f12 = await db.forums.get(parseInt(currentForumId)),
-    _0x2d6428 = characters.filter(_0x2c2765 => _0x4a2f12.characterIds.includes(_0x2c2765.id)),
-    _0x329b15 = {
-      "totalVotes": 0,
-      "options": {}
-    },
-    _0x4c61bd = Math.floor(Math.random() * 50) + 20,
-    _0xc758bd = _0x132932.title.includes("【投票】") || _0x132932.title.includes("人气") || _0x132932.title.includes("最"),
-    _0x44f496 = _0xc758bd ? _0x4c61bd + Math.floor(Math.random() * 80) : _0x4c61bd,
-    _0x6dd55f = [];
-  let _0x5857b3 = _0x44f496;
-  _0x452b84.forEach((_0x25cbcd, _0x1d6f39) => {
-    const _0x422812 = _0x25cbcd.querySelector(".option-text")?.["textContent"] || "";
-    let _0x5cc0bf = 1;
-    _0x4a2f12.worldview && _0x4a2f12.worldview.includes("娱乐") && _0x2d6428.some(_0xc5f7d2 => _0x422812.includes(_0xc5f7d2.name)) && (_0x5cc0bf = 1.5);
-    _0x4a2f12.worldview && _0x4a2f12.worldview.includes("校园") && (_0x422812.includes("食堂") || _0x422812.includes("图书馆") || _0x422812.includes("宿舍")) && (_0x5cc0bf = 1.3);
-    const _0xe64305 = Math.floor(_0x5857b3 / (_0x452b84.length - _0x1d6f39) * _0x5cc0bf),
-      _0x490708 = Math.floor(Math.random() * 10) - 5,
-      _0x55f0c5 = Math.max(0, Math.min(_0x5857b3, _0xe64305 + _0x490708));
-    _0x6dd55f.push(_0x55f0c5), _0x5857b3 -= _0x55f0c5;
-  });
-  while (_0x5857b3 > 0) {
-    const _0x39d4af = Math.floor(Math.random() * _0x452b84.length);
-    _0x6dd55f[_0x39d4af]++, _0x5857b3--;
-  }
-  _0x452b84.forEach((_0x3ae47f, _0x5da284) => {
-    const _0x1e58a8 = _0x3ae47f.getAttribute("onclick");
-    let _0x26e9ce = "";
-    if (_0x1e58a8) {
-      const _0x3c104d = _0x1e58a8.match(/'([^']+)'/);
-      if (_0x3c104d && _0x3c104d[1]) _0x26e9ce = _0x3c104d[1];else {
-        const _0x130655 = _0x3ae47f.querySelector(".option-text")?.["textContent"] || "";
-        _0x26e9ce = _0x130655.replace(/\s+/g, "_").toLowerCase();
-      }
-    }
-    _0x329b15.options[_0x26e9ce] = _0x6dd55f[_0x5da284], _0x329b15.totalVotes += _0x6dd55f[_0x5da284];
-  }), _0x132932.pollData = _0x329b15, await db.forumPosts.put(_0x132932), updatePollUI(_0x15c015, _0x329b15);
+  try {
+    const saved = JSON.parse(localStorage.getItem("poll_voted_" + post.id));
+    if (Array.isArray(saved)) for (const option of poll.options) if (saved.includes(option.id)) selected.add(option.id);
+  } catch { /* Ignore an unreadable history entry. */ }
+  update(poll.options, selected.size > 0);
+  container.append(group);
 }
 function cleanOldVoteRecords(_0x2e69c7 = 100) {
   try {
@@ -28083,7 +28214,7 @@ function showVoteHistory() {
     showToast("您还没有投票记录", "info");
     return;
   }
-  const _0x9d2206 = _0x8a692.map(_0x1231c8 => "\n                <div class=\"vote-history-item\">\n                    <div class=\"vote-post-title\">" + _0x1231c8.postTitle + "</div>\n                    <div class=\"vote-choice\">选择了：" + _0x1231c8.optionText + "</div>\n                    <div class=\"vote-date\">" + _0x1231c8.date + "</div>\n                </div>\n            ").join(""),
+  const _0x9d2206 = _0x8a692.map(_0x1231c8 => "\n                <div class=\"vote-history-item\">\n                    <div class=\"vote-post-title\">" + escapeHtml(_0x1231c8.postTitle) + "</div>\n                    <div class=\"vote-choice\">选择了：" + escapeHtml(_0x1231c8.optionText) + "</div>\n                    <div class=\"vote-date\">" + escapeHtml(_0x1231c8.date) + "</div>\n                </div>\n            ").join(""),
     _0x1eb30f = "\n                <div class=\"modal-overlay\" onclick=\"closeModal()\">\n                    <div class=\"modal-content vote-history-modal\" onclick=\"event.stopPropagation()\">\n                        <div class=\"modal-header\">\n                            <h3>我的投票历史</h3>\n                            <button class=\"modal-close\" onclick=\"closeModal()\">×</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"vote-history-list\">\n                                " + _0x9d2206 + "\n                            </div>\n                        </div>\n                        <div class=\"modal-footer\">\n                            <button class=\"btn btn-secondary\" onclick=\"closeModal()\">关闭</button>\n                            <button class=\"btn btn-danger\" onclick=\"clearVoteHistory()\">清空历史</button>\n                        </div>\n                    </div>\n                </div>\n            ";
   document.body.insertAdjacentHTML("beforeend", _0x1eb30f);
 }
@@ -28340,7 +28471,7 @@ async function generateForumPosts(_0x43bb59) {
     }));
   }
   _0x518ff8("最近发生的大事件 (角色记忆)", _0x2670ad);
-  let _0x24398d = "\n# 角色：论坛内容生成AI\n你是一个论坛模拟器，你的任务是为一个名为 \"" + _0x3357fe.name + "\" 的虚拟论坛生成10个符合新的帖子。\n\n## 论坛背景设定:\n**核心世界观**: " + (_0x3357fe.worldview || "一个普通的社区，大家在这里分享日常生活与见闻。") + "\n" + _0x23716d + "\n\n## 论坛成员详细信息:\n" + Array.from(_0x3f4b77.values()).map(_0x55d2c4 => "- **" + _0x55d2c4.name + "**: " + _0x55d2c4.fullPersona + _0x55d2c4.worldBook + _0x55d2c4.memory).join("\n") + "\n- **" + _0x1b3865.name + "** (这是真实用户): " + _0x1b3865.description + "\n\n## 帖子生成指令:\n请严格遵循以下要求，生成**完整的10个帖子**的JSON对象。\n**【重要】**: 必须生成完整的10个帖子，不能少于10个，必须符合论坛世界观。\n\n### 【新增功能】投票帖子 (单选/多选):\n- 你可以选择性地将1-2个帖子创建为 **单选** 或 **多选** 投票帖。\n- **【极其重要】**: 当帖子的 \"content\" 字段包含HTML时，该HTML代码 **必须满足以下两个条件**:\n    1.  **必须是单行文本**，绝对不能包含任何换行符 (\\n)。\n    2.  HTML代码中的所有 **双引号 (\")** 都 **必须用反斜杠转义成 (\\\")**。\n\n- **单选投票 (正确格式示例)**:\n  ```json\n  \"content\": \"<div class=\\\"forum-poll\\\" data-poll-type=\\\"single\\\"><h4>【投票】单选标题</h4><div class=\\\"poll-option\\\" onclick=\\\"handlePollVote(this, 'option_1')\\\"><span class=\\\"option-text\\\">选项一</span><span class=\\\"vote-count\\\">0票</span></div><div class=\\\"poll-option\\\" onclick=\\\"handlePollVote(this, 'option_2')\\\"><span class=\\\"option-text\\\">选项二</span><span class=\\\"vote-count\\\">0票</span></div></div>\"\n  ```\n- **多选投票 (正确格式示例)**:\n  ```json\n  \"content\": \"<div class=\\\"forum-poll\\\" data-poll-type=\\\"multiple\\\"><h4>【投票】多选标题</h4><div class=\\\"poll-option\\\" onclick=\\\"handlePollVote(this, 'option_A')\\\"><span class=\\\"option-text\\\">选项A</span><span class=\\\"vote-count\\\">0票</span></div><div class=\\\"poll-option\\\" onclick=\\\"handlePollVote(this, 'option_B')\\\"><span class=\\\"option-text\\\">选项B</span><span class=\\\"vote-count\\\">0票</span></div><button class=\\\"vote-submit-btn\\\" onclick=\\\"submitMultipleChoiceVote(this)\\\">投票</button></div>\"\n  ```\n- 投票的标题和选项内容必须与论坛的世界观和角色相关。\n- 每个投票选项的onclick中的option_id必须是唯一的（如option_1, option_2等）。\n- 多选投票必须包含投票按钮，单选投票不需要。\n\n### 【重要】发帖人分配规则:\n- **8-9个帖子**: 必须由普通NPC路人发布，使用符合世界观的普通网名（如\"学霸小王\"、\"夜猫子\"、\"篮球少年\"等）\n- **最多1-2个帖子**: 可以由论坛成员角色发布，格式为\"网名(真实姓名)\"\n- **【严格禁止】**: 绝对不得冒充用户 " + _0x1b3865.name + " 发帖或评论，用户有自己的发帖权限\n\n### 🚨 **角色发帖一致性要求**:\n- 如果角色发帖，必须严格按照上述详细信息中的人设、世界书和记忆设定\n- 帖子内容要体现角色的性格特征、说话方式、兴趣爱好\n- 不要让角色OOC（脱离角色），要保持与聊天中一致的人格\n- 角色的发帖话题要符合其背景设定和知识领域\n- 考虑角色的价值观、生活经历和个人特色\n\n### 内容要求:\n1.  **🔥 时间感知**: 帖子的内容和氛围要符合当前的 **" + _0x46b7cd + "** 时段特点。请根据\"当前时间与氛围\"部分的描述来调整帖子的话题、语气和活跃度。\n" + (_0x94e827 ? "2.  **📰 新闻事件优先**: 当前有重大新闻事件，请让60-70%的帖子围绕这个事件展开！包括：\n   - 直接讨论事件本身\n   - 分享相关的个人经历或看法\n   - 询问事件的后续发展\n   - 表达对事件的情感反应\n   - 分析事件的影响和意义\n3.  **真实论坛感**: 剩余30-40%帖子保持日常话题，营造真实论坛氛围\n4.  **世界观融合**: 在保持真实感的前提下，适度融入背景世界观\n5.  **话题多样性**: 包括学习、生活、娱乐、求助、分享、八卦等各种日常话题，但要符合当前时间段的特点" : "2.  **真实论坛感**: 大部分帖子应该是普通人的日常分享、求助、吐槽、闲聊等，就像真实论坛一样\n3.  **世界观融合**: 在保持真实感的前提下，适度融入背景世界观\n4.  **话题多样性**: 包括学习、生活、娱乐、求助、分享、八卦等各种日常话题，但要符合当前时间段的特点\n5.  **避免过度关联**: 不要让太多帖子都围绕论坛成员角色展开") + "\n\n### 【极其重要】输出格式:\n你的回复**必须**是一个严格的、不包含任何额外解释文字的JSON数组格式。\n\n**标准帖子格式示例**:\n```json\n[\n  {\n    \"authorName\": \"学霸小王\",\n    \"title\": \"今天的数学作业好难啊\",\n    \"content\": \"有没有大神能帮忙解答一下这道题？感觉自己要被绕糊涂了...\",\n    \"timestamp\": \"12:30\"\n  },\n  {\n    \"authorName\": \"张明辉\",\n    \"title\": \"深夜食堂推荐\",\n    \"content\": \"刚发现学校附近有家24小时营业的小店，泡面加蛋才8块钱，性价比超高！\",\n    \"timestamp\": \"23:45\"\n  }\n]\n```\n\n**重要**: 每个帖子对象必须包含 authorName、title、content 三个字段，timestamp 字段可选。\n\n" + (_0x94e827 ? "\n🚨 **最后提醒**：当前有重大新闻事件，请确保生成的10个帖子中有6-7个围绕新闻事件展开！不要忽视这个重要事件！" : "") + "\n";
+  let _0x24398d = "\n# 角色：论坛内容生成AI\n你是一个论坛模拟器，你的任务是为一个名为 \"" + _0x3357fe.name + "\" 的虚拟论坛生成10个符合新的帖子。\n\n## 论坛背景设定:\n**核心世界观**: " + (_0x3357fe.worldview || "一个普通的社区，大家在这里分享日常生活与见闻。") + "\n" + _0x23716d + "\n\n## 论坛成员详细信息:\n" + Array.from(_0x3f4b77.values()).map(_0x55d2c4 => "- **" + _0x55d2c4.name + "**: " + _0x55d2c4.fullPersona + _0x55d2c4.worldBook + _0x55d2c4.memory).join("\n") + "\n- **" + _0x1b3865.name + "** (这是真实用户): " + _0x1b3865.description + "\n\n## 帖子生成指令:\n请严格遵循以下要求，生成**完整的10个帖子**的JSON对象。\n**【重要】**: 必须生成完整的10个帖子，不能少于10个，必须符合论坛世界观。\n\n### 投票帖子（单选或多选）\n可生成 1-2 个投票帖，题目与选项应与论坛的世界观和角色相关。标题和 content 正文只写纯文本。投票帖在 content 同级增加 poll 对象，普通帖省略 poll。type 只允许 single（单选）或 multiple（多选），question 为投票题目，options 为 2 到 10 个纯文本选项。示例：\n\"poll\": {\"type\": \"single\", \"question\": \"周末去哪里？\", \"options\": [\"图书馆\", \"公园\"]}\n\n### 【重要】发帖人分配规则:\n- **8-9个帖子**: 必须由普通NPC路人发布，使用符合世界观的普通网名（如\"学霸小王\"、\"夜猫子\"、\"篮球少年\"等）\n- **最多1-2个帖子**: 可以由论坛成员角色发布，格式为\"网名(真实姓名)\"\n- **【严格禁止】**: 绝对不得冒充用户 " + _0x1b3865.name + " 发帖或评论，用户有自己的发帖权限\n\n### 🚨 **角色发帖一致性要求**:\n- 如果角色发帖，必须严格按照上述详细信息中的人设、世界书和记忆设定\n- 帖子内容要体现角色的性格特征、说话方式、兴趣爱好\n- 不要让角色OOC（脱离角色），要保持与聊天中一致的人格\n- 角色的发帖话题要符合其背景设定和知识领域\n- 考虑角色的价值观、生活经历和个人特色\n\n### 内容要求:\n1.  **🔥 时间感知**: 帖子的内容和氛围要符合当前的 **" + _0x46b7cd + "** 时段特点。请根据\"当前时间与氛围\"部分的描述来调整帖子的话题、语气和活跃度。\n" + (_0x94e827 ? "2.  **📰 新闻事件优先**: 当前有重大新闻事件，请让60-70%的帖子围绕这个事件展开！包括：\n   - 直接讨论事件本身\n   - 分享相关的个人经历或看法\n   - 询问事件的后续发展\n   - 表达对事件的情感反应\n   - 分析事件的影响和意义\n3.  **真实论坛感**: 剩余30-40%帖子保持日常话题，营造真实论坛氛围\n4.  **世界观融合**: 在保持真实感的前提下，适度融入背景世界观\n5.  **话题多样性**: 包括学习、生活、娱乐、求助、分享、八卦等各种日常话题，但要符合当前时间段的特点" : "2.  **真实论坛感**: 大部分帖子应该是普通人的日常分享、求助、吐槽、闲聊等，就像真实论坛一样\n3.  **世界观融合**: 在保持真实感的前提下，适度融入背景世界观\n4.  **话题多样性**: 包括学习、生活、娱乐、求助、分享、八卦等各种日常话题，但要符合当前时间段的特点\n5.  **避免过度关联**: 不要让太多帖子都围绕论坛成员角色展开") + "\n\n### 【极其重要】输出格式:\n你的回复**必须**是一个严格的、不包含任何额外解释文字的JSON数组格式。\n\n**标准帖子格式示例**:\n```json\n[\n  {\n    \"authorName\": \"学霸小王\",\n    \"title\": \"今天的数学作业好难啊\",\n    \"content\": \"有没有大神能帮忙解答一下这道题？感觉自己要被绕糊涂了...\",\n    \"timestamp\": \"12:30\"\n  },\n  {\n    \"authorName\": \"张明辉\",\n    \"title\": \"深夜食堂推荐\",\n    \"content\": \"刚发现学校附近有家24小时营业的小店，泡面加蛋才8块钱，性价比超高！\",\n    \"timestamp\": \"23:45\"\n  }\n]\n```\n\n**重要**: 每个帖子对象必须包含 authorName、title、content 三个字段，timestamp 字段可选。\n\n" + (_0x94e827 ? "\n🚨 **最后提醒**：当前有重大新闻事件，请确保生成的10个帖子中有6-7个围绕新闻事件展开！不要忽视这个重要事件！" : "") + "\n";
   showToast("AI正在生成新帖子，请稍候...", "info");
   try {
     const _0x379810 = await callForumAPI(_0x24398d);
@@ -28394,6 +28525,7 @@ async function generateForumPosts(_0x43bb59) {
           "forumId": parseInt(_0x43bb59),
           "title": _0x2efd7d.title,
           "content": _0x2efd7d.content,
+          "poll": createForumPoll(_0x2efd7d.poll, _0x2efd7d.title, _0x3357fe, _0x3976c2),
           "authorId": _0x3988e0 ? _0x3988e0.id : null,
           "authorName": _0x4c43cb,
           "authorAvatar": _0x8548ad,
@@ -28542,11 +28674,10 @@ async function showPostView(_0x15e290, _0x179a6c = "forum") {
     _0xa7e2e1 = _0x56d677 ? _0x56d677.imageUrl : null,
     _0x128772 = escapeHtml(_0x4a2578.content).replace(/\n/g, "<br>");
   _0x1654f.innerHTML = "\n                <div class=\"post-full-content\">\n                    <div class=\"post-full-title-container\">\n                        <div class=\"post-full-title\">" + escapeHtml(_0x4a2578.title) + (_0xa7e2e1 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "</div>\n                        " + (_0x4a2578.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                    </div>\n                    <div class=\"post-full-meta\">由 " + escapeHtml(_0x4a2578.authorName) + " 发布于 " + new Date(_0x4a2578.timestamp).toLocaleString() + "</div>\n                    <div class=\"post-full-body\" id=\"post-body-container\">" + _0x128772 + (_0xa7e2e1 ? "<img src=\"" + _0xa7e2e1 + "\" alt=\"帖子图片\" style=\"max-width: 100%; border-radius: 8px; margin-top: 15px;\">" : "") + "</div>\n                </div>\n                <div class=\"replies-section\">\n                    <h3>回复</h3>\n                    <div id=\"replies-list\"><div class=\"loading-container\" style=\"text-align: center; padding: 30px;\"><div class=\"loading-spinner\" style=\"width: 30px; height: 30px; border: 2px solid #f3f3f3; border-top: 2px solid #007AFF; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 15px auto;\"></div><div style=\"color: #666; font-size: 12px;\">加载评论中...</div></div></div>\n                </div>\n            ";
+  renderForumPoll(_0x1654f.querySelector(".post-full-body"), _0x4a2578);
   const _0x4bfd25 = await db.forumFavorites.where("[userId+postId]").equals(["user", _0x15e290]).first(),
     _0x303e77 = document.querySelector("#favorite-btn i");
   _0x303e77.className = _0x4bfd25 ? "fas fa-star" : "far fa-star", showApp("post-view-screen"), setTimeout(async () => {
-    const _0x59fd7c = document.querySelector(".post-full-body .forum-poll");
-    _0x59fd7c && (await generateSmartPollData(_0x15e290, _0x4a2578));
     const _0x477b83 = await db.forumReplies.where("postId").equals(_0x15e290).count();
     _0x477b83 === 0 && (await generateRepliesForUserPost(_0x15e290, _0xa7e2e1)), await renderReplies(_0x15e290);
   }, 100);
@@ -30436,7 +30567,100 @@ function showGlobalMemorySettings() {
     showToast("请先选择一个角色", "error");
     return;
   }
-  const _0x37205c = "\n                <div id=\"global-memory-modal\" class=\"modal phone-modal\" style=\"display: flex;\">\n                    <div class=\"modal-content\">\n                        <div class=\"modal-header\">\n                            <h3 class=\"modal-title\">全局记忆设置</h3>\n                            <button class=\"modal-close\" onclick=\"hideGlobalMemorySettings()\">&times;</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"setting-section\">\n                                <h4>记忆保留期限</h4>\n                                <div class=\"radio-group\">\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"3\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">3天记忆</div>\n                                            <div class=\"radio-desc\">保留最近3天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"7\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">7天记忆</div>\n                                            <div class=\"radio-desc\">保留最近7天的记忆总结（推荐）</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"15\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">15天记忆</div>\n                                            <div class=\"radio-desc\">保留最近15天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"30\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">30天记忆</div>\n                                            <div class=\"radio-desc\">保留最近30天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"-1\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">永久记忆</div>\n                                            <div class=\"radio-desc\">永久保存记忆总结，不会自动清理</div>\n                                        </div>\n                                    </label>\n                                </div>\n                            </div>\n\n                            <div class=\"setting-section\">\n                                <h4>记忆管理</h4>\n                                <div class=\"memory-management-grid\">\n                                    <button class=\"memory-action-btn primary\" onclick=\"viewCoreMemories()\">\n                                        <div class=\"btn-icon\">🔴</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看核心记忆</div>\n                                            <div class=\"btn-desc\">永久保存</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn secondary\" onclick=\"viewMemorySummaries()\">\n                                        <div class=\"btn-icon\">📖</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看记忆摘要</div>\n                                            <div class=\"btn-desc\">对话总结回顾</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn accent\" onclick=\"generateDailySummary()\">\n                                        <div class=\"btn-icon\">✨</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">生成今日摘要</div>\n                                            <div class=\"btn-desc\">总结今天活动</div>\n                                        </div>\n                                    </button>\n                                </div>\n\n                                <!-- 🔥【新增】记忆管理提示信息 -->\n                                <div style=\"margin-top: 16px; color: #999; font-size: 12px; line-height: 1.6;\">\n                                    <div>· 核心记忆将永久保存，不受期限设置影响</div>\n                                    <div>· 系统会在聊天时自动总结各项重要记忆，手动生成今日摘要为可选辅助功能</div>\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"modal-actions\">\n                            <button class=\"modal-button modal-secondary\" onclick=\"hideGlobalMemorySettings()\">取消</button>\n                            <button class=\"modal-button modal-primary\" onclick=\"saveGlobalMemorySettings()\">保存设置</button>\n                        </div>\n                    </div>\n                </div>\n            ";
+  const _0x37205c = "\n" +
+    "                <div id=\"global-memory-modal\" class=\"modal phone-modal\" style=\"display: flex;\">\n" +
+    "                    <div class=\"modal-content\">\n" +
+    "                        <div class=\"modal-header\">\n" +
+    "                            <h3 class=\"modal-title\">全局记忆设置</h3>\n" +
+    "                            <button class=\"modal-close\" onclick=\"hideGlobalMemorySettings()\">&times;</button>\n" +
+    "                        </div>\n" +
+    "                        <div class=\"modal-body\">\n" +
+    "                            <div class=\"setting-section\">\n" +
+    "                                <h4>记忆保留期限</h4>\n" +
+    "                                <div class=\"radio-group\">\n" +
+    "                                    <label class=\"radio-option\">\n" +
+    "                                        <input type=\"radio\" name=\"memoryDays\" value=\"3\">\n" +
+    "                                        <span class=\"radio-custom\"></span>\n" +
+    "                                        <div class=\"radio-content\">\n" +
+    "                                            <div class=\"radio-title\">3天记忆</div>\n" +
+    "                                            <div class=\"radio-desc\">保留最近3天的记忆总结</div>\n" +
+    "                                        </div>\n" +
+    "                                    </label>\n" +
+    "                                    <label class=\"radio-option\">\n" +
+    "                                        <input type=\"radio\" name=\"memoryDays\" value=\"7\">\n" +
+    "                                        <span class=\"radio-custom\"></span>\n" +
+    "                                        <div class=\"radio-content\">\n" +
+    "                                            <div class=\"radio-title\">7天记忆</div>\n" +
+    "                                            <div class=\"radio-desc\">保留最近7天的记忆总结（推荐）</div>\n" +
+    "                                        </div>\n" +
+    "                                    </label>\n" +
+    "                                    <label class=\"radio-option\">\n" +
+    "                                        <input type=\"radio\" name=\"memoryDays\" value=\"15\">\n" +
+    "                                        <span class=\"radio-custom\"></span>\n" +
+    "                                        <div class=\"radio-content\">\n" +
+    "                                            <div class=\"radio-title\">15天记忆</div>\n" +
+    "                                            <div class=\"radio-desc\">保留最近15天的记忆总结</div>\n" +
+    "                                        </div>\n" +
+    "                                    </label>\n" +
+    "                                    <label class=\"radio-option\">\n" +
+    "                                        <input type=\"radio\" name=\"memoryDays\" value=\"30\">\n" +
+    "                                        <span class=\"radio-custom\"></span>\n" +
+    "                                        <div class=\"radio-content\">\n" +
+    "                                            <div class=\"radio-title\">30天记忆</div>\n" +
+    "                                            <div class=\"radio-desc\">保留最近30天的记忆总结</div>\n" +
+    "                                        </div>\n" +
+    "                                    </label>\n" +
+    "                                    <label class=\"radio-option\">\n" +
+    "                                        <input type=\"radio\" name=\"memoryDays\" value=\"-1\">\n" +
+    "                                        <span class=\"radio-custom\"></span>\n" +
+    "                                        <div class=\"radio-content\">\n" +
+    "                                            <div class=\"radio-title\">永久记忆</div>\n" +
+    "                                            <div class=\"radio-desc\">永久保存记忆总结，不会自动清理</div>\n" +
+    "                                        </div>\n" +
+    "                                    </label>\n" +
+    "                                </div>\n" +
+    "                            </div>\n" +
+    "\n" +
+    "                            <div class=\"setting-section\">\n" +
+    "                                <h4>记忆管理</h4>\n" +
+    "                                <div class=\"memory-management-grid\">\n" +
+    "                                    <button class=\"memory-action-btn primary\" onclick=\"viewCoreMemories()\">\n" +
+    "                                        <div class=\"btn-icon\">🔴</div>\n" +
+    "                                        <div class=\"btn-content\">\n" +
+    "                                            <div class=\"btn-title\">查看核心记忆</div>\n" +
+    "                                            <div class=\"btn-desc\">永久保存</div>\n" +
+    "                                        </div>\n" +
+    "                                    </button>\n" +
+    "                                    <button class=\"memory-action-btn secondary\" onclick=\"viewMemorySummaries()\">\n" +
+    "                                        <div class=\"btn-icon\">📖</div>\n" +
+    "                                        <div class=\"btn-content\">\n" +
+    "                                            <div class=\"btn-title\">查看记忆摘要</div>\n" +
+    "                                            <div class=\"btn-desc\">对话总结回顾</div>\n" +
+    "                                        </div>\n" +
+    "                                    </button>\n" +
+    "                                    <button class=\"memory-action-btn accent\" onclick=\"generateDailySummary()\">\n" +
+    "                                        <div class=\"btn-icon\">✨</div>\n" +
+    "                                        <div class=\"btn-content\">\n" +
+    "                                            <div class=\"btn-title\">生成今日摘要</div>\n" +
+    "                                            <div class=\"btn-desc\">总结今天活动</div>\n" +
+    "                                        </div>\n" +
+    "                                    </button>\n" +
+    "                                </div>\n" +
+    "\n" +
+    "                                <!-- 🔥【新增】记忆管理提示信息 -->\n" +
+    "                                <div style=\"margin-top: 16px; color: #999; font-size: 12px; line-height: 1.6;\">\n" +
+    "                                    <div>· 核心记忆将永久保存，不受期限设置影响</div>\n" +
+    "                                    <div>· 系统会在聊天时自动总结各项重要记忆，手动生成今日摘要为可选辅助功能</div>\n" +
+    "                                </div>\n" +
+    "                            </div>\n" +
+    "                        </div>\n" +
+    "                        <div class=\"modal-actions\">\n" +
+    "                            <button class=\"modal-button modal-secondary\" onclick=\"hideGlobalMemorySettings()\">取消</button>\n" +
+    "                            <button class=\"modal-button modal-primary\" onclick=\"saveGlobalMemorySettings()\">保存设置</button>\n" +
+    "                        </div>\n" +
+    "                    </div>\n" +
+    "                </div>\n" +
+    "            ";
   document.body.insertAdjacentHTML("beforeend", _0x37205c);
   const _0x46f7bf = getGlobalMemorySettings(),
     _0xa303dd = document.querySelector("input[name=\"memoryDays\"][value=\"" + _0x46f7bf.memoryDays + "\"]");
@@ -31394,26 +31618,29 @@ async function sendGameChatMessage() {
   const _0x494a32 = document.getElementById("gomoku-chat-input"),
     _0x194dcc = _0x494a32.value.trim();
   if (!_0x194dcc) return;
-  if (!currentChatCharacter) return;
+  const actor = currentChatCharacter;
+  if (!actor) return;
   addGameChatMessage("user", _0x194dcc, true), _0x494a32.value = "";
   try {
     showGameChatLoading();
     const _0x5e3959 = "[五子棋游戏中] " + _0x194dcc,
       _0x3647f3 = {
-        "id": Date.now(),
-        "characterId": currentChatCharacter.id,
+        "id": crypto.randomUUID(),
+        "characterId": actor.id,
         "content": _0x5e3959,
-        "sender": "user",
+        "sender": "sent",
         "timestamp": Date.now(),
         "isGameContext": true
       };
-    await db.chatMessages.add(_0x3647f3);
+    const gameHistory = chatMessages[actor.id] ??= [];
+    gameHistory.push(_0x3647f3);
+    await saveChatMessages(actor.id);
     const _0x54a192 = gomokuGameState.gameActive ? "进行中" : "已结束",
       _0x1ca6ef = gomokuGameState.moveHistory.length,
       _0x32dce3 = gomokuGameState.userIsBlack ? "黑子" : "白子",
       _0x120696 = gomokuGameState.userIsBlack ? "白子" : "黑子",
       _0x55fe1c = "[游戏状态] 你们正在下五子棋，游戏" + _0x54a192 + "，已下" + _0x1ca6ef + "步。你执" + _0x120696 + "，用户执" + _0x32dce3 + "。用户在游戏中对你说：\"" + _0x194dcc + "\"\n\n请自然地回应用户，就像平时聊天一样。你可以：\n1. 回应用户的话题\n2. 评论当前的棋局\n3. 聊其他任何话题\n4. 保持你的性格特点\n\n回复要自然，不要刻意提醒这是在游戏中。",
-      _0xdbc451 = await callChatAPI(_0x55fe1c, currentChatCharacter),
+      _0xdbc451 = await callChatAPI(_0x55fe1c, actor),
       _0x303e25 = await parseAiResponse(_0xdbc451);
     hideGameChatLoading();
     if (Array.isArray(_0x303e25) && _0x303e25.length > 0) for (let _0x52f523 = 0; _0x52f523 < _0x303e25.length; _0x52f523++) {
@@ -31421,19 +31648,21 @@ async function sendGameChatMessage() {
       let _0x2c823e = "";
       if (typeof _0xb50bfc === "string") _0x2c823e = _0xb50bfc.trim();else typeof _0xb50bfc === "object" && _0xb50bfc.content && (_0x2c823e = _0xb50bfc.content.trim());
       _0x2c823e && setTimeout(async () => {
-        addGameChatMessage("ai", _0x2c823e, true);
+        if (chatMessages[actor.id] !== gameHistory) return;
+        if (currentChatCharacter?.id === actor.id) addGameChatMessage("ai", _0x2c823e, true);
         const _0x5c8920 = {
-          "id": Date.now() + _0x52f523,
-          "characterId": currentChatCharacter.id,
+          "id": crypto.randomUUID(),
+          "characterId": actor.id,
           "content": "[五子棋游戏中] " + _0x2c823e,
-          "sender": "ai",
+          "sender": "received",
           "timestamp": Date.now() + _0x52f523,
           "isGameContext": true
         };
-        await db.chatMessages.add(_0x5c8920);
+        gameHistory.push(_0x5c8920);
+        await saveChatMessages(actor.id);
       }, 300 + _0x52f523 * 800);
     }
-    await recordGameEvent(currentChatCharacter.id, "game_chat", {
+    await recordGameEvent(actor.id, "game_chat", {
       "gameName": "五子棋",
       "result": null,
       "score": _0x1ca6ef,
@@ -32199,7 +32428,83 @@ function exitTurtleSoupGame() {
 }
 function showTurtleSoupSettings() {
   const _0x9c0f57 = document.createElement("div");
-  _0x9c0f57.className = "modal-overlay", _0x9c0f57.innerHTML = "\n                <div class=\"modal-content turtle-soup-settings-modal\">\n                    <div class=\"modal-header\">\n                        <h3><i class=\"fas fa-cog\"></i> 海龟汤游戏设置</h3>\n                        <button class=\"modal-close\" onclick=\"this.closest('.modal-overlay').remove()\">×</button>\n                    </div>\n                    <div class=\"modal-body\">\n                        <div class=\"setting-section\">\n                            <h4><i class=\"fas fa-list\"></i> 游戏类型偏好</h4>\n                            <div class=\"turtle-soup-types\">\n                                <label class=\"turtle-soup-type-option\">\n                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"classic\" checked>\n                                    <span class=\"type-label\">\n                                        <i class=\"fas fa-brain\"></i>\n                                        <strong>经典推理</strong>\n                                        <small>传统海龟汤，注重逻辑推理</small>\n                                    </span>\n                                </label>\n                                <label class=\"turtle-soup-type-option\">\n                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"horror\">\n                                    <span class=\"type-label\">\n                                        <i class=\"fas fa-ghost\"></i>\n                                        <strong>恐怖悬疑</strong>\n                                        <small>带有恐怖元素的推理故事</small>\n                                    </span>\n                                </label>\n                                <label class=\"turtle-soup-type-option\">\n                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"funny\">\n                                    <span class=\"type-label\">\n                                        <i class=\"fas fa-laugh\"></i>\n                                        <strong>轻松搞笑</strong>\n                                        <small>幽默有趣的推理题目</small>\n                                    </span>\n                                </label>\n                                <label class=\"turtle-soup-type-option\">\n                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"romantic\">\n                                    <span class=\"type-label\">\n                                        <i class=\"fas fa-heart\"></i>\n                                        <strong>浪漫情感</strong>\n                                        <small>以爱情为主题的推理故事</small>\n                                    </span>\n                                </label>\n                                <label class=\"turtle-soup-type-option\">\n                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"random\">\n                                    <span class=\"type-label\">\n                                        <i class=\"fas fa-random\"></i>\n                                        <strong>随机选择</strong>\n                                        <small>随机从所有类型中选择</small>\n                                    </span>\n                                </label>\n                            </div>\n                        </div>\n\n                        <div class=\"setting-section\">\n                            <h4><i class=\"fas fa-user-tie\"></i> DM性格设置</h4>\n                            <div class=\"dm-personality-options\">\n                                <label class=\"dm-personality-option\">\n                                    <input type=\"radio\" name=\"dmPersonality\" value=\"friendly\" checked>\n                                    <span>友善型 - 温和耐心，给予鼓励</span>\n                                </label>\n                                <label class=\"dm-personality-option\">\n                                    <input type=\"radio\" name=\"dmPersonality\" value=\"mysterious\">\n                                    <span>神秘型 - 保持神秘感，简洁回答</span>\n                                </label>\n                                <label class=\"dm-personality-option\">\n                                    <input type=\"radio\" name=\"dmPersonality\" value=\"humorous\">\n                                    <span>幽默型 - 风趣幽默，活跃气氛</span>\n                                </label>\n                            </div>\n                        </div>\n                    </div>\n                    <div class=\"modal-footer\">\n                        <button class=\"btn btn-secondary\" onclick=\"this.closest('.modal-overlay').remove()\">取消</button>\n                        <button class=\"btn btn-primary\" onclick=\"saveTurtleSoupSettings()\">保存设置</button>\n                    </div>\n                </div>\n            ", document.body.appendChild(_0x9c0f57), _0x9c0f57.style.display = "flex", loadTurtleSoupSettings();
+  _0x9c0f57.className = "modal-overlay", _0x9c0f57.innerHTML = "\n" +
+    "                <div class=\"modal-content turtle-soup-settings-modal\">\n" +
+    "                    <div class=\"modal-header\">\n" +
+    "                        <h3><i class=\"fas fa-cog\"></i> 海龟汤游戏设置</h3>\n" +
+    "                        <button class=\"modal-close\" onclick=\"this.closest('.modal-overlay').remove()\">×</button>\n" +
+    "                    </div>\n" +
+    "                    <div class=\"modal-body\">\n" +
+    "                        <div class=\"setting-section\">\n" +
+    "                            <h4><i class=\"fas fa-list\"></i> 游戏类型偏好</h4>\n" +
+    "                            <div class=\"turtle-soup-types\">\n" +
+    "                                <label class=\"turtle-soup-type-option\">\n" +
+    "                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"classic\" checked>\n" +
+    "                                    <span class=\"type-label\">\n" +
+    "                                        <i class=\"fas fa-brain\"></i>\n" +
+    "                                        <strong>经典推理</strong>\n" +
+    "                                        <small>传统海龟汤，注重逻辑推理</small>\n" +
+    "                                    </span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"turtle-soup-type-option\">\n" +
+    "                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"horror\">\n" +
+    "                                    <span class=\"type-label\">\n" +
+    "                                        <i class=\"fas fa-ghost\"></i>\n" +
+    "                                        <strong>恐怖悬疑</strong>\n" +
+    "                                        <small>带有恐怖元素的推理故事</small>\n" +
+    "                                    </span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"turtle-soup-type-option\">\n" +
+    "                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"funny\">\n" +
+    "                                    <span class=\"type-label\">\n" +
+    "                                        <i class=\"fas fa-laugh\"></i>\n" +
+    "                                        <strong>轻松搞笑</strong>\n" +
+    "                                        <small>幽默有趣的推理题目</small>\n" +
+    "                                    </span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"turtle-soup-type-option\">\n" +
+    "                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"romantic\">\n" +
+    "                                    <span class=\"type-label\">\n" +
+    "                                        <i class=\"fas fa-heart\"></i>\n" +
+    "                                        <strong>浪漫情感</strong>\n" +
+    "                                        <small>以爱情为主题的推理故事</small>\n" +
+    "                                    </span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"turtle-soup-type-option\">\n" +
+    "                                    <input type=\"radio\" name=\"turtleSoupType\" value=\"random\">\n" +
+    "                                    <span class=\"type-label\">\n" +
+    "                                        <i class=\"fas fa-random\"></i>\n" +
+    "                                        <strong>随机选择</strong>\n" +
+    "                                        <small>随机从所有类型中选择</small>\n" +
+    "                                    </span>\n" +
+    "                                </label>\n" +
+    "                            </div>\n" +
+    "                        </div>\n" +
+    "\n" +
+    "                        <div class=\"setting-section\">\n" +
+    "                            <h4><i class=\"fas fa-user-tie\"></i> DM性格设置</h4>\n" +
+    "                            <div class=\"dm-personality-options\">\n" +
+    "                                <label class=\"dm-personality-option\">\n" +
+    "                                    <input type=\"radio\" name=\"dmPersonality\" value=\"friendly\" checked>\n" +
+    "                                    <span>友善型 - 温和耐心，给予鼓励</span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"dm-personality-option\">\n" +
+    "                                    <input type=\"radio\" name=\"dmPersonality\" value=\"mysterious\">\n" +
+    "                                    <span>神秘型 - 保持神秘感，简洁回答</span>\n" +
+    "                                </label>\n" +
+    "                                <label class=\"dm-personality-option\">\n" +
+    "                                    <input type=\"radio\" name=\"dmPersonality\" value=\"humorous\">\n" +
+    "                                    <span>幽默型 - 风趣幽默，活跃气氛</span>\n" +
+    "                                </label>\n" +
+    "                            </div>\n" +
+    "                        </div>\n" +
+    "                    </div>\n" +
+    "                    <div class=\"modal-footer\">\n" +
+    "                        <button class=\"btn btn-secondary\" onclick=\"this.closest('.modal-overlay').remove()\">取消</button>\n" +
+    "                        <button class=\"btn btn-primary\" onclick=\"saveTurtleSoupSettings()\">保存设置</button>\n" +
+    "                    </div>\n" +
+    "                </div>\n" +
+    "            ", document.body.appendChild(_0x9c0f57), _0x9c0f57.style.display = "flex", loadTurtleSoupSettings();
 }
 async function saveTurtleSoupSettings() {
   const _0x5d478f = document.querySelector("input[name=\"turtleSoupType\"]:checked"),
@@ -32321,8 +32626,8 @@ async function generateTodayDiary() {
       _0x501c24 = _0x478bdf.id,
       _0x56859c = await getAsyncChatSettings(_0x501c24),
       _0x1e0515 = chatMessages[_0x501c24] || [],
-      _0x453bd7 = _0x56859c.historyCount || 5,
-      _0x1af481 = _0x1e0515.slice(-_0x453bd7),
+      _0x453bd7 = _0x56859c.historyCount ?? 5,
+      _0x1af481 = _0x453bd7 > 0 ? _0x1e0515.slice(-_0x453bd7) : [],
       _0x1aeeb7 = _0x56859c.crossWindowMemory || 3,
       _0x5b2ad8 = await getVisibleMomentsForCharacter(_0x478bdf.id, _0x1aeeb7);
     let _0x312b60 = "";
@@ -33207,7 +33512,7 @@ async function extractMemoriesWithAI(_0x4f390f, _0x26d9e7, _0x2dca71 = null) {
     !_0x2dca71 && (_0x2dca71 = _0x4f390f);
     const _0x212d56 = "\n# 记忆提取任务\n\n你需要从以下对话中提取两类记忆：核心记忆和情景记忆。\n\n## 角色信息\n- 角色名称: " + _0x2a5fba.name + "\n- 角色设定: " + (_0x2a5fba.bio || "无特殊设定") + "\n\n## 对话内容\n" + _0x26d9e7.map(_0x4bbcd5 => {
         const _0x2bffc7 = _0x4bbcd5.sender === "sent" ? "用户" : _0x2a5fba.name,
-          _0x20b048 = typeof _0x4bbcd5.content === "string" ? _0x4bbcd5.content : "[图片/文件]";
+          _0x20b048 = safeExtractMessageContent(_0x4bbcd5) || "[图片/文件]";
         return _0x2bffc7 + ": " + _0x20b048;
       }).join("\n") + "\n\n## 提取标准\n\n### 核心记忆（importance >= 0.9）\n只有以下类型的信息才能成为核心记忆：\n- 用户的基本信息：真实姓名、生日、职业、家庭成员\n- 重大情感转变：表白、分手、和好、深度情感交流\n- 重要承诺和约定：长期计划、重要约定\n- 关键人生事件：毕业、工作变动、搬家、重要纪念日\n- 角色与用户关系的重大变化\n\n### 情景记忆（importance 0.6-0.8）\n日常但有意义的事件：\n- 一起做的活动和体验\n- 用户的习惯和偏好\n- 有趣的对话和互动\n- 日常生活的分享\n\n## 重要要求：记忆描述必须使用第三人称\n- 用\"用户\"指代用户，用\"" + _0x2a5fba.name + "\"指代角色\n- 不要使用\"我\"、\"你\"等第一、第二人称\n- 例如：\"用户告诉" + _0x2a5fba.name + "自己的生日是...\"而不是\"我的生日是...\"\n\n请严格按照以下JSON格式返回，不要添加任何其他文字：\n\n{\n  \"core_memories\": [\n    {\"fact\": \"简洁的核心事实（使用第三人称）\", \"importance\": 0.9, \"category\": \"类别\"}\n  ],\n  \"episodic_memories\": [\n    {\"fact\": \"情景描述（使用第三人称）\", \"importance\": 0.7, \"category\": \"类别\"}\n  ]\n}\n\n注意：\n1. 只返回JSON，不要有任何解释文字\n2. 如果没有符合标准的记忆，对应数组为空\n3. importance必须是数字，不要用字符串\n4. 确保JSON格式完全正确\n5. 所有fact字段必须使用第三人称描述",
       _0x464792 = await callChatAPI(_0x212d56, _0x2a5fba);
@@ -33646,7 +33951,7 @@ async function logSingleCharacterMemoryStats(_0xc5b3cc, _0x32a2bf, _0x297268) {
       _0x2c91d3 = _0x59af4c.reduce((_0x345c35, _0x46ee65) => _0x345c35 + (_0x46ee65.summary?.["length"] || 0), 0) * 1.5,
       _0x5998ef = _0x3ca29d + _0x3b641e + _0x2aee3 + _0x2c91d3;
     void 0;
-    const _0x67fccd = getCurrentChatSettings().historyCount || 5,
+    const _0x67fccd = getCurrentChatSettings().historyCount ?? 5,
       _0x41dbda = Math.floor(_0x67fccd * 0.3),
       _0x516e88 = _0x67fccd - _0x41dbda;
     void 0;
@@ -35061,7 +35366,7 @@ async function callOfflineChatAPI(_0x70506c, _0x117890) {
     return _0x2a9f36;
   }
 }
-async function generateOfflineResponse(_0x5c87f4) {
+async function generateOfflineResponse(_0x5c87f4, history, requirement) {
   const _0x24f4c3 = currentChatCharacter;
   void 0;
   let _0x2ebab3 = "你现在处于线下剧情模式，需要以纯文本形式回复，不要使用JSON格式。\n\n【重要提示】用户消息中的括号()内容是环境描写、动作描写或心理活动，你可以观察到这些信息作为背景，但不能表现得像是\"听到\"了用户的内心想法。你只能对括号外的实际话语进行回应，可以通过观察用户的可见行为（如犹豫、停顿等）来推测情况，但不能直接回应用户的内心想法。\n\n";
@@ -35133,9 +35438,9 @@ async function generateOfflineResponse(_0x5c87f4) {
   selectedOfflinePresets && selectedOfflinePresets.length > 0 ? (_0x2ebab3 += "【重要】用户自定义剧情预设（请严格遵循，按以下顺序应用）：\n", selectedOfflinePresets.forEach((_0x54aa79, _0x140787) => {
     _0x2ebab3 += _0x140787 + 1 + ". " + _0x54aa79.name + "：\n" + _0x54aa79.content + "\n\n";
   })) : currentChatCharacter?.["isGroup"] ? _0x2ebab3 += "# 群聊剧情模式要求：\n- 以第三人称视角进行情景描写\n- 包含环境描写、动作描写、心理描写\n- 每次回复300-500字，可以包含多个角色的发言和行动\n- 营造群聊的互动氛围和剧情体验\n- 让不同角色有不同的反应和互动\n\n# 群聊角色互动规则：\n- 角色之间禁止产生浪漫关系，浪漫关系只能与用户产生\n- 角色之间可以是竞争关系、友谊关系等\n- 禁止混淆不同角色的人设与性格\n- 保持一致性：每个角色的言行举止都要符合其人设\n- 互动合理：角色之间的互动要符合逻辑\n- 角色感情发展要合理，不要过快或过慢\n\n# 括号内容处理规则\n- **重要**：用户消息中的括号()内容是用户的内心戏、情景描写或旁白\n- 所有角色都**无法直接看见或听见**括号内的内容\n- **严禁**任何角色针对括号内的内容做出直接回应或反应\n- 只能对括号外的明确发言或行为做出回应\n\n# 角色扮演规范\n- 自然地演绎每个角色，不要解释自己是AI\n- 保持每个角色的一致性和真实感\n- 每个角色都要有鲜活立体的人物形象\n- **严格遵守括号内容处理规则**\n\n" : _0x2ebab3 += "# 剧情模式要求：\n- 以第三人称视角进行情景描写\n- 包含环境描写、动作描写、心理描写\n- 每次回复300-500字\n- 营造沉浸式的剧情体验\n\n# 括号内容处理规则\n- **重要**：用户消息中的括号()内容是用户的内心戏、情景描写或旁白\n- 你**无法直接看见或听见**括号内的内容\n- **严禁**针对括号内的内容做出直接回应或反应\n- 只能对括号外的明确发言或行为做出回应\n- 示例：用户说\"你好（希望他能理解我的心情）\"，你只能感知到\"你好\"，无法知道括号内的内容\n\n# 角色扮演规范\n- 自然地演绎角色，不要解释自己是AI\n- 保持角色的一致性和真实感\n- **严格遵守括号内容处理规则**：绝不能回应或提及用户括号内的内心戏或情景描写\n\n";
-  const _0x33387d = _0x59d2fe.historyCount || 5,
-    _0x3843f5 = chatMessages[_0x24f4c3.id] || [],
-    _0x2a3d73 = _0x3843f5.slice(-_0x33387d),
+  const _0x33387d = _0x59d2fe.historyCount ?? 5,
+    _0x3843f5 = history || chatMessages[_0x24f4c3.id] || [],
+    _0x2a3d73 = _0x33387d > 0 ? _0x3843f5.slice(-_0x33387d) : [],
     _0x3fbd7d = _0x2a3d73.filter(_0x4d6380 => !_0x4d6380.isOfflineMode).length,
     _0x30da03 = _0x2a3d73.filter(_0xc917a5 => _0xc917a5.isOfflineMode).length;
   void 0;
@@ -35146,10 +35451,8 @@ async function generateOfflineResponse(_0x5c87f4) {
     _0x2ebab3 += "" + _0x3a5090 + _0x27746c + "：" + _0x148955 + "\n";
   }), _0x2ebab3 += "\n");
   _0x2ebab3 += "用户刚才说：" + _0x5c87f4 + "\n\n请直接以纯文本形式回复，不要使用JSON数组格式，注重情景描写和氛围营造。", void 0;
-  {
-    const _0x1952e1 = await callOfflineChatAPI(_0x2ebab3, _0x24f4c3);
-    return _0x1952e1 || "抱歉，我现在无法回复。";
-  }
+  if (requirement) _0x2ebab3 += "\n用户对本次回复的要求：" + requirement;
+  return callOfflineChatAPI(_0x2ebab3, _0x24f4c3);
 }
 function saveOfflineMessages() {
   if (!currentChatCharacter || !windowId) return;
@@ -35184,110 +35487,9 @@ function saveOfflineMessages() {
   }
 }
 async function regenerateLastOfflineMessage() {
-  if (!currentChatCharacter) return;
-  if (offlineMessages.length === 0) return;
-  let _0x3091bf = -1,
-    _0x2d5819 = null;
-  for (let _0x5b4145 = offlineMessages.length - 1; _0x5b4145 >= 0; _0x5b4145--) {
-    if (offlineMessages[_0x5b4145].sender === "ai") {
-      _0x3091bf = _0x5b4145, _0x2d5819 = offlineMessages[_0x5b4145];
-      break;
-    }
-  }
-  if (_0x3091bf === -1) {
-    showToast("没有找到可重新生成的AI消息", "warning");
-    return;
-  }
-  let _0x2e8f29 = false;
-  for (let _0xe8f7b4 = _0x3091bf + 1; _0xe8f7b4 < offlineMessages.length; _0xe8f7b4++) {
-    if (offlineMessages[_0xe8f7b4].sender === "user") {
-      _0x2e8f29 = true;
-      break;
-    }
-  }
-  let _0x81127 = false;
-  _0x3091bf > 0 && offlineMessages[_0x3091bf - 1].sender === "ai" && (_0x81127 = true);
-  const _0x3d16e5 = !_0x2e8f29 && _0x81127;
-  let _0x202ea2 = -1,
-    _0x42f4cc = null;
-  if (!_0x3d16e5) {
-    for (let _0x4ed2a9 = _0x3091bf - 1; _0x4ed2a9 >= 0; _0x4ed2a9--) {
-      if (offlineMessages[_0x4ed2a9].sender === "user") {
-        _0x202ea2 = _0x4ed2a9, _0x42f4cc = offlineMessages[_0x4ed2a9];
-        break;
-      }
-    }
-    if (_0x202ea2 === -1) {
-      showToast("没有找到对应的用户消息", "warning");
-      return;
-    }
-  }
-  void 0;
-  const _0x889220 = document.querySelector("[data-message-id=\"" + _0x2d5819.id + "\"]");
-  _0x889220 && _0x889220.remove();
-  const _0x17e055 = currentChatCharacter.id,
-    _0x945231 = chatMessages[_0x17e055] || [];
-  void 0;
-  let _0x11e4cd = -1;
-  for (let _0x58df44 = _0x945231.length - 1; _0x58df44 >= 0; _0x58df44--) {
-    if (_0x945231[_0x58df44].isOfflineMode && (_0x945231[_0x58df44].originalMessageId === _0x2d5819.id || _0x945231[_0x58df44].timestamp === _0x2d5819.timestamp && _0x945231[_0x58df44].content === _0x2d5819.content)) {
-      _0x11e4cd = _0x58df44;
-      break;
-    }
-  }
-  if (_0x11e4cd !== -1) {
-    const _0x225c84 = _0x945231[_0x11e4cd];
-    try {
-      await deleteRelatedTimelineEvents(_0x225c84), void 0;
-    } catch (_0x41688f) {}
-    chatMessages[_0x17e055].splice(_0x11e4cd, 1), void 0;
-    try {
-      const _0xd01639 = await db.chatMessages.where("characterId").equals(_0x17e055).and(_0x5e9033 => _0x5e9033.originalMessageId === _0x225c84.id).first();
-      _0xd01639 && (await db.chatMessages.delete(_0xd01639.id), void 0);
-    } catch (_0x181d52) {}
-  } else void 0;
-  await deleteOfflineMessageInternal(_0x2d5819.id), showOfflineLoadingMessage();
-  try {
-    let _0x3d76e1;
-    if (_0x3d16e5) _0x3d76e1 = await generateOfflineContinuation();else {
-      if (_0x42f4cc) _0x3d76e1 = await generateOfflineResponse(_0x42f4cc.content);else {
-        showToast("用户消息不存在，无法重新生成", "error"), hideOfflineLoadingMessage();
-        return;
-      }
-    }
-    const _0x2203ab = {
-      "id": Date.now().toString(),
-      "sender": "ai",
-      "content": _0x3d76e1,
-      "timestamp": new Date().toISOString()
-    };
-    offlineCurrentMessages.push(_0x2203ab), offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
-    const _0x21ce82 = {
-        "id": _0x2203ab.id,
-        "sender": "received",
-        "content": _0x3d76e1,
-        "timestamp": Date.now() + 1,
-        "type": "text",
-        "isOfflineMode": true
-      },
-      _0x5c778d = currentChatCharacter.id;
-    !chatMessages[_0x5c778d] && (chatMessages[_0x5c778d] = []);
-    chatMessages[_0x5c778d].push(_0x21ce82);
-    try {
-      const _0x81e7c6 = phoneMessageKey(_0x5c778d, _0x21ce82);
-      await db.chatMessages.add({
-        "id": _0x81e7c6,
-        "characterId": _0x5c778d,
-        "timestamp": _0x21ce82.timestamp,
-        "messageOrder": chatMessages[_0x5c778d].length - 1,
-        "originalMessageId": _0x21ce82.id,
-        "messageData": _0x21ce82
-      }), void 0;
-    } catch (_0xa3c7c3) {}
-    hideOfflineLoadingMessage(), renderOfflineMessages(), saveOfflineMessages(), scrollOfflineMessagesToBottom(), showToast("AI回复已重新生成", "success"), void 0;
-  } catch (_0x587d01) {
-    hideOfflineLoadingMessage(), showToast("重新生成失败", "error");
-  }
+  const last = offlineMessages.slice().reverse().find(item => item.sender === "ai");
+  if (!last) return showToast("没有找到可重新生成的AI消息", "warning");
+  await regenerateOfflineMessage(last.id, false);
 }
 function addOfflineMessageLongPressListener(_0x307788, _0x1a26b7) {
   let _0x2790ac = null,
@@ -35401,160 +35603,69 @@ async function saveEditedOfflineMessage(_0x5ab110) {
   const _0x261781 = document.querySelector(".modal");
   if (_0x261781) _0x261781.remove();
 }
-async function regenerateOfflineMessage(_0x4a9bdd) {
-  const _0x5a8e1d = offlineMessages.findIndex(_0x3b7303 => _0x3b7303.id === _0x4a9bdd);
-  if (_0x5a8e1d === -1) return;
-  const _0x4a49d3 = offlineMessages[_0x5a8e1d];
-  if (_0x4a49d3.sender !== "ai") return;
-  const _0x1beb0d = await showRegenerateModal();
-  if (_0x1beb0d === null) return;
-  _0x1beb0d && (window._currentRegenerateRequirement = _0x1beb0d, void 0);
-  let _0x32dde2 = false;
-  for (let _0x47b964 = _0x5a8e1d + 1; _0x47b964 < offlineMessages.length; _0x47b964++) {
-    if (offlineMessages[_0x47b964].sender === "user") {
-      _0x32dde2 = true;
-      break;
-    }
-  }
-  let _0x37b6d5 = false;
-  _0x5a8e1d > 0 && offlineMessages[_0x5a8e1d - 1].sender === "ai" && (_0x37b6d5 = true);
-  const _0xeab000 = !_0x32dde2 && _0x37b6d5;
-  let _0x6f9149 = -1,
-    _0x14af98 = null;
-  if (!_0xeab000) {
-    _0x6f9149 = _0x5a8e1d - 1;
-    while (_0x6f9149 >= 0 && offlineMessages[_0x6f9149].sender !== "user") {
-      _0x6f9149--;
-    }
-    if (_0x6f9149 < 0) {
-      showToast("找不到对应的用户消息", "error");
-      return;
-    }
-    _0x14af98 = offlineMessages[_0x6f9149];
-  }
-  void 0;
-  const _0x20b200 = document.querySelector("[data-message-id=\"" + _0x4a9bdd + "\"]");
-  _0x20b200 && _0x20b200.remove();
-  const _0x55a516 = currentChatCharacter.id,
-    _0x558ed8 = chatMessages[_0x55a516] || [];
-  void 0;
-  let _0x4c18dc = -1;
-  for (let _0x4414c5 = _0x558ed8.length - 1; _0x4414c5 >= 0; _0x4414c5--) {
-    if (_0x558ed8[_0x4414c5].isOfflineMode && (_0x558ed8[_0x4414c5].originalMessageId === _0x4a9bdd || _0x558ed8[_0x4414c5].timestamp === _0x4a49d3.timestamp && _0x558ed8[_0x4414c5].content === _0x4a49d3.content)) {
-      _0x4c18dc = _0x4414c5;
-      break;
-    }
-  }
-  if (_0x4c18dc !== -1) {
-    const _0x35bac0 = _0x558ed8[_0x4c18dc];
-    try {
-      await deleteRelatedTimelineEvents(_0x35bac0), void 0;
-    } catch (_0x41cef1) {}
-    chatMessages[_0x55a516].splice(_0x4c18dc, 1), void 0;
-    try {
-      const _0x22bec0 = await db.chatMessages.where("characterId").equals(_0x55a516).and(_0x4a97de => _0x4a97de.originalMessageId === _0x35bac0.id).first();
-      _0x22bec0 && (await db.chatMessages.delete(_0x22bec0.id), void 0);
-    } catch (_0x23d36d) {}
-  } else void 0;
-  await deleteOfflineMessageInternal(_0x4a9bdd), showOfflineLoadingMessage();
+async function regenerateOfflineMessage(id, ask = true) {
+  if (!currentChatCharacter) return;
+  const characterId = currentChatCharacter.id;
+  const index = offlineMessages.findIndex(item => String(item.id) === String(id));
+  const target = offlineMessages[index];
+  if (target?.sender !== "ai") return;
+  const history = chatMessages[characterId] || [];
+  const position = history.findIndex(item => item.isOfflineMode && String(item.id) === String(id));
+  const previous = history[position];
+  if (!previous) return showToast("没有找到这条回复", "warning");
+  const continuation = offlineMessages[index - 1]?.sender === "ai" &&
+    !offlineMessages.slice(index + 1).some(item => item.sender === "user");
+  const prompt = offlineMessages.slice(0, index).reverse().find(item => item.sender === "user");
+  if (!continuation && !prompt) return showToast("没有找到对应的用户消息", "warning");
+  const requirement = ask ? await showRegenerateModal() : "";
+  if (requirement === null || currentChatCharacter?.id !== characterId) return;
+  showOfflineLoadingMessage();
   try {
-    let _0x198cce;
-    if (_0xeab000) _0x198cce = await generateOfflineContinuation();else {
-      if (_0x14af98) _0x198cce = await generateOfflineResponse(_0x14af98.content);else {
-        showToast("用户消息不存在，无法重新生成", "error"), hideOfflineLoadingMessage();
-        return;
-      }
-    }
-    const _0x25a665 = {
-      "id": Date.now().toString(),
-      "sender": "ai",
-      "content": _0x198cce,
-      "timestamp": new Date().toISOString()
-    };
-    offlineCurrentMessages.push(_0x25a665), offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
-    const _0xfe0172 = {
-        "id": _0x25a665.id,
-        "sender": "received",
-        "content": _0x198cce,
-        "timestamp": Date.now() + 1,
-        "type": "text",
-        "isOfflineMode": true
-      },
-      _0x446663 = currentChatCharacter.id;
-    !chatMessages[_0x446663] && (chatMessages[_0x446663] = []);
-    chatMessages[_0x446663].push(_0xfe0172);
-    try {
-      const _0xc1e3f6 = phoneMessageKey(_0x446663, _0xfe0172);
-      await db.chatMessages.add({
-        "id": _0xc1e3f6,
-        "characterId": _0x446663,
-        "timestamp": _0xfe0172.timestamp,
-        "messageOrder": chatMessages[_0x446663].length - 1,
-        "originalMessageId": _0xfe0172.id,
-        "messageData": _0xfe0172
-      }), void 0;
-    } catch (_0x50987e) {}
-    hideOfflineLoadingMessage(), renderOfflineMessages(), saveOfflineMessages(), scrollOfflineMessagesToBottom(), showToast("AI回复已重新生成", "success"), void 0;
-  } catch (_0xda458c) {
-    hideOfflineLoadingMessage(), showToast("重新生成失败", "error");
+    // Keep the original visible and stored while generating from the preceding conversation.
+    const context = history.slice(0, position);
+    const content = continuation ? await generateOfflineContinuation(context, requirement)
+      : await generateOfflineResponse(prompt.content, context, requirement);
+    if (typeof content !== "string" || !content.trim()) throw new Error("空回复");
+    if (currentChatCharacter?.id !== characterId || !offlineMessages.includes(target) ||
+      chatMessages[characterId]?.[position] !== previous) return;
+    const replacement = { ...previous, content };
+    const row = chatRow(characterId, replacement, position);
+    await db.transaction("rw", db.chatMessages, async () => {
+      const stored = await db.chatMessages.get(row.id);
+      if (stored?.messageData?.content !== previous.content) throw new Error("原回复已变更");
+      await db.chatMessages.put(row);
+    });
+    history[position] = replacement;
+    if (currentChatCharacter?.id !== characterId || !offlineMessages.includes(target)) return;
+    target.content = content;
+    saveOfflineMessages();
+    renderOfflineMessages();
+    scrollOfflineMessagesToBottom();
+    showToast("AI回复已重新生成", "success");
+  } catch {
+    showToast("重新生成失败", "error");
   } finally {
-    window._currentRegenerateRequirement = null;
+    hideOfflineLoadingMessage();
   }
 }
-async function deleteOfflineMessageInternal(_0x206130) {
-  const _0x260bc4 = offlineMessages.findIndex(_0x8bc3a => _0x8bc3a.id === _0x206130);
-  if (_0x260bc4 === -1) return;
-  const _0x403749 = offlineMessages[_0x260bc4],
-    _0x1da514 = currentChatCharacter.id;
-  const _0xfac162 = offlineHistoryMessages.some(_0x1574c9 => _0x1574c9.id === _0x206130),
-    _0x42edb3 = offlineCurrentMessages.some(_0xb7cc2 => _0xb7cc2.id === _0x206130);
-  if (chatMessages[_0x1da514]) {
-    const _0x43a60d = [];
-    chatMessages[_0x1da514].forEach((_0x9b7542, _0x2e4e0c) => {
-      if (_0x9b7542.isOfflineMode) {
-        const _0x2777d2 = new Date(_0x403749.timestamp).getTime(),
-          _0x5da4ff = _0x403749.content,
-          _0xe5ab02 = _0x9b7542.originalMessageId === _0x206130 || _0x9b7542.id === _0x206130 || _0x9b7542.id.toString() === _0x206130,
-          _0x4c289e = Math.abs(_0x9b7542.timestamp - _0x2777d2) < 2000 && _0x9b7542.content === _0x5da4ff,
-          _0x34915c = Math.abs(_0x9b7542.timestamp - _0x2777d2) < 1000 && (_0x9b7542.sender === "sent" && _0x403749.sender === "user" || _0x9b7542.sender === "received" && _0x403749.sender === "ai"),
-          _0x463857 = _0x403749.isContinuation && _0x9b7542.content.includes(_0x5da4ff.substring(0, 30)),
-          _0x13a15c = _0xe5ab02 || _0x4c289e || _0x34915c || _0x463857;
-        _0x13a15c && _0x43a60d.push(_0x2e4e0c);
-      }
-    }), _0x43a60d.reverse().forEach(_0x2d94e9 => {
-      chatMessages[_0x1da514].splice(_0x2d94e9, 1);
-    }), void 0;
-  }
-  if (_0xfac162) {
-    const _0xa5ecd9 = offlineHistoryMessages.findIndex(_0x4f94be => _0x4f94be.id === _0x206130);
-    _0xa5ecd9 !== -1 && offlineHistoryMessages.splice(_0xa5ecd9, 1);
-  }
-  if (_0x42edb3) {
-    const _0x222dd3 = offlineCurrentMessages.findIndex(_0x239673 => _0x239673.id === _0x206130);
-    _0x222dd3 !== -1 && offlineCurrentMessages.splice(_0x222dd3, 1);
-  }
-  offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages], saveOfflineMessages();
-  try {
-    const _0x8e778d = "offlineMessages_" + _0x1da514 + "_" + windowId,
-      _0x3dc91d = localStorage.getItem(_0x8e778d);
-    if (_0x3dc91d) {
-      const _0x4308c6 = JSON.parse(_0x3dc91d);
-      _0x4308c6.currentMessages && (_0x4308c6.currentMessages = _0x4308c6.currentMessages.filter(_0x19f55b => _0x19f55b.id !== _0x206130), localStorage.setItem(_0x8e778d, JSON.stringify(_0x4308c6)), void 0);
-    }
-  } catch (_0x52a2ca) {}
-  try {
-    const _0x1b9a3a = new Date(_0x403749.timestamp).getTime(),
-      _0x2c6100 = _0x403749.content,
-      _0x130df9 = [],
-      _0x5241a0 = await db.chatMessages.where("characterId").equals(_0x1da514).and(_0x5dc37d => _0x5dc37d.originalMessageId === _0x206130).toArray();
-    _0x130df9.push(..._0x5241a0);
-    const _0x41db06 = await db.chatMessages.where("characterId").equals(_0x1da514).and(_0xee4bf7 => _0xee4bf7.messageData && _0xee4bf7.messageData.id === _0x206130).toArray();
-    _0x130df9.push(..._0x41db06);
-    const _0x31b083 = await db.chatMessages.where("characterId").equals(_0x1da514).and(_0x5abf9a => _0x5abf9a.messageData && _0x5abf9a.messageData.isOfflineMode && Math.abs(_0x5abf9a.messageData.timestamp - _0x1b9a3a) < 2000 && _0x5abf9a.messageData.content === _0x2c6100).toArray();
-    _0x130df9.push(..._0x31b083);
-    const _0x167827 = _0x130df9.filter((_0x32253c, _0x525c19, _0x43bf98) => _0x525c19 === _0x43bf98.findIndex(_0x8870d6 => _0x8870d6.id === _0x32253c.id));
-    _0x167827.length > 0 ? (await db.chatMessages.bulkDelete(_0x167827.map(_0x82e701 => _0x82e701.id)), void 0) : void 0;
-  } catch (_0x5ce13a) {}
+async function deleteOfflineMessages(ids) {
+  const characterId = currentChatCharacter.id;
+  const selected = new Set(ids.map(String));
+  const matches = item => selected.has(String(item.id));
+  const history = chatMessages[characterId] || [];
+  const targets = history.filter(item => item.isOfflineMode && matches(item));
+  await db.transaction("rw", db.chatMessages, async () => {
+    await db.chatMessages.bulkDelete(targets.map(item => phoneMessageKey(characterId, item)));
+  });
+  chatMessages[characterId] = (chatMessages[characterId] || []).filter(item => !item.isOfflineMode || !matches(item));
+  if (currentChatCharacter?.id !== characterId) return;
+  const removed = offlineHistoryMessages.filter(matches).length;
+  offlineHistoryMessages = offlineHistoryMessages.filter(item => !matches(item));
+  offlineHistoryLoadedCount -= removed;
+  offlineHistoryTotalCount -= removed;
+  offlineCurrentMessages = offlineCurrentMessages.filter(item => !matches(item));
+  offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
+  saveOfflineMessages();
 }
 function enterOfflineMultiSelectMode(_0x36c34f) {
   const _0x5a036a = document.querySelector(".offline-message-menu");
@@ -35599,8 +35710,11 @@ async function confirmOfflineMultiDelete() {
   const _0x1c18e9 = "确定要删除选中的 " + selectedOfflineMessageIds.size + " 条消息吗？此操作不可撤销。";
   if (!confirm(_0x1c18e9)) return;
   const _0x51e3bd = Array.from(selectedOfflineMessageIds);
-  for (const _0x309b00 of _0x51e3bd) {
-    await deleteOfflineMessageInternal(_0x309b00);
+  try {
+    await deleteOfflineMessages(_0x51e3bd);
+  } catch {
+    showToast("删除失败，请重试。", "error");
+    return;
   }
   isOfflineMultiSelectMode = false, selectedOfflineMessageIds.clear();
   const _0x470991 = document.querySelector(".offline-selection-controls");
@@ -35612,101 +35726,18 @@ async function confirmOfflineMultiDelete() {
   const _0x20e02c = document.querySelector(".offline-mode-header .back-btn");
   _0x20e02c && (_0x20e02c.style.display = "block"), renderOfflineMessages(), showToast("已删除 " + _0x51e3bd.length + " 条消息", "success");
 }
-async function deleteOfflineMessage(_0x56b0b1) {
-  const _0x23c868 = offlineMessages.findIndex(_0x22ea0b => _0x22ea0b.id === _0x56b0b1);
-  if (_0x23c868 === -1) return;
-  const _0x31dbc3 = offlineMessages[_0x23c868],
-    _0x1e7d1f = offlineHistoryMessages.some(_0x567f34 => _0x567f34.id === _0x56b0b1),
-    _0x20ff96 = offlineCurrentMessages.some(_0xc85d61 => _0xc85d61.id === _0x56b0b1),
-    _0x1afcb8 = _0x31dbc3.sender === "user" ? "确定要删除这条消息吗？这将同时删除存储的记忆数据。" : "确定要删除这条AI回复吗？这将同时删除存储的记忆数据。";
-  if (confirm(_0x1afcb8)) {
-    const _0x66b37a = currentChatCharacter.id;
-    if (chatMessages[_0x66b37a]) {
-      const _0x368357 = offlineMessages[_0x23c868],
-        _0x5ef57e = new Date(_0x368357.timestamp).getTime(),
-        _0x416fa3 = _0x368357.content,
-        _0x59aa0d = [];
-      chatMessages[_0x66b37a].forEach((_0x2c9ef4, _0x4482a6) => {
-        const _0x220b09 = _0x2c9ef4.originalMessageId === _0x56b0b1 || _0x2c9ef4.id === _0x56b0b1,
-          _0x558f3f = _0x2c9ef4.isOfflineMode && Math.abs(_0x2c9ef4.timestamp - _0x5ef57e) < 2000 && _0x2c9ef4.content === _0x416fa3,
-          _0x2ad632 = _0x2c9ef4.isOfflineMode && Math.abs(_0x2c9ef4.timestamp - _0x5ef57e) < 1000 && (_0x2c9ef4.sender === "sent" && _0x31dbc3.sender === "user" || _0x2c9ef4.sender === "received" && _0x31dbc3.sender === "ai");
-        (_0x220b09 || _0x558f3f || _0x2ad632) && (_0x59aa0d.push(_0x4482a6), void 0);
-      }), _0x59aa0d.reverse().forEach(_0x31de87 => {
-        chatMessages[_0x66b37a].splice(_0x31de87, 1);
-      });
-      try {
-        const _0x2bcd05 = [],
-          _0x950646 = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x528b02 => _0x528b02.originalMessageId === _0x56b0b1).toArray();
-        _0x2bcd05.push(..._0x950646);
-        const _0x303ed7 = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x51b383 => _0x51b383.messageData && _0x51b383.messageData.id === _0x56b0b1).toArray();
-        _0x2bcd05.push(..._0x303ed7);
-        const _0x2a17f9 = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x20d9bd => _0x20d9bd.messageData && _0x20d9bd.messageData.isOfflineMode && Math.abs(_0x20d9bd.messageData.timestamp - _0x5ef57e) < 2000 && _0x20d9bd.messageData.content === _0x416fa3).toArray();
-        _0x2bcd05.push(..._0x2a17f9);
-        const _0x67985c = _0x2bcd05.filter((_0x32f2f0, _0x39e3b6, _0x2d5ed8) => _0x39e3b6 === _0x2d5ed8.findIndex(_0x54385e => _0x54385e.id === _0x32f2f0.id));
-        _0x67985c.length > 0 ? (await db.chatMessages.bulkDelete(_0x67985c.map(_0x12fd15 => _0x12fd15.id)), _0x67985c.forEach(_0x365063 => {})) : void 0;
-      } catch (_0x5eb3ce) {}
-    }
-    if (_0x1e7d1f) {
-      const _0x2f9214 = offlineHistoryMessages.findIndex(_0x54f555 => _0x54f555.id === _0x56b0b1);
-      if (_0x2f9214 !== -1) {
-        offlineHistoryMessages.splice(_0x2f9214, 1);
-        try {
-          let _0x3246be = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x1572d5 => _0x1572d5.messageData && _0x1572d5.messageData.isOfflineMode && _0x1572d5.originalMessageId === _0x56b0b1).first();
-          if (!_0x3246be) {
-            const _0x38c535 = new Date(_0x31dbc3.timestamp).getTime();
-            _0x3246be = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x36a014 => _0x36a014.messageData && _0x36a014.messageData.isOfflineMode && Math.abs(_0x36a014.messageData.timestamp - _0x38c535) < 5000).first();
-          }
-          _0x3246be ? (await db.chatMessages.delete(_0x3246be.id), void 0) : void 0;
-          if (chatMessages[_0x66b37a]) {
-            const _0x3a6590 = new Date(_0x31dbc3.timestamp).getTime(),
-              _0x436981 = [];
-            chatMessages[_0x66b37a].forEach((_0x14090e, _0x36f88d) => {
-              _0x14090e.isOfflineMode && (_0x14090e.originalMessageId === _0x56b0b1 || Math.abs(_0x14090e.timestamp - _0x3a6590) < 1000 && _0x14090e.content === _0x31dbc3.content) && _0x436981.push(_0x36f88d);
-            }), _0x436981.reverse().forEach(_0x4f0876 => {
-              chatMessages[_0x66b37a].splice(_0x4f0876, 1);
-            }), !_0x3246be && void 0;
-          }
-        } catch (_0x3d8290) {}
-        offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages], showToast("历史消息已删除", "success");
-      }
-    } else {
-      if (_0x20ff96) {
-        const _0x260291 = offlineCurrentMessages.findIndex(_0x4af723 => _0x4af723.id === _0x56b0b1);
-        if (_0x260291 !== -1) {
-          if (_0x31dbc3.sender === "user") {
-            offlineCurrentMessages.splice(_0x260291, 1);
-            if (_0x260291 < offlineCurrentMessages.length && offlineCurrentMessages[_0x260291].sender === "ai") {
-              const _0x12b0d0 = offlineCurrentMessages[_0x260291],
-                _0x1c0a41 = new Date(_0x12b0d0.timestamp).getTime(),
-                _0x1bd066 = [];
-              chatMessages[_0x66b37a].forEach((_0x3cedd7, _0x3f04cf) => {
-                _0x3cedd7.isOfflineMode && _0x3cedd7.sender === "received" && (_0x3cedd7.originalMessageId === _0x12b0d0.id || Math.abs(_0x3cedd7.timestamp - _0x1c0a41) < 1000 && _0x3cedd7.content === _0x12b0d0.content) && _0x1bd066.push(_0x3f04cf);
-              }), _0x1bd066.reverse().forEach(_0x112db0 => {
-                chatMessages[_0x66b37a].splice(_0x112db0, 1);
-              }), offlineCurrentMessages.splice(_0x260291, 1);
-            }
-          } else offlineCurrentMessages.splice(_0x260291, 1);
-          offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
-        }
-      }
-    }
-    saveOfflineMessages();
-    try {
-      const _0x3398b5 = "offlineMessages_" + _0x66b37a + "_" + windowId,
-        _0x34cef5 = localStorage.getItem(_0x3398b5);
-      if (_0x34cef5) {
-        const _0x30b2fc = JSON.parse(_0x34cef5);
-        _0x30b2fc.currentMessages && (_0x30b2fc.currentMessages = _0x30b2fc.currentMessages.filter(_0x4a164f => _0x4a164f.id !== _0x56b0b1), localStorage.setItem(_0x3398b5, JSON.stringify(_0x30b2fc)), void 0);
-      }
-    } catch (_0x3a72a1) {}
-    try {
-      const _0x523ef6 = await db.chatMessages.where("characterId").equals(_0x66b37a).and(_0x47cdea => _0x47cdea.messageData && (_0x47cdea.originalMessageId === _0x56b0b1 || _0x47cdea.messageData.timestamp === _0x31dbc3.timestamp && _0x47cdea.messageData.content === _0x31dbc3.content)).toArray();
-      _0x523ef6.length > 0 ? (await db.chatMessages.bulkDelete(_0x523ef6.map(_0x1bba94 => _0x1bba94.id)), void 0) : void 0;
-    } catch (_0x55ee9e) {}
-    renderOfflineMessages(), showToast("消息和记忆数据已删除", "success");
+async function deleteOfflineMessage(id) {
+  const target = offlineMessages.find(item => String(item.id) === String(id));
+  if (!target) return;
+  document.querySelector(".offline-message-menu")?.remove();
+  if (!confirm("确定要删除这条消息吗？此操作不可撤销。")) return;
+  try {
+    await deleteOfflineMessages([id]);
+    renderOfflineMessages();
+    showToast("消息已删除", "success");
+  } catch {
+    showToast("删除失败，请重试。", "error");
   }
-  const _0x416f48 = document.querySelector(".offline-message-menu");
-  if (_0x416f48) _0x416f48.remove();
 }
 function showOfflineLoadingMessage() {
   const _0x3d84df = document.getElementById("offline-chat-messages"),
@@ -35792,7 +35823,7 @@ function hideLoadingModal(_0x2cd3f7) {
   const _0x1de474 = document.getElementById(_0x2cd3f7);
   _0x1de474 && _0x1de474.remove();
 }
-async function generateOfflineContinuation() {
+async function generateOfflineContinuation(history, requirement) {
   const _0x317cd3 = currentChatCharacter;
   void 0;
   let _0x1996da = "你现在处于线下剧情模式，需要以纯文本形式回复，不要使用JSON格式。\n\n【重要提示】用户消息中的括号()内容是环境描写、动作描写或心理活动，你可以观察到这些信息作为背景，但不能表现得像是\"听到\"了用户的内心想法。你只能对括号外的实际话语进行回应，可以通过观察用户的可见行为（如犹豫、停顿等）来推测情况，但不能直接回应用户的内心想法。\n\n";
@@ -35854,9 +35885,9 @@ async function generateOfflineContinuation() {
   selectedOfflinePresets && selectedOfflinePresets.length > 0 ? (_0x1996da += "【重要】用户自定义剧情预设（请严格遵循，按以下顺序应用）：\n", selectedOfflinePresets.forEach((_0x238b3e, _0x3e1a0c) => {
     _0x1996da += _0x3e1a0c + 1 + ". " + _0x238b3e.name + "：\n" + _0x238b3e.content + "\n\n";
   })) : _0x1996da += "默认剧情模式要求：\n- 以第三人称视角进行情景描写\n- 包含环境描写、动作描写、心理描写\n- 每次回复300-500字\n- 营造沉浸式的剧情体验\n- **重要**：用户消息中的括号()内容是环境描写、动作描写或心理活动，你可以观察到这些信息作为背景，但不能表现得像是\"听到\"了用户的内心想法。你只能对括号外的实际话语进行回应，可以通过观察用户的可见行为（如犹豫、停顿等）来推测情况，但不能直接回应用户的内心想法\n\n";
-  const _0x91d8cf = _0x977b7d.historyCount || 5,
-    _0x1b2884 = chatMessages[_0x317cd3.id] || [],
-    _0x5af231 = _0x1b2884.slice(-_0x91d8cf),
+  const _0x91d8cf = _0x977b7d.historyCount ?? 5,
+    _0x1b2884 = history || chatMessages[_0x317cd3.id] || [],
+    _0x5af231 = _0x91d8cf > 0 ? _0x1b2884.slice(-_0x91d8cf) : [],
     _0x5ca031 = _0x5af231.filter(_0x491e9f => !_0x491e9f.isOfflineMode).length,
     _0x14d99a = _0x5af231.filter(_0x5857bd => _0x5857bd.isOfflineMode).length;
   void 0;
@@ -35866,10 +35897,8 @@ async function generateOfflineContinuation() {
     _0x1996da += _0x34527c + "：" + _0x2f4bec + "\n";
   }), _0x1996da += "\n");
   _0x1996da += "请基于以上信息，以" + _0x317cd3.name + "的身份继续这个剧情。直接输出续写内容：", void 0;
-  {
-    const _0x36a2a3 = await callOfflineChatAPI(_0x1996da, _0x317cd3);
-    return _0x36a2a3 || "抱歉，我现在无法继续剧情。";
-  }
+  if (requirement) _0x1996da += "\n用户对本次回复的要求：" + requirement;
+  return callOfflineChatAPI(_0x1996da, _0x317cd3);
 }
 function formatOfflineText(text) {
   return escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
@@ -36656,8 +36685,8 @@ function applyOfflineUISettings() {
   currentChatCharacter && loadAndApplyOfflineTopBarColors(currentChatCharacter.id);
 }
 async function resetOfflineUISettings() {
-  if (confirm("确定要重置所有界面设置为默认值吗？")) {
-    offlineUISettings = {
+  if (currentChatCharacter && confirm("确定要重置所有界面设置为默认值吗？")) {
+    const defaults = {
       "myBubbleColor": "#BED6EF",
       "aiBubbleColor": "#f0f0f0",
       "bubbleOpacity": 0.9,
@@ -36685,10 +36714,23 @@ async function resetOfflineUISettings() {
         "aiItalic": [],
         "aiBold": []
       }
-    }, document.getElementById("offline-wallpaper-file").value = "";
-    if (currentChatCharacter) try {
-      await db.offlineUISettings.delete(currentChatCharacter.id + "_ui_settings"), void 0;
-    } catch (_0x107e44) {}
+    };
+    const characterId = currentChatCharacter.id;
+    const scope = windowId ? characterId + "_" + windowId : characterId;
+    try {
+      await db.offlineUISettings.put({
+        id: scope + "_ui_settings", characterId, windowId: windowId || null, settings: defaults, timestamp: Date.now()
+      });
+      localStorage.removeItem("offlineUISettings_" + scope);
+      if (windowId) localStorage.removeItem("offlineUISettings_" + characterId);
+    } catch {
+      showToast("重置失败，请重试。", "error");
+      return;
+    }
+    if (currentChatCharacter?.id !== characterId) return;
+    offlineUISettings = defaults;
+    document.getElementById("offline-wallpaper-file").value = "";
+    applyOfflineUISettings();
     updateOfflineUISettingsForm(), updateOfflinePreview(), showToast("界面设置已重置", "success");
   }
 }

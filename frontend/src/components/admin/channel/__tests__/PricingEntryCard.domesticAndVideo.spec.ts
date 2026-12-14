@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { defineComponent, h } from 'vue'
 import PricingEntryCard from '../PricingEntryCard.vue'
-import { createDefaultTimePricingForm, createDefaultVideoPricingForm, type PricingFormEntry } from '../types'
+import { apiVideoPricingToForm, formVideoPricingToAPI, createDefaultTimePricingForm, createDefaultVideoPricingForm, type PricingFormEntry } from '../types'
 
 vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
@@ -344,5 +344,46 @@ describe('PricingEntryCard domestic CNY & video pricing', () => {
     await tierWrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
     await Promise.resolve()
     expect(tierFetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('视频价格表单往返转换', () => {
+  it('仅配置模式价的价卡增加模型时不触发自动填价', async () => {
+    const fetchModelDefaultPricing = vi.fn()
+    const wrapper = mount(PricingEntryCard, {
+      props: {
+        entry: baseEntry({
+          billing_mode: 'video',
+          video_pricing: apiVideoPricingToForm({ mode_prices: { 'image-to-video': { '1080p': 14 } } }),
+        }),
+        platform: 'openai', fetchModelDefaultPricing,
+      },
+      global: { stubs: globalStubs },
+    })
+    await wrapper.find('[data-testid="add-deepseek-model"]').trigger('click')
+    expect(fetchModelDefaultPricing).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { default_resolution: '1080p' },
+    { mode_prices: { 'image-to-video': { '1080p': 14, '720p': 0 } } },
+    { charge_reference_video_duration: true },
+    { reference_video_second_prices: { '1080p': 0.35 } },
+  ])('按秒默认价格仍保留单独的扩展计费配置 %j', rules => {
+    const form = apiVideoPricingToForm({ unit: 'per_second', ...rules })
+    expect(formVideoPricingToAPI('video', form)).toMatchObject(rules)
+    expect(formVideoPricingToAPI('token', form)).toBeNull()
+  })
+
+  it('修改音频单价时保留模式、分辨率和参考视频价格', () => {
+    const pricing = {
+      unit: 'per_request' as const, default_resolution: '1080p',
+      mode_prices: { 'image-to-video': { '1080p': 14 } },
+      reference_video_second_prices: { '1080p': 0.35 }, charge_reference_video_duration: false,
+      audio_price: 1, audio_multiplier: 1.5, duration_tiers: [],
+    }
+    const form = apiVideoPricingToForm(pricing)
+    form.audio_price = '2'
+    expect(formVideoPricingToAPI('video', form)).toEqual({ ...pricing, audio_price: 2 })
   })
 })

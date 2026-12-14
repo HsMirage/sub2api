@@ -167,16 +167,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrDuplicateModelField.Error())
 		return
 	}
-	var requestInfo service.GrokMediaRequestInfo
+	var requestInfo, miniMaxExtended service.GrokMediaRequestInfo
 	switch endpoint {
 	case service.SeedanceEndpointCreate:
 		requestInfo, err = service.ParseSeedanceRequest(body)
 	case service.MiniMaxH3EndpointCreate:
-		if groupUsesExtendedMiniMaxH3Video(apiKey.Group) {
-			requestInfo, err = service.ParseMiniMaxH3RequestWithOptions(contentType, body, service.SeedanceVideoBillingMaxDurationSeconds, 50000, true)
-		} else {
-			requestInfo, err = service.ParseMiniMaxH3RequestWithContentType(contentType, body)
-		}
+		// Resolve routing and moderation inputs without applying the primary
+		// group's duration limit to a different candidate group.
+		requestInfo, err = service.ParseMiniMaxH3RequestWithOptions(contentType, body, service.SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		miniMaxExtended = requestInfo
+
 	default:
 		requestInfo = service.ParseGrokMediaRequest(contentType, body)
 		err = requestInfo.ParseErr
@@ -647,8 +647,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					return
 				}
 				if h.gatewayService.HasGroupVideoPricingCardForMiniMaxH3(requestCtx, routingModel, apiKey) {
+					requestInfo = miniMaxExtended
 					requestCtx = service.WithMiniMaxH3ExtendedVideo(requestCtx)
 				} else {
+					requestInfo, err = parseLegacyMiniMaxRequest(contentType, body, miniMaxExtended)
+					if err != nil {
+						h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+						return
+					}
 					quote, quoteErr := service.QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, requestInfo.DurationSeconds)
 					if quoteErr != nil {
 						h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", quoteErr.Error())
@@ -1161,16 +1167,14 @@ func prepareGrokVideoCompletionBilling(
 	return &merged
 }
 
-func groupUsesExtendedMiniMaxH3Video(group *service.Group) bool {
-	if group == nil || len(group.VideoModelPrices[service.MiniMaxH3PriceFamily]) > 0 {
-		return false
+// The legacy parser only understands seconds. Reject the extended duration
+// alias if it would otherwise be silently billed at the default duration.
+func parseLegacyMiniMaxRequest(contentType string, body []byte, extended service.GrokMediaRequestInfo) (service.GrokMediaRequestInfo, error) {
+	info, err := service.ParseMiniMaxH3RequestWithContentType(contentType, body)
+	if err == nil && info.DurationSeconds != extended.DurationSeconds {
+		return info, errors.New("this video group requires seconds instead of duration")
 	}
-	for i := range group.ModelPricing {
-		if group.ModelPricing[i].BillingMode == service.BillingModeVideo {
-			return true
-		}
-	}
-	return false
+	return info, err
 }
 
 func firstNonEmptyString(values ...string) string {

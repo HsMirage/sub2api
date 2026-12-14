@@ -20,6 +20,10 @@ export interface ChannelVideoDurationTier {
 }
 
 export interface ChannelVideoPricing {
+  default_resolution?: string
+  mode_prices?: Record<string, Record<string, number>>
+  charge_reference_video_duration?: boolean
+  reference_video_second_prices?: Record<string, number>
   unit?: ChannelVideoUnit | ''
   audio_price?: number | null
   audio_multiplier?: number | null

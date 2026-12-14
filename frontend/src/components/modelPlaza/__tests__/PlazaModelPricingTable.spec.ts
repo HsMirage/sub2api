@@ -1021,6 +1021,38 @@ describe('PlazaModelPricingTable 移动端卡片视图 (< 768px)', () => {
     }
   }
 
+  it('电脑和手机展示视频按次价格、分档、参考附加费与音频规则，所有单价应用独立倍率', async () => {
+    const vp = mockMobileViewport()
+    try {
+      const model = tokenModel({ name: 'video', official_pricing: null })
+      model.pricing = {
+        ...model.pricing!, billing_mode: 'video', per_request_price: 12,
+        video_pricing: {
+          unit: 'per_request', default_resolution: '1080p',
+          mode_prices: { 'image-to-video': { '1080p': 14 } },
+          reference_video_second_prices: { '1080p': 0.35 },
+          duration_tiers: [{ duration_seconds: 5, resolution: '720p', unit: 'per_second', price: 1.5, with_audio: true }],
+          charge_reference_video_duration: true, audio_multiplier: 1.5, audio_price: 0.5,
+        },
+      }
+      const wrapper = mountTable([model], 0.1, null, { videoRateIndependent: true, videoRateMultiplier: 0.5 })
+      for (const desktop of [false, true]) {
+        vp.emitChange(desktop)
+        await wrapper.vm.$nextTick()
+        const text = wrapper.text()
+        expect(text).toContain('modelPlaza.table.perRequest')
+        expect(text).toContain('$6.00')
+        expect(text).toContain('modelPlaza.table.defaultResolution 1080p')
+        expect(text).toContain('modelPlaza.table.imageToVideo · 1080p $7.00 modelPlaza.table.perUnitRequest')
+        expect(text).toContain('modelPlaza.table.referenceSurcharge · 1080p +$0.175 modelPlaza.table.perUnitVideo')
+        expect(text).toContain('720p · 5s · modelPlaza.table.withAudio $0.75 modelPlaza.table.perUnitVideo')
+        expect(text).toContain('modelPlaza.table.audioAdjustment ×1.5 +$0.25')
+        expect(text).toContain('modelPlaza.table.referenceDuration')
+      }
+      wrapper.unmount()
+    } finally { vp.restore() }
+  })
+
   it('在手机视口下渲染无裁剪卡片视图并完整展示实付、官方参考价、倍率与简介折叠', async () => {
     const vp = mockMobileViewport()
     try {

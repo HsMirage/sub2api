@@ -5,6 +5,7 @@ import PhoneWorkspace from '../PhoneWorkspace.vue'
 
 const mocks = vi.hoisted(() => ({
   state: vi.fn(), open: vi.fn(), retry: vi.fn(), post: vi.fn(),
+  enqueue: vi.fn(), flush: vi.fn(), backupPending: vi.fn(), restorePending: vi.fn(), discardPending: vi.fn(),
   status: (_value: string) => {},
 }))
 vi.mock('@/stores', () => ({ useAuthStore: () => ({ user: { id: 9 } }) }))
@@ -15,6 +16,11 @@ vi.mock('../cloud', () => ({
     constructor(_id: number, _api: unknown, status: (value: string) => void) { mocks.status = status }
     open = mocks.open
     retry = mocks.retry
+    enqueue = mocks.enqueue
+    flush = mocks.flush
+    backupPending = mocks.backupPending
+    restorePending = mocks.restorePending
+    discardPending = mocks.discardPending
     close = vi.fn()
   },
 }))
@@ -24,9 +30,12 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.useFakeTimers()
   vi.stubGlobal('MessageChannel', class { port1 = port; port2 = {} })
+  vi.stubGlobal('alert', vi.fn())
+  vi.stubGlobal('confirm', vi.fn(() => true))
   mocks.state.mockResolvedValue(initial)
 })
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
@@ -81,6 +90,105 @@ describe('工作区恢复与导航', () => {
       await action.trigger('click')
     }
     expect(mocks.retry).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('套餐配置不变也刷新空间用量，拒绝旧版本的轮询结果', async () => {
+    const { wrapper, receive } = await start()
+    await receive('connected')
+    await receive('ready')
+    mocks.status('synced')
+    mocks.state.mockResolvedValueOnce({ ...initial, revision: 2, used_bytes: 1e6 })
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(wrapper.get('.usage').text()).toContain('1.0 MB')
+    expect(mocks.post).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'config' }))
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(wrapper.get('.usage').text()).toContain('1.0 MB')
+    wrapper.unmount()
+  })
+
+  it('立即同步等待内页最后一批修改和对应确认，再等待云端写入成功', async () => {
+    const { wrapper, receive } = await start()
+    await receive('connected')
+    await receive('ready')
+    mocks.status('synced')
+    let saved!: () => void
+    mocks.flush.mockImplementationOnce(() => new Promise<void>(resolve => { saved = resolve }))
+    await receive('reload')
+    const { type, payload } = mocks.post.mock.lastCall![0]
+    expect(type).toBe('flush')
+    await receive('flushed', { id: '过期确认' })
+    expect(mocks.flush).not.toHaveBeenCalled()
+    const edits = [['preferences', 'theme', 'sky']]
+    await receive('changes', edits)
+    await receive('flushed', payload)
+    expect(mocks.enqueue).toHaveBeenCalledWith(edits)
+    expect(mocks.flush).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('restart')).toBeUndefined()
+    saved()
+    await flushPromises()
+    expect(wrapper.emitted('restart')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('内页报错、超时和未上传完成时都不重启，允许原地重试', async () => {
+    const { wrapper, receive } = await start()
+    await receive('connected')
+    await receive('ready')
+    mocks.status('synced')
+    await receive('reload')
+    await receive('flushed', { ...mocks.post.mock.lastCall![0].payload, error: '保存失败' })
+    expect(window.alert).toHaveBeenCalledWith('保存失败')
+    await receive('reload')
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining('超时'))
+    expect(mocks.flush).not.toHaveBeenCalled()
+    await receive('reload')
+    mocks.status('pending')
+    await receive('flushed', mocks.post.mock.lastCall![0].payload)
+    expect(mocks.flush).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('restart')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('冲突备份完成后还有上传未确认时，提示等待并保留当前页面', async () => {
+    const { wrapper, receive } = await start()
+    await receive('connected')
+    await receive('ready')
+    mocks.status('conflict')
+    await nextTick()
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:local'), revokeObjectURL: vi.fn() })
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    mocks.backupPending.mockResolvedValueOnce({ rows: [] })
+    mocks.discardPending.mockRejectedValueOnce(new Error('请等待同步完成'))
+    await wrapper.get('.sync-alert button').trigger('click')
+    await receive('flushed', mocks.post.mock.lastCall![0].payload)
+    await flushPromises()
+    expect(download).toHaveBeenCalledOnce()
+    expect(mocks.discardPending).not.toHaveBeenCalled()
+    await receive('flushed', mocks.post.mock.lastCall![0].payload)
+    await flushPromises()
+    expect(window.alert).toHaveBeenCalledWith('请等待同步完成')
+    expect(wrapper.emitted('restart')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('我的页面允许确认导入冲突备份，仅在恢复同步成功后重启', async () => {
+    const { wrapper, receive } = await start()
+    await receive('connected')
+    await receive('ready')
+    mocks.status('synced')
+    await wrapper.findAll('.phone-navigation button')[3].trigger('click')
+    expect(wrapper.get('.mine').text()).toContain('恢复本机冲突备份')
+    const input = wrapper.get('input[type=file]')
+    const file = { version: 'MirageAI-conflict-1', owner: 9, rows: [['preferences', 'theme', 'sky']] }
+    Object.defineProperty(input.element, 'files', { value: [{ text: async () => JSON.stringify(file) }] })
+    await input.trigger('change')
+    await receive('flushed', mocks.post.mock.lastCall![0].payload)
+    await flushPromises()
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('删除'))
+    expect(mocks.restorePending).toHaveBeenCalledWith(file)
+    expect(wrapper.emitted('restart')).toHaveLength(1)
     wrapper.unmount()
   })
 

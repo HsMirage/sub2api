@@ -94,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import type { phoneAPI, PhoneState, PhonePlan } from '@/api/phone'
 import { useAuthStore } from '@/stores'
 import type { Group, ApiKeyVerificationFactors, ApiKeyVerificationPayload } from '@/types'
@@ -124,6 +124,35 @@ const loading = ref(false)
 const groupID = ref(props.state.group_id)
 const model = ref(props.state.model)
 const temperature = ref(props.state.temperature)
+const imageConflict = ref(false)
+let switchingTo: number | undefined
+watch([
+  () => props.state.image_mode, () => props.state.image_daily_limit,
+  () => props.state.image_group_id, () => props.state.image_model,
+], ([nextMode, nextLimit, nextGroup, nextModel], [oldMode, oldLimit, oldGroup, oldModel]) => {
+  const localSwitch = nextGroup === switchingTo && nextMode === 'off'
+  switchingTo = undefined
+  if (!localSwitch && oldMode !== nextMode) {
+    if (mode.value === oldMode) mode.value = nextMode
+    else if (mode.value !== nextMode) imageConflict.value = true
+  }
+  if (oldLimit !== nextLimit) {
+    if (limit.value === oldLimit) limit.value = nextLimit
+    else if (limit.value !== nextLimit) imageConflict.value = true
+  }
+  if (!images.value || localSwitch) return
+  if (oldGroup !== nextGroup) {
+    factors.value = null
+    groupID.value = groups.value.some(g => g.id === nextGroup) ? nextGroup : 0
+    models.value = []
+    model.value = ''
+    if (mode.value !== nextMode) imageConflict.value = true
+  } else if (oldModel !== nextModel && nextModel) {
+    if (model.value === oldModel || !model.value) model.value = nextModel
+    else if (model.value !== nextModel) imageConflict.value = true
+  }
+  if (!busy.value && !disabledMode.value && groupID.value && !models.value.includes(model.value)) void reloadModels()
+})
 const purchase = ref<{ plan: PhonePlan; id: string; version: number } | null>(null)
 const quoteUnavailable = ref(true)
 const expiry = computed(() => props.state.paid_until ? new Date(props.state.paid_until).toLocaleString('zh-CN', { hour12: false }) : '')
@@ -194,6 +223,7 @@ async function selectGroup(proof?: ApiKeyVerificationPayload) {
       ? await props.api.selectImageGroup(groupID.value, proof)
       : await props.api.select(groupID.value, proof)
     // Changing groups pauses generation on the server. Keep the user's draft until Save.
+    if (images.value) switchingTo = next.image_group_id
     emit('updated', next)
     await loadModels(images.value ? next.image_model : next.model)
   } catch (e) {
@@ -211,6 +241,11 @@ function verify() {
 async function save() {
   if (busy.value || (images.value && !validLimit.value)) return
   if (!disabledMode.value && (!groupID.value || groupID.value !== savedGroup.value || !models.value.includes(model.value))) return
+  if (images.value && imageConflict.value) {
+    const labels = { off: '关闭', request: '仅按要求发图', auto: '允许角色主动发图' }
+    const current = `其他设备已更新发图设置。云端为“${labels[props.state.image_mode]}”，每天最多 ${props.state.image_daily_limit} 次。`
+    if (!window.confirm(`${current}\n确认改为“${labels[mode.value]}”，每天最多 ${limit.value} 次吗？`)) return
+  }
   busy.value = true
   error.value = ''
   try {

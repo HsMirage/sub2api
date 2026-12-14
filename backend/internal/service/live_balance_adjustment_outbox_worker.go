@@ -272,7 +272,7 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processEventBatch(parent context.Con
 	err := batchApplier.ApplyExternalBalanceOutboxAdjustments(ctx, events)
 	cancel()
 	if err != nil {
-		w.handleApplyFailure(events[len(events)-1], err, func(reason string) error {
+		w.handleApplyFailure(events, err, func(reason string) error {
 			return w.abandonEventBatch(events, reason)
 		}, func(cause error) { w.retryEventBatch(events, cause) })
 		return
@@ -288,16 +288,15 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processEventBatch(parent context.Con
 	w.lastError.Store("")
 }
 
-// handleApplyFailure decides between retry, self-heal, and abandonment. A
-// vanished user can never be projected; an event that already exhausted the
-// attempt budget is a poison row. Both are abandoned with the recorded error so
-// they stop blocking the rest of that user's chain forever.
+// Keep debits retryable until the wallet can safely apply them. The worker
+// already backs off and defers repairs while unsettled holds exist.
 func (w *LiveBalanceAdjustmentOutboxWorker) handleApplyFailure(
-	last LiveBalanceAdjustmentEvent,
+	events []LiveBalanceAdjustmentEvent,
 	cause error,
 	abandon func(reason string) error,
 	retry func(cause error),
 ) {
+	last := events[len(events)-1]
 	if errors.Is(cause, errLiveBalanceWatermarkConflict) {
 		w.conflicts.Add(1)
 	}
@@ -310,6 +309,12 @@ func (w *LiveBalanceAdjustmentOutboxWorker) handleApplyFailure(
 		return
 	}
 	if last.Attempts+1 >= liveBalanceOutboxMaxAttempts {
+		for _, event := range events {
+			if event.DeltaUnits < 0 {
+				retry(cause)
+				return
+			}
+		}
 		reason := boundedLiveBalanceOutboxError(fmt.Errorf("abandoned after %d attempts: %w", last.Attempts+1, cause))
 		if err := abandon(reason); err != nil {
 			w.recordFailure("abandon", last.ID, err)
@@ -379,7 +384,7 @@ func (w *LiveBalanceAdjustmentOutboxWorker) processEvent(parent context.Context,
 	err := w.applier.ApplyExternalBalanceOutboxAdjustment(ctx, event)
 	cancel()
 	if err != nil {
-		w.handleApplyFailure(event, err, func(reason string) error {
+		w.handleApplyFailure([]LiveBalanceAdjustmentEvent{event}, err, func(reason string) error {
 			return w.abandonEvent(event, reason)
 		}, func(cause error) { w.retry(event, cause) })
 		return

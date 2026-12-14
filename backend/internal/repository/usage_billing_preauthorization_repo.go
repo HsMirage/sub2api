@@ -123,8 +123,15 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 			return nil, err
 		}
 		var pending bool
+		// An abandoned event can have delivered_at set without ever reaching
+		// Redis. Require the wallet to cover the processed prefix, even after
+		// old outbox rows are purged. Pending credits need not block a hold.
 		if err := query(ctx, `SELECT EXISTS(SELECT 1 FROM live_balance_adjustment_outbox
-			WHERE user_id=$1 AND delivered_at IS NULL AND delta<0)`, id).Scan(&pending); err != nil {
+			WHERE user_id=$1 AND delivered_at IS NULL AND delta<0),
+			COALESCE((SELECT predecessor_id FROM live_balance_adjustment_outbox
+				WHERE user_id=$1 AND delivered_at IS NULL ORDER BY id LIMIT 1),
+				(SELECT last_event_id FROM live_balance_adjustment_heads WHERE user_id=$1),0)`, id).
+			Scan(&pending, &record.RequiredWalletWatermark); err != nil {
 			return nil, err
 		}
 		if pending {

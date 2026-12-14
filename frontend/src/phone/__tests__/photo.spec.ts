@@ -11,7 +11,7 @@ const config = {
 function setup(text = '发张自拍吧', options: Partial<typeof config> = {}) {
   const submit = vi.fn()
   const alertUser = vi.fn()
-  const turn = preparePhotoTurn('a', text, { ...config, ...options }, submit, alertUser)
+  const turn = preparePhotoTurn('a', 'm1', text, { ...config, ...options }, submit, alertUser)
   return { turn, submit, alertUser }
 }
 
@@ -113,10 +113,22 @@ describe('角色发图的计费触发条件', () => {
     expect(alertUser).toHaveBeenCalledWith('请求超时')
   })
 
+  it('重新打开同一条消息时使用相同的生图回执，新消息可独立生图', async () => {
+    const submit = vi.fn()
+    for (const id of ['m1', 'm1', 'm2']) {
+      const turn = preparePhotoTurn('a', id, '发张图', config, submit, vi.fn())
+      turn.read(marker)
+      await turn.send()
+    }
+    const receipts = submit.mock.calls.map(([, payload]) => payload.request_id)
+    expect(receipts[0]).toBe(receipts[1])
+    expect(receipts[0]).not.toBe(receipts[2])
+  })
+
   it('两段聊天的图片按原会话提交，乱序回复不串图，使用不同请求编号', async () => {
     const submit = vi.fn()
-    const a = preparePhotoTurn('a', '发张图', config, submit, vi.fn())
-    const b = preparePhotoTurn('b', '发张图', config, submit, vi.fn())
+    const a = preparePhotoTurn('a', 'm1', '发张图', config, submit, vi.fn())
+    const b = preparePhotoTurn('b', 'm1', '发张图', config, submit, vi.fn())
     b.read('["[[MIRAGE_PHOTO:月光]]"]')
     a.read(reply)
     await Promise.all([b.send(), a.send()])

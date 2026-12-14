@@ -83,6 +83,21 @@ func TestVideoCardPricingCardsAndModes(t *testing.T) {
 	f := func(v float64) *float64 { return &v }
 	testCards := []ChannelModelPricing{
 		{
+			Models: []string{"test-video-tier"}, Platform: PlatformComposite, BillingMode: BillingModeVideo,
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerSecond, ChargeReferenceVideoDuration: true,
+				DurationTiers: []ChannelVideoDurationTier{{DurationSeconds: 10, Price: 2}},
+			},
+		},
+		{
+			Models: []string{"test-video-free"}, Platform: PlatformComposite, BillingMode: BillingModeVideo,
+			PerRequestPrice: f(7),
+			VideoPricing: &ChannelVideoPricing{
+				Unit:       ChannelVideoUnitPerRequest,
+				ModePrices: map[string]map[string]float64{"i2v": {"1080p": 0}},
+			},
+		},
+		{
 			Models:          []string{"test-video-seconds"},
 			Platform:        PlatformComposite,
 			BillingMode:     BillingModeVideo,
@@ -293,7 +308,16 @@ func TestVideoCardPricingCardsAndModes(t *testing.T) {
 		require.InDelta(t, tc.want, s, 1e-6, "mode settle mode=%s res=%s ref=%d", tc.mode, tc.res, tc.refSec)
 	}
 
-	// 6. Model Plaza display: per_second stays "video", per_request displays as "per_request"
+	for _, actual := range []int{10, 12} {
+		r, s := runReserveAndSettle(VideoProviderSeedance, "test-video-tier", "720p", VideoModeReferenceToVideo, 10, actual, 6)
+		require.Equal(t, 32.0, r)
+		require.Equal(t, 32.0, s)
+	}
+	r, settled := runReserveAndSettle(VideoProviderSeedance, "test-video-free", "1080p", VideoModeImageToVideo, 10, 10, 0)
+	require.Zero(t, r)
+	require.Zero(t, settled)
+
+	// Keep the video multiplier identity independent of the display unit.
 	plazaSvc := &ModelPlazaService{resolver: resolver, billingService: billingSvc}
 	timedDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-seconds", Platform: PlatformComposite}, group)
 	require.NotNil(t, timedDisplay)
@@ -301,7 +325,11 @@ func TestVideoCardPricingCardsAndModes(t *testing.T) {
 
 	modeDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-mode", Platform: PlatformComposite}, group)
 	require.NotNil(t, modeDisplay)
-	require.Equal(t, BillingModePerRequest, modeDisplay.BillingMode)
+	require.Equal(t, BillingModeVideo, modeDisplay.BillingMode)
+	require.Equal(t, ChannelVideoUnitPerRequest, modeDisplay.VideoPricing.Unit)
+	cardDisplay := plazaPricingFromNonTokenCard(modeDisplay)
+	require.Equal(t, BillingModeVideo, cardDisplay.BillingMode)
+	require.Equal(t, modeDisplay.VideoPricing, cardDisplay.VideoPricing)
 }
 
 func TestVideoCardProtocolParsing(t *testing.T) {
@@ -319,10 +347,10 @@ func TestVideoCardProtocolParsing(t *testing.T) {
 		require.Equal(t, 45, info.DurationSeconds)
 		require.Equal(t, VideoModeImageToVideo, info.VideoMode)
 
-		// Anti-arbitrage: explicit mode=text-to-video cannot override attached image/video
+		// An explicit image mode cannot override an attached video.
 		cheatBody := []byte(`{
 			"model": "test-video-mode",
-			"mode": "text-to-video",
+			"mode": "image-to-video",
 			"resolution": "1080p",
 			"content": [
 				{"type": "text", "text": "test"},
@@ -337,7 +365,7 @@ func TestVideoCardProtocolParsing(t *testing.T) {
 
 	t.Run("OpenAI /v1/videos extended JSON and multipart", func(t *testing.T) {
 		longPrompt := string(bytes.Repeat([]byte("a"), 15000))
-		jsonBody := []byte(`{"model":"test-video-seconds","prompt":"` + longPrompt + `","duration":45,"size":"1920x1080","videos":["https://example.com/v.mp4"]}`)
+		jsonBody := []byte(`{"model":"test-video-seconds","mode":"image-to-video","prompt":"` + longPrompt + `","duration":45,"size":"1920x1080","videos":["https://example.com/v.mp4"]}`)
 		info, err := ParseMiniMaxH3RequestWithOptions("application/json", jsonBody, 60, 50000, true)
 		require.NoError(t, err)
 		require.Equal(t, 45, info.DurationSeconds)
@@ -381,4 +409,24 @@ func TestVideoCardProtocolParsing(t *testing.T) {
 		require.Equal(t, "1080p", res.VideoResolution)
 		require.False(t, res.VideoTokenBilling)
 	})
+}
+
+func TestVideoCardPriceAliases(t *testing.T) {
+	for _, vp := range []*ChannelVideoPricing{
+		{ModePrices: map[string]map[string]float64{"i2v": {"hd": 1}, "image-to-video": {"720p": 2}}},
+		{ModePrices: map[string]map[string]float64{"i2v": {"hd": 1, " 720P ": 2}}},
+		{ReferenceVideoSecondPrices: map[string]float64{"1080p": 1, "FHD": 2}},
+		{ReferenceVideoSecondPrices: map[string]float64{" ": 1, " * ": 2}},
+	} {
+		require.Error(t, ValidateChannelVideoPricing(vp))
+	}
+	for _, wildcard := range []string{" * ", "  "} {
+		prices := map[string]float64{wildcard: 2, "720p": 3}
+		price, ok := lookupVideoResolutionFloat(prices, "1080p")
+		require.True(t, ok)
+		require.Equal(t, 2.0, price)
+		price, ok = lookupVideoResolutionFloat(prices, "hd")
+		require.True(t, ok)
+		require.Equal(t, 3.0, price)
+	}
 }

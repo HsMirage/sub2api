@@ -290,3 +290,17 @@ func TestToUserSupportedModels_FiltersDeepSeekToolAliases(t *testing.T) {
 	}
 	require.Equal(t, []string{"deepseek-v4.1-flash", "deepseek-tools-search"}, names)
 }
+
+func TestUserAvailableChannelVideoPricing(t *testing.T) {
+	pricing := &service.ChannelModelPricing{BillingMode: service.BillingModeVideo, VideoPricing: &service.ChannelVideoPricing{
+		Unit: service.ChannelVideoUnitPerRequest, DefaultResolution: "1080p",
+		ModePrices:                 map[string]map[string]float64{"image-to-video": {"1080p": 14}},
+		ReferenceVideoSecondPrices: map[string]float64{"1080p": 0.35},
+	}}
+	data, err := json.Marshal(toUserPricing(pricing))
+	require.NoError(t, err)
+	require.Contains(t, string(data), `"billing_mode":"video"`)
+	require.Contains(t, string(data), `"video_pricing":{"unit":"per_request"`)
+	require.Contains(t, string(data), `"mode_prices":{"image-to-video":{"1080p":14}}`)
+	require.Contains(t, string(data), `"reference_video_second_prices":{"1080p":0.35}`)
+}

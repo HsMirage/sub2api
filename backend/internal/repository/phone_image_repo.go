@@ -43,7 +43,11 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	if err := state.Allows(request); err != nil {
 		return err
 	}
-	// Take a fresh snapshot after waiting for the preceding submitter. Use
+	// Allow for the maximum accepted gateway JSON before incurring a charge.
+	if err := r.checkCapacity(ctx, tx, 32<<20); err != nil {
+		return err
+	}
+	// Sample after both the account and volume locks. Use
 	// the same Beijing date for counting and recording, even around midnight.
 	var duplicate bool
 	var day string
@@ -65,10 +69,6 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	}
 	if state.ImageUsedToday >= state.ImageDailyLimit {
 		return service.ErrPhoneImageLimit
-	}
-	// Allow for the maximum accepted gateway JSON before incurring a charge.
-	if err := r.checkCapacity(ctx, tx, 32<<20); err != nil {
-		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO phone_image_requests(user_id,request_id,used_on) VALUES($1,$2,$3)`,
 		uid, request.RequestID, day)

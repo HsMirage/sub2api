@@ -17,7 +17,7 @@
     <div v-if="failure || !ready" class="stage-status" role="status">
       <UIcon :name="failure ? 'i-lucide-cloud-alert' : 'i-lucide-loader-circle'" :class="{ 'animate-spin': !failure }" />
       <p>{{ failure || '正在读取你的云端记录…' }}</p>
-      <button v-if="failure" @click="emit('restart')">重新连接</button>
+      <button v-if="failure" @click="ready ? reload() : emit('restart')">重新连接</button>
     </div>
     <template v-if="ready">
       <div v-if="needsAttention || remoteChange" class="sync-alert" role="status">
@@ -28,7 +28,7 @@
         <button v-else @click="reload">立即同步</button>
       </div>
     </template>
-    <div class="phone-desk" :class="{ 'is-loading': !ready }">
+    <div class="phone-desk" :inert="busy" :class="{ 'is-loading': !ready }">
       <aside class="people">
         <div class="people-head"><h2>{{ tab === 'roles' ? '我的角色' : '消息' }}</h2><button aria-label="新建角色" title="新建角色" @click="navigate('new')"><UIcon name="i-lucide-square-pen"/></button></div>
         <label class="search"><UIcon name="i-lucide-search"/><input v-model.trim="query" aria-label="搜索角色或最近的消息" placeholder="搜索角色或最近的消息"></label>
@@ -94,6 +94,8 @@
             <button @click="panel = 'api'"><i class="mirage-sticker gear" aria-hidden="true"/>API 设置<small>{{ state?.model || '未设置' }}</small><UIcon name="i-lucide-chevron-right"/></button>
             <button @click="panel = 'storage'"><i class="mirage-sticker cloud" aria-hidden="true"/>云空间<small>{{ used }} / {{ state?.plan_gb }} GB</small><UIcon name="i-lucide-chevron-right"/></button>
             <button v-for="item in personal" :key="item.id" @click="navigate(item.type,item.id)"><i class="mirage-sticker" :class="item.icon" aria-hidden="true"/>{{ item.label }}<UIcon name="i-lucide-chevron-right"/></button>
+            <button @click="backupFile?.click()"><i class="mirage-sticker cloud" aria-hidden="true"/>恢复本机冲突备份<UIcon name="i-lucide-chevron-right"/></button>
+            <input ref="backupFile" hidden type="file" accept=".json,application/json" @change="importBackup">
           </section>
         </div>
         <iframe ref="frame" title="幻境小手机应用" class="application" :class="{ 'application-open': screen !== 'home' }" src="/phone.html" sandbox="allow-scripts allow-downloads allow-modals" referrerpolicy="no-referrer" @load="connect" />
@@ -147,6 +149,8 @@ const tab = ref('inbox')
 const screen = ref('home')
 const active = ref('')
 const ready = ref(false)
+const busy = ref(false)
+const backupFile = ref<HTMLInputElement>()
 const failure = ref('')
 const now = ref(new Date())
 const timeText = computed(() => now.value.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }))
@@ -174,6 +178,7 @@ let restored: (() => void) | undefined
 let timer: ReturnType<typeof setInterval>
 let startup: ReturnType<typeof setTimeout>
 let latest = 0
+let waiting: { id: string; finish: (error?: string) => void } | undefined
 function post(type: string, payload?: unknown) { port?.postMessage({ type, payload }) }
 function phoneConfig(next: PhoneState) {
   return {
@@ -197,7 +202,7 @@ async function restore(rows: Row[]) {
 }
 async function connect() {
   if (!frame.value?.contentWindow || controller.signal.aborted) return
-  if (port) { failure.value = '小手机页面已重新载入，请重新连接。'; return }
+  if (port) { ready.value = false; failure.value = '小手机页面已重新载入，请重新连接。'; return }
   const channel = new MessageChannel()
   port = channel.port1
   port.onmessage = async ({data: {type, payload}}) => {
@@ -212,6 +217,7 @@ async function connect() {
         post('start', phoneConfig(state.value))
       } catch { failure.value = '未能读取云端数据，请检查网络后重试。' }
     } else if (type === 'restored') { restored?.(); restored = undefined }
+    else if (type === 'flushed' && waiting && payload?.id === waiting.id) waiting.finish(payload.error)
     else if (type === 'ready') { ready.value = true; failure.value = ''; clearTimeout(startup) }
     else if (type === 'error') failure.value = String(payload)
     else if (type === 'changes' && Array.isArray(payload)) cloud.enqueue(payload)
@@ -277,29 +283,69 @@ async function meet(index: number) {
   post('navigate',{ type:'preset', ...person, avatar })
 }
 async function retry() { await cloud.retry() }
-async function reload() {
-  await cloud.flush()
-  if (!needsAttention.value) emit('restart')
+function currentAccount() { return !controller.signal.aborted && props.userId === auth.user?.id }
+function flushFrame() {
+  return new Promise<void>((resolve, reject) => {
+    if (!ready.value || !currentAccount()) return reject(new Error('小手机尚未连接'))
+    const id = crypto.randomUUID()
+    function finish(error?: string) {
+      clearTimeout(timeout)
+      waiting = undefined
+      if (error) reject(new Error(error))
+      else resolve()
+    }
+    const timeout = setTimeout(() => finish('等待本机保存超时，请保留页面并重试。'), 15000)
+    waiting = { id, finish }
+    post('flush', { id })
+  })
 }
-async function resolveConflict() {
+async function restartAfter(action: () => Promise<boolean>) {
+  if (busy.value || !currentAccount()) return
+  busy.value = true
   try {
-    const data = await cloud.exportPending()
+    await flushFrame()
+    if (await action() && currentAccount()) emit('restart')
+  } catch (error) {
+    if (currentAccount()) window.alert(error instanceof Error ? error.message : '同步未完成，请保留页面并重试。')
+  } finally {
+    busy.value = false
+  }
+}
+function reload() {
+  return restartAfter(async () => {
+    await cloud.flush()
+    return status.value === 'synced'
+  })
+}
+function resolveConflict() {
+  return restartAfter(async () => {
+    const data = await cloud.backupPending()
     const link = document.createElement('a')
     link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}))
     link.download = `MirageAI-local-${Date.now()}.json`
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 20000)
-  } catch {
-    window.alert('备份未完成，请重试。')
-    return
-  }
-  if (!window.confirm('请确认备份已下载。继续将放弃本机尚未同步的修改，读取最新云端记录。')) return
-  try { await cloud.discardPending() }
-  catch {
-    window.alert('未能清理本地冲突，请核对网络和云端状态后重试。')
-    return
-  }
-  emit('restart')
+    if (!window.confirm('请确认备份已下载，之后可在「我的 → 恢复本机冲突备份」中恢复。继续将放弃已备份的本机修改，读取最新云端记录。')) return false
+    await flushFrame()
+    await cloud.discardPending()
+    return true
+  })
+}
+function importBackup(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  return restartAfter(async () => {
+    let data: unknown
+    try { data = JSON.parse(await file.text()) }
+    catch { throw new Error('无法读取文件，请选择下载的冲突备份。') }
+    await cloud.flush()
+    if (status.value !== 'synced' || !currentAccount()) throw new Error('请先完成本机同步。')
+    if (!window.confirm('恢复会覆盖相同记录，并执行备份中的删除操作。其他记录将保留。继续恢复吗？')) return false
+    await cloud.restorePending(data)
+    return status.value === 'synced'
+  })
 }
 async function checkUpdates(force = false) {
   now.value = new Date()
@@ -307,10 +353,10 @@ async function checkUpdates(force = false) {
   try {
     const before = state.value
     const next = await api.state()
-    if (controller.signal.aborted || !before || before !== state.value) return
+    if (controller.signal.aborted || !before || before !== state.value || next.revision < before.revision) return
     if (next.revision > latest && status.value === 'synced') remoteChange.value = true
-    if (next.plan_gb !== before.plan_gb || next.plan_version !== before.plan_version ||
-      JSON.stringify(phoneConfig(next)) !== JSON.stringify(phoneConfig(before))) update(next)
+    state.value = next
+    if (JSON.stringify(phoneConfig(next)) !== JSON.stringify(phoneConfig(before))) post('config', phoneConfig(next))
   } catch { /* Keep the open conversation while the next explicit write reports sync issues. */ }
 }
 function whenVisible() { void checkUpdates() }
@@ -329,6 +375,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide',flush)
   document.removeEventListener('visibilitychange',whenVisible)
   controller.abort()
+  waiting?.finish('已退出小手机')
   restored?.(); port?.close(); void cloud.close()
 })
 </script>

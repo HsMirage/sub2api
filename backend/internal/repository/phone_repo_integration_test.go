@@ -386,12 +386,24 @@ func TestPhonePurchaseBlocksLiveHoldUntilDebitDelivered(t *testing.T) {
 	require.ErrorContains(t, err, "live wallet debit pending delivery")
 	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM billing_balance_settlements WHERE user_id=$1`, uid).Scan(&count))
 	require.Zero(t, count)
-	_, err = integrationDB.Exec(`UPDATE live_balance_adjustment_outbox SET delivered_at=NOW() WHERE user_id=$1`, uid)
+	// A worker may have abandoned a debit without reaching Redis. A timestamp
+	// alone cannot release the wallet, even after the outbox row is purged.
+	var eventID int64
+	require.NoError(t, integrationDB.QueryRow(`UPDATE live_balance_adjustment_outbox SET delivered_at=NOW(),
+		last_error='abandoned' WHERE user_id=$1 RETURNING id`, uid).Scan(&eventID))
+	wallet, _ := newLiveBalanceTestCache(t)
+	_, err = wallet.AuthorizeLiveBalance(ctx, uid, "existing", 10, 0)
 	require.NoError(t, err)
-	// Only the prepare step can now proceed. The wallet checks the new balance next.
-	record, err := billing.PrepareBalancePreauthorization(ctx, cmd)
-	require.NoError(t, err)
-	require.Equal(t, service.BalanceSettlementPrepared, record.Status)
+	for range 2 {
+		record, err := billing.PrepareBalancePreauthorization(ctx, cmd)
+		require.NoError(t, err)
+		require.Equal(t, eventID, record.RequiredWalletWatermark)
+		result, err := wallet.AuthorizeLiveBalanceAtWatermarkIfSafe(ctx, uid, "new", 0, record.RequiredWalletWatermark, 1, false)
+		require.NoError(t, err)
+		require.Equal(t, service.LiveBalanceOutcomeConflict, result.Outcome)
+		_, err = integrationDB.Exec(`DELETE FROM live_balance_adjustment_outbox WHERE user_id=$1`, uid)
+		require.NoError(t, err)
+	}
 }
 
 func TestPhoneUpgradeExpiresBeforeCharge(t *testing.T) {
@@ -410,11 +422,33 @@ func TestPhoneUpgradeExpiresBeforeCharge(t *testing.T) {
 	_, err = r.Purchase(ctx, uid, order)
 	require.ErrorIs(t, err, service.ErrPhoneConflict)
 	order.Cents = 2000
-	charged, err := r.Purchase(ctx, uid, order)
+	spendable, err := r.Purchase(ctx, uid, order)
 	require.NoError(t, err)
-	require.True(t, charged)
+	require.NotNil(t, spendable)
 	var correct bool
 	require.NoError(t, integrationDB.QueryRow(`SELECT u.balance=10 AND o.created_at=$2 AND o.paid_until=o.created_at+interval '1 month'
 		FROM users u JOIN phone_storage_orders o ON o.user_id=u.id WHERE u.id=$1`, uid, expiry).Scan(&correct))
 	require.True(t, correct)
+}
+
+func TestPhonePurchaseReportsSpendableBalance(t *testing.T) {
+	ctx := context.Background()
+	uid := phoneUser(t, 20)
+	_, err := integrationDB.Exec(`INSERT INTO billing_balance_settlements
+		(request_id,api_key_id,request_fingerprint,user_id,amount_usd,status)
+		VALUES ($1,1,'phone-test',$2,3,3)`, uuid.NewString(), uid)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM billing_balance_settlements WHERE user_id=$1`, uid)
+		require.NoError(t, err)
+	})
+	r := &phoneRepository{db: integrationDB}
+	order := service.PhonePurchase{ID: uuid.NewString(), GB: 5, Cents: 1000}
+	balance, err := r.Purchase(ctx, uid, order)
+	require.NoError(t, err)
+	require.NotNil(t, balance)
+	require.Equal(t, 7.0, *balance)
+	balance, err = r.Purchase(ctx, uid, order)
+	require.NoError(t, err)
+	require.Nil(t, balance)
 }

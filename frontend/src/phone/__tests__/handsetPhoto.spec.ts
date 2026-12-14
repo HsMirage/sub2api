@@ -10,7 +10,7 @@ import { attachPhoto } from '../../../phone/history.js'
 const handset = readFileSync('phone/handset.js', 'utf8')
 const functions = [
   'triggerSmartReply', 'processAIReply', 'callChatAPI', 'renderMiragePhoto',
-  'receiveMiragePhoto', 'loadMoments',
+  'receiveMiragePhoto', 'appendMiragePhoto', 'loadMoments',
 ].map(name => {
   const source = handset.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))
   if (!source) throw new Error(`找不到 ${name}`)
@@ -36,7 +36,7 @@ function phone() {
   }
   const latest = { sender: 'sent', id: 'm1', timestamp: 1, content: [{ type: 'text', text: '给我发张照片' }] }
   const context = {
-    document, window: { emergencyCleanupDone: true }, db, currentChatCharacter: actor, attachMiragePhoto: attachPhoto,
+    document, window: { emergencyCleanupDone: true }, db, chatSave: Promise.resolve(), currentChatCharacter: actor, attachMiragePhoto: attachPhoto,
     characters: [actor, { id: 'two', name: '乙', isGroup: false }], groupChats: [],
     chatMessages: { one: [latest] as unknown[], two: [] }, smsMessages: {},
     isWaitingForReply: false, pendingUserMessage: null, isLoadingMoments: false,
@@ -69,7 +69,7 @@ describe('一对一角色发图', () => {
     actions.triggerSmartReply()
     await vi.waitFor(() => expect(context.isWaitingForReply).toBe(false))
     expect(context.chatMessages.one.slice(2)).toMatchObject([{ content: '好呀' }, { content: '给你看' }])
-    expect(context.prepareMiragePhotoTurn).toHaveBeenCalledWith('one', '给我发张照片')
+    expect(context.prepareMiragePhotoTurn).toHaveBeenCalledWith('one', '给我发张照片', 'm1')
     expect(context.buildCharacterPrompt).toHaveBeenCalledWith(context.currentChatCharacter, false)
     const { messages } = JSON.parse(context.requestPhoneCompletion.mock.calls[0][0])
     expect(messages[0]).toEqual({ role: 'system', content: '角色设定\n\n根据当前角色决定照片' })
@@ -111,6 +111,19 @@ describe('一对一角色发图', () => {
     expect(context.prepareMiragePhotoTurn).not.toHaveBeenCalled()
   })
 
+  it('请求返回前切换角色，旧回复不会执行在新会话上', async () => {
+    const { context, actions, photoTurn } = phone()
+    context.requestPhoneCompletion.mockImplementationOnce(async () => {
+      context.currentChatCharacter = context.characters[1]
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '[{"type":"block_user"}]' } }] }) }
+    })
+    actions.triggerSmartReply()
+    await vi.waitFor(() => expect(context.isWaitingForReply).toBe(false))
+    expect(context.parseAiResponse).not.toHaveBeenCalled()
+    expect(context.addMessageWithAnimation).not.toHaveBeenCalled()
+    expect(context.chatMessages.two).toEqual([])
+    expect(photoTurn.send).not.toHaveBeenCalled()
+  })
   it('群聊不请求生图，文字请求失败也不会生图或重试', async () => {
     const { context, actions, photoTurn } = phone()
     context.currentChatCharacter.isGroup = true

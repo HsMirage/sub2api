@@ -408,6 +408,14 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		}
 		account = latest
 		selection.Account = latest
+		if phoneChatMediaBlocked(c, reqModel, channelMapping, selection) {
+			selection.ReleaseRouteProbe()
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", "请通过小手机的角色发图设置使用生图模型")
+			return
+		}
 		if selection.ProfitGateActive() {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(admissionCtx, apiKey.GroupID, selectionSessionHash, account.ID); err != nil {
 				reqLog.Warn("gateway.cc.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))

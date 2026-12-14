@@ -11,7 +11,8 @@ const source = [
   'restorePhoneBackup', 'regenerateLastResponse', 'confirmBatchImport', 'closeBatchPreview',
   'escapeHtml', 'processMentions', 'processOfflineContent', 'formatMomentText', 'formatOfflineText',
   'showGreetingSelectionModal', 'closeGreetingSelectionModal', 'selectGreeting', 'deleteSelectedPosts',
-  'bookBytesToBase64', 'saveEditedOfflineMessage', 'loadOfflineHistoryPage', 'compressImage',
+  'appendMiragePhoto', 'receiveMiragePhoto', 'clearSMSRecords', 'displayPhoneMessages', 'displayPhoneNotes',
+  'displayCommentUnderMoment', 'safeExtractMessageContent', 'bookBytesToBase64', 'saveEditedOfflineMessage', 'loadOfflineHistoryPage', 'compressImage',
 ].map(name => {
   const body = handset.match(new RegExp(`^(?:async )?function ${name}\\([\\s\\S]*?^\\}`, 'm'))
   if (!body) throw Error(name)
@@ -27,11 +28,12 @@ function start() {
   const p = {
     db, window: {} as Record<string, unknown>, document, crypto, btoa, URL, setTimeout,
     currentChatCharacter: { id: 'a' }, chatMessages: { a: [{...initial}, {...answer}] },
-    characters: [], worldbooks: [], groupChats: [], personas: [], selectedPostIds: new Set([1]),
+    smsContacts: ['a'], smsMessages: { a: [] }, pinnedSMSConversations: new Set(),
+    characters: [] as { id: string }[], worldbooks: [], groupChats: [], personas: [], selectedPostIds: new Set([1]),
     chatSave: Promise.resolve(), lastSavedMessageHashes: {}, showToast: vi.fn(), alert: vi.fn(),
     cleanupBlockedSystemMessages: vi.fn(), showTypingIndicator: vi.fn(), hideTypingIndicator: vi.fn(),
     pendingUserMessage: null, showRegenerateModal: vi.fn(async () => ''), importBatchEmojisFromData: vi.fn(),
-    renderChatMessages: vi.fn(), renderMessageList: vi.fn(), updateFloatingButtonsVisibility: vi.fn(),
+    renderChatMessages: vi.fn(), addMessageWithAnimation: vi.fn(), renderMessageList: vi.fn(), updateFloatingButtonsVisibility: vi.fn(),
     callChatAPI: vi.fn(), parseAiResponse: JSON.parse, recordMemoryEvent: vi.fn(), deleteRelatedTimelineEvents: vi.fn(),
     phoneMessageKey: (id: string, message: { id: string }) => JSON.stringify([id, message.id]),
   }
@@ -56,6 +58,45 @@ describe('小手机数据操作', () => {
     p.chatMessages.a = []
     await Promise.all([old, actions.saveChatMessagesImmediate(new Set(['a']))])
     expect(await db.table('chatMessages').count()).toBe(0)
+  })
+  it('图片写入、会话保存同时执行，刷新后保留原图且没有副本', async () => {
+    const { db, p, actions } = start()
+    p.characters.push({ id: 'a' })
+    const url = 'data:image/jpeg;base64,AAAA'
+    await Promise.all([
+      actions.receiveMiragePhoto('a', url, 'round', '晴天'),
+      actions.saveChatMessages('a'),
+      actions.receiveMiragePhoto('a', url, 'round', '晴天'),
+    ])
+    await actions.loadChatMessages()
+    expect(p.chatMessages.a).toHaveLength(3)
+    expect(p.chatMessages.a.at(-1)).toMatchObject({ id: 'photo-round', photoData: url })
+    expect(await db.table('chatMessages').count()).toBe(3)
+  })
+  it('清空短信保留私聊的时间线及来源不明的角色记忆', async () => {
+    const { db, actions } = start()
+    await db.table('smsMessages').put({id: 1, characterId:'a'})
+    await db.table('coreMemories').put({id: 'core', characterId:'a'})
+    await db.table('episodicMemories').put({id: 'episode', characterId:'a'})
+    await db.table('crossAppTimeline').bulkPut(['chat', 'sms'].map(appType => ({id: appType, characterId:'a', appType})))
+    await actions.clearSMSRecords(['a'], false)
+    expect(await db.table('smsMessages').count()).toBe(0)
+    expect(await db.table('coreMemories').count()).toBe(1)
+    expect(await db.table('episodicMemories').count()).toBe(1)
+    expect(await db.table('crossAppTimeline').toCollection().primaryKeys()).toEqual(['chat'])
+  })
+  it('角色生成的联系人、备忘录及评论使用纯文本，保留尖括号和引号', () => {
+    const { actions } = start()
+    document.body.innerHTML = '<div class="phone-messages-list"></div><div class="phone-notes-list"></div><div data-moment-id="42"><div class="moment-comments-section"></div></div>'
+    const text = `<b>星星的'信</b>`
+    actions.displayPhoneMessages({contacts:[{name:text,lastMessage:text}]})
+    actions.displayPhoneNotes({notes:[{title:text,preview:text}]})
+    actions.displayCommentUnderMoment(42,{id:1,nickname:text,text})
+    expect(document.querySelector('b')).toBeNull()
+    for (const field of ['.phone-message-name','.phone-note-title','.comment-text-content']) {
+      expect(document.querySelector(field)?.textContent).toBe(text)
+    }
+    expect(actions.safeExtractMessageContent({content:[{type:'text',text}]})).toBe(text)
   })
   it('事务失败不误记为已保存，下一次普通保存可以重试', async () => {
     const { db, actions } = start()

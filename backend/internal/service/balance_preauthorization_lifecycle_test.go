@@ -908,3 +908,20 @@ func TestObserveStreamingOutputNoopWithoutTracker(t *testing.T) {
 	}
 	require.Zero(t, fixture.wallet.topUpCalls)
 }
+
+func TestBalancePreauthorizationLifecycleFixedAndDirectRequireWalletDebit(t *testing.T) {
+	ctx := context.Background()
+	for _, direct := range []bool{false, true} {
+		fixture := newPreauthorizationFixture()
+		fixture.repo.prepareErr = errors.New("pending wallet debit")
+		var err error
+		if direct {
+			_, err = fixture.service.PreauthorizeDirectPGHold(ctx, "direct", 7, 42, 1)
+		} else {
+			_, err = fixture.service.PreauthorizeFixedAmount(ctx, "fixed", 7, 42, "auth", 1)
+		}
+		require.Error(t, err)
+		require.True(t, fixture.repo.prepared.UseLiveWallet)
+		require.Equal(t, []string{"repo_prepare"}, fixture.recorder.snapshot())
+	}
+}

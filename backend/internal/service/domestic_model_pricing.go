@@ -225,34 +225,36 @@ func ValidateChannelVideoPricing(vp *ChannelVideoPricing) error {
 				fmt.Sprintf("video_pricing.default_resolution %q is invalid", defRes))
 		}
 	}
-	for mode, resMap := range vp.ModePrices {
-		if NormalizeVideoMode(mode) == "" {
+	seenModes := make(map[string]bool, len(vp.ModePrices))
+	for mode, prices := range vp.ModePrices {
+		canonical := NormalizeVideoMode(mode)
+		if canonical == "" || seenModes[canonical] {
 			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
-				fmt.Sprintf("video_pricing.mode_prices has unsupported mode %q", mode))
+				fmt.Sprintf("video_pricing.mode_prices has unsupported or duplicate mode %q", mode))
 		}
-		for res, price := range resMap {
-			if strings.TrimSpace(res) != "" && strings.TrimSpace(res) != "*" {
-				if _, ok := normalizeDomesticVideoTierKey(res); !ok {
-					return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
-						fmt.Sprintf("video_pricing.mode_prices[%q] has invalid resolution %q", mode, res))
-				}
-			}
-			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
-				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
-					fmt.Sprintf("video_pricing.mode_prices[%q][%q] must be between 0 and 1000000", mode, res))
-			}
+		seenModes[canonical] = true
+		if err := validateVideoResolutionPrices(fmt.Sprintf("mode_prices[%q]", mode), prices); err != nil {
+			return err
 		}
 	}
-	for res, price := range vp.ReferenceVideoSecondPrices {
-		if strings.TrimSpace(res) != "" && strings.TrimSpace(res) != "*" {
-			if _, ok := normalizeDomesticVideoTierKey(res); !ok {
-				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
-					fmt.Sprintf("video_pricing.reference_video_second_prices has invalid resolution %q", res))
-			}
+	return validateVideoResolutionPrices("reference_video_second_prices", vp.ReferenceVideoSecondPrices)
+}
+
+func validateVideoResolutionPrices(field string, prices map[string]float64) error {
+	seen := make(map[string]bool, len(prices))
+	for res, price := range prices {
+		canonical, ok := normalizeDomesticVideoTierKey(res)
+		if trimmed := strings.TrimSpace(res); trimmed == "" || trimmed == "*" {
+			canonical, ok = "*", true
 		}
+		if !ok || seen[canonical] {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.%s has invalid or duplicate resolution %q", field, res))
+		}
+		seen[canonical] = true
 		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
 			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
-				fmt.Sprintf("video_pricing.reference_video_second_prices[%q] must be between 0 and 1000000", res))
+				fmt.Sprintf("video_pricing.%s[%q] must be between 0 and 1000000", field, res))
 		}
 	}
 	return nil
@@ -1162,11 +1164,10 @@ func lookupVideoResolutionFloat(resMap map[string]float64, resolution string) (f
 			}
 		}
 	}
-	if v, ok := resMap["*"]; ok {
-		return v, true
-	}
-	if v, ok := resMap[""]; ok {
-		return v, true
+	for key, v := range resMap {
+		if trimmed := strings.TrimSpace(key); trimmed == "*" || trimmed == "" {
+			return v, true
+		}
 	}
 	return 0, false
 }

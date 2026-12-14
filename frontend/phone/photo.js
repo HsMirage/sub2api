@@ -1,3 +1,16 @@
+import { sha256 } from '@noble/hashes/sha256'
+import { bytesToHex } from '@noble/hashes/utils'
+
+// A synced message must retain the same receipt on every device. The server
+// scopes receipts by owner. UUIDv8 leaves the digest layout application-defined.
+function photoReceipt(chatID, messageID) {
+  const bytes = sha256(JSON.stringify(['mirage-photo', chatID, messageID])).slice(0, 16)
+  bytes[6] = (bytes[6] & 0x0f) | 0x80
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = bytesToHex(bytes)
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 // The chat model proposes a visual description. Only a fresh, eligible turn
 // can submit it, and the console and server both recheck the user's settings.
 const command = /\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\]\]/gi
@@ -8,14 +21,14 @@ const askChinese = /^(?:麻烦|请|能不能|能否|可以|帮我|给我|想让�
 const askDirect = /^(?:请|帮我|给我|你能|能不能|可以)?(?:画一?张|画一个|拍一?张)|(?:照片|自拍|图片|合影|相片).{0,12}(?:发给我|发来|给我看)/
 const askEnglish = /^(?:(?:please|can you|could you|would you|let me|i want to)\s+)*(?:send|show|make|draw|take|generate|share|see)\b.{0,48}\b(?:images?|pics?|photos?|pictures?|selfies?|illustrations?)\b/i
 
-export function preparePhotoTurn(chatID, text, config, submit, alertUser) {
+export function preparePhotoTurn(chatID, messageID, text, config, submit, alertUser) {
   const message = typeof text === 'string' ? text.trim() : ''
   const requested = message.split(/[，。！？、,!?；;\n]/).some(part => {
     const clause = part.trim()
     return askChinese.test(clause) || askDirect.test(clause) || askEnglish.test(clause)
   })
   const trigger = requested ? 'request' : 'auto'
-  const enabled = message && config.image_model && config.image_group_id > 0 &&
+  const enabled = messageID != null && messageID !== '' && message && config.image_model && config.image_group_id > 0 &&
     (config.image_mode === 'auto' || (config.image_mode === 'request' && requested)) &&
     !decline.test(message) && !/MIRAGE_PHOTO/i.test(message)
   const available = config.image_used_today < config.image_daily_limit
@@ -60,7 +73,7 @@ export function preparePhotoTurn(chatID, text, config, submit, alertUser) {
       }
       try {
         await submit(chatID, {
-          request_id: crypto.randomUUID(), group_id: config.image_group_id,
+          request_id: photoReceipt(chatID, messageID), group_id: config.image_group_id,
           model: config.image_model, prompt, trigger,
         })
       } catch (err) {

@@ -97,7 +97,8 @@ type PhoneRepository interface {
 	Manifest(ctx context.Context, userID, after int64) ([]PhoneEntry, error)
 	Read(ctx context.Context, userID int64, names []string) ([]PhoneEntry, error)
 	Save(ctx context.Context, userID int64, changes []PhoneEntry) (PhoneState, error)
-	Purchase(ctx context.Context, userID int64, order PhonePurchase) (bool, error)
+	// Purchase returns the post-charge spendable balance, or nil for a replay.
+	Purchase(ctx context.Context, userID int64, order PhonePurchase) (*float64, error)
 	Binding(ctx context.Context, userID, groupID int64) (PhoneBinding, error)
 	Bind(ctx context.Context, userID, groupID int64, binding PhoneBinding, previousID int64, image bool) error
 	Model(ctx context.Context, userID, groupID int64, model string, temperature float64) error
@@ -164,12 +165,22 @@ func (s *PhoneService) Purchase(ctx context.Context, uid int64, order PhonePurch
 		return PhoneState{}, ErrPhoneInvalid
 	}
 	order.ID = id.String()
-	charged, err := s.repo.Purchase(ctx, uid, order)
+	spendable, err := s.repo.Purchase(ctx, uid, order)
 	if err != nil {
 		return PhoneState{}, err
 	}
-	if charged {
-		syncCommittedLiveBalanceAdjustment(s.billing, uid, fmt.Sprintf("phone:%d:%s", uid, order.ID), -float64(order.Cents)/100)
+	if spendable != nil {
+		eventID := fmt.Sprintf("phone:%d:%s", uid, order.ID)
+		delta := -float64(order.Cents) / 100
+		if s.billing.mergeSettlementEnabled() {
+			// A concurrent cache fill can already include this debit. The
+			// transaction's spendable balance also excludes unsettled usage.
+			syncCommittedLiveBalanceAdjustmentWith(func(syncCtx context.Context) error {
+				return s.billing.SetBalanceCacheAtMost(syncCtx, uid, *spendable)
+			}, uid, eventID, delta)
+		} else {
+			syncCommittedLiveBalanceAdjustment(s.billing, uid, eventID, delta)
+		}
 		s.keys.InvalidateAuthCacheByUserID(context.WithoutCancel(ctx), uid)
 	}
 	return s.State(ctx, uid)

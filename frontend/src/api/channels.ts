@@ -4,6 +4,7 @@
  */
 
 import { apiClient } from './client'
+import type { ChannelVideoPricing } from './admin/channels'
 import type { BillingMode } from '@/constants/channel'
 
 export interface UserAvailableGroup {
@@ -43,6 +44,7 @@ export interface UserPricingInterval {
 }
 
 export interface UserSupportedModelPricing {
+  video_pricing?: ChannelVideoPricing | null
   billing_mode: BillingMode
   input_price: number | null
   output_price: number | null

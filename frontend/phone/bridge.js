@@ -37,6 +37,7 @@ async function sendPhoto(chatID, payload) {
     (account.image_mode !== 'auto' && !(account.image_mode === 'request' && payload.trigger === 'request'))) {
     throw new Error('发图设置已更改，本次已取消。')
   }
+  if (pendingPhotos.has(payload.request_id)) return
   pendingPhotos.set(payload.request_id, chatID)
   window.refreshPhotoStatus()
   try {
@@ -102,19 +103,50 @@ const session = preferences('session')
 Object.defineProperties(window, { localStorage: { value: local }, sessionStorage: { value: session } })
 
 const pending = new Map()
-let scheduled = false
+const writing = new Set()
+let publishing
 async function publish() {
-  scheduled = false
-  const batch = [...pending.entries()]
-  pending.clear()
-  for (const [name, ids] of batch) {
+  while (pending.size) {
+    const [name, ids] = pending.entries().next().value
+    pending.delete(name)
     const keys = [...ids.values()]
     for (let i = 0; i < keys.length; i += 100) {
       const slice = keys.slice(i, i + 100)
-      const rows = await db.table(name).bulkGet(slice)
-      notify('changes', slice.map((id, pos) => [name, id, rows[pos] ?? null]))
+      try {
+        const rows = await db.table(name).bulkGet(slice)
+        notify('changes', slice.map((id, pos) => [name, id, rows[pos] ?? null]))
+      } catch (error) {
+        // Retry the unsent keys against the latest values, including concurrent edits.
+        const retry = pending.get(name) ?? new Map()
+        for (const key of keys.slice(i)) retry.set(JSON.stringify(key), key)
+        pending.set(name, retry)
+        throw error
+      }
       if (['characters', 'groupChats', 'chatMessages'].includes(name)) window.publishMirageInbox?.()
     }
+  }
+}
+function schedulePublish() {
+  if (!publishing) {
+    publishing = Promise.resolve().then(publish).finally(() => { publishing = undefined })
+    publishing.catch(() => notify('error', '数据写入失败，请保留页面并重试。'))
+  }
+  return publishing
+}
+async function flush(id) {
+  try {
+    while (writing.size || pending.size || publishing) {
+      if (writing.size) await Promise.all(writing)
+      if (pending.size || publishing) await schedulePublish()
+    }
+    if (pendingPhotos.size) {
+      notify('flushed', { id, error: '图片仍在生成或保存中，请等待完成后再同步。' })
+      return
+    }
+    // The host receives every preceding changes message before this acknowledgement.
+    notify('flushed', { id })
+  } catch {
+    notify('flushed', { id, error: '本机修改尚未发送，请保留页面并重试。' })
   }
 }
 function watchWrites() {
@@ -125,14 +157,17 @@ function watchWrites() {
       if (keys) return keys
       keys = new Map()
       byTransaction.set(tx, keys)
+      const done = new Promise(resolve => {
+        tx.on('complete', resolve)
+        tx.on('abort', resolve)
+      })
+      writing.add(done)
+      done.then(() => writing.delete(done))
       tx.on('complete', () => {
         const ids = pending.get(table.name) ?? new Map()
         for (const [id, key] of keys) ids.set(id, key)
         pending.set(table.name, ids)
-        if (!scheduled) {
-          scheduled = true
-          queueMicrotask(() => publish().catch(() => notify('error', '数据写入失败，请保留页面并重试。')))
-        }
+        schedulePublish()
       })
       return keys
     }
@@ -198,7 +233,7 @@ Object.assign(window, {
   db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus,
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
   exportMiragePhotos: rows => exportPhotos(rows, readPhoto),
-  prepareMiragePhotoTurn: (chatID, text) => preparePhotoTurn(chatID, text, account, sendPhoto,
+  prepareMiragePhotoTurn: (chatID, text, messageID) => preparePhotoTurn(chatID, messageID, text, account, sendPhoto,
     message => window.showToast(message, 'warning')),
   phoneMessageKey(chatID, message) {
     message.id ??= crypto.randomUUID()
@@ -246,6 +281,9 @@ window.addEventListener('message', event => {
   port = event.ports[0]
   let task = Promise.resolve()
   port.onmessage = event => {
+    // A navigation may wait indefinitely for a greeting selection.
+    if (event.data.type === 'answer') return receive(event.data)
+    if (event.data.type === 'flush' && live) return flush(event.data.payload.id)
     task = task.then(() => receive(event.data)).catch(() => notify('error', '读取失败，请重新打开小手机。已有云端数据不会被清空。'))
   }
   notify('connected')

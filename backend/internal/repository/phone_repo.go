@@ -139,13 +139,18 @@ func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service
 			incoming += uint64(len(payload) + len(change.Name))
 		}
 	}
-	if state.UsedBytes > start && state.UsedBytes > int64(state.PlanGB)*service.PhoneGB {
-		return empty, service.ErrPhoneQuota
-	}
 	if incoming > 0 {
 		if err = r.checkCapacity(ctx, tx, incoming); err != nil {
 			return empty, err
 		}
+	}
+	if state.PlanGB > 1 {
+		if _, err = r.refreshPlan(ctx, tx, &state); err != nil {
+			return empty, err
+		}
+	}
+	if state.UsedBytes > start && state.UsedBytes > int64(state.PlanGB)*service.PhoneGB {
+		return empty, service.ErrPhoneQuota
 	}
 	for _, change := range pending {
 		if change.Value == nil {
@@ -224,61 +229,71 @@ func (r *phoneRepository) Model(ctx context.Context, uid, gid int64, model strin
 	return nil
 }
 
-func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service.PhonePurchase) (bool, error) {
+// Sample database time after the last potentially blocking capacity check.
+func (r *phoneRepository) refreshPlan(ctx context.Context, tx *sql.Tx, state *service.PhoneState) (time.Time, error) {
+	var now time.Time
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE($1::timestamptz,statement_timestamp())`, r.timeOverride()).Scan(&now); err != nil {
+		return time.Time{}, err
+	}
+	if state.PaidUntil == nil || !state.PaidUntil.After(now) {
+		state.PlanGB = 1
+	}
+	return now, nil
+}
+
+func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service.PhonePurchase) (*float64, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Always acquire the phone row first. A new account's foreign key may
 	// also need a key-share lock on users during its first save.
 	state, err := lockPhone(ctx, tx, uid)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var balance decimal.Decimal
 	var disabled bool
 	err = tx.QueryRowContext(ctx, `SELECT balance::text,balance_disabled FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, uid).Scan(&balance, &disabled)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var gb, cents int
 	err = tx.QueryRowContext(ctx, `SELECT plan_gb,amount_cents FROM phone_storage_orders WHERE user_id=$1 AND order_id=$2`, uid, order.ID).Scan(&gb, &cents)
 	if err == nil {
 		if gb != order.GB || cents != order.Cents {
-			return false, service.ErrPhoneConflict
+			return nil, service.ErrPhoneConflict
 		}
-		return false, nil
+		return nil, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
+		return nil, err
 	}
 	if disabled {
-		return false, service.ErrBalanceDisabled
+		return nil, service.ErrBalanceDisabled
 	}
 	reserved, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, uid)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := r.checkCapacity(ctx, tx, 0); err != nil {
-		return false, err
+		return nil, err
 	}
-	var now time.Time
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE($1::timestamptz,statement_timestamp())`, r.timeOverride()).Scan(&now); err != nil {
-		return false, err
-	}
-	if state.PaidUntil == nil || !state.PaidUntil.After(now) {
-		state.PlanGB = 1
+	now, err := r.refreshPlan(ctx, tx, &state)
+	if err != nil {
+		return nil, err
 	}
 	if state.PlanGB >= order.GB || state.PlanVersion != order.Version || order.Cents <= 0 || state.Quote(order.GB, now) != order.Cents {
-		return false, service.ErrPhoneConflict
+		return nil, service.ErrPhoneConflict
 	}
 	amount := decimal.New(int64(order.Cents), -2)
-	if balance.Sub(reserved).LessThan(amount) {
-		return false, service.ErrPhoneBalance
+	remaining := balance.Sub(reserved).Sub(amount)
+	if remaining.IsNegative() {
+		return nil, service.ErrPhoneBalance
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,updated_at=NOW() WHERE id=$1`, uid, amount.StringFixed(2)); err != nil {
-		return false, err
+		return nil, err
 	}
 	var expiry time.Time
 	err = tx.QueryRowContext(ctx, `UPDATE phone_accounts SET plan_gb=$2, plan_version=plan_version+1,
@@ -286,16 +301,17 @@ func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service
                         ELSE paid_until END
         WHERE user_id=$1 RETURNING paid_until`, uid, order.GB, now).Scan(&expiry)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO phone_storage_orders(user_id,order_id,plan_gb,amount_cents,paid_until,created_at) VALUES($1,$2,$3,$4,$5,$6)`, uid, order.ID, order.GB, order.Cents, expiry, now); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err = insertBalanceLedgerRowTx(ctx, tx, uid, service.RedeemTypePhoneStorage, amount.Neg(), fmt.Sprintf("phone:%d:%s", uid, order.ID), fmt.Sprintf("小手机云空间 %d GB，有效期至 %s", order.GB, expiry.Format("2006-01-02"))); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err = tx.Commit(); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, nil
+	spendable := remaining.InexactFloat64()
+	return &spendable, nil
 }

@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -58,9 +59,9 @@ func TestPhoneCapacityPurchase(t *testing.T) {
 	users := []int64{phoneUser(t, 200), phoneUser(t, 200)}
 	order := service.PhonePurchase{ID: uuid.NewString(), GB: 100, Cents: 18800}
 	for _, uid := range users {
-		charged, err := r.Purchase(ctx, uid, order)
+		spendable, err := r.Purchase(ctx, uid, order)
 		require.NoError(t, err)
-		require.True(t, charged)
+		require.NotNil(t, spendable)
 		state, err := r.State(ctx, uid)
 		require.NoError(t, err)
 		require.Equal(t, 100, state.PlanGB)
@@ -73,9 +74,9 @@ func TestPhoneCapacityPurchase(t *testing.T) {
 	_, err := r.Save(ctx, users[0], []service.PhoneEntry{phoneEntry("a", "xyz", 1)})
 	require.ErrorIs(t, err, errPhoneCapacity)
 	free = phoneDiskReserve
-	charged, err := r.Purchase(ctx, users[0], order)
+	spendable, err := r.Purchase(ctx, users[0], order)
 	require.NoError(t, err)
-	require.False(t, charged)
+	require.Nil(t, spendable)
 	other := phoneUser(t, 200)
 	_, err = r.Purchase(ctx, other, order)
 	require.ErrorIs(t, err, errPhoneCapacity)
@@ -104,4 +105,34 @@ func TestPhoneCapacityLockEndsWithTransaction(t *testing.T) {
 		require.NoError(t, integrationDB.QueryRowContext(ctx, probe).Scan(&acquired))
 		require.True(t, acquired)
 	}
+}
+
+func TestPhoneVolumeWaitCrossesExpiryAndMidnight(t *testing.T) {
+	ctx := context.Background()
+	group := mustCreateGroup(t, testEntClient(t), &service.Group{Name: uuid.NewString()})
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM groups WHERE id=$1`, group.ID)
+		require.NoError(t, err)
+	})
+	uid := phoneUser(t, 0)
+	midnight := time.Now().UTC().AddDate(0, 0, 2).Truncate(24 * time.Hour).Add(16 * time.Hour)
+	_, err := integrationDB.Exec(`INSERT INTO phone_accounts(user_id,plan_gb,paid_until,used_bytes,image_group_id,image_mode,image_model,image_daily_limit)
+		VALUES($1,5,$2,$3,$4,'auto','gpt-image-1',1)`, uid, midnight, service.PhoneGB, group.ID)
+	require.NoError(t, err)
+	now := midnight.Add(-time.Second)
+	r := &phoneRepository{db: integrationDB, now: func() time.Time { return now }, freeBytes: func(context.Context) (uint64, error) {
+		now = midnight
+		return phoneDiskReserve + 64<<20, nil
+	}}
+	_, err = r.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "x", 0)})
+	require.ErrorIs(t, err, service.ErrPhoneQuota)
+	now = midnight.Add(-time.Second)
+	input := service.PhoneImageRequest{GroupID: group.ID, Model: "gpt-image-1", Trigger: "auto", RequestID: uuid.NewString()}
+	require.ErrorIs(t, r.SubmitImage(ctx, uid, input), service.ErrPhoneQuota)
+	_, err = integrationDB.Exec(`UPDATE phone_accounts SET used_bytes=0 WHERE user_id=$1`, uid)
+	require.NoError(t, err)
+	now = midnight.Add(-time.Second)
+	require.NoError(t, r.SubmitImage(ctx, uid, input))
+	input.RequestID = uuid.NewString()
+	require.ErrorIs(t, r.SubmitImage(ctx, uid, input), service.ErrPhoneImageLimit)
 }

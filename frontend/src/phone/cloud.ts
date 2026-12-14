@@ -1,15 +1,17 @@
 import Dexie, { type Table } from 'dexie'
+import schema from '../../phone/schema.json'
 import type { phoneAPI, PhoneState, ManifestEntry, RecordChange } from '@/api/phone'
 
 export type Row = [string, unknown, unknown]
 export type CloudStatus = 'loading' | 'synced' | 'saving' | 'pending' | 'conflict' | 'quota' | 'capacity' | 'failed'
 enum Stage { Clean, Delete, Part, Row, Obsolete, Conflict }
-interface CacheEntry extends RecordChange { stage: Stage; stamp: string; parent?: string; deleted?: boolean; stagedFor?: string }
+interface CacheEntry extends RecordChange { stage: Stage; stamp: string; parent?: string; stagedFor?: string; deletion?: Row }
 type StagedPart = Pick<CacheEntry, 'name' | 'revision' | 'stamp' | 'stagedFor'>
 interface Batch { id: string; edits: CacheEntry[] }
 interface Draft { id: string; row: Row }
 interface PhotoMessage { type: string; photoData?: string; photoRef?: string; photoBytes?: number }
-interface PhotoIndex { row: Row; parts: string[] }
+interface PhotoIndex { row: Row; parts: string[]; generation: string }
+interface PendingBackup { version: 'MirageAI-conflict-1'; owner: number; rows: Row[] }
 type API = ReturnType<typeof phoneAPI>
 const bytes = (value: string) => new TextEncoder().encode(value).byteLength
 const maxRecord = 4 * 1024 * 1024
@@ -28,12 +30,33 @@ function photoMessage(row: Row) {
   return row[0] === 'chatMessages' && message?.type === 'mirage_photo' ? message : undefined
 }
 
+function validateBackupRow(row: Row) {
+  if (!Array.isArray(row) || row.length !== 3 || typeof row[0] !== 'string') throw new Error('备份内容无效')
+  const [table, key, value] = row
+  if (table === 'preferences' || table === 'session') {
+    if (typeof key !== 'string' || (value !== null && typeof value !== 'string')) throw new Error('备份设置无效')
+    return
+  }
+  const validID = (id: unknown) => typeof id === 'string' || typeof id === 'number'
+  const likes = table === 'momentLikes'
+  if (!Object.prototype.hasOwnProperty.call(schema, table) ||
+    !(likes ? Array.isArray(key) && key.length === 2 && key.every(validID) : validID(key))) throw new Error('备份记录无效')
+  if (value === null) return
+  const record = value as { id?: unknown; momentId?: unknown; authorId?: unknown }
+  if (!record || JSON.stringify(likes ? [record.momentId, record.authorId] : record.id) !== JSON.stringify(key)) {
+    throw new Error('备份记录编号不匹配')
+  }
+  const message = photoMessage(row)
+  if (message && (message.photoRef != null || typeof message.photoData !== 'string' ||
+    !photoURI.test(message.photoData) || message.photoData.length > maxPhoto)) throw new Error('备份缺少有效原图')
+}
+
 function photoIndex(value: string | null | undefined, name: string): PhotoIndex | undefined {
   if (!value?.startsWith('{"row":')) return
   const index: PhotoIndex = JSON.parse(value)
   const message = photoMessage(index.row)
   const size = message?.photoBytes ?? 0
-  if (message?.photoRef !== name || message.photoData != null || size <= 0 || size > maxPhoto ||
+  if (message?.photoRef !== name || message.photoData != null || size <= 0 || size > maxPhoto || !index.generation ||
     !Array.isArray(index.parts) || index.parts.length !== Math.ceil(size / maxRecord) ||
     !index.parts.every(key => /^2[0-9a-f]{63}$/.test(key))) throw new Error('图片索引无效')
   return index
@@ -47,6 +70,9 @@ export async function encodeRow(row: Row): Promise<Map<string, string | null>> {
   const records = new Map<string, string | null>()
   const message = photoMessage(row)
   if (message?.photoData) {
+    // A restored attachment must never reuse keys still being retired by
+    // another device. The frozen outbox retains these exact keys on retry.
+    const generation = crypto.randomUUID()
     const { photoData, ...rest } = message
     if (!photoURI.test(photoData) || photoData.length > maxPhoto) throw new Error('图片格式或大小无效')
     const metadata: Row = [table, id, { ...value as object, messageData: {
@@ -54,17 +80,18 @@ export async function encodeRow(row: Row): Promise<Map<string, string | null>> {
     } }]
     for (let start = 0; start < photoData.length; start += maxRecord) {
       const part = photoData.slice(start, start + maxRecord)
-      records.set(await recordID(`${name}:${start}:${part}`, '2'), part)
+      records.set(await recordID(`${name}:${generation}:${start}:${part}`, '2'), part)
     }
-    return records.set(name, JSON.stringify({ row: metadata, parts: [...records.keys()] }))
+    return records.set(name, JSON.stringify({ row: metadata, parts: [...records.keys()], generation }))
   }
   const payload = value == null ? null : JSON.stringify(row)
   if (!payload || bytes(payload) <= maxRecord) return records.set(name, payload)
+  const generation = crypto.randomUUID()
   for (let start = 0; start < payload.length;) {
     let end = Math.min(start + 1300000, payload.length)
     if (/^[\uD800-\uDBFF]$/.test(payload[end - 1])) end--
     const part = payload.slice(start, end)
-    records.set(await recordID(`${name}:${start}:${part}`, '1'), part)
+    records.set(await recordID(`${name}:${generation}:${start}:${part}`, '1'), part)
     start = end
   }
   return records.set(name, JSON.stringify({ parts: [...records.keys()] }))
@@ -107,7 +134,7 @@ export class PhoneCloud {
   private closed = false
   private blocked?: CloudStatus
   constructor(
-    userID: number, private api: Pick<API, 'manifest' | 'read' | 'save' | 'state'>,
+    private readonly userID: number, private api: Pick<API, 'manifest' | 'read' | 'save' | 'state'>,
     private onStatus: (status: CloudStatus) => void,
     private onSaved: (state: PhoneState) => void,
   ) {
@@ -170,8 +197,8 @@ export class PhoneCloud {
         const current = await this.cache.bulkGet(metadata.map(item => item.name))
         const changed = metadata.filter((item, i) => !current[i] ||
           (current[i]?.stage === Stage.Clean && current[i].revision < item.revision))
-        await this.cache.bulkPut(changed.map(({ name, revision, size }) => ({
-          name, revision, value: null, deleted: size === 0, stage: Stage.Clean, stamp: crypto.randomUUID(),
+        await this.cache.bulkPut(changed.map(({ name, revision }) => ({
+          name, revision, value: null, stage: Stage.Clean, stamp: crypto.randomUUID(),
         })))
       })
       if (batch.length < 1000) break
@@ -248,7 +275,7 @@ export class PhoneCloud {
       const remote = new Map((missing.length ? await this.api.read(missing) : []).map(part => [part.name, part.value]))
       for (const [i, key] of names.entries()) {
         const piece = local[i]?.value ?? remote.get(key)
-        if (!piece || await recordID(`${name}:${(start + i) * maxRecord}:${piece}`, '2') !== key) {
+        if (!piece || await recordID(`${name}:${index.generation}:${(start + i) * maxRecord}:${piece}`, '2') !== key) {
           throw new Error('图片尚未同步完成，请重试')
         }
         pieces.push(piece)
@@ -308,7 +335,7 @@ export class PhoneCloud {
           const metadata: Row = [row[0], row[1], { ...row[2] as object,
             messageData: { ...message, photoBytes: photoMessage(previous.row)?.photoBytes },
           }]
-          value = JSON.stringify({ row: metadata, parts: previous.parts })
+          value = JSON.stringify({ ...previous, row: metadata })
         }
         if ((current?.value ?? null) === value) {
           updated.set(name, current?.value ? current.stamp : undefined)
@@ -327,12 +354,6 @@ export class PhoneCloud {
           if (key === name) continue
           const prior = await this.cache.get(key)
           if (prior?.value === piece) continue
-          if (key.startsWith('2') && prior?.stage === Stage.Clean && !prior.deleted) {
-            // An in-flight replacement can share a prefix with the old image.
-            // Keep that data for offline export without uploading it again.
-            await this.cache.update(key, { value: piece })
-            continue
-          }
           await this.cache.put({ name: key, value: piece, revision: prior?.revision ?? 0,
             stage: Stage.Part, stamp: crypto.randomUUID(), stagedFor: name })
         }
@@ -348,7 +369,7 @@ export class PhoneCloud {
           await this.cache.where('parent').equals(name).modify({ stage: value == null ? Stage.Delete : Stage.Obsolete })
         }
         const stamp = crypto.randomUUID()
-        await this.cache.put({ name, value, revision: current?.revision ?? 0, stamp,
+        await this.cache.put({ name, value, revision: current?.revision ?? 0, stamp, deletion: value == null ? rows[index] : undefined,
           stage: value == null ? Stage.Delete : Stage.Row })
         updated.set(name, value == null ? undefined : stamp)
       }
@@ -457,7 +478,7 @@ export class PhoneCloud {
             else if (edit.value == null) {
               // Keep the deletion revision as the base for an intentional
               // recreation. A different tab holding the old row still conflicts.
-              await this.cache.put({ name: edit.name, value: null, revision, deleted: true,
+              await this.cache.put({ name: edit.name, value: null, revision,
                 stage: Stage.Clean, stamp: edit.stamp })
             }
             else {
@@ -505,9 +526,10 @@ export class PhoneCloud {
     if (this.queue.length) this.receive()
     await this.flush()
   }
-  async exportPending() {
+  async backupPending(): Promise<PendingBackup> {
+    this.backup = undefined
     await this.receiving
-    return this.db.transaction('r', this.cache, this.drafts, async () => {
+    const { pending, snapshot } = await this.db.transaction('r', this.cache, this.drafts, async () => {
       const drafts = await this.drafts.toArray()
       const edits = drafts.length ? [] : await this.cache.where('stage').above(Stage.Clean).toArray()
       const stamps = new Map(edits.map(item => [item.name, item.stamp]))
@@ -516,9 +538,50 @@ export class PhoneCloud {
         .filter((item): item is CacheEntry => !!item)
       const staged = [...edits, ...saved].filter(item => item.stagedFor && item.revision > 0)
         .map(({ name, revision, stamp, stagedFor }) => ({ name, revision, stamp, stagedFor }))
-      this.backup = { stamps, drafts: drafts.map(draft => draft.id), staged }
-      return [...edits, ...saved, ...drafts]
+      return { pending: [...edits, ...saved, ...drafts], snapshot: { stamps, drafts: drafts.map(draft => draft.id), staged } }
     })
+    const rows: Row[] = []
+    const records = new Map(pending.flatMap(entry => 'name' in entry ? [[entry.name, entry] as const] : []))
+    for (const entry of pending) {
+      let row: Row
+      if ('row' in entry) row = entry.row
+      else if (!entry.name.startsWith('0')) continue
+      else if (entry.deletion) row = entry.deletion
+      else if (entry.value) {
+        const index = photoIndex(entry.value, entry.name)
+        const parts = partsOf(entry.value)
+        if (index) row = index.row
+        else if (parts.length) {
+          const pieces = parts.map(key => records.get(key)?.value)
+          if (pieces.some(piece => !piece)) throw new Error('附件尚未同步完成')
+          row = JSON.parse(pieces.join(''))
+        } else row = JSON.parse(entry.value)
+      } else throw new Error('无法备份未完成的删除')
+      const message = photoMessage(row)
+      if (message?.photoRef) {
+        const name = await recordID(JSON.stringify(row.slice(0, 2)))
+        if (message.photoRef !== name) throw new Error('图片不属于这条消息')
+        message.photoData = await this.photo(name)
+        delete message.photoRef
+        delete message.photoBytes
+      }
+      rows.push(row)
+    }
+    if (!rows.length) throw new Error('没有可备份的修改')
+    rows.forEach(validateBackupRow)
+    this.backup = snapshot
+    return { version: 'MirageAI-conflict-1', owner: this.userID, rows }
+  }
+
+  async restorePending(input: unknown) {
+    const backup = input as PendingBackup
+    if (backup?.version !== 'MirageAI-conflict-1' || backup.owner !== this.userID ||
+      !Array.isArray(backup.rows) || !backup.rows.length) throw new Error('请选择当前账号的冲突备份')
+    backup.rows.forEach(validateBackupRow)
+    // Never replace whole tables or trust revisions copied into a file.
+    // Use the same view stamps and server CAS as an ordinary edit.
+    this.enqueue(backup.rows)
+    await this.flush()
   }
 
   private async releaseStaged(staged: StagedPart[]) {
@@ -545,15 +608,19 @@ export class PhoneCloud {
   async discardPending() {
     await this.receiving
     const backup = this.backup
-    if (!backup) return
-    if (await this.outbox.count()) return
+    if (!backup) throw new Error('请先备份本机修改')
+    if (this.queue.length) throw new Error('本机保存尚未完成，请保留页面并重试。')
+    if (await this.outbox.count()) throw new Error('还有未确认的上传，请等待同步完成')
     for (const [name, stamp] of backup.stamps) {
       if ((await this.cache.get(name))?.stamp !== stamp) throw new Error('本机记录已变更，请重新备份')
     }
     await this.releaseStaged(backup.staged)
     await this.db.transaction('rw', this.cache, this.drafts, this.outbox, async () => {
+      if (await this.outbox.count()) throw new Error('还有未确认的上传，请等待同步完成')
+      for (const [name, stamp] of backup.stamps) {
+        if ((await this.cache.get(name))?.stamp !== stamp) throw new Error('本机记录已变更，请重新备份')
+      }
       await this.drafts.bulkDelete(backup.drafts)
-      if (await this.outbox.count()) return
       for (const part of backup.staged) {
         if ((await this.cache.get(part.name))?.stamp === part.stamp) await this.cache.delete(part.name)
       }

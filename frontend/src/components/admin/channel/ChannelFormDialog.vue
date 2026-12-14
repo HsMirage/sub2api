@@ -2410,7 +2410,9 @@ async function handleSubmit() {
             tier.price != null &&
             tier.price !== '',
         ) ?? false)
+      const hasModePrices = entry.billing_mode === 'video' && Object.keys(entry.video_pricing?.mode_prices ?? {}).length > 0
       if ((entry.billing_mode === 'per_request' || entry.billing_mode === 'image' || entry.billing_mode === 'video') &&
+          !hasModePrices &&
           (entry.per_request_price == null || entry.per_request_price === '') &&
           (!entry.intervals || entry.intervals.length === 0) &&
           !hasCatchAllVideoTier) {

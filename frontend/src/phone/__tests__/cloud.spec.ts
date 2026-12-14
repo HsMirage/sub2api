@@ -5,7 +5,7 @@ import type { PhoneState, RecordChange } from '@/api/phone'
 import { PhoneCloud, type Row } from '../cloud'
 
 const bytes = (value: string) => new TextEncoder().encode(value).length
-const message = (text: string | null, id = 1): Row => ['chatMessages', id, text]
+const message = (text: string | null, id = 1): Row => ['chatMessages', id, text === null ? null : { id, text }]
 const image = 'data:image/png;base64,' + 'A'.repeat(1024)
 const photo = (photoData: string, id = 1): Row => ['chatMessages', id, {
   id, messageData: { type: 'mirage_photo', content: '[图片]', photoData },
@@ -134,6 +134,85 @@ describe('小手机云端同步', () => {
     expect((await open(api)).rows).toEqual(expect.arrayContaining([...a, ...b]))
   })
 
+  it('清理两批之间另一台设备恢复同一张原图，后续删除旧分块不会破坏新图', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image), ...Array.from({ length: 199 }, (_, i) => message('待删', i + 2)))
+    const commit = api.save.getMockImplementation()!
+    api.save.mockImplementationOnce(async changes => {
+      const receipt = await commit(changes)
+      expect(changes).toHaveLength(200)
+      expect(changes.every(item => item.name.startsWith('0') && item.value === null)).toBe(true)
+      const other = await open(api)
+      await other.write(photo(image))
+      return receipt
+    })
+    await first.write(...Array.from({ length: 200 }, (_, i) => message(null, i + 1)))
+    expect(first.status).toHaveBeenLastCalledWith('synced')
+    const restored = await open(api)
+    expect(restored.rows).toHaveLength(1)
+    expect(await restored.cloud.photo(restoredPhoto(restored.rows).photoRef)).toBe(image)
+    expect((await api.manifest(0)).filter(record => record.size)).toHaveLength(2)
+  })
+
+  it('冲突备份可恢复文字、偏好、大附件与原图，保留无关记录，拒绝跨账号或损坏的文件', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('初稿'), message('无关记录', 2))
+    const other = await open(api)
+    await first.write(message('云端修改'))
+    const changes: Row[] = [message('本机草稿'), photo(image, 3), message('a'.repeat(4_200_000), 4), ['preferences', 'theme', 'sky']]
+    await other.write(...changes)
+    expect(other.status).toHaveBeenLastCalledWith('conflict')
+    const data = JSON.parse(JSON.stringify(await other.cloud.backupPending()))
+    expect(data.rows).toEqual(expect.arrayContaining(changes))
+    await other.cloud.discardPending()
+    await expect(first.cloud.restorePending(data)).rejects.toThrow('当前账号')
+    const next = await open(api, other.browser)
+    await expect(next.cloud.restorePending({ ...data, rows: [message('不能写入'), photo('')] })).rejects.toThrow('原图')
+    await expect(next.cloud.restorePending({ ...data, rows: [['characters', 1, { id: 2 }]] })).rejects.toThrow('编号')
+    await next.cloud.restorePending(data)
+    expect(next.status).toHaveBeenLastCalledWith('synced')
+    const restored = await open(api)
+    expect(restored.rows).toEqual(expect.arrayContaining([changes[0], changes[2], changes[3], message('无关记录', 2)]))
+    const picture = restored.rows.find(row => row[1] === 3)!
+    expect(await restored.cloud.photo(restoredPhoto([picture]).photoRef)).toBe(image)
+  })
+
+  it('恢复冲突删除仍校验云端版本，旧页面不能删除新数据', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('初稿'))
+    const other = await open(api)
+    await first.write(message('云端新版'))
+    await other.write(message(null))
+    const backup = await other.cloud.backupPending()
+    expect(backup.rows).toEqual([message(null)])
+    await other.cloud.discardPending()
+    const next = await open(api, other.browser)
+    await first.write(message('再次编辑'))
+    await next.cloud.restorePending(backup)
+    expect(next.status).toHaveBeenLastCalledWith('conflict')
+    expect((await open(api)).rows).toEqual([message('再次编辑')])
+  })
+
+  it('只修改图片说明的冲突备份需要下载完整原图，下载失败禁止丢弃', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image))
+    const other = await open(api)
+    const metadata = restoredPhoto(other.rows)
+    const caption = (text: string): Row => ['chatMessages', 1, { id: 1, messageData: { ...metadata, photoCaption: text } }]
+    await first.write(caption('云端'))
+    await other.write(caption('本机'))
+    api.read.mockRejectedValueOnce(new Error('下载失败'))
+    await expect(other.cloud.backupPending()).rejects.toThrow('下载失败')
+    await expect(other.cloud.discardPending()).rejects.toThrow('先备份')
+    const backup = await other.cloud.backupPending()
+    expect(backup.rows[0][2]).toMatchObject({ messageData: { photoCaption: '本机', photoData: image } })
+    expect(restoredPhoto(backup.rows)).not.toHaveProperty('photoRef')
+  })
+
   it('删除批次中某张图片版本冲突时保留整图，其他删除和下一次清理照常完成', async () => {
     const api = account()
     const first = await open(api)
@@ -164,9 +243,8 @@ describe('小手机云端同步', () => {
     await second.write(photo(replacement))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
     expect((await api.state()).used_bytes).toBeGreaterThan(before.used_bytes)
-    const backup = await second.cloud.exportPending()
-    const parts = backup.flatMap(entry => 'name' in entry && entry.name.startsWith('2') && entry.value ? [entry.value] : [])
-    expect(parts.reduce((n, part) => n + part.length, 0)).toBe(replacement.length)
+    const backup = await second.cloud.backupPending()
+    expect(backup.rows).toEqual([photo(replacement)])
     await second.cloud.discardPending()
     expect((await api.state()).used_bytes).toBe(before.used_bytes)
     const restored = await open(api, second.browser)
@@ -179,7 +257,7 @@ describe('小手机云端同步', () => {
     api.save.mockRejectedValueOnce({ reason: 'PHONE_CAPACITY' })
     await first.write(message('本机待上传', 2))
     expect(first.status).toHaveBeenLastCalledWith('capacity')
-    expect(JSON.stringify(await first.cloud.exportPending())).toContain('本机待上传')
+    expect(JSON.stringify(await first.cloud.backupPending())).toContain('本机待上传')
     await first.write(message(null))
     expect(api.save.mock.calls[2][0][0].value).toBeNull()
     expect((await open(api)).rows).toEqual([message('本机待上传', 2)])
@@ -291,10 +369,8 @@ describe('小手机云端同步', () => {
     const ref = restoredPhoto(reopened.rows).photoRef
     expect(await reopened.cloud.photo(ref) === large).toBe(true)
     expect(api.read).not.toHaveBeenCalled()
-    const backup = await reopened.cloud.exportPending()
-    const chunks = backup.filter(entry => entry && 'name' in entry && entry.name.startsWith('2'))
-    expect(chunks).toHaveLength(3)
-    expect(chunks.every(entry => entry && 'value' in entry && entry.value)).toBe(true)
+    const backup = await reopened.cloud.backupPending()
+    expect(backup.rows).toEqual([photo(large)])
     await reopened.write(message(null))
     expect((await api.state()).used_bytes).toBe(0)
     expect((await api.manifest(0)).filter(item => item.size > 0)).toHaveLength(0)
@@ -321,7 +397,7 @@ describe('小手机云端同步', () => {
     const replacement = image + 'BBBB'
     await second.write(photo(replacement))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
-    expect(await second.cloud.exportPending()).toEqual(expect.arrayContaining([expect.objectContaining({ value: replacement })]))
+    expect((await second.cloud.backupPending()).rows).toEqual([photo(replacement)])
     await second.cloud.discardPending()
     const other = await open(api)
     expect(await other.cloud.photo(restoredPhoto(other.rows).photoRef)).toBe(image)
@@ -336,9 +412,8 @@ describe('小手机云端同步', () => {
     await first.write(photo(common + 'BBBB'))
     await second.write(photo(common + 'CCCC'))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
-    const backup = await second.cloud.exportPending()
-    const parts = backup.flatMap(entry => entry && 'name' in entry && entry.name.startsWith('2') && entry.value ? [entry.value] : [])
-    expect(parts.map(value => value.length).reduce((a, b) => a + b, 0)).toBe(common.length + 4)
+    const backup = await second.cloud.backupPending()
+    expect(backup.rows).toEqual([photo(common + 'CCCC')])
     expect(await second.cloud.photo(restoredPhoto(second.rows).photoRef) === common + 'CCCC').toBe(true)
   })
 
@@ -422,7 +497,7 @@ describe('小手机云端同步', () => {
     await first.write(message('云端版本'))
     await second.write(message('本机草稿'))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
-    expect(JSON.stringify(await second.cloud.exportPending())).toContain('本机草稿')
+    expect(JSON.stringify(await second.cloud.backupPending())).toContain('本机草稿')
     await second.cloud.discardPending()
     expect((await open(api, second.browser)).rows).toEqual([message('云端版本')])
   })
@@ -434,7 +509,7 @@ describe('小手机云端同步', () => {
     await Promise.all([first.write(message('甲')), second.write(message('乙', 2))])
     await second.write(message('过期标签页'))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
-    expect(JSON.stringify(await second.cloud.exportPending())).toContain('过期标签页')
+    expect(JSON.stringify(await second.cloud.backupPending())).toContain('过期标签页')
     await second.cloud.discardPending()
     expect((await open(api)).rows).toEqual(expect.arrayContaining([message('甲'), message('乙', 2)]))
   })
@@ -447,9 +522,10 @@ describe('小手机云端同步', () => {
     await first.write(message('待发送'))
     await second.write(message('冲突副本'))
     expect(second.status).toHaveBeenLastCalledWith('conflict')
-    expect(JSON.stringify(await second.cloud.exportPending())).toContain('冲突副本')
-    await second.cloud.discardPending()
+    expect(JSON.stringify(await second.cloud.backupPending())).toContain('冲突副本')
+    await expect(second.cloud.discardPending()).rejects.toThrow('未确认的上传')
     await first.cloud.retry()
+    await second.cloud.discardPending()
     expect((await open(api)).rows).toEqual([message('待发送')])
   })
 
@@ -481,7 +557,7 @@ describe('小手机云端同步', () => {
     expect(second.status).toHaveBeenLastCalledWith('conflict')
     expect((await open(api)).rows).toEqual([message('云端修改')])
     expect((await api.manifest(0)).filter(item => item.size > 0)).toHaveLength(1)
-    expect(JSON.stringify(await second.cloud.exportPending())).toContain('本机修改')
+    expect(JSON.stringify(await second.cloud.backupPending())).toContain('本机修改')
   })
 
   it('清理时前一个写入还在等待超额回执，清理请求不会被阻塞', async () => {
@@ -492,7 +568,7 @@ describe('小手机云端同步', () => {
     const commit = api.save.getMockImplementation()!
     api.save.mockImplementationOnce(async changes => {
       first.cloud.enqueue([message(null)])
-      await first.cloud.exportPending()
+      await first.cloud.backupPending()
       return commit(changes)
     })
     await first.write(message('新增', 2))
@@ -524,7 +600,7 @@ describe('小手机云端同步', () => {
       expect(Math.max(...sizes)).toBeLessThanOrEqual(4 << 20)
       expect(sizes.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(8 << 20)
     }
-    expect((await open(api)).rows[0][2] === attachment).toBe(true)
+    expect((await open(api)).rows).toEqual([message(attachment)])
     await first.write(message('已替换'))
     expect((await api.manifest(0)).filter(item => item.size > 0)).toHaveLength(1)
     await first.write(message(null))

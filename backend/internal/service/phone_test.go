@@ -84,3 +84,37 @@ func TestPhoneInvalidChanges(t *testing.T) {
 	_, err = s.Purchase(ctx, 1, PhonePurchase{ID: "invalid", GB: 5, Cents: 1000})
 	require.ErrorIs(t, err, ErrPhoneInvalid)
 }
+
+type phonePurchaseStub struct {
+	PhoneRepository
+	spendable float64
+}
+
+func (r phonePurchaseStub) Purchase(context.Context, int64, PhonePurchase) (*float64, error) {
+	return &r.spendable, nil
+}
+
+func (r phonePurchaseStub) State(context.Context, int64) (PhoneState, error) {
+	return PhoneState{PlanGB: 5}, nil
+}
+
+func TestPhonePurchaseCacheFillOrder(t *testing.T) {
+	ctx := context.Background()
+	cfg := &config.Config{Billing: config.BillingConfig{BalanceMergeSettlementEnabled: true}}
+	order := PhonePurchase{ID: "737d53fa-49d8-4de2-9e92-bdab4140d629", GB: 5, Cents: 1000}
+	for _, tc := range []struct{ cached, spendable, want float64 }{
+		{20, 10, 10}, // Fill before commit.
+		{10, 10, 10}, // Fill after commit already reflects the purchase.
+		{10, 7, 7},   // Three units of unsettled usage.
+		{6, 7, 6},    // A later charge has already lowered the balance.
+	} {
+		cache := &liveBalanceAdjustmentCacheStub{cachedBalances: map[int64]float64{1: tc.cached}}
+		s := &PhoneService{repo: phonePurchaseStub{spendable: tc.spendable}, billing: &BillingCacheService{cache: cache, cfg: cfg}}
+		_, err := s.Purchase(ctx, 1, order)
+		require.NoError(t, err)
+		require.NoError(t, cache.SetUserBalanceIfAbsent(ctx, 1, 20))
+		require.Equal(t, tc.want, cache.cachedBalances[1])
+		require.Zero(t, cache.deductCalls)
+		require.Zero(t, cache.adjustCalls)
+	}
+}

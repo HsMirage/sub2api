@@ -199,7 +199,7 @@ body, body[data-theme] {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-#phone-screen :is(input[type="text"],input[type="url"],input[type="search"],input[type="number"],input[type="date"],input[type="time"],select,textarea):not(.chat-input,#offline-input,.sms-input) {
+#phone-screen :is(input[type="text"],input[type="url"],input[type="search"],input[type="number"],input[type="date"],input[type="time"],select,textarea):not(.chat-input,#offline-input,.sms-message-input,.call-text-input) {
   min-width: 0;
   max-width: 100%;
   min-height: 45px;

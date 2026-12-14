@@ -48,26 +48,19 @@ func NormalizeVideoMode(raw string) string {
 }
 
 // InferVideoMode determines the billing/generation mode from explicit mode and actual media inputs.
-// Anti-arbitrage: an explicit "text-to-video" mode never overrides actual media inputs.
+// Actual inputs set a minimum mode. An explicit mode may only raise it.
 func InferVideoMode(explicitMode string, imageCount int, hasFirstLastFrame bool, hasReferenceImageRole bool, videoCount int, audioCount int) string {
-	hasMedia := imageCount > 0 || videoCount > 0 || audioCount > 0
-	inferred := VideoModeTextToVideo
+	explicit := NormalizeVideoMode(explicitMode)
 	switch {
-	case videoCount > 0 || audioCount > 0 || hasReferenceImageRole || imageCount > 2:
-		inferred = VideoModeReferenceToVideo
-	case hasFirstLastFrame || imageCount == 2:
-		inferred = VideoModeFirstLastFrameToVideo
-	case imageCount == 1:
-		inferred = VideoModeImageToVideo
+	case explicit == VideoModeReferenceToVideo || videoCount > 0 || audioCount > 0 || hasReferenceImageRole || imageCount > 2:
+		return VideoModeReferenceToVideo
+	case explicit == VideoModeFirstLastFrameToVideo || hasFirstLastFrame || imageCount == 2:
+		return VideoModeFirstLastFrameToVideo
+	case explicit == VideoModeImageToVideo || imageCount == 1:
+		return VideoModeImageToVideo
+	default:
+		return VideoModeTextToVideo
 	}
-	norm := NormalizeVideoMode(explicitMode)
-	if norm == "" {
-		return inferred
-	}
-	if hasMedia && norm == VideoModeTextToVideo {
-		return inferred
-	}
-	return norm
 }
 
 // InferVideoResolutionFromSize maps pixel size strings (e.g. "1920x1080", "720x1280", "854x480")
@@ -206,23 +199,13 @@ func walkMP4BoxesForMoov(data []byte, start, end int) (float64, bool) {
 		default:
 			boxSize = int64(size32)
 		}
-		if boxSize < int64(headerLen) {
+		if boxSize < int64(headerLen) || boxSize > int64(end-pos) {
 			return 0, false
 		}
 		if boxType == "moov" {
-			moovEnd := end
-			if int64(pos)+boxSize < int64(end) {
-				moovEnd = pos + int(boxSize)
-			}
-			if dur, ok := walkMoovForMVHD(data, pos+headerLen, moovEnd); ok {
-				return dur, true
-			}
+			return walkMoovForMVHD(data, pos+headerLen, pos+int(boxSize))
 		}
-		next := int64(pos) + boxSize
-		if next > int64(end) || next <= int64(pos) {
-			return 0, false
-		}
-		pos = int(next)
+		pos += int(boxSize)
 	}
 	return 0, false
 }
@@ -246,7 +229,7 @@ func walkMoovForMVHD(data []byte, start, end int) (float64, bool) {
 		default:
 			boxSize = int64(size32)
 		}
-		if boxSize < int64(headerLen) || int64(pos)+boxSize > int64(end) {
+		if boxSize < int64(headerLen) || boxSize > int64(end-pos) {
 			return 0, false
 		}
 		if boxType == "mvhd" {
@@ -469,15 +452,11 @@ func (s *OpenAIGatewayService) probeReferenceVideoURLDuration(ctx context.Contex
 	if account != nil {
 		probeCtx = WithSelfOperatedAccountOutboundGuard(probeCtx, account)
 	}
-	proxy := ""
 	accountID := int64(0)
 	concurrency := 0
 	if account != nil {
 		accountID = account.ID
 		concurrency = account.Concurrency
-		if account.ProxyID != nil && account.Proxy != nil {
-			proxy = account.Proxy.URL()
-		}
 	}
 
 	fetchRange := func(rangeHeader string, maxBytes int64) ([]byte, int, http.Header, error) {
@@ -488,7 +467,8 @@ func (s *OpenAIGatewayService) probeReferenceVideoURLDuration(ctx context.Contex
 		if rangeHeader != "" {
 			req.Header.Set("Range", rangeHeader)
 		}
-		resp, err := s.httpUpstream.Do(req, proxy, accountID, concurrency)
+		// Only direct requests use the public-host client’s checked dialer.
+		resp, err := s.httpUpstream.Do(req, "", accountID, concurrency)
 		if err != nil {
 			return nil, 0, nil, err
 		}
