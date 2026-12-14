@@ -1935,8 +1935,10 @@ type CostInput struct {
 	RequestCount              int     // 按次计费时使用
 	UsageUnits                float64 // 音频等连续计量单位（分钟/小时/百万字符）
 	SizeTier                  string  // 按次/图片/视频模式的层级标签（"1K","2K","4K","720p","1080p" 等）
-	VideoDurationSeconds      int     // 视频生成时长（秒），用于渠道视频按时长/按秒计费
-	VideoWithAudio            bool    // 视频是否开启音频生成（用于渠道视频音频加价/倍率）
+	VideoDurationSeconds          int     // 视频生成时长（秒），用于渠道视频按时长/按秒计费
+	VideoWithAudio                bool    // 视频是否开启音频生成（用于渠道视频音频加价/倍率）
+	VideoMode                     string  // 视频生成模式（text-to-video / image-to-video / first-last-frame-to-video / reference-to-video）
+	VideoReferenceDurationSeconds int     // 参考视频累计时长（秒，每段向上取整）
 	RateMultiplier            float64
 	PricingAt                 time.Time             // 渠道分时定价使用的计费时刻
 	ServiceTier               string                // "priority","flex","" 等

@@ -89,7 +89,11 @@ type GrokMediaRequestInfo struct {
 	Resolution      string
 	DurationSeconds int
 	WithAudio       bool
+	VideoMode       string
 	InputImageURLs  []string
+	InputVideoURLs  []string
+	InputVideoBlobs [][]byte
+	HasInputAudio   bool
 	MaskImageURL    string
 	Uploads         []OpenAIImagesUpload
 	MaskUpload      *OpenAIImagesUpload
@@ -749,10 +753,12 @@ type GrokVideoPendingBilling struct {
 	// authenticated API key's primary group is not authoritative after routing.
 	GroupID              int64  `json:"group_id,omitempty"`
 	BindingGroupID       int64  `json:"binding_group_id,omitempty"`
-	VideoResolution      string `json:"video_resolution,omitempty"`
-	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
-	VideoWithAudio       bool   `json:"video_with_audio,omitempty"`
-	OriginalModel        string `json:"original_model,omitempty"`
+	VideoResolution               string `json:"video_resolution,omitempty"`
+	VideoDurationSeconds          int    `json:"video_duration_seconds,omitempty"`
+	VideoWithAudio                bool   `json:"video_with_audio,omitempty"`
+	VideoMode                     string `json:"video_mode,omitempty"`
+	VideoReferenceDurationSeconds int    `json:"video_reference_duration_seconds,omitempty"`
+	OriginalModel                 string `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
 	// first official done+video.url observation (status poll or content download),

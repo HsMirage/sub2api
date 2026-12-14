@@ -38,10 +38,14 @@ const (
 // ChannelVideoPricing configures structured video billing on a BillingModeVideo channel entry.
 // When nil, BillingModeVideo preserves the legacy per-second resolution tier / default price path.
 type ChannelVideoPricing struct {
-	Unit            string                     `json:"unit,omitempty"`             // "per_second" (default) or "per_request"
-	AudioPrice      *float64                   `json:"audio_price,omitempty"`      // additive surcharge when audio is enabled (in entry currency)
-	AudioMultiplier *float64                   `json:"audio_multiplier,omitempty"` // multiplicative factor when audio is enabled (> 0)
-	DurationTiers   []ChannelVideoDurationTier `json:"duration_tiers,omitempty"`   // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
+	Unit                         string                        `json:"unit,omitempty"`                            // "per_second" (default) or "per_request"
+	DefaultResolution            string                        `json:"default_resolution,omitempty"`              // optional default resolution ("480p"/"720p"/"1080p") when omitted by request
+	AudioPrice                   *float64                      `json:"audio_price,omitempty"`                     // additive surcharge when audio is enabled (in entry currency)
+	AudioMultiplier              *float64                      `json:"audio_multiplier,omitempty"`                // multiplicative factor when audio is enabled (> 0)
+	DurationTiers                []ChannelVideoDurationTier    `json:"duration_tiers,omitempty"`                  // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
+	ModePrices                   map[string]map[string]float64 `json:"mode_prices,omitempty"`                     // optional mode ("text-to-video"/"image-to-video"/"first-last-frame-to-video"/"reference-to-video") -> resolution -> price
+	ChargeReferenceVideoDuration bool                          `json:"charge_reference_video_duration,omitempty"` // when true in per_second mode, total billed seconds = output_seconds + ceil(ref_video_seconds)
+	ReferenceVideoSecondPrices   map[string]float64            `json:"reference_video_second_prices,omitempty"`   // optional resolution -> additive per-second surcharge for reference videos
 }
 
 // ChannelVideoDurationTier prices a specific (resolution, duration_seconds, with_audio) combination.
@@ -85,9 +89,11 @@ func (v *ChannelVideoPricing) Clone() *ChannelVideoPricing {
 		return nil
 	}
 	cp := &ChannelVideoPricing{
-		Unit:            v.Unit,
-		AudioPrice:      clonePricingFloat64(v.AudioPrice),
-		AudioMultiplier: clonePricingFloat64(v.AudioMultiplier),
+		Unit:                         v.Unit,
+		DefaultResolution:            v.DefaultResolution,
+		AudioPrice:                   clonePricingFloat64(v.AudioPrice),
+		AudioMultiplier:              clonePricingFloat64(v.AudioMultiplier),
+		ChargeReferenceVideoDuration: v.ChargeReferenceVideoDuration,
 	}
 	if v.DurationTiers != nil {
 		cp.DurationTiers = make([]ChannelVideoDurationTier, len(v.DurationTiers))
@@ -100,6 +106,25 @@ func (v *ChannelVideoPricing) Clone() *ChannelVideoPricing {
 			cp.DurationTiers[i] = tierCopy
 		}
 	}
+	if v.ModePrices != nil {
+		cp.ModePrices = make(map[string]map[string]float64, len(v.ModePrices))
+		for mode, resMap := range v.ModePrices {
+			if resMap == nil {
+				continue
+			}
+			resCopy := make(map[string]float64, len(resMap))
+			for res, price := range resMap {
+				resCopy[res] = price
+			}
+			cp.ModePrices[mode] = resCopy
+		}
+	}
+	if v.ReferenceVideoSecondPrices != nil {
+		cp.ReferenceVideoSecondPrices = make(map[string]float64, len(v.ReferenceVideoSecondPrices))
+		for res, price := range v.ReferenceVideoSecondPrices {
+			cp.ReferenceVideoSecondPrices[res] = price
+		}
+	}
 	return cp
 }
 
@@ -109,9 +134,21 @@ func (v *ChannelVideoPricing) IsEmpty() bool {
 		return true
 	}
 	return strings.TrimSpace(v.Unit) == "" &&
+		strings.TrimSpace(v.DefaultResolution) == "" &&
 		v.AudioPrice == nil &&
 		v.AudioMultiplier == nil &&
-		len(v.DurationTiers) == 0
+		len(v.DurationTiers) == 0 &&
+		len(v.ModePrices) == 0 &&
+		!v.ChargeReferenceVideoDuration &&
+		len(v.ReferenceVideoSecondPrices) == 0
+}
+
+// RequiresReferenceVideoDurationProbe reports whether this pricing config charges for reference video duration.
+func (v *ChannelVideoPricing) RequiresReferenceVideoDurationProbe() bool {
+	if v == nil {
+		return false
+	}
+	return v.ChargeReferenceVideoDuration || len(v.ReferenceVideoSecondPrices) > 0
 }
 
 // NormalizePricingCurrency validates and canonicalizes a pricing currency string ("USD" / "CNY").
@@ -180,6 +217,42 @@ func ValidateChannelVideoPricing(vp *ChannelVideoPricing) error {
 		if tierUnit != "" && tierUnit != ChannelVideoUnitPerSecond && tierUnit != ChannelVideoUnitPerRequest {
 			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
 				fmt.Sprintf("video_pricing.duration_tiers[%d].unit must be %q or %q", i, ChannelVideoUnitPerSecond, ChannelVideoUnitPerRequest))
+		}
+	}
+	if defRes := strings.TrimSpace(vp.DefaultResolution); defRes != "" {
+		if _, ok := normalizeDomesticVideoTierKey(defRes); !ok {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.default_resolution %q is invalid", defRes))
+		}
+	}
+	for mode, resMap := range vp.ModePrices {
+		if NormalizeVideoMode(mode) == "" {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.mode_prices has unsupported mode %q", mode))
+		}
+		for res, price := range resMap {
+			if strings.TrimSpace(res) != "" && strings.TrimSpace(res) != "*" {
+				if _, ok := normalizeDomesticVideoTierKey(res); !ok {
+					return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+						fmt.Sprintf("video_pricing.mode_prices[%q] has invalid resolution %q", mode, res))
+				}
+			}
+			if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
+				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+					fmt.Sprintf("video_pricing.mode_prices[%q][%q] must be between 0 and 1000000", mode, res))
+			}
+		}
+	}
+	for res, price := range vp.ReferenceVideoSecondPrices {
+		if strings.TrimSpace(res) != "" && strings.TrimSpace(res) != "*" {
+			if _, ok := normalizeDomesticVideoTierKey(res); !ok {
+				return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+					fmt.Sprintf("video_pricing.reference_video_second_prices has invalid resolution %q", res))
+			}
+		}
+		if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > maxChannelPriceValue {
+			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+				fmt.Sprintf("video_pricing.reference_video_second_prices[%q] must be between 0 and 1000000", res))
 		}
 	}
 	return nil
@@ -257,6 +330,14 @@ func ConvertChannelPricingToBalanceUnits(entry *ChannelModelPricing, channelRate
 		cp.VideoPricing.AudioPrice = convertOptionalCNYPrice(cp.VideoPricing.AudioPrice, rate)
 		for i := range cp.VideoPricing.DurationTiers {
 			cp.VideoPricing.DurationTiers[i].Price = ConvertCNYAmountToBalance(cp.VideoPricing.DurationTiers[i].Price, rate)
+		}
+		for mode, resMap := range cp.VideoPricing.ModePrices {
+			for res, price := range resMap {
+				cp.VideoPricing.ModePrices[mode][res] = ConvertCNYAmountToBalance(price, rate)
+			}
+		}
+		for res, price := range cp.VideoPricing.ReferenceVideoSecondPrices {
+			cp.VideoPricing.ReferenceVideoSecondPrices[res] = ConvertCNYAmountToBalance(price, rate)
 		}
 	}
 	return &cp
@@ -983,6 +1064,8 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		if tier.WithAudio != nil {
 			audioAlreadyPriced = true
 		}
+	} else if modePrice, ok := lookupVideoModePrice(vp.ModePrices, input.VideoMode, resolution); ok {
+		unitPriceDec = decimal.NewFromFloat(modePrice)
 	} else {
 		var unitPrice float64
 		matchedTier := false
@@ -1004,11 +1087,21 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		}
 	}
 
-	var quantity decimal.Decimal
+	var totalCostDec decimal.Decimal
 	if effectiveUnit == ChannelVideoUnitPerRequest {
-		quantity = decimal.NewFromInt(int64(videoCount))
+		totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount)))
+		if input.VideoReferenceDurationSeconds > 0 && len(vp.ReferenceVideoSecondPrices) > 0 {
+			if refSecPrice, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, resolution); ok && refSecPrice > 0 {
+				refSurcharge := decimal.NewFromFloat(refSecPrice).Mul(decimal.NewFromInt(int64(input.VideoReferenceDurationSeconds) * int64(videoCount)))
+				totalCostDec = totalCostDec.Add(refSurcharge)
+			}
+		}
 	} else {
-		quantity = decimal.NewFromInt(int64(videoCount) * int64(durationSeconds))
+		billedSeconds := int64(durationSeconds)
+		if vp.ChargeReferenceVideoDuration && input.VideoReferenceDurationSeconds > 0 {
+			billedSeconds += int64(input.VideoReferenceDurationSeconds)
+		}
+		totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * billedSeconds))
 	}
 
 	rateMult := input.RateMultiplier
@@ -1020,7 +1113,6 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		timeMult = 1
 	}
 
-	totalCostDec := unitPriceDec.Mul(quantity)
 	if timeMult != 1 {
 		totalCostDec = totalCostDec.Mul(decimal.NewFromFloat(timeMult))
 	}
@@ -1031,6 +1123,52 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 		ActualCost:  actualCostDec.InexactFloat64(),
 		BillingMode: string(BillingModeVideo),
 	}, nil
+}
+
+func lookupVideoModePrice(modePrices map[string]map[string]float64, mode, resolution string) (float64, bool) {
+	if len(modePrices) == 0 {
+		return 0, false
+	}
+	normMode := NormalizeVideoMode(mode)
+	if normMode == "" {
+		normMode = VideoModeTextToVideo
+	}
+	for k, resMap := range modePrices {
+		if NormalizeVideoMode(k) == normMode && len(resMap) > 0 {
+			if p, ok := lookupVideoResolutionFloat(resMap, resolution); ok {
+				return p, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func lookupVideoResolutionFloat(resMap map[string]float64, resolution string) (float64, bool) {
+	if len(resMap) == 0 {
+		return 0, false
+	}
+	raw := strings.ToLower(strings.TrimSpace(resolution))
+	if raw != "" {
+		for k, v := range resMap {
+			if strings.EqualFold(strings.TrimSpace(k), raw) {
+				return v, true
+			}
+		}
+		if norm, ok := LookupVideoBillingResolution(raw); ok {
+			for k, v := range resMap {
+				if kn, kok := LookupVideoBillingResolution(k); kok && kn == norm {
+					return v, true
+				}
+			}
+		}
+	}
+	if v, ok := resMap["*"]; ok {
+		return v, true
+	}
+	if v, ok := resMap[""]; ok {
+		return v, true
+	}
+	return 0, false
 }
 
 // parseVideoWithAudioFlag extracts whether a video generation request requested audio output.

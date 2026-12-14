@@ -1280,6 +1280,9 @@ func checkBillingModeRequirements(p ChannelModelPricing) error {
 					break
 				}
 			}
+			if !hasCatchAllVideoTier && len(p.VideoPricing.ModePrices) > 0 {
+				hasCatchAllVideoTier = true
+			}
 		}
 		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier {
 			return infraerrors.BadRequest(

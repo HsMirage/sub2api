@@ -42,6 +42,26 @@ func seedanceDefaultWithAudio(model string) bool {
 	return false
 }
 
+type seedanceNonTokenBillingKey struct{}
+
+// WithSeedanceNonTokenBilling marks an Ark/Seedance status or content lookup whose durable
+// billing job is priced via a non-token video/per-request card so upstream responses without
+// usage.completion_tokens still settle cleanly.
+func WithSeedanceNonTokenBilling(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, seedanceNonTokenBillingKey{}, true)
+}
+
+func isSeedanceNonTokenBilling(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(seedanceNonTokenBillingKey{}).(bool)
+	return v
+}
+
 func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	var info GrokMediaRequestInfo
 	if !gjson.ValidBytes(body) || !gjson.ParseBytes(body).IsObject() {
@@ -59,22 +79,54 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	if duration := gjson.GetBytes(body, "duration"); duration.Type == gjson.Number && duration.Float() >= 0 && duration.Float() <= 60 && duration.Float() == math.Trunc(duration.Float()) {
 		info.DurationSeconds = int(duration.Int())
 	}
-	info.Resolution = gjson.GetBytes(body, "resolution").String()
+	info.Resolution = strings.TrimSpace(gjson.GetBytes(body, "resolution").String())
 	if audioVal, present := parseVideoWithAudioFlagExplicit(body); present {
 		info.WithAudio = audioVal
 	} else {
 		info.WithAudio = seedanceDefaultWithAudio(info.Model)
 	}
 	var texts []string
+	hasFirstLastFrame := false
+	hasReferenceImageRole := false
+	audioCount := 0
 	for _, item := range content.Array() {
 		switch item.Get("type").String() {
 		case "text":
 			texts = append(texts, item.Get("text").String())
 		case "image_url":
 			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())
+			role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+			if role == "last_frame" {
+				hasFirstLastFrame = true
+			} else if role == "reference_image" {
+				hasReferenceImageRole = true
+			}
+		case "video_url":
+			if u := strings.TrimSpace(item.Get("video_url.url").String()); u != "" {
+				info.InputVideoURLs = append(info.InputVideoURLs, u)
+			}
+		case "audio_url":
+			audioCount++
+			info.HasInputAudio = true
 		}
 	}
 	info.Prompt = strings.Join(texts, "\n")
+	// Honor trailing Ark CLI flags (--rs / --dur) when top-level fields are omitted.
+	flagRes, flagDur := extractArkPromptFlags(info.Prompt)
+	if info.Resolution == "" && flagRes != "" {
+		info.Resolution = flagRes
+	}
+	if info.DurationSeconds <= 0 && flagDur > 0 {
+		info.DurationSeconds = flagDur
+	}
+	info.VideoMode = InferVideoMode(
+		gjson.GetBytes(body, "mode").String(),
+		len(info.InputImageURLs),
+		hasFirstLastFrame,
+		hasReferenceImageRole,
+		len(info.InputVideoURLs),
+		audioCount,
+	)
 	return info, nil
 }
 
@@ -199,7 +251,7 @@ func (s *OpenAIGatewayService) ForwardSeedance(ctx context.Context, c *gin.Conte
 	if endpoint == SeedanceEndpointStatus || endpoint == SeedanceEndpointContent {
 		result.ResponseID = taskID
 		result.UpstreamModel = gjson.GetBytes(responseBody, "model").String()
-		if err := parseSeedanceCompletion(responseBody, result); err != nil {
+		if err := parseSeedanceCompletionWithOptions(responseBody, result, !isSeedanceNonTokenBilling(ctx)); err != nil {
 			return nil, err
 		}
 		if endpoint == SeedanceEndpointContent {

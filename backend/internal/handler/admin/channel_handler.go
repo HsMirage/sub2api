@@ -104,10 +104,14 @@ type channelVideoDurationTierRequest struct {
 }
 
 type channelVideoPricingRequest struct {
-	Unit            string                            `json:"unit"`
-	AudioPrice      *float64                          `json:"audio_price"`
-	AudioMultiplier *float64                          `json:"audio_multiplier"`
-	DurationTiers   []channelVideoDurationTierRequest `json:"duration_tiers"`
+	Unit                         string                            `json:"unit"`
+	DefaultResolution            string                            `json:"default_resolution"`
+	AudioPrice                   *float64                          `json:"audio_price"`
+	AudioMultiplier              *float64                          `json:"audio_multiplier"`
+	DurationTiers                []channelVideoDurationTierRequest `json:"duration_tiers"`
+	ModePrices                   map[string]map[string]float64     `json:"mode_prices"`
+	ChargeReferenceVideoDuration bool                              `json:"charge_reference_video_duration"`
+	ReferenceVideoSecondPrices   map[string]float64                `json:"reference_video_second_prices"`
 }
 
 type channelModelPricingRequest struct {
@@ -201,10 +205,14 @@ type channelVideoDurationTierResponse struct {
 }
 
 type channelVideoPricingResponse struct {
-	Unit            string                             `json:"unit,omitempty"`
-	AudioPrice      *float64                           `json:"audio_price,omitempty"`
-	AudioMultiplier *float64                           `json:"audio_multiplier,omitempty"`
-	DurationTiers   []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
+	Unit                         string                             `json:"unit,omitempty"`
+	DefaultResolution            string                             `json:"default_resolution,omitempty"`
+	AudioPrice                   *float64                           `json:"audio_price,omitempty"`
+	AudioMultiplier              *float64                           `json:"audio_multiplier,omitempty"`
+	DurationTiers                []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
+	ModePrices                   map[string]map[string]float64      `json:"mode_prices,omitempty"`
+	ChargeReferenceVideoDuration bool                               `json:"charge_reference_video_duration,omitempty"`
+	ReferenceVideoSecondPrices   map[string]float64                 `json:"reference_video_second_prices,omitempty"`
 }
 
 type channelModelPricingResponse struct {
@@ -391,10 +399,14 @@ func videoPricingToResponse(value *service.ChannelVideoPricing) *channelVideoPri
 		})
 	}
 	return &channelVideoPricingResponse{
-		Unit:            value.Unit,
-		AudioPrice:      value.AudioPrice,
-		AudioMultiplier: value.AudioMultiplier,
-		DurationTiers:   tiers,
+		Unit:                         value.Unit,
+		DefaultResolution:            value.DefaultResolution,
+		AudioPrice:                   value.AudioPrice,
+		AudioMultiplier:              value.AudioMultiplier,
+		DurationTiers:                tiers,
+		ModePrices:                   value.ModePrices,
+		ChargeReferenceVideoDuration: value.ChargeReferenceVideoDuration,
+		ReferenceVideoSecondPrices:   value.ReferenceVideoSecondPrices,
 	}
 }
 
@@ -530,10 +542,14 @@ func videoPricingRequestToService(value *channelVideoPricingRequest) *service.Ch
 		})
 	}
 	vp := &service.ChannelVideoPricing{
-		Unit:            strings.ToLower(strings.TrimSpace(value.Unit)),
-		AudioPrice:      value.AudioPrice,
-		AudioMultiplier: value.AudioMultiplier,
-		DurationTiers:   tiers,
+		Unit:                         strings.ToLower(strings.TrimSpace(value.Unit)),
+		DefaultResolution:            strings.ToLower(strings.TrimSpace(value.DefaultResolution)),
+		AudioPrice:                   value.AudioPrice,
+		AudioMultiplier:              value.AudioMultiplier,
+		DurationTiers:                tiers,
+		ModePrices:                   value.ModePrices,
+		ChargeReferenceVideoDuration: value.ChargeReferenceVideoDuration,
+		ReferenceVideoSecondPrices:   value.ReferenceVideoSecondPrices,
 	}
 	if vp.IsEmpty() {
 		return nil

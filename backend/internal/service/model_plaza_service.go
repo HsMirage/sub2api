@@ -799,9 +799,14 @@ func plazaPricingFromResolvedNonToken(resolved *ResolvedPricing) *ChannelModelPr
 	if resolved.channelPricing != nil {
 		out.PerRequestPrice = clonePricingFloat64(resolved.channelPricing.PerRequestPrice)
 		out.MaxReasoningEffortMultiplier = clonePricingFloat64(resolved.channelPricing.MaxReasoningEffortMultiplier)
+		out.VideoPricing = resolved.channelPricing.VideoPricing.Clone()
 	} else if resolved.DefaultPerRequestPrice > 0 {
 		v := resolved.DefaultPerRequestPrice
 		out.PerRequestPrice = &v
+	}
+	if out.BillingMode == BillingModeVideo && out.VideoPricing != nil &&
+		strings.EqualFold(strings.TrimSpace(out.VideoPricing.Unit), ChannelVideoUnitPerRequest) {
+		out.BillingMode = BillingModePerRequest
 	}
 	if len(resolved.RequestTiers) > 0 {
 		out.Intervals = make([]PricingInterval, 0, len(resolved.RequestTiers))
@@ -823,6 +828,11 @@ func plazaPricingFromNonTokenCard(card *ChannelModelPricing) *ChannelModelPricin
 		BillingMode:                  card.BillingMode,
 		PerRequestPrice:              clonePricingFloat64(card.PerRequestPrice),
 		MaxReasoningEffortMultiplier: clonePricingFloat64(card.MaxReasoningEffortMultiplier),
+		VideoPricing:                 card.VideoPricing.Clone(),
+	}
+	if out.BillingMode == BillingModeVideo && out.VideoPricing != nil &&
+		strings.EqualFold(strings.TrimSpace(out.VideoPricing.Unit), ChannelVideoUnitPerRequest) {
+		out.BillingMode = BillingModePerRequest
 	}
 	if len(card.Intervals) > 0 {
 		out.Intervals = make([]PricingInterval, 0, len(card.Intervals))
