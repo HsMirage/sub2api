@@ -2,9 +2,7 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 
-	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 )
 
@@ -70,30 +68,14 @@ func passthroughStreamEventContributesOutput(eventType string) bool {
 	}
 }
 
-// observePassthroughStreamOutput feeds one stream frame to the output accumulator
-// that an incomplete stream is estimated from. Frames that carry no output are
-// skipped without being parsed, so the passthrough hot path stays cheap.
-func observePassthroughStreamOutput(acc *apicompat.BufferedResponseAccumulator, eventType string, data []byte) {
-	if acc == nil || !passthroughStreamEventContributesOutput(eventType) {
-		return
-	}
-	var event apicompat.ResponsesStreamEvent
-	if err := json.Unmarshal(data, &event); err != nil {
-		return
-	}
-	if event.Type == "" {
-		event.Type = eventType
-	}
-	acc.ProcessEvent(&event)
-}
-
-// applyIncompletePassthroughStreamUsageWithEstimate fills an incomplete passthrough
-// stream's usage from the estimates, with the same rules as the non-passthrough stream.
-func applyIncompletePassthroughStreamUsageWithEstimate(account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, model string, streamErr error) {
+// applyIncompletePassthroughStreamUsageWithCap fills an incomplete passthrough
+// stream's usage from the estimates, with the same rules and output cap as the
+// non-passthrough stream.
+func applyIncompletePassthroughStreamUsageWithCap(account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
 	if result == nil {
 		return
 	}
-	applyIncompleteOpenAIStreamUsageWithEstimate(account, &openaiStreamingResult{
+	applyIncompleteOpenAIStreamUsageWithCap(account, &openaiStreamingResult{
 		usage:                    result.usage,
 		responseID:               result.responseID,
 		nonBillableUpstreamError: result.nonBillableUpstreamError,
@@ -101,5 +83,5 @@ func applyIncompletePassthroughStreamUsageWithEstimate(account *Account, result 
 		incompleteStream:         result.incompleteStream,
 		incompleteOutputTokens:   result.incompleteOutputTokens,
 		hasFinalOutput:           result.hasFinalOutput,
-	}, requestBody, precomputedInputTokens, hasPrecomputed, model, streamErr)
+	}, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
 }

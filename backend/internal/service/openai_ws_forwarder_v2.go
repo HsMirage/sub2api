@@ -13,7 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
-	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
@@ -41,6 +41,13 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 ) (*OpenAIForwardResult, error) {
 	if s == nil || account == nil {
 		return nil, wrapOpenAIWSFallback("invalid_state", errors.New("service or account is nil"))
+	}
+	// Reset any stale HTTP upstream capture from a prior failover attempt before
+	// forwarding over WebSocket V2 so HTTP >= 400 status/body cannot leak into WS billing.
+	if zerooutputdiag.CaptureFrom(ctx) != nil {
+		zerooutputdiag.ResetNonHTTPAttempt(ctx, account.ID)
+	} else if c != nil && c.Request != nil {
+		zerooutputdiag.ResetNonHTTPAttempt(c.Request.Context(), account.ID)
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 
@@ -385,12 +392,18 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	usage := &OpenAIUsage{}
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
+	requestedMaxOutputTokens := 0
 	wsReleaseCtx, releaseWSBody := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
-		if !hasEstimatedInputTokens && len(payload) > 0 &&
-			usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
-			usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload)
-			hasEstimatedInputTokens = true
+		if len(payload) > 0 {
+			if requestedMaxOutputTokens == 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
+			}
+			if !hasEstimatedInputTokens &&
+				usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 &&
+				usage.CacheCreationInputTokens == 0 && usage.ImageInputTokens == 0 {
+				estimatedInputTokens, _ = estimateIncompleteResponsesInput(payload, mappedModel, originalModel)
+				hasEstimatedInputTokens = true
+			}
 		}
 		reqBody = nil
 		rawBody = nil
@@ -427,11 +440,11 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	clientDisconnected := false
 	// What the upstream produced, kept in case the client leaves before the terminal
 	// event and the turn has to be billed from an estimate.
-	turnOutput := apicompat.NewBufferedResponseAccumulator()
+	var turnOutput apicompat.ResponsesOutputMeter
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 	readTimeout := s.openAIWSReadTimeout()
 	clientRequestCanceled := func() bool {
-		return ctx != nil && errors.Is(ctx.Err(), context.Canceled)
+		return (ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil)
 	}
 	markClientDisconnected := func(cause string) {
 		if clientDisconnected {
@@ -469,10 +482,12 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 			OpenAIWSMode:                  true,
 			UpstreamTerminalEvent:         upstreamTerminalEvent,
 			NonBillableUpstreamError:      nonBillableUpstreamError,
+			UpstreamHeaders:               buildWSUpstreamHeaders(lease.HandshakeHeaders(), responseID),
 			ResponseHeaders:               lease.HandshakeHeaders(),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 			ClientDisconnect:              clientDisconnected,
+			IncompleteStream:              terminalEventCount == 0 && !nonBillableUpstreamError,
 			SearchCount:                   searchCounter,
 		}
 	}
@@ -663,7 +678,7 @@ readLoop:
 			continue
 		}
 		responseModelObserver.ObserveOpenAI(message, eventType)
-		openaiwsv2.ObserveOutputEvent(turnOutput, eventType, message)
+		turnOutput.ObserveEvent(eventType, message)
 		eventCount++
 		if firstEventType == "" {
 			firstEventType = eventType
@@ -674,7 +689,7 @@ readLoop:
 			responseID = eventResponseID
 		}
 
-		isTokenEvent := isOpenAIWSTokenEvent(eventType)
+		isTokenEvent := isOpenAIWSTokenEventWithPayload(eventType, message)
 		if isTokenEvent {
 			tokenEventCount++
 		}
@@ -844,28 +859,37 @@ readLoop:
 			}
 		}
 
-		if n := responsesSSEDataOutputBytes(eventType, message); n > 0 {
-			if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
-				lease.MarkBroken()
-				s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS v2", topUpErr)
-				if reqStream {
-					flushStreamWriter(true)
-				} else if c != nil && c.Writer != nil && !c.Writer.Written() {
-					status, errType, errMsg := balanceHoldAbortClientError(topUpErr)
-					writeResponsesError(c, status, errType, errMsg)
+		if streamBalanceGuard != nil {
+			if n := responsesSSEDataOutputBytes(eventType, message); n > 0 {
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
+					lease.MarkBroken()
+					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS v2", topUpErr)
+					if reqStream {
+						flushStreamWriter(true)
+					} else if c != nil && c.Writer != nil && !c.Writer.Written() {
+						status, errType, errMsg := balanceHoldAbortClientError(topUpErr)
+						writeResponsesError(c, status, errType, errMsg)
+					}
+					nonBillableUpstreamError = false
+					result := resultWithUsage()
+					if reqStream {
+						result.ImageCount = imageCounter.Count()
+						result.ImageOutputSizes = imageCounter.Sizes()
+					}
+					reqMaxOut := requestedMaxOutputTokens
+					if reqMaxOut <= 0 && len(payload) > 0 {
+						reqMaxOut = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
+					}
+					wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
+					applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
+						mode:          "forward_v2",
+						model:         mappedModel,
+						originalModel: originalModel,
+						responseID:    responseID,
+						outputCap:     wsOutputCap,
+					})
+					return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
 				}
-				nonBillableUpstreamError = false
-				result := resultWithUsage()
-				if reqStream {
-					result.ImageCount = imageCounter.Count()
-					result.ImageOutputSizes = imageCounter.Sizes()
-				}
-				applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
-					mode:       "forward_v2",
-					model:      mappedModel,
-					responseID: responseID,
-				})
-				return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
 			}
 		}
 
@@ -887,10 +911,17 @@ readLoop:
 		// leaving: bill an estimate of what was produced.
 		result := resultWithUsage()
 		result.NonBillableUpstreamError = false
-		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput, payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
-			mode:       "forward_v2",
-			model:      mappedModel,
-			responseID: responseID,
+		reqMaxOut := requestedMaxOutputTokens
+		if reqMaxOut <= 0 && len(payload) > 0 {
+			reqMaxOut = extractRequestedMaxOutputTokensForProtocol(payload, incompleteProtocolOpenAIResponses)
+		}
+		wsOutputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
+		applyIncompleteOpenAIWSTurnUsageWithEstimate(account, &result.Usage, turnOutput.Tokens(), payload, estimatedInputTokens, hasEstimatedInputTokens, incompleteOpenAIWSTurn{
+			mode:          "forward_v2",
+			model:         mappedModel,
+			originalModel: originalModel,
+			responseID:    responseID,
+			outputCap:     wsOutputCap,
 		})
 		return result, fmt.Errorf("openai ws stream incomplete after client disconnect: %w", context.Canceled)
 	}

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -39,37 +41,46 @@ const (
 	// SubsiteMaxModelPlazaDescriptionRunes bounds per-subsite Model Plaza Markdown notes
 	// (matching subsite announcement content limit).
 	SubsiteMaxModelPlazaDescriptionRunes = 10000
+
+	// SubsiteMaxDisabledModels bounds the number of disabled model IDs per subsite group.
+	SubsiteMaxDisabledModels = 500
+	// SubsiteMaxDisabledModelRunes bounds the rune length of each disabled model ID.
+	SubsiteMaxDisabledModelRunes = 200
 )
 
 // --- Domain Models (M1–M4) ---
 
 type Subsite struct {
-	ID                      int64      `json:"id"`
-	OwnerUserID             int64      `json:"owner_user_id"`
-	OwnerEmail              string     `json:"owner_email,omitempty"`
-	OwnerUsername           string     `json:"owner_username,omitempty"`
-	Status                  string     `json:"status"`
-	SiteName                string     `json:"site_name"`
-	SiteSubtitle            string     `json:"site_subtitle"`
-	LogoURL                 string     `json:"logo_url"`
-	ContactURL              string     `json:"contact_url"`
-	FooterText              string     `json:"footer_text"`
-	ModelPlazaDescription   string     `json:"model_plaza_description"`
-	ShowMainAnnouncements   bool       `json:"show_main_announcements"`
-	AutoApproveDomains      bool       `json:"auto_approve_domains"`
-	RebateMode              string     `json:"rebate_mode"`
-	InviteRebateEnabled     *bool      `json:"invite_rebate_enabled,omitempty"`
-	InviteRebateRatePercent *float64   `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio          float64    `json:"max_markup_ratio"`
-	CommissionFreezeDays    int        `json:"commission_freeze_days"`
-	DailyTransferLimit      float64    `json:"daily_transfer_limit"`
-	AdminNote               string     `json:"admin_note"`
-	ApprovedAt              *time.Time `json:"approved_at,omitempty"`
-	ApprovedBy              *int64     `json:"approved_by,omitempty"`
-	SuspendedAt             *time.Time `json:"suspended_at,omitempty"`
-	ClosedAt                *time.Time `json:"closed_at,omitempty"`
-	CreatedAt               time.Time  `json:"created_at"`
-	UpdatedAt               time.Time  `json:"updated_at"`
+	ID                        int64                    `json:"id"`
+	OwnerUserID               int64                    `json:"owner_user_id"`
+	OwnerEmail                string                   `json:"owner_email,omitempty"`
+	OwnerUsername             string                   `json:"owner_username,omitempty"`
+	Status                    string                   `json:"status"`
+	SiteName                  string                   `json:"site_name"`
+	SiteSubtitle              string                   `json:"site_subtitle"`
+	LogoURL                   string                   `json:"logo_url"`
+	ContactURL                string                   `json:"contact_url"`
+	FooterText                string                   `json:"footer_text"`
+	ModelPlazaDescription     string                   `json:"model_plaza_description"`
+	ShowMainAnnouncements     bool                     `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool                     `json:"show_self_operated_monitor"`
+	UsageRankingPublicEnabled bool                     `json:"usage_ranking_public_enabled"`
+	AutoApproveDomains        bool                     `json:"auto_approve_domains"`
+	RebateMode                string                   `json:"rebate_mode"`
+	MainSiteAffPolicy         string                   `json:"main_site_aff_policy"`
+	InviteRebateEnabled       *bool                    `json:"invite_rebate_enabled,omitempty"`
+	InviteRebateRatePercent   *float64                 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio            float64                  `json:"max_markup_ratio"`
+	CommissionFreezeDays      int                      `json:"commission_freeze_days"`
+	DailyTransferLimit        float64                  `json:"daily_transfer_limit"`
+	GroupAutoSyncRule         SubsiteGroupAutoSyncRule `json:"group_auto_sync_rule"`
+	AdminNote                 string                   `json:"admin_note"`
+	ApprovedAt                *time.Time               `json:"approved_at,omitempty"`
+	ApprovedBy                *int64                   `json:"approved_by,omitempty"`
+	SuspendedAt               *time.Time               `json:"suspended_at,omitempty"`
+	ClosedAt                  *time.Time               `json:"closed_at,omitempty"`
+	CreatedAt                 time.Time                `json:"created_at"`
+	UpdatedAt                 time.Time                `json:"updated_at"`
 }
 
 func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
@@ -77,25 +88,29 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		return nil
 	}
 	showMain := s.ShowMainAnnouncements
+	showSelfOpMonitor := s.ShowSelfOperatedMonitor
+	usageRankingPublic := s.UsageRankingPublicEnabled
 	return &SubsiteTenant{
-		ID:                      s.ID,
-		OwnerUserID:             s.OwnerUserID,
-		Status:                  s.Status,
-		Domain:                  domain,
-		DomainStatus:            domainStatus,
-		SiteName:                s.SiteName,
-		SiteSubtitle:            s.SiteSubtitle,
-		LogoURL:                 s.LogoURL,
-		ContactURL:              s.ContactURL,
-		FooterText:              s.FooterText,
-		ModelPlazaDescription:   s.ModelPlazaDescription,
-		ShowMainAnnouncements:   &showMain,
-		RebateMode:              s.RebateMode,
-		InviteRebateEnabled:     s.IsInviteRebateEnabled(),
-		InviteRebateRatePercent: s.InviteRebateRatePercent,
-		MaxMarkupRatio:          s.MaxMarkupRatio,
-		CommissionFreezeDays:    s.CommissionFreezeDays,
-		DailyTransferLimit:      s.DailyTransferLimit,
+		ID:                        s.ID,
+		OwnerUserID:               s.OwnerUserID,
+		Status:                    s.Status,
+		Domain:                    domain,
+		DomainStatus:              domainStatus,
+		SiteName:                  s.SiteName,
+		SiteSubtitle:              s.SiteSubtitle,
+		LogoURL:                   s.LogoURL,
+		ContactURL:                s.ContactURL,
+		FooterText:                s.FooterText,
+		ModelPlazaDescription:     s.ModelPlazaDescription,
+		ShowMainAnnouncements:     &showMain,
+		ShowSelfOperatedMonitor:   &showSelfOpMonitor,
+		UsageRankingPublicEnabled: &usageRankingPublic,
+		RebateMode:                s.RebateMode,
+		InviteRebateEnabled:       s.IsInviteRebateEnabled(),
+		InviteRebateRatePercent:   s.InviteRebateRatePercent,
+		MaxMarkupRatio:            s.MaxMarkupRatio,
+		CommissionFreezeDays:      s.CommissionFreezeDays,
+		DailyTransferLimit:        s.DailyTransferLimit,
 	}
 }
 
@@ -115,16 +130,86 @@ type SubsiteDomain struct {
 }
 
 type SubsiteGroupConfig struct {
-	ID             int64     `json:"id"`
-	SubsiteID      int64     `json:"subsite_id"`
-	GroupID        int64     `json:"group_id"`
-	Enabled        bool      `json:"enabled"`
-	DisplayName    string    `json:"display_name"`
-	Description    string    `json:"description"`
-	RateMultiplier float64   `json:"rate_multiplier"`
-	SortOrder      int       `json:"sort_order"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID                      int64     `json:"id"`
+	SubsiteID               int64     `json:"subsite_id"`
+	GroupID                 int64     `json:"group_id"`
+	Enabled                 bool      `json:"enabled"`
+	DisplayName             string    `json:"display_name"`
+	Description             string    `json:"description"`
+	HideDescription         bool      `json:"hide_description"`
+	RateMultiplier          float64   `json:"rate_multiplier"`
+	AllowImageGeneration    *bool     `json:"allow_image_generation,omitempty"`
+	ImageRateMultiplier     *float64  `json:"image_rate_multiplier,omitempty"`
+	DisabledModels          []string  `json:"disabled_models,omitempty"`
+	AllowImageGenerationSet bool      `json:"-"`
+	ImageRateMultiplierSet  bool      `json:"-"`
+	DisabledModelsSet       bool      `json:"-"`
+	SortOrder               int       `json:"sort_order"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
+}
+
+// NormalizeSubsiteDisabledModels validates and normalizes a subsite group's
+// model blacklist: trims surrounding ASCII spaces, rejects control characters
+// and oversized payloads/entries, strips blanks, and deduplicates case-insensitively
+// while preserving first-seen casing and order.
+func NormalizeSubsiteDisabledModels(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if len(raw) > SubsiteMaxDisabledModels {
+		return nil, infraerrors.BadRequest(
+			"INVALID_DISABLED_MODELS",
+			fmt.Sprintf("disabled_models exceeds maximum %d entries", SubsiteMaxDisabledModels),
+		)
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.Trim(item, " ")
+		for _, r := range trimmed {
+			if unicode.IsControl(r) {
+				return nil, infraerrors.BadRequest(
+					"INVALID_DISABLED_MODELS",
+					"disabled_models entries must not contain control characters",
+				)
+			}
+		}
+		trimmed = strings.TrimSpace(trimmed)
+		if trimmed == "" {
+			continue
+		}
+		if utf8.RuneCountInString(trimmed) > SubsiteMaxDisabledModelRunes {
+			return nil, infraerrors.BadRequest(
+				"INVALID_DISABLED_MODELS",
+				fmt.Sprintf("disabled_models entry exceeds maximum %d characters", SubsiteMaxDisabledModelRunes),
+			)
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+// SubsiteGroupDisplayPatch selectively updates display metadata on a
+// subsite_group_configs row without touching unspecified columns.
+type SubsiteGroupDisplayPatch struct {
+	DisplayName     *string
+	Description     *string
+	HideDescription *bool
+}
+
+// SubsiteGroupDisplayRepository is an optional SubsiteRepository extension
+// providing atomic partial display-metadata upserts on subsite_group_configs.
+type SubsiteGroupDisplayRepository interface {
+	UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*SubsiteGroupConfig, error)
 }
 
 type SubsiteUserGroupRate struct {
@@ -141,6 +226,7 @@ type SubsiteWallet struct {
 	SubsiteID           int64     `json:"subsite_id"`
 	FrozenCommission    float64   `json:"frozen_commission"`
 	AvailableCommission float64   `json:"available_commission"`
+	PendingWithdrawal   float64   `json:"pending_withdrawal"`
 	TotalEarned         float64   `json:"total_earned"`
 	TotalWithdrawn      float64   `json:"total_withdrawn"`
 	DebtBalance         float64   `json:"debt_balance"`
@@ -212,6 +298,7 @@ type SubsiteDashboardSummary struct {
 	SubsiteID           int64   `json:"subsite_id"`
 	TotalUsers          int64   `json:"total_users"`
 	ActiveUsers         int64   `json:"active_users"`
+	TodayNewUsers       int64   `json:"today_new_users"`
 	TodayRequests       int64   `json:"today_requests"`
 	TodayTokens         int64   `json:"today_tokens"`
 	TodayBilled         float64 `json:"today_billed"`
@@ -227,74 +314,134 @@ type SubsiteDashboardSummary struct {
 	Last30DaysRecharge  float64 `json:"last_30d_recharge"`
 	FrozenCommission    float64 `json:"frozen_commission"`
 	AvailableCommission float64 `json:"available_commission"`
+	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalEarned         float64 `json:"total_earned"`
 	TotalWithdrawn      float64 `json:"total_withdrawn"`
 	DebtBalance         float64 `json:"debt_balance"`
 }
 
+// SubsiteUserFundingBreakdown splits a subsite downstream user's funding inflows
+// and owner-reclaimed clawbacks for display without altering users.total_recharged
+// or total_spent ledger semantics:
+//   - OwnerTransferIn: settled direct owner-to-sub-user balance transfers (subsite_commission_ledger source_type='sub_user_transfer').
+//   - OwnerRedeemIn: used subsite-issued balance redeem codes (redeem_codes subsite_id=$1, type='balance', status='used').
+//   - OwnerClawbackOut: owner-funded balance clawbacks returned to owner / owner debt (subsite_offline_clawbacks channel='balance', SUM(debt_offset + owner_refunded)).
+//   - OwnerNetFunded: max(0, OwnerTransferIn + OwnerRedeemIn - OwnerClawbackOut), matching top-level OwnerNetFunded.
+//   - UserRecharged: max(0, TotalRecharged - OwnerRedeemIn), avoiding double-counting owner balance redeem codes that also increment users.total_recharged.
+//   - TotalFunded: UserRecharged + OwnerTransferIn + OwnerRedeemIn (reconciled gross funding received).
+type SubsiteUserFundingBreakdown struct {
+	OwnerTransferIn  float64 `json:"owner_transfer_in"`
+	OwnerRedeemIn    float64 `json:"owner_redeem_in"`
+	OwnerClawbackOut float64 `json:"owner_clawback_out"`
+	OwnerNetFunded   float64 `json:"owner_net_funded"`
+	UserRecharged    float64 `json:"user_recharged"`
+	TotalFunded      float64 `json:"total_funded"`
+}
+
 type SubsiteUserSummary struct {
-	ID                   int64             `json:"id"`
-	Email                string            `json:"email"`
-	Username             string            `json:"username"`
-	Status               string            `json:"status"`
-	Balance              float64           `json:"balance"`
-	TotalSpent           float64           `json:"total_spent"`
-	TotalRecharged       float64           `json:"total_recharged"`
-	TotalRequests        int64             `json:"total_requests"`
-	RestrictPublicGroups bool              `json:"restrict_public_groups"`
-	AllowedGroups        []int64           `json:"allowed_groups"`
-	GroupRates           map[int64]float64 `json:"group_rates,omitempty"`
-	APIKeysCount         int64             `json:"api_keys_count"`
-	SubsiteID            int64             `json:"subsite_id"`
-	LastLoginAt          *time.Time        `json:"last_login_at,omitempty"`
-	LastActiveAt         *time.Time        `json:"last_active_at,omitempty"`
-	CreatedAt            time.Time         `json:"created_at"`
+	ID                    int64                       `json:"id"`
+	Email                 string                      `json:"email"`
+	Username              string                      `json:"username"`
+	Status                string                      `json:"status"`
+	BalanceDisabled       bool                        `json:"balance_disabled"`
+	Balance               float64                     `json:"balance"`
+	BonusBalance          float64                     `json:"bonus_balance"`
+	OwnerNetFunded        float64                     `json:"owner_net_funded"`
+	MaxRefundableClawback float64                     `json:"max_refundable_clawback"`
+	MaxBalanceClawback    float64                     `json:"max_balance_clawback"`
+	TotalSpent            float64                     `json:"total_spent"`
+	TotalRecharged        float64                     `json:"total_recharged"`
+	FundingBreakdown      SubsiteUserFundingBreakdown `json:"funding_breakdown"`
+	TotalRequests         int64                       `json:"total_requests"`
+	RestrictPublicGroups  bool                        `json:"restrict_public_groups"`
+	AllowedGroups         []int64                     `json:"allowed_groups"`
+	GroupRates            map[int64]float64           `json:"group_rates,omitempty"`
+	APIKeysCount          int64                       `json:"api_keys_count"`
+	SubsiteID             int64                       `json:"subsite_id"`
+	LastLoginAt           *time.Time                  `json:"last_login_at,omitempty"`
+	LastActiveAt          *time.Time                  `json:"last_active_at,omitempty"`
+	CreatedAt             time.Time                   `json:"created_at"`
 }
 
 type SubsiteDistributableGroup struct {
-	ID                       int64    `json:"id"`
-	Name                     string   `json:"name"`
-	Description              string   `json:"description"`
-	Platform                 string   `json:"platform"`
-	Status                   string   `json:"status"`
-	SubscriptionType         string   `json:"subscription_type,omitempty"`
-	IsExclusive              bool     `json:"is_exclusive"`
-	RateMultiplier           float64  `json:"rate_multiplier"`
-	SubsiteDistributable     bool     `json:"subsite_distributable"`
-	SubsiteMinRateMultiplier *float64 `json:"subsite_min_rate_multiplier,omitempty"`
-	FloorRateMultiplier      float64  `json:"floor_rate_multiplier"`
-	ActiveSubsitesCount      int64    `json:"active_subsites_count"`
+	ID                        int64    `json:"id"`
+	Name                      string   `json:"name"`
+	Description               string   `json:"description"`
+	Platform                  string   `json:"platform"`
+	Status                    string   `json:"status"`
+	SubscriptionType          string   `json:"subscription_type,omitempty"`
+	IsExclusive               bool     `json:"is_exclusive"`
+	RateMultiplier            float64  `json:"rate_multiplier"`
+	SubsiteDistributable      bool     `json:"subsite_distributable"`
+	SubsiteMinRateMultiplier  *float64 `json:"subsite_min_rate_multiplier,omitempty"`
+	FloorRateMultiplier       float64  `json:"floor_rate_multiplier"`
+	AllowImageGeneration      bool     `json:"allow_image_generation"`
+	AllowBatchImageGeneration bool     `json:"allow_batch_image_generation"`
+	ImageRateIndependent      bool     `json:"image_rate_independent"`
+	ImageRateMultiplier       float64  `json:"image_rate_multiplier"`
+	ImagePrice1K              *float64 `json:"image_price_1k,omitempty"`
+	ImagePrice2K              *float64 `json:"image_price_2k,omitempty"`
+	ImagePrice4K              *float64 `json:"image_price_4k,omitempty"`
+	ImageConfigKnown          bool     `json:"-"`
+	ActiveSubsitesCount       int64    `json:"active_subsites_count"`
 }
 
 type SubsitePaymentOrderSummary struct {
-	ID          int64      `json:"id"`
-	UserID      int64      `json:"user_id"`
-	UserEmail   string     `json:"user_email"`
-	OutTradeNo  string     `json:"out_trade_no"`
-	OrderType   string     `json:"order_type"`
-	PaymentType string     `json:"payment_type"`
-	Currency    string     `json:"currency"`
-	Amount      float64    `json:"amount"`
-	PayAmount   float64    `json:"pay_amount"`
-	Status      string     `json:"status"`
-	PaidAt      *time.Time `json:"paid_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
+	ID                        int64      `json:"id"`
+	SubsiteID                 *int64     `json:"-"`
+	UserID                    int64      `json:"user_id"`
+	UserEmail                 string     `json:"user_email"`
+	UserName                  string     `json:"user_name,omitempty"`
+	OutTradeNo                string     `json:"out_trade_no"`
+	OrderType                 string     `json:"order_type"`
+	PaymentType               string     `json:"payment_type"`
+	Currency                  string     `json:"currency"`
+	Amount                    float64    `json:"amount"`
+	PayAmount                 float64    `json:"pay_amount"`
+	FeeRate                   float64    `json:"fee_rate"`
+	Status                    string     `json:"status"`
+	RefundAmount              float64    `json:"refund_amount"`
+	SettledRefundAmount       float64    `json:"settled_refund_amount"`
+	RefundDecision            string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt          *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason        *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID      int64      `json:"active_refund_request_audit_id,omitempty"`
+	RefundReason              *string    `json:"refund_reason,omitempty"`
+	RefundAt                  *time.Time `json:"refund_at,omitempty"`
+	ForceRefund               bool       `json:"force_refund,omitempty"`
+	RefundRequestedAt         *time.Time `json:"refund_requested_at,omitempty"`
+	RefundRequestReason       *string    `json:"refund_request_reason,omitempty"`
+	RefundRequestedBy         *string    `json:"refund_requested_by,omitempty"`
+	PlanID                    *int64     `json:"plan_id,omitempty"`
+	SubscriptionGroupID       *int64     `json:"subscription_group_id,omitempty"`
+	SubscriptionDays          *int       `json:"subscription_days,omitempty"`
+	ExpiresAt                 time.Time  `json:"expires_at"`
+	PaidAt                    *time.Time `json:"paid_at,omitempty"`
+	CompletedAt               *time.Time `json:"completed_at,omitempty"`
+	FailedAt                  *time.Time `json:"failed_at,omitempty"`
+	FailedReason              *string    `json:"failed_reason,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	SubsiteCommissionReversed float64    `json:"subsite_commission_reversed"`
+	// Populated only on single-order detail lookups (never leaked cross-tenant):
+	UserBalance *float64 `json:"-"`
+	UserRole    string   `json:"-"`
 }
 
 type SubsiteRedeemCodeSummary struct {
-	ID          int64      `json:"id"`
-	CodePrefix  string     `json:"code_prefix"`
-	Type        string     `json:"type"`
-	Value       float64    `json:"value"`
-	Status      string     `json:"status"`
-	UsedBy      *int64     `json:"used_by,omitempty"`
-	UsedByEmail string     `json:"used_by_email,omitempty"`
-	UsedAt      *time.Time `json:"used_at,omitempty"`
-	Notes       string     `json:"notes"`
-	SourceRef   string     `json:"-"`
-	SubsiteID   int64      `json:"subsite_id"`
-	CreatedAt   time.Time  `json:"created_at"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	ID             int64      `json:"id"`
+	CodePrefix     string     `json:"code_prefix"`
+	Type           string     `json:"type"`
+	Value          float64    `json:"value"`
+	Status         string     `json:"status"`
+	UsedBy         *int64     `json:"used_by,omitempty"`
+	UsedByUsername string     `json:"used_by_username,omitempty"`
+	UsedByEmail    string     `json:"used_by_email,omitempty"`
+	UsedAt         *time.Time `json:"used_at,omitempty"`
+	Notes          string     `json:"notes"`
+	SourceRef      string     `json:"-"`
+	SubsiteID      int64      `json:"subsite_id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 }
 
 type SubsiteTicketMessageItem struct {
@@ -321,8 +468,9 @@ type SubsiteListFilter struct {
 }
 
 type SubsiteUserFilter struct {
-	Status string
-	Search string
+	Status          string
+	BalanceDisabled *bool
+	Search          string
 	pagination.PaginationParams
 }
 
@@ -347,9 +495,15 @@ type SubsiteAuditFilter struct {
 }
 
 type SubsiteOrderFilter struct {
-	Status string
-	UserID *int64
-	Search string
+	Status          string
+	PaymentType     string
+	OrderType       string
+	UserID          *int64
+	Search          string
+	StartTime       *time.Time
+	EndTime         *time.Time
+	BeforeCreatedAt *time.Time
+	BeforeID        *int64
 	pagination.PaginationParams
 }
 
@@ -362,18 +516,21 @@ type SubsiteRedeemCodeFilter struct {
 }
 
 type SubsiteBrandUpdateInput struct {
-	SiteName              *string
-	SiteSubtitle          *string
-	LogoURL               *string
-	ContactURL            *string
-	FooterText            *string
-	ModelPlazaDescription *string
-	ShowMainAnnouncements *bool
+	SiteName                  *string
+	SiteSubtitle              *string
+	LogoURL                   *string
+	ContactURL                *string
+	FooterText                *string
+	ModelPlazaDescription     *string
+	ShowMainAnnouncements     *bool
+	ShowSelfOperatedMonitor   *bool
+	UsageRankingPublicEnabled *bool
 }
 
 type SubsiteAdminConfigUpdateInput struct {
 	SiteName                *string
 	RebateMode              *string
+	MainSiteAffPolicy       *string
 	InviteRebateEnabled     *bool
 	InviteRebateRatePercent *float64
 	ClearInviteRatePercent  bool
@@ -382,6 +539,28 @@ type SubsiteAdminConfigUpdateInput struct {
 	DailyTransferLimit      *float64
 	AdminNote               *string
 	AutoApproveDomains      *bool
+}
+
+// EffectiveMainSiteAffPolicy returns the normalized main-site affiliate
+// registration binding policy, defaulting to keep_main_site.
+func (s *Subsite) EffectiveMainSiteAffPolicy() string {
+	if s != nil && strings.TrimSpace(s.MainSiteAffPolicy) == SubsiteMainSiteAffPolicyAutoBindSubsite {
+		return SubsiteMainSiteAffPolicyAutoBindSubsite
+	}
+	return SubsiteMainSiteAffPolicyKeepMainSite
+}
+
+// NormalizeSubsiteMainSiteAffPolicy validates and normalizes main_site_aff_policy.
+func NormalizeSubsiteMainSiteAffPolicy(raw string) (string, error) {
+	v := strings.TrimSpace(strings.ToLower(raw))
+	switch v {
+	case "", SubsiteMainSiteAffPolicyKeepMainSite:
+		return SubsiteMainSiteAffPolicyKeepMainSite, nil
+	case SubsiteMainSiteAffPolicyAutoBindSubsite:
+		return SubsiteMainSiteAffPolicyAutoBindSubsite, nil
+	default:
+		return "", infraerrors.BadRequest("INVALID_MAIN_SITE_AFF_POLICY", "main_site_aff_policy must be keep_main_site or auto_bind_subsite")
+	}
 }
 
 // IsInviteRebateEnabled reports whether invite-commission rebate is enabled for this subsite.
@@ -414,6 +593,7 @@ type SubsiteCommissionCreditInput struct {
 	SpreadAmount decimal.Decimal
 	FreezeDays   int
 	Note         string
+	OccurredAt   time.Time
 }
 
 type SubsiteUsageDeltaInput struct {
@@ -464,6 +644,12 @@ type SubsiteBonusRedeemRepository interface {
 	RevokeUnusedSubsiteBonusRedeemCodeAtomic(ctx context.Context, subsiteID, codeID int64) (*SubsiteRedeemCodeSummary, error)
 }
 
+// SubsiteRedeemCodeLookupRepository optionally extends SubsiteRepository with
+// tenant-scoped exact redeem code lookup (hash-first + legacy plaintext fallback).
+type SubsiteRedeemCodeLookupRepository interface {
+	LookupSubsiteRedeemCodeByPlaintext(ctx context.Context, subsiteID int64, codeHash, plaintext string) (*SubsiteRedeemCodeSummary, error)
+}
+
 type SubsiteThawResult struct {
 	ThawedCount  int
 	ThawedAmount decimal.Decimal
@@ -490,17 +676,19 @@ type SubsiteDomainHTTPSCheckResult struct {
 }
 
 type SubsiteSelfApplyConfig struct {
-	SelfApplyEnabled  bool    `json:"self_apply_enabled"`
-	AutoApprove       bool    `json:"auto_approve"`
-	MinTotalRecharged float64 `json:"min_total_recharged"`
-	BalanceFee        float64 `json:"balance_fee"`
+	SelfApplyEnabled    bool    `json:"self_apply_enabled"`
+	AutoApprove         bool    `json:"auto_approve"`
+	MinTotalRecharged   float64 `json:"min_total_recharged"`
+	BalanceFee          float64 `json:"balance_fee"`
+	MinWithdrawalAmount float64 `json:"min_withdrawal_amount"`
 }
 
 type SubsiteSelfApplyConfigUpdate struct {
-	SelfApplyEnabled  *bool
-	AutoApprove       *bool
-	MinTotalRecharged *float64
-	BalanceFee        *float64
+	SelfApplyEnabled    *bool
+	AutoApprove         *bool
+	MinTotalRecharged   *float64
+	BalanceFee          *float64
+	MinWithdrawalAmount *float64
 }
 
 type SubsiteApplication struct {
@@ -578,6 +766,20 @@ type subsiteOwnerMembershipCleaner interface {
 // groups stay strictly restricted to authorized subsite owners.
 type subsiteOwnerAllowedGroupsReader interface {
 	GetUserAllowedGroupIDs(ctx context.Context, userID int64) ([]int64, error)
+}
+
+// subsiteOwnerGroupRatesReader is an optional SubsiteRepository extension
+// that reads a subsite owner's personal group rate multipliers from
+// user_group_rate_multipliers so personal discounts below the platform floor
+// act as the subsite's wholesale cost floor.
+type subsiteOwnerGroupRatesReader interface {
+	GetUserGroupRateMultipliers(ctx context.Context, userID int64) (map[int64]float64, error)
+}
+
+// subsiteUsersGroupRatesBatchReader is an optional SubsiteRepository extension
+// for batch-loading personal user_group_rate_multipliers for multiple subsite owners.
+type subsiteUsersGroupRatesBatchReader interface {
+	ListUsersGroupRateMultipliers(ctx context.Context, userIDs []int64) (map[int64]map[int64]float64, error)
 }
 
 // subsiteExclusiveRevokeRepository is an optional SubsiteRepository extension
@@ -725,6 +927,14 @@ type SubsiteRepository interface {
 type cachedSubsiteTenantEntry struct {
 	found  bool
 	tenant *SubsiteTenant
+	gen    uint64
+}
+
+type cachedSubsiteProfileEntry struct {
+	found   bool
+	subsite *Subsite
+	domain  string
+	gen     uint64
 }
 
 type cachedSubsiteBrandEntry struct {
@@ -755,6 +965,7 @@ type SubsiteService struct {
 	distGroupsCache     *gocache.Cache
 	ownerSubsiteCache   *gocache.Cache
 	cnameTargetCache    *gocache.Cache
+	tenantCacheGen      atomic.Uint64
 	cnameCacheGen       atomic.Uint64
 	sf                  singleflight.Group
 
@@ -768,6 +979,20 @@ type SubsiteService struct {
 	subMu     sync.Mutex
 	subCancel context.CancelFunc
 	subDone   chan struct{}
+
+	spreadRetryMu          sync.Mutex
+	spreadRetryCancel      context.CancelFunc
+	spreadRetryDone        chan struct{}
+	spreadRetryCh          chan pendingSubsiteSpreadCredit
+	spreadCreditRetryWait  time.Duration
+	spreadCreditSyncBudget time.Duration
+
+	autoSyncRetryMu       sync.Mutex
+	autoSyncRetrySem      chan struct{}
+	autoSyncRetryCtx      context.Context
+	autoSyncRetryCancel   context.CancelFunc
+	autoSyncRetryStopped  bool
+	autoSyncRetryBackoffs []time.Duration
 }
 
 // SetBonusRepository attaches the optional SubsiteBonusRepository used by R3/R4 wallet lookups.
@@ -829,6 +1054,15 @@ func (s *SubsiteService) SetSettingService(settingService *SettingService) {
 		return
 	}
 	s.settingService = settingService
+}
+
+// IsSubsiteEnabled reports whether the global subsite feature toggle is enabled
+// (defaults to true for backwards compatibility when unset or unconfigured).
+func (s *SubsiteService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
+	if s == nil || s.settingService == nil {
+		return SubsiteEnabledDefault, nil
+	}
+	return s.settingService.IsSubsiteEnabled(ctx)
 }
 
 func (s *SubsiteService) SetAffiliateBinder(binder SubsiteAffiliateBinder) {
@@ -1027,14 +1261,48 @@ func parseSubsiteMonetarySetting(raw string, defaultVal float64, settingKey stri
 	return parsed
 }
 
+func parseSubsiteMinWithdrawalSetting(raw string) float64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return SubsiteDefaultMinWithdrawalAmount
+	}
+	parsed, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) ||
+		parsed < SubsiteMinWithdrawalAmountMin || parsed > SubsiteMinWithdrawalAmountMax {
+		slog.Warn("subsite min withdrawal setting invalid; falling back to default",
+			"key", SettingKeySubsiteMinWithdrawalAmount, "raw", trimmed, "default", SubsiteDefaultMinWithdrawalAmount)
+		return SubsiteDefaultMinWithdrawalAmount
+	}
+	dec := decimal.NewFromFloat(parsed).Truncate(2)
+	out, _ := dec.Float64()
+	return out
+}
+
+// ResolveMinWithdrawalAmountStrict reads the platform-wide minimum commission
+// withdrawal amount directly from settings, defaulting to 10.0 when unset.
+func (s *SubsiteService) ResolveMinWithdrawalAmountStrict(ctx context.Context) (float64, error) {
+	if s == nil || s.settingService == nil {
+		return SubsiteDefaultMinWithdrawalAmount, nil
+	}
+	raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteMinWithdrawalAmount)
+	if err != nil {
+		return SubsiteDefaultMinWithdrawalAmount, err
+	}
+	if !found {
+		return SubsiteDefaultMinWithdrawalAmount, nil
+	}
+	return parseSubsiteMinWithdrawalSetting(raw), nil
+}
+
 // ResolveSelfApplyConfigStrict reads the platform-wide self-application settings
 // directly from the settings store, returning defaults when keys are absent.
 func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (SubsiteSelfApplyConfig, error) {
 	out := SubsiteSelfApplyConfig{
-		SelfApplyEnabled:  SubsiteDefaultSelfApplyEnabled,
-		AutoApprove:       SubsiteDefaultApplyAutoApprove,
-		MinTotalRecharged: SubsiteDefaultApplyMinTotalRecharged,
-		BalanceFee:        SubsiteDefaultApplyBalanceFee,
+		SelfApplyEnabled:    SubsiteDefaultSelfApplyEnabled,
+		AutoApprove:         SubsiteDefaultApplyAutoApprove,
+		MinTotalRecharged:   SubsiteDefaultApplyMinTotalRecharged,
+		BalanceFee:          SubsiteDefaultApplyBalanceFee,
+		MinWithdrawalAmount: SubsiteDefaultMinWithdrawalAmount,
 	}
 	if s == nil || s.settingService == nil {
 		return out, nil
@@ -1059,6 +1327,11 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 	} else if found {
 		out.BalanceFee = parseSubsiteMonetarySetting(raw, SubsiteDefaultApplyBalanceFee, SettingKeySubsiteApplyBalanceFee)
 	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteMinWithdrawalAmount); err != nil {
+		return out, err
+	} else if found {
+		out.MinWithdrawalAmount = parseSubsiteMinWithdrawalSetting(raw)
+	}
 	return out, nil
 }
 
@@ -1074,6 +1347,16 @@ func ValidateSelfApplyConfigUpdate(input SubsiteSelfApplyConfigUpdate) error {
 		v := *input.BalanceFee
 		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > SubsiteMaxMonetaryAmount {
 			return infraerrors.BadRequest("INVALID_BALANCE_FEE", "balance_fee must be between 0 and 1000000000")
+		}
+	}
+	if input.MinWithdrawalAmount != nil {
+		v := *input.MinWithdrawalAmount
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < SubsiteMinWithdrawalAmountMin || v > SubsiteMinWithdrawalAmountMax {
+			return infraerrors.BadRequest("INVALID_MIN_WITHDRAWAL_AMOUNT", "min_withdrawal_amount must be between 1 and 100000")
+		}
+		dec := decimal.NewFromFloat(v)
+		if !dec.Equal(dec.Truncate(2)) {
+			return infraerrors.BadRequest("INVALID_MIN_WITHDRAWAL_AMOUNT", "min_withdrawal_amount supports at most 2 decimal places")
 		}
 	}
 	return nil
@@ -1127,7 +1410,9 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 	}
 
 	var selfApplyCfg SubsiteSelfApplyConfig
-	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil || selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil {
+	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil ||
+		selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil ||
+		selfApply.MinWithdrawalAmount == nil {
 		var err error
 		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
 		if err != nil {
@@ -1152,6 +1437,11 @@ func (s *SubsiteService) UpdateAdminSubsiteConfig(ctx context.Context, cnameTarg
 		dec := decimal.NewFromFloat(*selfApply.BalanceFee).Truncate(8)
 		selfApplyCfg.BalanceFee, _ = dec.Float64()
 		updates[SettingKeySubsiteApplyBalanceFee] = dec.String()
+	}
+	if selfApply.MinWithdrawalAmount != nil {
+		dec := decimal.NewFromFloat(*selfApply.MinWithdrawalAmount).Truncate(2)
+		selfApplyCfg.MinWithdrawalAmount, _ = dec.Float64()
+		updates[SettingKeySubsiteMinWithdrawalAmount] = dec.String()
 	}
 
 	if len(updates) > 0 {
@@ -1259,11 +1549,23 @@ func (s *SubsiteService) OnInvalidate(fn func()) {
 	s.callbacksMu.Unlock()
 }
 
+// PlazaCacheVersions returns the monotonically increasing in-process cache
+// invalidation generations for subsite pricing/distributable-group state and
+// tenant metadata, allowing downstream snapshot caches to detect invalidations
+// lock-free.
+func (s *SubsiteService) PlazaCacheVersions() (pricingGen uint64, tenantGen uint64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.pricingCacheGen.Load(), s.tenantCacheGen.Load()
+}
+
 // InvalidateLocalCaches drops all in-process caches and invokes registered listeners.
 func (s *SubsiteService) InvalidateLocalCaches() {
 	if s == nil {
 		return
 	}
+	s.tenantCacheGen.Add(1)
 	if s.tenantByDomainCache != nil {
 		s.tenantByDomainCache.Flush()
 	}
@@ -1319,9 +1621,14 @@ func (s *SubsiteService) InvalidateCaches(ctx context.Context) {
 }
 
 // StartInvalidationSubscriber starts the background Redis Pub/Sub subscriber so
-// domain/brand/status mutations propagate to every replica within milliseconds.
+// domain/brand/status mutations propagate to every replica within milliseconds,
+// and starts the bounded async retry worker for transient spread credit failures.
 func (s *SubsiteService) StartInvalidationSubscriber() {
-	if s == nil || s.cacheBus == nil {
+	if s == nil {
+		return
+	}
+	s.startSpreadRetryWorker()
+	if s.cacheBus == nil {
 		return
 	}
 	s.subMu.Lock()
@@ -1364,7 +1671,7 @@ func (s *SubsiteService) StartInvalidationSubscriber() {
 	}()
 }
 
-// Stop stops the background cache invalidation subscriber.
+// Stop stops the background cache invalidation subscriber and spread retry worker.
 func (s *SubsiteService) Stop() {
 	if s == nil {
 		return
@@ -1384,6 +1691,25 @@ func (s *SubsiteService) Stop() {
 		case <-time.After(3 * time.Second):
 		}
 	}
+
+	s.spreadRetryMu.Lock()
+	retryCancel := s.spreadRetryCancel
+	retryDone := s.spreadRetryDone
+	s.spreadRetryCancel = nil
+	s.spreadRetryDone = nil
+	s.spreadRetryCh = nil
+	s.spreadRetryMu.Unlock()
+	if retryCancel != nil {
+		retryCancel()
+	}
+	if retryDone != nil {
+		select {
+		case <-retryDone:
+		case <-time.After(3 * time.Second):
+		}
+	}
+
+	s.stopAutoSyncRetries()
 }
 
 // --- Hot-path Cached Resolution (0 PG queries on cache hit, negative-cached) ---
@@ -1404,8 +1730,9 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 		return nil, false, nil
 	}
 
+	curGen := s.tenantCacheGen.Load()
 	if cached, hit := s.tenantByDomainCache.Get(domain); hit {
-		if entry, ok := cached.(*cachedSubsiteTenantEntry); ok && entry != nil {
+		if entry, ok := cached.(*cachedSubsiteTenantEntry); ok && entry != nil && entry.gen == curGen {
 			if !entry.found || entry.tenant == nil {
 				return nil, false, nil
 			}
@@ -1414,21 +1741,26 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 		}
 	}
 
-	val, sfErr, _ := s.sf.Do("domain:"+domain, func() (any, error) {
+	gen := s.tenantCacheGen.Load()
+	val, sfErr, _ := s.sf.Do(fmt.Sprintf("domain:%s:g%d", domain, gen), func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		tenant, lookupErr := s.repo.GetTenantByDomain(sfCtx, domain)
 		if lookupErr != nil {
 			if errors.Is(lookupErr, ErrSubsiteDomainNotFound) || errors.Is(lookupErr, ErrSubsiteNotFound) {
-				entry := &cachedSubsiteTenantEntry{found: false}
-				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+				entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+				if s.tenantCacheGen.Load() == gen {
+					s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+				}
 				return entry, nil
 			}
 			return nil, lookupErr
 		}
 		if tenant == nil {
-			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		// Suspended/closed subsites on any previously verified/active domain MUST return
@@ -1437,19 +1769,25 @@ func (s *SubsiteService) ResolveTenantForMiddleware(ctx context.Context, rawHost
 		// disables all domains on the closed subsite).
 		if tenant.IsBlocked() && tenant.DomainStatus != SubsiteDomainStatusPendingDNS {
 			cp := *tenant
-			entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+			entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp, gen: gen}
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+			}
 			return entry, nil
 		}
 		// Revoked/disabled/unverified domains on non-blocked subsites are treated as unregistered.
 		if tenant.DomainStatus == SubsiteDomainStatusRevoked || tenant.DomainStatus == SubsiteDomainStatusDisabled || tenant.DomainStatus == SubsiteDomainStatusPendingDNS {
-			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByDomainCache.Set(domain, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		cp := *tenant
-		entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp}
-		s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+		entry := &cachedSubsiteTenantEntry{found: true, tenant: &cp, gen: gen}
+		if s.tenantCacheGen.Load() == gen {
+			s.tenantByDomainCache.Set(domain, entry, subsiteTenantCachePositiveTTL)
+		}
 		return entry, nil
 	})
 	if sfErr != nil {
@@ -1487,8 +1825,9 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 		return nil, false
 	}
 	cacheKey := fmt.Sprintf("id:%d", subsiteID)
+	curGen := s.tenantCacheGen.Load()
 	if cached, hit := s.tenantByIDCache.Get(cacheKey); hit {
-		if entry, ok := cached.(*cachedSubsiteTenantEntry); ok && entry != nil {
+		if entry, ok := cached.(*cachedSubsiteTenantEntry); ok && entry != nil && entry.gen == curGen {
 			if !entry.found || entry.tenant == nil {
 				return nil, false
 			}
@@ -1497,22 +1836,27 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 		}
 	}
 
-	val, err, _ := s.sf.Do(cacheKey, func() (any, error) {
+	gen := s.tenantCacheGen.Load()
+	val, err, _ := s.sf.Do(fmt.Sprintf("%s:g%d", cacheKey, gen), func() (any, error) {
 		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		sub, subErr := s.repo.GetSubsiteByID(sfCtx, subsiteID)
 		if subErr != nil {
 			if errors.Is(subErr, ErrSubsiteNotFound) {
-				entry := &cachedSubsiteTenantEntry{found: false}
-				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+				if s.tenantCacheGen.Load() == gen {
+					s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+				}
 				return entry, nil
 			}
 			// Never negative-cache transient DB failures.
 			return nil, subErr
 		}
 		if sub == nil || sub.Status != SubsiteStatusActive {
-			entry := &cachedSubsiteTenantEntry{found: false}
-			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			entry := &cachedSubsiteTenantEntry{found: false, gen: gen}
+			if s.tenantCacheGen.Load() == gen {
+				s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCacheNegativeTTL)
+			}
 			return entry, nil
 		}
 		primaryDomain, domErr := s.repo.GetPrimaryActiveDomain(sfCtx, subsiteID)
@@ -1527,8 +1871,10 @@ func (s *SubsiteService) GetActiveTenantByID(ctx context.Context, subsiteID int6
 			domainStatus = SubsiteDomainStatusActive
 		}
 		tenant := sub.ToTenant(primaryDomain, domainStatus)
-		entry := &cachedSubsiteTenantEntry{found: true, tenant: tenant}
-		s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		entry := &cachedSubsiteTenantEntry{found: true, tenant: tenant, gen: gen}
+		if s.tenantCacheGen.Load() == gen {
+			s.tenantByIDCache.Set(cacheKey, entry, subsiteTenantCachePositiveTTL)
+		}
 		return entry, nil
 	})
 	if err != nil {
@@ -1717,6 +2063,36 @@ func (s *SubsiteService) isReservedDomain(ctx context.Context, normalizedDomain 
 	return false
 }
 
+func (s *SubsiteService) isMainSiteBrandURLHost(ctx context.Context, rawURL string) bool {
+	if s == nil {
+		return false
+	}
+	host := extractHostFromURLString(rawURL)
+	if host == "" {
+		return false
+	}
+	matchHost := func(candidate string) bool {
+		candidate = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(candidate), "."))
+		return candidate != "" && (host == candidate || strings.HasSuffix(host, "."+candidate))
+	}
+	if s.cfg != nil {
+		if matchHost(extractHostFromURLString(s.cfg.Server.FrontendURL)) {
+			return true
+		}
+	}
+	if s.settingService != nil {
+		if matchHost(extractHostFromURLString(s.settingService.GetFrontendURL(ctx))) {
+			return true
+		}
+		if pub, err := s.settingService.GetPublicSettings(context.Background()); err == nil && pub != nil {
+			if matchHost(extractHostFromURLString(pub.APIBaseURL)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func extractHostFromURLString(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1807,18 +2183,19 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	}
 
 	sub := &Subsite{
-		OwnerUserID:           ownerUserID,
-		Status:                SubsiteStatusPending,
-		SiteName:              cleanName,
-		SiteSubtitle:          cleanSubtitle,
-		ContactURL:            cleanContact,
-		FooterText:            cleanFooter,
-		ShowMainAnnouncements: true,
-		AutoApproveDomains:    true,
-		RebateMode:            SubsiteDefaultRebateMode,
-		MaxMarkupRatio:        SubsiteDefaultMaxMarkupRatio,
-		CommissionFreezeDays:  SubsiteDefaultCommissionFreezeDay,
-		DailyTransferLimit:    SubsiteDefaultDailyTransferLimit,
+		OwnerUserID:             ownerUserID,
+		Status:                  SubsiteStatusPending,
+		SiteName:                cleanName,
+		SiteSubtitle:            cleanSubtitle,
+		ContactURL:              cleanContact,
+		FooterText:              cleanFooter,
+		ShowMainAnnouncements:   true,
+		ShowSelfOperatedMonitor: true,
+		AutoApproveDomains:      true,
+		RebateMode:              SubsiteDefaultRebateMode,
+		MaxMarkupRatio:          SubsiteDefaultMaxMarkupRatio,
+		CommissionFreezeDays:    SubsiteDefaultCommissionFreezeDay,
+		DailyTransferLimit:      SubsiteDefaultDailyTransferLimit,
 	}
 	if err := s.clearOwnerPriorSubsiteMembership(ctx, ownerUserID); err != nil {
 		return nil, err
@@ -1830,10 +2207,10 @@ func (s *SubsiteService) ApplySubsite(ctx context.Context, ownerUserID int64, si
 	return sub, nil
 }
 
-// EdgeSecretConfigured reports whether SUBSITE_EDGE_SECRET is non-empty.
-// Never exposes the secret value itself.
+// EdgeSecretConfigured reports whether at least one SUBSITE_EDGE_SECRET
+// (primary or previous) is non-empty. Never exposes any secret value.
 func (s *SubsiteService) EdgeSecretConfigured() bool {
-	return s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.Subsite.EdgeSecret) != ""
+	return s != nil && s.cfg != nil && len(s.cfg.Subsite.EdgeSecrets()) > 0
 }
 
 func (s *SubsiteService) clearOwnerPriorSubsiteMembership(ctx context.Context, ownerUserID int64) error {
@@ -1968,6 +2345,9 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 		if err != nil {
 			return nil, err
 		}
+		if v != "" && s.isMainSiteBrandURLHost(ctx, v) {
+			return nil, infraerrors.BadRequest("INVALID_BRAND_URL", "logo_url cannot reference the main platform host")
+		}
 		sanitized.LogoURL = &v
 	}
 	if input.ContactURL != nil {
@@ -1981,8 +2361,21 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 		v := *input.ShowMainAnnouncements
 		sanitized.ShowMainAnnouncements = &v
 	}
+	if input.ShowSelfOperatedMonitor != nil {
+		v := *input.ShowSelfOperatedMonitor
+		sanitized.ShowSelfOperatedMonitor = &v
+	}
+	if input.UsageRankingPublicEnabled != nil {
+		v := *input.UsageRankingPublicEnabled
+		sanitized.UsageRankingPublicEnabled = &v
+	}
 	sub, err := s.repo.UpdateSubsiteBranding(ctx, subsiteID, sanitized)
 	if err != nil {
+		if !errors.Is(err, ErrSubsiteNotFound) {
+			// The UPDATE may have committed before a transient post-update read-back
+			// failure; flush caches defensively so no stale visibility decision survives.
+			s.InvalidateCaches(ctx)
+		}
 		return nil, err
 	}
 	s.InvalidateCaches(ctx)
@@ -2006,6 +2399,13 @@ func (s *SubsiteService) AdminUpdateSubsiteConfig(ctx context.Context, subsiteID
 			return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")
 		}
 		input.RebateMode = &m
+	}
+	if input.MainSiteAffPolicy != nil {
+		policy, err := NormalizeSubsiteMainSiteAffPolicy(*input.MainSiteAffPolicy)
+		if err != nil {
+			return nil, err
+		}
+		input.MainSiteAffPolicy = &policy
 	}
 	if input.MaxMarkupRatio != nil && (math.IsNaN(*input.MaxMarkupRatio) || math.IsInf(*input.MaxMarkupRatio, 0) || *input.MaxMarkupRatio < 1.0 || *input.MaxMarkupRatio > 20.0) {
 		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")

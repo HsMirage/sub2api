@@ -36,6 +36,10 @@ const (
 	SubsiteRebateModeSpreadOnly = "spread_only"
 	SubsiteRebateModeHybrid     = "hybrid"
 
+	SubsiteMainSiteAffPolicyKeepMainSite    = "keep_main_site"
+	SubsiteMainSiteAffPolicyAutoBindSubsite = "auto_bind_subsite"
+	SubsiteDefaultMainSiteAffPolicy         = SubsiteMainSiteAffPolicyKeepMainSite
+
 	SubsiteDefaultRebateMode          = SubsiteRebateModeHybrid
 	SubsiteDefaultMaxMarkupRatio      = 3.0
 	SubsiteDefaultCommissionFreezeDay = 7
@@ -61,6 +65,27 @@ const (
 	SubsiteLedgerSourceAdminAdjust          = "admin_adjust"
 	SubsiteLedgerSourceInviteRebateExcess   = "invite_rebate_excess"
 	SubsiteLedgerSourceInviteRebateReversal = "invite_rebate_reversal"
+	SubsiteLedgerSourceWithdrawalRequest    = "withdrawal_request"
+	SubsiteLedgerSourceWithdrawalRefund     = "withdrawal_refund"
+
+	SubsitePayoutMethodUSDT   = "usdt"
+	SubsitePayoutMethodAlipay = "alipay"
+
+	SubsiteUSDTNetworkTRC20   = "trc20"
+	SubsiteUSDTNetworkERC20   = "erc20"
+	SubsiteUSDTNetworkBEP20   = "bep20"
+	SubsiteUSDTNetworkPolygon = "polygon"
+	SubsiteUSDTNetworkSolana  = "solana"
+
+	SubsiteWithdrawalStatusPending   = "pending"
+	SubsiteWithdrawalStatusApproved  = "approved"
+	SubsiteWithdrawalStatusPaid      = "paid"
+	SubsiteWithdrawalStatusRejected  = "rejected"
+	SubsiteWithdrawalStatusCancelled = "cancelled"
+
+	SubsitePayoutVerifyMethodEmailCode = "email_code"
+	SubsitePayoutVerifyMethodTOTP      = "totp"
+	SubsitePayoutVerifyMethodPasskey   = "passkey"
 
 	SubsiteBonusActionRedeem       = "redeem"
 	SubsiteBonusActionConsume      = "consume"
@@ -83,42 +108,69 @@ const (
 )
 
 var (
-	ErrSubsiteNotFound                   = infraerrors.NotFound("SUBSITE_NOT_FOUND", "subsite not found")
-	ErrSubsiteAlreadyExists              = infraerrors.Conflict("SUBSITE_ALREADY_EXISTS", "user already owns a subsite")
-	ErrSubsiteInactive                   = infraerrors.Forbidden("SUBSITE_INACTIVE", "subsite is not active")
-	ErrSubsiteDomainInvalid              = infraerrors.BadRequest("SUBSITE_DOMAIN_INVALID", "invalid subsite domain")
-	ErrSubsiteDomainReserved             = infraerrors.BadRequest("SUBSITE_DOMAIN_RESERVED", "domain is reserved")
-	ErrSubsiteDomainExists               = infraerrors.Conflict("SUBSITE_DOMAIN_EXISTS", "domain is already registered")
-	ErrSubsiteDomainNotFound             = infraerrors.NotFound("SUBSITE_DOMAIN_NOT_FOUND", "subsite domain not found")
-	ErrSubsiteDomainNotVerified          = infraerrors.Forbidden("SUBSITE_DOMAIN_NOT_VERIFIED", "subsite domain dns ownership is not verified")
-	ErrSubsiteTLSAskDenied               = infraerrors.Forbidden("SUBSITE_TLS_ASK_DENIED", "tls certificate issuance denied")
-	ErrSubsiteBrandURLInvalid            = infraerrors.BadRequest("SUBSITE_BRAND_URL_INVALID", "invalid subsite brand url")
-	ErrSubsiteOAuthTicketInvalid         = infraerrors.Unauthorized("SUBSITE_OAUTH_TICKET_INVALID", "subsite oauth exchange ticket is invalid or expired")
-	ErrSubsiteOAuthUnavailable           = infraerrors.ServiceUnavailable("SUBSITE_OAUTH_UNAVAILABLE", "subsite oauth broker is unavailable")
-	ErrSubsiteInsufficientBalance        = infraerrors.BadRequest("SUBSITE_INSUFFICIENT_BALANCE", "insufficient available balance or commission")
-	ErrSubsiteDailyTransferLimit         = infraerrors.BadRequest("SUBSITE_DAILY_TRANSFER_LIMIT", "daily subsite transfer limit exceeded")
-	ErrSubsiteUserNotMember              = infraerrors.NotFound("SUBSITE_USER_NOT_MEMBER", "user does not belong to this subsite")
-	ErrSubsiteRateOutOfBounds            = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier must not be below platform floor")
-	ErrSubsiteGroupNotDistributable      = infraerrors.Forbidden("SUBSITE_GROUP_NOT_DISTRIBUTABLE", "group is not open for subsite distribution")
-	ErrSubsiteDomainDisabledCannotDelete = infraerrors.Forbidden("SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE", "disabled domain cannot be deleted")
-	ErrSubsiteTicketClosed               = infraerrors.BadRequest("SUBSITE_TICKET_CLOSED", "closed ticket cannot be replied to")
-	ErrSubsitePasswordResetCooldown      = infraerrors.TooManyRequests("SUBSITE_PASSWORD_RESET_COOLDOWN", "password reset email was recently sent; please wait before retrying")
-	ErrSubsiteSelfApplyDisabled          = infraerrors.Forbidden("SUBSITE_SELF_APPLY_DISABLED", "subsite self-service application is currently disabled")
-	ErrSubsiteDownstreamUserForbidden    = infraerrors.Forbidden("SUBSITE_DOWNSTREAM_USER_FORBIDDEN", "subsite users cannot apply for a subsite")
-	ErrSubsiteMainSiteOnly               = infraerrors.Forbidden("SUBSITE_MAIN_SITE_ONLY", "subsite self-service application is only available on the main site")
-	ErrSubsiteApplicationPending         = infraerrors.Conflict("SUBSITE_APPLICATION_PENDING", "user already has a pending subsite application")
-	ErrSubsiteApplicationNotFound        = infraerrors.NotFound("SUBSITE_APPLICATION_NOT_FOUND", "subsite application not found")
-	ErrSubsiteApplicationNotPending      = infraerrors.Conflict("SUBSITE_APPLICATION_NOT_PENDING", "subsite application is no longer pending")
-	ErrSubsiteApplyTermsChanged          = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
-	ErrAdminSubsiteLoginForbidden        = infraerrors.Forbidden("ADMIN_SUBSITE_LOGIN_FORBIDDEN", "This administrator account cannot sign in on this domain")
-	ErrSubsiteOwnerInSubsiteTeam         = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
-	ErrSubsiteMainAccountLoginForbidden  = infraerrors.Forbidden("SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN", "该账号无法在当前站点登录，请使用本站账号登录或注册新账号")
-	ErrSubsiteCrossTenantLoginForbidden  = infraerrors.Forbidden("SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN", "该账号归属其他站点，请在原注册站点登录或在此注册新账号")
-	ErrSubsiteBonusInsufficient          = infraerrors.BadRequest("SUBSITE_BONUS_INSUFFICIENT", "insufficient bonus balance")
-	ErrSubsiteSelfOperatedIsolation      = infraerrors.Forbidden("SUBSITE_SELF_OPERATED_ISOLATION", "self-operated group and account cannot be mixed across sites")
-	ErrSubsiteFundingModeInvalid         = infraerrors.BadRequest("SUBSITE_FUNDING_MODE_INVALID", "invalid self-operated funding mode")
-	ErrSubsiteInviteRateInvalid          = infraerrors.BadRequest("SUBSITE_INVITE_RATE_INVALID", "invalid subsite invite rebate rate")
-	ErrSubsiteAffiliateCycle             = infraerrors.BadRequest("SUBSITE_AFFILIATE_CYCLE", "subsite owner cannot invite themselves or form a circular invite chain")
+	ErrSubsiteNotFound                       = infraerrors.NotFound("SUBSITE_NOT_FOUND", "subsite not found")
+	ErrSubsiteAlreadyExists                  = infraerrors.Conflict("SUBSITE_ALREADY_EXISTS", "user already owns a subsite")
+	ErrSubsiteInactive                       = infraerrors.Forbidden("SUBSITE_INACTIVE", "subsite is not active")
+	ErrSubsiteDomainInvalid                  = infraerrors.BadRequest("SUBSITE_DOMAIN_INVALID", "invalid subsite domain")
+	ErrSubsiteDomainReserved                 = infraerrors.BadRequest("SUBSITE_DOMAIN_RESERVED", "domain is reserved")
+	ErrSubsiteDomainExists                   = infraerrors.Conflict("SUBSITE_DOMAIN_EXISTS", "domain is already registered")
+	ErrSubsiteDomainNotFound                 = infraerrors.NotFound("SUBSITE_DOMAIN_NOT_FOUND", "subsite domain not found")
+	ErrSubsiteDomainNotVerified              = infraerrors.Forbidden("SUBSITE_DOMAIN_NOT_VERIFIED", "subsite domain dns ownership is not verified")
+	ErrSubsiteTLSAskDenied                   = infraerrors.Forbidden("SUBSITE_TLS_ASK_DENIED", "tls certificate issuance denied")
+	ErrSubsiteBrandURLInvalid                = infraerrors.BadRequest("SUBSITE_BRAND_URL_INVALID", "invalid subsite brand url")
+	ErrSubsiteOAuthTicketInvalid             = infraerrors.Unauthorized("OAUTH_TICKET_INVALID", "oauth exchange ticket is invalid or expired")
+	ErrSubsiteOAuthUnavailable               = infraerrors.ServiceUnavailable("OAUTH_UNAVAILABLE", "oauth service is unavailable")
+	ErrSubsiteInsufficientBalance            = infraerrors.BadRequest("SUBSITE_INSUFFICIENT_BALANCE", "insufficient available balance or commission")
+	ErrSubsiteDailyTransferLimit             = infraerrors.BadRequest("SUBSITE_DAILY_TRANSFER_LIMIT", "daily subsite transfer limit exceeded")
+	ErrSubsiteUserNotMember                  = infraerrors.NotFound("SUBSITE_USER_NOT_MEMBER", "user does not belong to this subsite")
+	ErrSubsiteRateOutOfBounds                = infraerrors.BadRequest("SUBSITE_RATE_OUT_OF_BOUNDS", "rate multiplier must not be below platform floor")
+	ErrSubsiteGroupNotDistributable          = infraerrors.Forbidden("SUBSITE_GROUP_NOT_DISTRIBUTABLE", "group is not open for subsite distribution")
+	ErrSubsiteDomainDisabledCannotDelete     = infraerrors.Forbidden("SUBSITE_DOMAIN_DISABLED_CANNOT_DELETE", "disabled domain cannot be deleted")
+	ErrSubsiteTicketClosed                   = infraerrors.BadRequest("SUBSITE_TICKET_CLOSED", "closed ticket cannot be replied to")
+	ErrSubsitePasswordResetCooldown          = infraerrors.TooManyRequests("SUBSITE_PASSWORD_RESET_COOLDOWN", "password reset email was recently sent; please wait before retrying")
+	ErrSubsiteDisabled                       = infraerrors.Forbidden("SUBSITE_DISABLED", "subsite feature is currently disabled")
+	ErrSubsiteSelfApplyDisabled              = infraerrors.Forbidden("SUBSITE_SELF_APPLY_DISABLED", "subsite self-service application is currently disabled")
+	ErrSubsiteDownstreamUserForbidden        = infraerrors.Forbidden("SUBSITE_DOWNSTREAM_USER_FORBIDDEN", "subsite users cannot apply for a subsite")
+	ErrSubsiteMainSiteOnly                   = infraerrors.Forbidden("SUBSITE_MAIN_SITE_ONLY", "subsite self-service application is only available on the main site")
+	ErrSubsiteApplicationPending             = infraerrors.Conflict("SUBSITE_APPLICATION_PENDING", "user already has a pending subsite application")
+	ErrSubsiteApplicationNotFound            = infraerrors.NotFound("SUBSITE_APPLICATION_NOT_FOUND", "subsite application not found")
+	ErrSubsiteApplicationNotPending          = infraerrors.Conflict("SUBSITE_APPLICATION_NOT_PENDING", "subsite application is no longer pending")
+	ErrSubsiteApplyTermsChanged              = infraerrors.Conflict("SUBSITE_APPLY_TERMS_CHANGED", "subsite application fee terms changed; please review updated terms and submit again")
+	ErrAdminSubsiteLoginForbidden            = infraerrors.Forbidden("ACCOUNT_LOGIN_FORBIDDEN", "This account cannot sign in on this domain")
+	ErrSubsiteOwnerInSubsiteTeam             = infraerrors.Conflict("SUBSITE_OWNER_IN_SUBSITE_TEAM", "user owns a subsite-scoped team and must dissolve or transfer it first")
+	ErrSubsiteMainAccountLoginForbidden      = infraerrors.Forbidden("INVALID_CREDENTIALS", "Invalid email or password")
+	ErrSubsiteCrossTenantLoginForbidden      = infraerrors.Forbidden("INVALID_CREDENTIALS", "Invalid email or password")
+	ErrSubsiteBonusInsufficient              = infraerrors.BadRequest("INSUFFICIENT_BONUS_BALANCE", "insufficient bonus balance")
+	ErrSubsiteSelfOperatedIsolation          = infraerrors.Forbidden("SUBSITE_SELF_OPERATED_ISOLATION", "self-operated group and account cannot be mixed across sites")
+	ErrSubsiteFundingModeInvalid             = infraerrors.BadRequest("SUBSITE_FUNDING_MODE_INVALID", "invalid self-operated funding mode")
+	ErrSubsitePayoutVerificationRequired     = infraerrors.BadRequest("PAYOUT_VERIFICATION_REQUIRED", "payout verification is required")
+	ErrSubsitePayoutEmailUnavailable         = infraerrors.BadRequest("PAYOUT_EMAIL_UNAVAILABLE", "account email is not configured for verification")
+	ErrSubsitePayoutEmailForbiddenWith2FA    = infraerrors.Forbidden("PAYOUT_EMAIL_FORBIDDEN_WITH_2FA", "accounts with 2FA enabled must verify with TOTP or passkey")
+	ErrSubsitePayoutTOTPNotEnabled           = infraerrors.BadRequest("PAYOUT_TOTP_NOT_ENABLED", "TOTP is not enabled for this account")
+	ErrSubsitePayoutPasskeyNotVerified       = infraerrors.Forbidden("PAYOUT_PASSKEY_STEP_UP_REQUIRED", "passkey step-up verification is required")
+	ErrSubsitePayoutMethodInvalid            = infraerrors.BadRequest("SUBSITE_PAYOUT_METHOD_INVALID", "invalid payout method")
+	ErrSubsitePayoutMethodNotConfigured      = infraerrors.BadRequest("SUBSITE_PAYOUT_METHOD_NOT_CONFIGURED", "selected payout method is not configured")
+	ErrSubsitePayoutAccountChanged           = infraerrors.Conflict("SUBSITE_PAYOUT_ACCOUNT_CHANGED", "payout destination changed since preview; please reload and confirm again")
+	ErrSubsiteUSDTNetworkInvalid             = infraerrors.BadRequest("SUBSITE_USDT_NETWORK_INVALID", "invalid USDT network")
+	ErrSubsiteUSDTAddressInvalid             = infraerrors.BadRequest("SUBSITE_USDT_ADDRESS_INVALID", "invalid USDT wallet address")
+	ErrSubsiteAlipayQRTooLarge               = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_TOO_LARGE", "Alipay QR image must be 2MB or smaller")
+	ErrSubsiteAlipayQRUnsupported            = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_UNSUPPORTED", "only PNG, JPEG, WebP, or GIF images are supported")
+	ErrSubsiteAlipayQRInvalid                = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_INVALID", "invalid or corrupted Alipay QR image")
+	ErrSubsiteAlipayQRNotFound               = infraerrors.NotFound("SUBSITE_ALIPAY_QR_NOT_FOUND", "Alipay QR image not found")
+	ErrSubsiteWithdrawalNotFound             = infraerrors.NotFound("SUBSITE_WITHDRAWAL_NOT_FOUND", "withdrawal request not found")
+	ErrSubsiteWithdrawalStatusConflict       = infraerrors.Conflict("SUBSITE_WITHDRAWAL_STATUS_CONFLICT", "withdrawal request cannot transition from its current status")
+	ErrSubsiteWithdrawalApproveFirstRequired = infraerrors.Conflict("SUBSITE_WITHDRAWAL_APPROVE_FIRST", "withdrawal request must be approved and locked before marking as paid")
+	ErrSubsiteWithdrawalClaimedByOther       = infraerrors.Conflict("SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER", "withdrawal request is claimed for payout by another administrator")
+	ErrSubsiteWithdrawalDebtExists           = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_DEBT_EXISTS", "cannot withdraw while commission debt balance is non-zero")
+	ErrSubsiteWithdrawalAmountTooLow         = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_TOO_LOW", "withdrawal amount is below minimum threshold")
+	ErrSubsiteWithdrawalAmountInvalid        = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_INVALID", "invalid withdrawal amount")
+	ErrSubsiteWithdrawalAmountPrecision      = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount supports at most 2 decimal places")
+	ErrSubsiteWithdrawalRejectReasonRequired = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_REJECT_REASON_REQUIRED", "reject reason is required")
+	ErrSubsiteWithdrawalIdempotencyInvalid   = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_IDEMPOTENCY_INVALID", "idempotency key contains unsupported characters or exceeds max length")
+	ErrSubsiteWithdrawalIdempotencyConflict  = infraerrors.Conflict("SUBSITE_WITHDRAWAL_IDEMPOTENCY_CONFLICT", "idempotency key already used with different withdrawal parameters")
+	ErrSubsiteInviteRateInvalid              = infraerrors.BadRequest("SUBSITE_INVITE_RATE_INVALID", "invalid subsite invite rebate rate")
+	ErrSubsiteAffiliateCycle                 = infraerrors.BadRequest("SUBSITE_AFFILIATE_CYCLE", "subsite owner cannot invite themselves or form a circular invite chain")
+	ErrSubsiteOrderNotFound                  = infraerrors.NotFound("ORDER_NOT_FOUND", "order not found")
 )
 
 // IsSubsiteLoginForbiddenError reports whether err is a subsite-domain login
@@ -158,24 +210,26 @@ func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.
 type SubsiteTenant struct {
-	ID                      int64    `json:"id"`
-	OwnerUserID             int64    `json:"owner_user_id"`
-	Status                  string   `json:"status"`
-	Domain                  string   `json:"domain"`
-	DomainStatus            string   `json:"domain_status"`
-	SiteName                string   `json:"site_name"`
-	SiteSubtitle            string   `json:"site_subtitle"`
-	LogoURL                 string   `json:"logo_url"`
-	ContactURL              string   `json:"contact_url"`
-	FooterText              string   `json:"footer_text"`
-	ModelPlazaDescription   string   `json:"model_plaza_description"`
-	ShowMainAnnouncements   *bool    `json:"show_main_announcements,omitempty"`
-	RebateMode              string   `json:"rebate_mode"`
-	InviteRebateEnabled     bool     `json:"invite_rebate_enabled"`
-	InviteRebateRatePercent *float64 `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio          float64  `json:"max_markup_ratio"`
-	CommissionFreezeDays    int      `json:"commission_freeze_days"`
-	DailyTransferLimit      float64  `json:"daily_transfer_limit"`
+	ID                        int64    `json:"id"`
+	OwnerUserID               int64    `json:"owner_user_id"`
+	Status                    string   `json:"status"`
+	Domain                    string   `json:"domain"`
+	DomainStatus              string   `json:"domain_status"`
+	SiteName                  string   `json:"site_name"`
+	SiteSubtitle              string   `json:"site_subtitle"`
+	LogoURL                   string   `json:"logo_url"`
+	ContactURL                string   `json:"contact_url"`
+	FooterText                string   `json:"footer_text"`
+	ModelPlazaDescription     string   `json:"model_plaza_description"`
+	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
+	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
+	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
+	RebateMode                string   `json:"rebate_mode"`
+	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
+	InviteRebateRatePercent   *float64 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio            float64  `json:"max_markup_ratio"`
+	CommissionFreezeDays      int      `json:"commission_freeze_days"`
+	DailyTransferLimit        float64  `json:"daily_transfer_limit"`
 }
 
 // ShouldShowMainAnnouncements reports whether main-site announcements marked
@@ -185,6 +239,24 @@ func (t *SubsiteTenant) ShouldShowMainAnnouncements() bool {
 		return true
 	}
 	return *t.ShowMainAnnouncements
+}
+
+// ShouldShowSelfOperatedMonitor reports whether this subsite's self-operated
+// channels are displayed on the customer-facing /monitor page (defaults to true when unset).
+func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
+	if t == nil || t.ShowSelfOperatedMonitor == nil {
+		return true
+	}
+	return *t.ShowSelfOperatedMonitor
+}
+
+// ShouldEnableUsageRankingPublic reports whether this subsite allows customers
+// to view the privacy-masked usage leaderboard (defaults to false when unset).
+func (t *SubsiteTenant) ShouldEnableUsageRankingPublic() bool {
+	if t == nil || t.UsageRankingPublicEnabled == nil {
+		return false
+	}
+	return *t.UsageRankingPublicEnabled
 }
 
 // IsActive reports whether both the subsite and its matched domain are active.

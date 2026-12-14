@@ -1,8 +1,7 @@
 import type { RouteRecordRaw } from 'vue-router'
-import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigation'
+import { getOperationsPages, operationsAreas } from '@/components/admin/operations/opsNavigationData'
 
 // Sys areas: sub-pages are sibling routes sharing one view (meta.section picks the sub-page).
-const mihomoView = () => import('@/views/admin/MihomoView.vue')
 const requestCaptureView = () => import('@/views/admin/RequestCaptureView.vue')
 const cryptoView = () => import('@/views/admin/CryptoView.vue')
 const riskControlView = () => import('@/views/admin/RiskControlView.vue')
@@ -30,13 +29,8 @@ export const routes: RouteRecordRaw[] = [
   {path:'/admin/account-ops/rules',name:'AdminAccountOpsRules',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'rules'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
   {path:'/admin/account-ops/records',name:'AdminAccountOpsRecords',component:()=>import('@/views/admin/AccountOpsView.vue'),props:{section:'records'},meta:{requiresAuth:true,requiresAdmin:true,title:'账号通知'}},
   {path:'/admin/channel-operations',name:'AdminChannelOperations',component:()=>import('@/views/admin/ChannelOperationsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'渠道运维'}},
-  {path:'/admin/mihomo',name:'AdminMihomo',component:mihomoView,beforeEnter:tabRedirect({nodes:'AdminMihomoNodes',dynamic:'AdminMihomoDynamic',kernel:'AdminMihomoKernel'}),meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'subscriptions'}},
-  {path:'/admin/mihomo/nodes',name:'AdminMihomoNodes',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'nodes'}},
-  {path:'/admin/mihomo/dynamic',name:'AdminMihomoDynamic',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'dynamic'}},
-  {path:'/admin/mihomo/kernel',name:'AdminMihomoKernel',component:mihomoView,meta:{requiresAuth:true,requiresAdmin:true,title:'代理出口',section:'kernel'}},
   {path:'/admin/group-cache-tests',name:'AdminGroupCacheTests',component:()=>import('@/views/admin/GroupCacheTestView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'分组缓存测试'}},
-  {path:'/admin/request-captures',name:'AdminRequestCaptures',component:requestCaptureView,beforeEnter:tabRedirect({settings:'AdminRequestCaptureSettings',small:'AdminSmallRequestRetention'}),meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'tasks'}},
-  {path:'/admin/request-captures/small',name:'AdminSmallRequestRetention',component:requestCaptureView,meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'small'}},
+  {path:'/admin/request-captures',name:'AdminRequestCaptures',component:requestCaptureView,beforeEnter:tabRedirect({settings:'AdminRequestCaptureSettings'}),meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'tasks'}},
   {path:'/admin/request-captures/settings',name:'AdminRequestCaptureSettings',component:requestCaptureView,meta:{requiresAuth:true,requiresAdmin:true,title:'请求采集',section:'settings'}},
   {path:'/admin/connections',name:'AdminConnections',component:()=>import('@/views/admin/ConnectionDiagnosticsView.vue'),meta:{requiresAuth:true,requiresAdmin:true,title:'连接诊断'}},
   {path:'/admin/traffic',name:'AdminTraffic',component:()=>import('@/views/TrafficView.vue'),props:{admin:true},meta:{requiresAuth:true,requiresAdmin:true,title:'用户流量'}},
@@ -67,9 +61,14 @@ export const routes: RouteRecordRaw[] = [
     name: 'AgentSetupRedirect',
     redirect: (to) => {
       const agent = typeof to.params.agent === 'string' && to.params.agent.trim() ? to.params.agent.trim() : ''
+      const rawDevice = typeof to.query.device === 'string' ? to.query.device.trim().toLowerCase() : ''
+      const device = rawDevice === 'desktop' || rawDevice === 'mobile' ? rawDevice : ''
+      const query: Record<string, string> = { page: 'agent-setup' }
+      if (device) query.device = device
+      if (agent) query.agent = agent
       return {
         path: '/docs',
-        query: agent ? { page: 'agent-setup', agent } : { page: 'agent-setup' },
+        query,
         hash: to.hash,
       }
     },
@@ -184,13 +183,14 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/auth/subsite-callback',
-    name: 'SubsiteOAuthCallback',
+    path: '/auth/handoff-callback',
+    alias: '/auth/subsite-callback',
+    name: 'AuthHandoffCallback',
     component: () => import('@/views/auth/SubsiteCallbackView.vue'),
     meta: {
       requiresAuth: false,
       title: 'Sign-In Callback',
-      titleKey: 'auth.subsiteCallback.pageTitle'
+      titleKey: 'auth.handoffCallback.pageTitle'
     }
   },
   {
@@ -275,6 +275,43 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/connect',
+    redirect: '/connect/magpie'
+  },
+  {
+    path: '/connect/magpie',
+    name: 'ConnectMagpie',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'magpie',
+      titleKey: 'connectHub.magpie.title'
+    }
+  },
+  {
+    path: '/connect/cc-switch',
+    name: 'ConnectCcSwitch',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'CC Switch',
+      titleKey: 'connectHub.ccSwitch.title'
+    }
+  },
+  {
+    path: '/connect/:agent',
+    name: 'ConnectAgent',
+    component: () => import('@/views/user/ConnectHubView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Connect',
+      titleKey: 'connectHub.title'
+    }
+  },
+  {
     path: '/batch-image',
     name: 'BatchImageGuide',
     alias: '/docs/batch-image',
@@ -282,6 +319,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
+      requiresAITools: true,
       title: 'Batch Image Guide',
       titleKey: 'batchImageGuide.title',
       descriptionKey: 'batchImageGuide.description'
@@ -294,6 +332,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
+      requiresAITools: true,
       title: 'Infinite Canvas',
       titleKey: 'infiniteCanvas.title',
       descriptionKey: 'infiniteCanvas.description'
@@ -309,6 +348,17 @@ export const routes: RouteRecordRaw[] = [
       title: 'Usage Records',
       titleKey: 'usage.title',
       descriptionKey: 'usage.description'
+    }
+  },
+  {
+    path: '/billing',
+    name: 'Billing',
+    component: () => import('@/views/user/BillingView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Billing',
+      titleKey: 'billing.title'
     }
   },
   {
@@ -337,24 +387,28 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/subsite-admin',
-    name: 'SubsiteAdmin',
+    name: 'PartnerConsole',
     component: () => import('@/views/user/SubsiteAdminView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Subsite Console',
+      mainSiteOnly: true,
+      requiresSubsite: true,
+      title: 'Partner Console',
       titleKey: 'subsiteAdmin.title',
       descriptionKey: 'subsiteAdmin.description'
     }
   },
   {
     path: '/subsite-apply',
-    name: 'SubsiteApply',
+    name: 'PartnerApply',
     component: () => import('@/views/user/SubsiteApplyView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
-      title: 'Open Subsite',
+      mainSiteOnly: true,
+      requiresSubsite: true,
+      title: 'Partner Portal',
       titleKey: 'subsiteApply.title',
       descriptionKey: 'subsiteApply.description'
     }
@@ -479,8 +533,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       requiresAdmin: false,
       title: 'My Orders',
-      titleKey: 'nav.myOrders',
-      requiresPayment: true
+      titleKey: 'nav.myOrders'
     }
   },
   {
@@ -706,18 +759,6 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
-    path: '/admin/plugins',
-    name: 'AdminPlugins',
-    component: () => import('@/views/admin/PluginsView.vue'),
-    meta: {
-      requiresAuth: true,
-      requiresAdmin: true,
-      title: 'Plugin Management',
-      titleKey: 'admin.plugins.title',
-      descriptionKey: 'admin.plugins.description'
-    }
-  },
-  {
     path: '/admin/announcements',
     name: 'AdminAnnouncements',
     component: () => import('@/views/admin/AnnouncementsView.vue'),
@@ -769,7 +810,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/admin/crypto',
     name: 'AdminCrypto',
     component: cryptoView,
-    beforeEnter: tabRedirect({ addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', sweeps: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', config: 'AdminCryptoSettings', settings: 'AdminCryptoSettings' }),
+    beforeEnter: tabRedirect({ addresses: 'AdminCryptoAddresses', sweep: 'AdminCryptoSweeps', sweeps: 'AdminCryptoSweeps', deposits: 'AdminCryptoDeposits', 'shared-orders': 'AdminCryptoSharedOrders', sharedOrders: 'AdminCryptoSharedOrders', config: 'AdminCryptoSettings', settings: 'AdminCryptoSettings' }),
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
@@ -829,6 +870,19 @@ export const routes: RouteRecordRaw[] = [
       titleKey: 'admin.crypto.title',
       descriptionKey: 'admin.crypto.description',
       section: 'chains'
+    }
+  },
+  {
+    path: '/admin/crypto/shared-orders',
+    name: 'AdminCryptoSharedOrders',
+    component: cryptoView,
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Crypto Deposits',
+      titleKey: 'admin.crypto.title',
+      descriptionKey: 'admin.crypto.description',
+      section: 'shared-orders'
     }
   },
   {
@@ -980,12 +1034,13 @@ export const routes: RouteRecordRaw[] = [
   },
   {
     path: '/admin/subsites',
-    name: 'AdminSubsites',
+    name: 'AdminTenants',
     component: () => import('@/views/admin/SubsitesView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: true,
-      title: 'Subsite Management',
+      mainSiteOnly: true,
+      title: 'Tenant Management',
       titleKey: 'admin.subsites.title',
       descriptionKey: 'admin.subsites.description'
     }
@@ -1041,6 +1096,20 @@ export const routes: RouteRecordRaw[] = [
       requiresPayment: true
     }
   },
+  {
+    path: '/admin/orders/invoices',
+    name: 'AdminInvoices',
+    component: () => import('@/views/admin/orders/AdminInvoicesView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Invoice Management',
+      titleKey: 'nav.invoiceManagement',
+      mainSiteOnly: true,
+      requiresPayment: true,
+      requiresInvoice: true
+    }
+  },
 
   // ==================== 404 Not Found ====================
   {
@@ -1048,6 +1117,7 @@ export const routes: RouteRecordRaw[] = [
     name: 'NotFound',
     component: () => import('@/views/NotFoundView.vue'),
     meta: {
+      requiresAuth: false,
       title: '404 Not Found'
     }
   }

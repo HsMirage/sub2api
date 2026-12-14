@@ -11,12 +11,15 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
+	dbaccountgroup "github.com/Wei-Shaw/sub2api/ent/accountgroup"
 	"github.com/Wei-Shaw/sub2api/ent/group"
+	dbusersub "github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 
+	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
 )
 
@@ -170,6 +173,7 @@ func createGroupRecord(ctx context.Context, client *dbent.Client, groupIn *servi
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetSubsiteOnly(groupIn.SubsiteOnly).
 		SetNillableSubsiteID(groupIn.SubsiteID).
 		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 	if groupIn.DuplicateOperationID != "" {
@@ -360,6 +364,7 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		SetProfitControlEnabled(groupIn.ProfitControlEnabled).
 		SetProfitMinMargin(groupIn.ProfitMinMargin).
 		SetProfitSafetyBuffer(groupIn.ProfitSafetyBuffer).
+		SetSubsiteOnly(groupIn.SubsiteOnly).
 		SetNillableSubsiteID(groupIn.SubsiteID).
 		SetNillableSelfOperatedFundingMode(groupIn.SelfOperatedFundingMode)
 
@@ -520,14 +525,383 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	return nil
 }
 
-func (r *groupRepository) Delete(ctx context.Context, id int64) error {
-	_, err := r.client.Group.Delete().Where(group.IDEQ(id)).Exec(ctx)
+func isEntPostgresClient(client *dbent.Client) bool {
+	return client != nil && client.Driver() != nil && client.Driver().Dialect() == dialect.Postgres
+}
+
+func postgresTableExists(ctx context.Context, exec sqlExecutor, tableName string) (bool, error) {
+	if exec == nil || tableName == "" {
+		return false, nil
+	}
+	var exists bool
+	if err := scanSingleRow(ctx, exec, "SELECT to_regclass($1::text) IS NOT NULL", []any{tableName}, &exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+func cleanupChannelBindingsForDeletedGroup(ctx context.Context, exec sqlExecutor, isPostgres bool, groupID int64, ownerSubsiteID *int64) error {
+	if exec == nil || groupID <= 0 {
+		return nil
+	}
+	if isPostgres {
+		hasChannels, err := postgresTableExists(ctx, exec, "channels")
+		if err != nil {
+			return err
+		}
+		if !hasChannels {
+			return nil
+		}
+		hasChannelGroups, err := postgresTableExists(ctx, exec, "channel_groups")
+		if err != nil {
+			return err
+		}
+		if hasChannelGroups {
+			if ownerSubsiteID != nil {
+				if _, err := exec.ExecContext(
+					ctx,
+					`DELETE FROM channel_groups cg
+					 USING channels c
+					 WHERE cg.channel_id = c.id
+					   AND cg.group_id = $1
+					   AND c.subsite_id = $2`,
+					groupID, *ownerSubsiteID,
+				); err != nil {
+					return err
+				}
+			} else {
+				if _, err := exec.ExecContext(
+					ctx,
+					`DELETE FROM channel_groups cg
+					 USING channels c
+					 WHERE cg.channel_id = c.id
+					   AND cg.group_id = $1
+					   AND c.subsite_id IS NULL`,
+					groupID,
+				); err != nil {
+					return err
+				}
+			}
+		}
+		hasStatsRules, err := postgresTableExists(ctx, exec, "channel_account_stats_pricing_rules")
+		if err != nil {
+			return err
+		}
+		if hasStatsRules {
+			if ownerSubsiteID != nil {
+				if _, err := exec.ExecContext(
+					ctx,
+					`UPDATE channel_account_stats_pricing_rules r
+					 SET group_ids = array_remove(r.group_ids, $1), updated_at = NOW()
+					 FROM channels c
+					 WHERE r.channel_id = c.id
+					   AND c.subsite_id = $2
+					   AND $1 = ANY(r.group_ids)`,
+					groupID, *ownerSubsiteID,
+				); err != nil {
+					return err
+				}
+			} else {
+				if _, err := exec.ExecContext(
+					ctx,
+					`UPDATE channel_account_stats_pricing_rules r
+					 SET group_ids = array_remove(r.group_ids, $1), updated_at = NOW()
+					 FROM channels c
+					 WHERE r.channel_id = c.id
+					   AND c.subsite_id IS NULL
+					   AND $1 = ANY(r.group_ids)`,
+					groupID,
+				); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if ownerSubsiteID != nil {
+		if _, err := exec.ExecContext(
+			ctx,
+			`DELETE FROM channel_groups
+			 WHERE group_id = $1
+			   AND channel_id IN (SELECT id FROM channels WHERE subsite_id = $2)`,
+			groupID, *ownerSubsiteID,
+		); err != nil && !isMissingRelationError(err) {
+			return err
+		}
+	} else {
+		if _, err := exec.ExecContext(
+			ctx,
+			`DELETE FROM channel_groups
+			 WHERE group_id = $1
+			   AND channel_id IN (SELECT id FROM channels WHERE subsite_id IS NULL)`,
+			groupID,
+		); err != nil && !isMissingRelationError(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func cleanupBindingsForDeletedGroup(ctx context.Context, txClient *dbent.Client, isPostgres bool, groupID int64, ownerSubsiteID *int64) error {
+	if txClient == nil || groupID <= 0 {
+		return nil
+	}
+	for _, table := range []string{"api_key_group_routes", "user_allowed_groups"} {
+		if isPostgres {
+			exists, err := postgresTableExists(ctx, txClient, table)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				continue
+			}
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM "+table+" WHERE group_id = $1", groupID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := txClient.ExecContext(ctx, "DELETE FROM "+table+" WHERE group_id = $1", groupID); err != nil && !isMissingRelationError(err) {
+				return err
+			}
+		}
+	}
+	if _, err := txClient.AccountGroup.Delete().Where(dbaccountgroup.GroupIDEQ(groupID)).Exec(ctx); err != nil {
+		return err
+	}
+	return cleanupChannelBindingsForDeletedGroup(ctx, txClient, isPostgres, groupID, ownerSubsiteID)
+}
+
+func lockLiveGroupForUpdate(ctx context.Context, exec sqlExecutor, isPostgres bool, groupID int64, subsiteID *int64) (bool, *int64, error) {
+	if !isPostgres || exec == nil {
+		return true, subsiteID, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if subsiteID != nil {
+		rows, err = exec.QueryContext(ctx, "SELECT id, subsite_id FROM groups WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE", groupID, *subsiteID)
+	} else {
+		rows, err = exec.QueryContext(ctx, "SELECT id, subsite_id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", groupID)
+	}
 	if err != nil {
+		return false, nil, err
+	}
+	var (
+		lockedID    int64
+		lockedSubID sql.NullInt64
+		found       bool
+	)
+	if rows.Next() {
+		found = true
+		if scanErr := rows.Scan(&lockedID, &lockedSubID); scanErr != nil {
+			_ = rows.Close()
+			return false, nil, scanErr
+		}
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return false, nil, closeErr
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return false, nil, rowsErr
+	}
+	if !found {
+		return false, nil, nil
+	}
+	var ownerSubsiteID *int64
+	if lockedSubID.Valid {
+		v := lockedSubID.Int64
+		ownerSubsiteID = &v
+	}
+	return true, ownerSubsiteID, nil
+}
+
+func sortedUniquePositiveIDs(ids []int64) []int64 {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+func lockLiveOwnedGroupsBatchForUpdate(ctx context.Context, exec sqlExecutor, subsiteID int64, ids []int64) (map[int64]bool, error) {
+	sortedIDs := sortedUniquePositiveIDs(ids)
+	locked := make(map[int64]bool, len(sortedIDs))
+	if len(sortedIDs) == 0 || exec == nil || subsiteID <= 0 {
+		return locked, nil
+	}
+	rows, err := exec.QueryContext(
+		ctx,
+		`SELECT id
+		 FROM groups
+		 WHERE id = ANY($1) AND subsite_id = $2 AND deleted_at IS NULL
+		 ORDER BY id
+		 FOR UPDATE`,
+		pq.Array(sortedIDs), subsiteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		locked[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return locked, nil
+}
+
+func (r *groupRepository) GetOwnershipIncludingDeleted(ctx context.Context, id int64) (*int64, bool, bool, error) {
+	if id <= 0 || r.client == nil {
+		return nil, false, false, nil
+	}
+	rows, err := r.client.QueryContext(ctx, "SELECT subsite_id, deleted_at IS NOT NULL FROM groups WHERE id = $1", id)
+	if err != nil {
+		return nil, false, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, false, false, err
+		}
+		return nil, false, false, nil
+	}
+	var (
+		subsiteID sql.NullInt64
+		deleted   bool
+	)
+	if err := rows.Scan(&subsiteID, &deleted); err != nil {
+		return nil, false, false, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, false, err
+	}
+	var ownerSubsiteID *int64
+	if subsiteID.Valid {
+		v := subsiteID.Int64
+		ownerSubsiteID = &v
+	}
+	return ownerSubsiteID, deleted, true, nil
+}
+
+func (r *groupRepository) Delete(ctx context.Context, id int64) error {
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	txClient := r.client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+	isPostgres := isEntPostgresClient(r.client)
+	var ownerSubsiteID *int64
+	if isPostgres {
+		locked, lockedSubID, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, nil)
+		if lockErr != nil {
+			return lockErr
+		}
+		if !locked {
+			return nil
+		}
+		ownerSubsiteID = lockedSubID
+	} else {
+		row, qErr := txClient.Group.Query().
+			Where(group.IDEQ(id)).
+			Select(group.FieldID, group.FieldSubsiteID).
+			Only(ctx)
+		if qErr != nil {
+			if dbent.IsNotFound(qErr) {
+				return nil
+			}
+			return qErr
+		}
+		ownerSubsiteID = row.SubsiteID
+	}
+	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id, ownerSubsiteID); err != nil {
+		return err
+	}
+	if _, err := txClient.Group.Delete().Where(group.IDEQ(id)).Exec(ctx); err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
 	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group delete failed: group=%d err=%v", id, err)
 	}
+	return nil
+}
+
+func (r *groupRepository) DeleteForSubsite(ctx context.Context, id, subsiteID int64) error {
+	if id <= 0 || subsiteID <= 0 {
+		return service.ErrGroupNotFound
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	txClient := r.client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	}
+	isPostgres := isEntPostgresClient(r.client)
+	if isPostgres {
+		locked, _, lockErr := lockLiveGroupForUpdate(ctx, txClient, true, id, &subsiteID)
+		if lockErr != nil {
+			return lockErr
+		}
+		if !locked {
+			return service.ErrGroupNotFound
+		}
+	} else {
+		owned, qErr := txClient.Group.Query().
+			Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+			Exist(ctx)
+		if qErr != nil {
+			return qErr
+		}
+		if !owned {
+			return service.ErrGroupNotFound
+		}
+	}
+	if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id, &subsiteID); err != nil {
+		return err
+	}
+	if _, err := txClient.Group.Delete().Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
+		return translatePersistenceError(err, service.ErrGroupNotFound, nil)
+	}
+	if r.sql != nil {
+		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &id, nil); err != nil {
+			return err
+		}
+	}
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
 	return nil
 }
 
@@ -998,14 +1372,15 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 
 	// Lock the group row to avoid concurrent writes while we cascade.
 	// 这里使用 exec.QueryContext 手动扫描，确保同一事务内加锁并能区分"未找到"与其他错误。
-	rows, err := exec.QueryContext(ctx, "SELECT id, subscription_type FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
+	rows, err := exec.QueryContext(ctx, "SELECT id, subscription_type, subsite_id FROM groups WHERE id = $1 AND deleted_at IS NULL FOR UPDATE", id)
 	if err != nil {
 		return nil, err
 	}
 	var lockedID int64
 	var subscriptionType string
+	var lockedSubsiteID sql.NullInt64
 	if rows.Next() {
-		if err := rows.Scan(&lockedID, &subscriptionType); err != nil {
+		if err := rows.Scan(&lockedID, &subscriptionType, &lockedSubsiteID); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -1018,6 +1393,11 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 	}
 	if lockedID == 0 {
 		return nil, service.ErrGroupNotFound
+	}
+	var ownerSubsiteID *int64
+	if lockedSubsiteID.Valid {
+		v := lockedSubsiteID.Int64
+		ownerSubsiteID = &v
 	}
 	if requireEmpty {
 		var hasAccount bool
@@ -1071,8 +1451,11 @@ func (r *groupRepository) deleteCascade(ctx context.Context, id int64, requireEm
 		return nil, err
 	}
 
-	// 3. Delete account_groups join rows.
+	// 3. Delete account_groups join rows and tenant-scoped channel bindings.
 	if _, err := exec.ExecContext(ctx, "DELETE FROM account_groups WHERE group_id = $1", id); err != nil {
+		return nil, err
+	}
+	if err := cleanupChannelBindingsForDeletedGroup(ctx, exec, isEntPostgresClient(r.client), id, ownerSubsiteID); err != nil {
 		return nil, err
 	}
 
@@ -1416,7 +1799,300 @@ func (r *groupRepository) GetByIDForSubsite(ctx context.Context, id, subsiteID i
 	out.AccountCount = c.Total
 	out.ActiveAccountCount = c.Active
 	out.RateLimitedAccountCount = c.RateLimited
+
+	agRows, err := r.client.AccountGroup.Query().
+		Where(dbaccountgroup.GroupIDEQ(out.ID)).
+		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(agRows) > 0 {
+		accIDs := make([]int64, 0, len(agRows))
+		for _, ag := range agRows {
+			if ag.AccountID > 0 {
+				accIDs = append(accIDs, ag.AccountID)
+			}
+		}
+		if len(accIDs) > 0 {
+			// Safe summary columns only (no credentials, extra, or proxy) and strict subsite_id check.
+			accModels, err := r.client.Account.Query().
+				Where(dbaccount.IDIn(accIDs...), dbaccount.SubsiteIDEQ(subsiteID)).
+				Select(
+					dbaccount.FieldID,
+					dbaccount.FieldName,
+					dbaccount.FieldPlatform,
+					dbaccount.FieldType,
+					dbaccount.FieldStatus,
+					dbaccount.FieldSchedulable,
+					dbaccount.FieldRateMultiplier,
+				).
+				All(ctx)
+			if err != nil {
+				return nil, err
+			}
+			accByID := make(map[int64]*service.Account, len(accModels))
+			sid := subsiteID
+			for _, am := range accModels {
+				rateMult := am.RateMultiplier
+				accByID[am.ID] = &service.Account{
+					ID:             am.ID,
+					Name:           am.Name,
+					Platform:       am.Platform,
+					Type:           am.Type,
+					Status:         am.Status,
+					Schedulable:    am.Schedulable,
+					RateMultiplier: &rateMult,
+					SubsiteID:      &sid,
+				}
+			}
+			bound := make([]service.AccountGroup, 0, len(accByID))
+			for _, ag := range agRows {
+				acc, ok := accByID[ag.AccountID]
+				if !ok {
+					continue
+				}
+				bound = append(bound, service.AccountGroup{
+					AccountID: ag.AccountID,
+					GroupID:   ag.GroupID,
+					Priority:  ag.Priority,
+					CreatedAt: ag.CreatedAt,
+					Account:   acc,
+				})
+			}
+			out.AccountGroups = bound
+			if r.sql == nil && out.AccountCount == 0 {
+				out.AccountCount = int64(len(bound))
+				var activeCount int64
+				for _, ag := range bound {
+					if ag.Account != nil && ag.Account.Status == service.StatusActive && ag.Account.Schedulable {
+						activeCount++
+					}
+				}
+				out.ActiveAccountCount = activeCount
+			}
+		}
+	}
 	return out, nil
+}
+
+func (r *groupRepository) CreateFromSourceForSubsite(ctx context.Context, groupIn *service.Group, sourceGroupID, subsiteID int64) error {
+	if groupIn == nil || sourceGroupID <= 0 || subsiteID <= 0 {
+		return service.ErrGroupNotFound
+	}
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	exists, err := txClient.Group.Query().
+		Where(group.IDEQ(sourceGroupID), group.SubsiteIDEQ(subsiteID)).
+		Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return service.ErrGroupNotFound
+	}
+
+	sid := subsiteID
+	groupIn.SubsiteID = &sid
+	if err := createGroupRecord(ctx, txClient, groupIn); err != nil {
+		return err
+	}
+
+	agRows, err := txClient.AccountGroup.Query().
+		Where(dbaccountgroup.GroupIDEQ(sourceGroupID)).
+		Order(dbaccountgroup.ByPriority(), dbaccountgroup.ByAccountID()).
+		All(ctx)
+	if err != nil {
+		return err
+	}
+	if len(agRows) > 0 {
+		candidateIDs := make([]int64, 0, len(agRows))
+		for _, ag := range agRows {
+			if ag.AccountID > 0 {
+				candidateIDs = append(candidateIDs, ag.AccountID)
+			}
+		}
+		if len(candidateIDs) > 0 {
+			ownedAccs, err := txClient.Account.Query().
+				Where(dbaccount.IDIn(candidateIDs...), dbaccount.SubsiteIDEQ(subsiteID)).
+				Select(dbaccount.FieldID).
+				All(ctx)
+			if err != nil {
+				return err
+			}
+			ownedSet := make(map[int64]struct{}, len(ownedAccs))
+			for _, a := range ownedAccs {
+				ownedSet[a.ID] = struct{}{}
+			}
+			builders := make([]*dbent.AccountGroupCreate, 0, len(ownedSet))
+			for _, ag := range agRows {
+				if _, ok := ownedSet[ag.AccountID]; !ok {
+					continue
+				}
+				builders = append(builders, txClient.AccountGroup.Create().
+					SetAccountID(ag.AccountID).
+					SetGroupID(groupIn.ID).
+					SetPriority(ag.Priority),
+				)
+			}
+			if len(builders) > 0 {
+				if _, err := txClient.AccountGroup.CreateBulk(builders...).Save(ctx); err != nil {
+					return err
+				}
+				groupIn.AccountCount = int64(len(builders))
+			}
+		}
+	}
+
+	if r.sql != nil {
+		if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
+			return err
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	invalidateModelAvailabilityCachesAfterCommit(ctx)
+	return nil
+}
+
+func (r *groupRepository) BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*service.SubsiteBatchUpdateResult, error) {
+	res := &service.SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]service.SubsiteBatchItemResult, 0, len(ids)),
+	}
+	if subsiteID <= 0 || len(ids) == 0 {
+		return res, nil
+	}
+
+	tx, err := r.client.Tx(ctx)
+	if err != nil && !errors.Is(err, dbent.ErrTxStarted) {
+		return nil, err
+	}
+	var txClient *dbent.Client
+	if err == nil {
+		defer func() { _ = tx.Rollback() }()
+		txClient = tx.Client()
+	} else {
+		txClient = r.client
+	}
+
+	isPostgres := isEntPostgresClient(r.client)
+	var lockedOwned map[int64]bool
+	if isPostgres {
+		var lockErr error
+		lockedOwned, lockErr = lockLiveOwnedGroupsBatchForUpdate(ctx, txClient, subsiteID, ids)
+		if lockErr != nil {
+			return nil, lockErr
+		}
+	}
+
+	for _, id := range ids {
+		var owned bool
+		if isPostgres {
+			owned = lockedOwned[id]
+		} else {
+			var qErr error
+			owned, qErr = txClient.Group.Query().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				Exist(ctx)
+			if qErr != nil {
+				return nil, qErr
+			}
+		}
+		if !owned {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, id)
+			res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group not found"})
+			continue
+		}
+
+		switch action {
+		case "enable":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusActive).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "disable":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetStatus(service.StatusDisabled).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "funding_mode":
+			if _, err := txClient.Group.Update().
+				Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).
+				SetSelfOperatedFundingMode(fundingMode).
+				Save(ctx); err != nil {
+				return nil, err
+			}
+		case "delete":
+			hasSub, err := txClient.UserSubscription.Query().
+				Where(dbusersub.GroupIDEQ(id)).
+				Exist(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if hasSub {
+				res.FailedCount++
+				res.FailedIDs = append(res.FailedIDs, id)
+				res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: false, Error: "group has active subscriptions"})
+				continue
+			}
+			if err := cleanupBindingsForDeletedGroup(ctx, txClient, isPostgres, id, &subsiteID); err != nil {
+				return nil, err
+			}
+			if _, err := txClient.Group.Delete().Where(group.IDEQ(id), group.SubsiteIDEQ(subsiteID)).Exec(ctx); err != nil {
+				return nil, err
+			}
+			if isPostgres {
+				delete(lockedOwned, id)
+			}
+		default:
+			return nil, fmt.Errorf("unsupported batch group action: %q", action)
+		}
+
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, id)
+		res.Results = append(res.Results, service.SubsiteBatchItemResult{ID: id, Success: true})
+	}
+
+	if r.sql != nil {
+		for _, gid := range res.SuccessIDs {
+			g := gid
+			if err := enqueueSchedulerOutbox(ctx, txClient, service.SchedulerOutboxEventGroupChanged, nil, &g, nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	if len(res.SuccessIDs) > 0 {
+		invalidateModelAvailabilityCachesAfterCommit(ctx)
+	}
+	return res, nil
 }
 
 func (r *groupRepository) ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]service.Group, error) {

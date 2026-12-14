@@ -7,7 +7,7 @@ import { computed, ref } from 'vue'
 import { teamsAPI } from '@/api/teams'
 import type { TeamInvitation, TeamSummary } from '@/types/teams'
 
-const ACTIVE_TEAM_STORAGE_KEY = 'sub2api.active_team_id'
+const ACTIVE_TEAM_STORAGE_KEY = 'app.active_team_id'
 
 function readPersistedActiveTeamId(): number | null {
   if (typeof localStorage === 'undefined') return null

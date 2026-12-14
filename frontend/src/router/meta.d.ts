@@ -50,10 +50,47 @@ declare module 'vue-router' {
     requiresPayment?: boolean
 
     /**
+     * Whether this route requires the invoice feature (public `invoice_enabled`) to be on.
+     * @default false
+     */
+    requiresInvoice?: boolean
+
+    /**
      * 是否要求风控中心功能开关已启用
      * @default false
      */
     requiresRiskControl?: boolean
+
+    /**
+     * Whether this route requires the crypto deposit channel to be enabled
+     * @default false
+     */
+    requiresCrypto?: boolean
+
+    /**
+     * Whether this route requires the Teams feature to be enabled
+     * @default false
+     */
+    requiresTeams?: boolean
+
+    /**
+     * Whether this route requires the Subsite feature to be enabled
+     * @default false
+     */
+    requiresSubsite?: boolean
+
+    /**
+     * Whether this route requires the AI Tools feature to be enabled
+     * @default false
+     */
+    requiresAITools?: boolean
+
+    /**
+     * Whether this route is restricted to the main site and silently redirected
+     * on isolated tenant hosts before loading the view or its locale chunks.
+     * @default false
+     */
+    mainSiteOnly?: boolean
 
     /**
      * i18n key for the page title

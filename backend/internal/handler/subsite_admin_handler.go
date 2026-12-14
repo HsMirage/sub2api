@@ -19,38 +19,83 @@ import (
 
 // SubsiteAdminHandler serves the Subsite Owner Console (`/api/v1/subsite-admin/*`).
 type SubsiteAdminHandler struct {
-	consoleSvc *service.SubsiteConsoleService
+	consoleSvc          *service.SubsiteConsoleService
+	usageSvc            *service.UsageService
+	channelSvc          *service.ChannelService
+	billingSvc          *service.BillingService
+	pricingSvc          *service.PricingService
+	channelMonitorV2Svc *service.ChannelMonitorV2Service
+	settingSvc          *service.SettingService
 }
 
 func NewSubsiteAdminHandler(consoleSvc *service.SubsiteConsoleService) *SubsiteAdminHandler {
 	return &SubsiteAdminHandler{consoleSvc: consoleSvc}
 }
 
+func (h *SubsiteAdminHandler) SetUsageService(svc *service.UsageService) {
+	if h != nil {
+		h.usageSvc = svc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetChannelDeps(
+	channelSvc *service.ChannelService,
+	billingSvc *service.BillingService,
+	pricingSvc *service.PricingService,
+) {
+	if h != nil {
+		h.channelSvc = channelSvc
+		h.billingSvc = billingSvc
+		h.pricingSvc = pricingSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SetChannelMonitorV2Deps(
+	channelMonitorV2Svc *service.ChannelMonitorV2Service,
+	settingSvc *service.SettingService,
+) {
+	if h != nil {
+		h.channelMonitorV2Svc = channelMonitorV2Svc
+		h.settingSvc = settingSvc
+	}
+}
+
+func (h *SubsiteAdminHandler) SettingService() *service.SettingService {
+	if h == nil {
+		return nil
+	}
+	return h.settingSvc
+}
+
 // --- DTOs matching frontend/src/api/subsiteAdmin.ts 100% ---
 
 type subsiteProfileDTO struct {
-	ID                    int64     `json:"id"`
-	OwnerUserID           int64     `json:"owner_user_id"`
-	Status                string    `json:"status"`
-	SiteName              string    `json:"site_name"`
-	SiteSubtitle          string    `json:"site_subtitle"`
-	LogoURL               string    `json:"logo_url"`
-	ContactURL            string    `json:"contact_url"`
-	FooterText            string    `json:"footer_text"`
-	ModelPlazaDescription string    `json:"model_plaza_description"`
-	ShowMainAnnouncements bool      `json:"show_main_announcements"`
-	RebateMode            string    `json:"rebate_mode"`
-	MaxMarkupRatio        float64   `json:"max_markup_ratio"`
-	CommissionFreezeDays  int       `json:"commission_freeze_days"`
-	DailyTransferLimit    float64   `json:"daily_transfer_limit"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	ID                        int64     `json:"id"`
+	OwnerUserID               int64     `json:"owner_user_id"`
+	Status                    string    `json:"status"`
+	SiteName                  string    `json:"site_name"`
+	SiteSubtitle              string    `json:"site_subtitle"`
+	LogoURL                   string    `json:"logo_url"`
+	ContactURL                string    `json:"contact_url"`
+	FooterText                string    `json:"footer_text"`
+	ModelPlazaDescription     string    `json:"model_plaza_description"`
+	ShowMainAnnouncements     bool      `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool      `json:"show_self_operated_monitor"`
+	UsageRankingPublicEnabled bool      `json:"usage_ranking_public_enabled"`
+	RebateMode                string    `json:"rebate_mode"`
+	MaxMarkupRatio            float64   `json:"max_markup_ratio"`
+	CommissionFreezeDays      int       `json:"commission_freeze_days"`
+	DailyTransferLimit        float64   `json:"daily_transfer_limit"`
+	CreatedAt                 time.Time `json:"created_at"`
+	UpdatedAt                 time.Time `json:"updated_at"`
 }
 
 type subsiteWalletDTO struct {
 	FrozenCommission    float64 `json:"frozen_commission"`
 	AvailableCommission float64 `json:"available_commission"`
+	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalEarned         float64 `json:"total_earned"`
+	TotalWithdrawn      float64 `json:"total_withdrawn"`
 	DebtBalance         float64 `json:"debt_balance"`
 	OwnerBalance        float64 `json:"owner_balance"`
 }
@@ -58,6 +103,7 @@ type subsiteWalletDTO struct {
 type subsiteOverviewStatsDTO struct {
 	TotalUsers    int64   `json:"total_users"`
 	ActiveUsers   int64   `json:"active_users"`
+	TodayNewUsers int64   `json:"today_new_users"`
 	TodayRequests int64   `json:"today_requests"`
 	TodayTokens   int64   `json:"today_tokens"`
 	TodayBilled   float64 `json:"today_billed"`
@@ -97,13 +143,15 @@ type subsiteOverviewDTO struct {
 }
 
 type subsiteBrandDTO struct {
-	SiteName              string `json:"site_name"`
-	SiteSubtitle          string `json:"site_subtitle"`
-	LogoURL               string `json:"logo_url"`
-	ContactURL            string `json:"contact_url"`
-	FooterText            string `json:"footer_text"`
-	ModelPlazaDescription string `json:"model_plaza_description"`
-	ShowMainAnnouncements bool   `json:"show_main_announcements"`
+	SiteName                  string `json:"site_name"`
+	SiteSubtitle              string `json:"site_subtitle"`
+	LogoURL                   string `json:"logo_url"`
+	ContactURL                string `json:"contact_url"`
+	FooterText                string `json:"footer_text"`
+	ModelPlazaDescription     string `json:"model_plaza_description"`
+	ShowMainAnnouncements     bool   `json:"show_main_announcements"`
+	ShowSelfOperatedMonitor   bool   `json:"show_self_operated_monitor"`
+	UsageRankingPublicEnabled bool   `json:"usage_ranking_public_enabled"`
 }
 
 type subsiteDomainDTO struct {
@@ -145,18 +193,35 @@ type subsiteDomainHTTPSCheckDTO struct {
 }
 
 type subsiteGroupConfigDTO struct {
-	GroupID             int64      `json:"group_id"`
-	GroupName           string     `json:"group_name"`
-	Platform            string     `json:"platform"`
-	FloorRateMultiplier float64    `json:"floor_rate_multiplier"`
-	MaxRateMultiplier   float64    `json:"max_rate_multiplier"`
-	RateMultiplier      float64    `json:"rate_multiplier"`
-	Enabled             bool       `json:"enabled"`
-	Configured          bool       `json:"configured"`
-	DisplayName         string     `json:"display_name"`
-	Description         string     `json:"description"`
-	SortOrder           int        `json:"sort_order"`
-	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
+	GroupID                        int64      `json:"group_id"`
+	GroupName                      string     `json:"group_name"`
+	GroupDescription               string     `json:"group_description"`
+	Platform                       string     `json:"platform"`
+	FloorRateMultiplier            float64    `json:"floor_rate_multiplier"`
+	BaseFloorRateMultiplier        float64    `json:"base_floor_rate_multiplier"`
+	OwnerDiscountRateMultiplier    *float64   `json:"owner_discount_rate_multiplier,omitempty"`
+	MaxRateMultiplier              float64    `json:"max_rate_multiplier"`
+	RateMultiplier                 float64    `json:"rate_multiplier"`
+	Enabled                        bool       `json:"enabled"`
+	Configured                     bool       `json:"configured"`
+	DisplayName                    string     `json:"display_name"`
+	Description                    string     `json:"description"`
+	HideDescription                bool       `json:"hide_description"`
+	SortOrder                      int        `json:"sort_order"`
+	GroupAllowImageGeneration      bool       `json:"group_allow_image_generation"`
+	GroupAllowBatchImageGeneration bool       `json:"group_allow_batch_image_generation"`
+	GroupImageRateIndependent      bool       `json:"group_image_rate_independent"`
+	GroupImageRateMultiplier       float64    `json:"group_image_rate_multiplier"`
+	ImageFloorRateMultiplier       float64    `json:"image_floor_rate_multiplier"`
+	GroupImagePrice1K              *float64   `json:"group_image_price_1k,omitempty"`
+	GroupImagePrice2K              *float64   `json:"group_image_price_2k,omitempty"`
+	GroupImagePrice4K              *float64   `json:"group_image_price_4k,omitempty"`
+	AllowImageGeneration           *bool      `json:"allow_image_generation"`
+	EffectiveAllowImageGeneration  bool       `json:"effective_allow_image_generation"`
+	ImageRateMultiplier            *float64   `json:"image_rate_multiplier"`
+	EffectiveImageRateMultiplier   float64    `json:"effective_image_rate_multiplier"`
+	DisabledModels                 []string   `json:"disabled_models"`
+	UpdatedAt                      *time.Time `json:"updated_at,omitempty"`
 }
 
 type subsiteAnnouncementDTO struct {
@@ -172,20 +237,35 @@ type subsiteAnnouncementDTO struct {
 	UpdatedAt  time.Time  `json:"updated_at"`
 }
 
+type subsiteUserFundingBreakdownDTO struct {
+	OwnerTransferIn  float64 `json:"owner_transfer_in"`
+	OwnerRedeemIn    float64 `json:"owner_redeem_in"`
+	OwnerClawbackOut float64 `json:"owner_clawback_out"`
+	OwnerNetFunded   float64 `json:"owner_net_funded"`
+	UserRecharged    float64 `json:"user_recharged"`
+	TotalFunded      float64 `json:"total_funded"`
+}
+
 type subsiteUserDTO struct {
-	ID             int64             `json:"id"`
-	Email          string            `json:"email"`
-	Username       string            `json:"username"`
-	Status         string            `json:"status"`
-	Balance        float64           `json:"balance"`
-	TotalSpent     float64           `json:"total_spent"`
-	TotalRecharged float64           `json:"total_recharged"`
-	TotalRequests  int64             `json:"total_requests"`
-	AllowedGroups  []int64           `json:"allowed_groups"`
-	GroupRates     map[int64]float64 `json:"group_rates,omitempty"`
-	APIKeysCount   int64             `json:"api_keys_count"`
-	LastActiveAt   *time.Time        `json:"last_active_at,omitempty"`
-	CreatedAt      time.Time         `json:"created_at"`
+	ID                    int64                          `json:"id"`
+	Email                 string                         `json:"email"`
+	Username              string                         `json:"username"`
+	Status                string                         `json:"status"`
+	BalanceDisabled       bool                           `json:"balance_disabled"`
+	Balance               float64                        `json:"balance"`
+	BonusBalance          float64                        `json:"bonus_balance"`
+	OwnerNetFunded        float64                        `json:"owner_net_funded"`
+	MaxRefundableClawback float64                        `json:"max_refundable_clawback"`
+	MaxBalanceClawback    float64                        `json:"max_balance_clawback"`
+	TotalSpent            float64                        `json:"total_spent"`
+	TotalRecharged        float64                        `json:"total_recharged"`
+	FundingBreakdown      subsiteUserFundingBreakdownDTO `json:"funding_breakdown"`
+	TotalRequests         int64                          `json:"total_requests"`
+	AllowedGroups         []int64                        `json:"allowed_groups"`
+	GroupRates            map[int64]float64              `json:"group_rates,omitempty"`
+	APIKeysCount          int64                          `json:"api_keys_count"`
+	LastActiveAt          *time.Time                     `json:"last_active_at,omitempty"`
+	CreatedAt             time.Time                      `json:"created_at"`
 }
 
 type subsiteUserAPIKeyDTO struct {
@@ -203,17 +283,40 @@ type subsiteUserAPIKeyDTO struct {
 }
 
 type subsiteOrderDTO struct {
-	ID          int64      `json:"id"`
-	OutTradeNo  string     `json:"out_trade_no"`
-	UserID      int64      `json:"user_id"`
-	UserEmail   string     `json:"user_email"`
-	Amount      float64    `json:"amount"`
-	PayAmount   float64    `json:"pay_amount"`
-	Currency    string     `json:"currency"`
-	PaymentType string     `json:"payment_type"`
-	Status      string     `json:"status"`
-	CreatedAt   time.Time  `json:"created_at"`
-	PaidAt      *time.Time `json:"paid_at,omitempty"`
+	ID                        int64      `json:"id"`
+	OutTradeNo                string     `json:"out_trade_no"`
+	UserID                    int64      `json:"user_id"`
+	UserEmail                 string     `json:"user_email"`
+	UserName                  string     `json:"user_name,omitempty"`
+	OrderType                 string     `json:"order_type"`
+	PaymentType               string     `json:"payment_type"`
+	Currency                  string     `json:"currency"`
+	Amount                    float64    `json:"amount"`
+	PayAmount                 float64    `json:"pay_amount"`
+	FeeRate                   float64    `json:"fee_rate"`
+	Status                    string     `json:"status"`
+	RefundAmount              float64    `json:"refund_amount"`
+	SettledRefundAmount       float64    `json:"settled_refund_amount"`
+	RefundDecision            string     `json:"refund_decision,omitempty"`
+	RefundRejectedAt          *time.Time `json:"refund_rejected_at,omitempty"`
+	RefundRejectReason        *string    `json:"refund_reject_reason,omitempty"`
+	ActiveRequestAuditID      int64      `json:"active_refund_request_audit_id,omitempty"`
+	RefundReason              *string    `json:"refund_reason,omitempty"`
+	RefundAt                  *time.Time `json:"refund_at,omitempty"`
+	ForceRefund               bool       `json:"force_refund,omitempty"`
+	RefundRequestedAt         *time.Time `json:"refund_requested_at,omitempty"`
+	RefundRequestReason       *string    `json:"refund_request_reason,omitempty"`
+	RefundRequestedBy         *string    `json:"refund_requested_by,omitempty"`
+	PlanID                    *int64     `json:"plan_id,omitempty"`
+	SubscriptionGroupID       *int64     `json:"subscription_group_id,omitempty"`
+	SubscriptionDays          *int       `json:"subscription_days,omitempty"`
+	ExpiresAt                 time.Time  `json:"expires_at"`
+	PaidAt                    *time.Time `json:"paid_at,omitempty"`
+	CompletedAt               *time.Time `json:"completed_at,omitempty"`
+	FailedAt                  *time.Time `json:"failed_at,omitempty"`
+	FailedReason              *string    `json:"failed_reason,omitempty"`
+	CreatedAt                 time.Time  `json:"created_at"`
+	SubsiteCommissionReversed float64    `json:"subsite_commission_reversed"`
 }
 
 type subsiteCommissionLedgerDTO struct {
@@ -244,6 +347,21 @@ type subsiteRedeemCodeDTO struct {
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 	Notes        string     `json:"notes,omitempty"`
 	CreatedAt    time.Time  `json:"created_at"`
+}
+
+type subsiteRedeemCodeLookupDTO struct {
+	ID             int64      `json:"id"`
+	Code           string     `json:"code"`
+	Type           string     `json:"type"`
+	Value          float64    `json:"value"`
+	Status         string     `json:"status"`
+	UsedBy         *int64     `json:"used_by,omitempty"`
+	UsedByUsername *string    `json:"used_by_username,omitempty"`
+	UsedByEmail    *string    `json:"used_by_email,omitempty"`
+	UsedAt         *time.Time `json:"used_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Notes          string     `json:"notes,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 type subsiteTicketSummaryDTO struct {
@@ -330,39 +448,62 @@ func toSubsiteDomainDTO(d service.SubsiteDomain, cnameTarget string) subsiteDoma
 
 func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 	return subsiteProfileDTO{
-		ID:                    s.ID,
-		OwnerUserID:           s.OwnerUserID,
-		Status:                s.Status,
-		SiteName:              s.SiteName,
-		SiteSubtitle:          s.SiteSubtitle,
-		LogoURL:               s.LogoURL,
-		ContactURL:            s.ContactURL,
-		FooterText:            s.FooterText,
-		ModelPlazaDescription: s.ModelPlazaDescription,
-		ShowMainAnnouncements: s.ShowMainAnnouncements,
-		RebateMode:            s.RebateMode,
-		MaxMarkupRatio:        s.MaxMarkupRatio,
-		CommissionFreezeDays:  s.CommissionFreezeDays,
-		DailyTransferLimit:    s.DailyTransferLimit,
-		CreatedAt:             s.CreatedAt,
-		UpdatedAt:             s.UpdatedAt,
+		ID:                        s.ID,
+		OwnerUserID:               s.OwnerUserID,
+		Status:                    s.Status,
+		SiteName:                  s.SiteName,
+		SiteSubtitle:              s.SiteSubtitle,
+		LogoURL:                   s.LogoURL,
+		ContactURL:                s.ContactURL,
+		FooterText:                s.FooterText,
+		ModelPlazaDescription:     s.ModelPlazaDescription,
+		ShowMainAnnouncements:     s.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   s.ShowSelfOperatedMonitor,
+		UsageRankingPublicEnabled: s.UsageRankingPublicEnabled,
+		RebateMode:                s.RebateMode,
+		MaxMarkupRatio:            s.MaxMarkupRatio,
+		CommissionFreezeDays:      s.CommissionFreezeDays,
+		DailyTransferLimit:        s.DailyTransferLimit,
+		CreatedAt:                 s.CreatedAt,
+		UpdatedAt:                 s.UpdatedAt,
 	}
 }
 
 func toSubsiteGroupConfigDTO(v service.SubsiteOwnerGroupView) subsiteGroupConfigDTO {
+	disabledModels := v.DisabledModels
+	if disabledModels == nil {
+		disabledModels = []string{}
+	}
 	return subsiteGroupConfigDTO{
-		GroupID:             v.GroupID,
-		GroupName:           v.GroupName,
-		Platform:            v.Platform,
-		FloorRateMultiplier: v.FloorRateMultiplier,
-		MaxRateMultiplier:   v.MaxRateMultiplier,
-		RateMultiplier:      v.RateMultiplier,
-		Enabled:             v.Enabled,
-		Configured:          v.Configured,
-		DisplayName:         v.DisplayName,
-		Description:         v.Description,
-		SortOrder:           v.SortOrder,
-		UpdatedAt:           v.UpdatedAt,
+		GroupID:                        v.GroupID,
+		GroupName:                      v.GroupName,
+		GroupDescription:               v.GroupDescription,
+		Platform:                       v.Platform,
+		FloorRateMultiplier:            v.FloorRateMultiplier,
+		BaseFloorRateMultiplier:        v.BaseFloorRateMultiplier,
+		OwnerDiscountRateMultiplier:    v.OwnerDiscountRateMultiplier,
+		MaxRateMultiplier:              v.MaxRateMultiplier,
+		RateMultiplier:                 v.RateMultiplier,
+		Enabled:                        v.Enabled,
+		Configured:                     v.Configured,
+		DisplayName:                    v.DisplayName,
+		Description:                    v.Description,
+		HideDescription:                v.HideDescription,
+		SortOrder:                      v.SortOrder,
+		GroupAllowImageGeneration:      v.GroupAllowImageGeneration,
+		GroupAllowBatchImageGeneration: v.GroupAllowBatchImageGeneration,
+		GroupImageRateIndependent:      v.GroupImageRateIndependent,
+		GroupImageRateMultiplier:       v.GroupImageRateMultiplier,
+		ImageFloorRateMultiplier:       v.ImageFloorRateMultiplier,
+		GroupImagePrice1K:              v.GroupImagePrice1K,
+		GroupImagePrice2K:              v.GroupImagePrice2K,
+		GroupImagePrice4K:              v.GroupImagePrice4K,
+		AllowImageGeneration:           v.AllowImageGeneration,
+		EffectiveAllowImageGeneration:  v.EffectiveAllowImageGeneration,
+		ImageRateMultiplier:            v.ImageRateMultiplier,
+		EffectiveImageRateMultiplier:   v.EffectiveImageRateMultiplier,
+		DisabledModels:                 disabledModels,
+		UpdatedAt:                      v.UpdatedAt,
 	}
 }
 
@@ -391,19 +532,32 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 		}
 	}
 	return subsiteUserDTO{
-		ID:             u.ID,
-		Email:          u.Email,
-		Username:       u.Username,
-		Status:         u.Status,
-		Balance:        u.Balance,
-		TotalSpent:     u.TotalSpent,
-		TotalRecharged: u.TotalRecharged,
-		TotalRequests:  u.TotalRequests,
-		AllowedGroups:  allowed,
-		GroupRates:     u.GroupRates,
-		APIKeysCount:   u.APIKeysCount,
-		LastActiveAt:   u.LastActiveAt,
-		CreatedAt:      u.CreatedAt,
+		ID:                    u.ID,
+		Email:                 u.Email,
+		Username:              u.Username,
+		Status:                u.Status,
+		BalanceDisabled:       u.BalanceDisabled,
+		Balance:               u.Balance,
+		BonusBalance:          u.BonusBalance,
+		OwnerNetFunded:        u.OwnerNetFunded,
+		MaxRefundableClawback: u.MaxRefundableClawback,
+		MaxBalanceClawback:    u.MaxBalanceClawback,
+		TotalSpent:            u.TotalSpent,
+		TotalRecharged:        u.TotalRecharged,
+		FundingBreakdown: subsiteUserFundingBreakdownDTO{
+			OwnerTransferIn:  u.FundingBreakdown.OwnerTransferIn,
+			OwnerRedeemIn:    u.FundingBreakdown.OwnerRedeemIn,
+			OwnerClawbackOut: u.FundingBreakdown.OwnerClawbackOut,
+			OwnerNetFunded:   u.FundingBreakdown.OwnerNetFunded,
+			UserRecharged:    u.FundingBreakdown.UserRecharged,
+			TotalFunded:      u.FundingBreakdown.TotalFunded,
+		},
+		TotalRequests: u.TotalRequests,
+		AllowedGroups: allowed,
+		GroupRates:    u.GroupRates,
+		APIKeysCount:  u.APIKeysCount,
+		LastActiveAt:  u.LastActiveAt,
+		CreatedAt:     u.CreatedAt,
 	}
 }
 
@@ -435,6 +589,40 @@ func toSubsiteRedeemCodeDTO(r service.SubsiteRedeemCodeSummary) subsiteRedeemCod
 		Notes:        r.Notes,
 		CreatedAt:    r.CreatedAt,
 	}
+}
+
+func toSubsiteRedeemCodeLookupDTO(r service.SubsiteRedeemCodeSummary) subsiteRedeemCodeLookupDTO {
+	code := strings.TrimSpace(r.CodePrefix)
+	if code == "" {
+		code = "****"
+	} else if !strings.Contains(code, "*") {
+		code += "****"
+	}
+	status := r.Status
+	if status == service.StatusUnused && r.ExpiresAt != nil && !r.ExpiresAt.After(time.Now().UTC()) {
+		status = service.StatusExpired
+	}
+	dto := subsiteRedeemCodeLookupDTO{
+		ID:        r.ID,
+		Code:      code,
+		Type:      r.Type,
+		Value:     r.Value,
+		Status:    status,
+		ExpiresAt: r.ExpiresAt,
+		Notes:     r.Notes,
+		CreatedAt: r.CreatedAt,
+	}
+	if r.UsedBy != nil {
+		dto.UsedBy = r.UsedBy
+		if username := strings.TrimSpace(r.UsedByUsername); username != "" {
+			dto.UsedByUsername = &username
+		}
+		if email := strings.TrimSpace(r.UsedByEmail); email != "" {
+			dto.UsedByEmail = &email
+		}
+		dto.UsedAt = r.UsedAt
+	}
+	return dto
 }
 
 func mapSubsiteTicketStatusToDTO(dbStatus string) string {
@@ -523,13 +711,16 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 		Wallet: subsiteWalletDTO{
 			FrozenCommission:    res.Wallet.FrozenCommission,
 			AvailableCommission: res.Wallet.AvailableCommission,
+			PendingWithdrawal:   res.Wallet.PendingWithdrawal,
 			TotalEarned:         res.Wallet.TotalEarned,
+			TotalWithdrawn:      res.Wallet.TotalWithdrawn,
 			DebtBalance:         res.Wallet.DebtBalance,
 			OwnerBalance:        res.OwnerBalance,
 		},
 		Stats: subsiteOverviewStatsDTO{
 			TotalUsers:    res.Summary.TotalUsers,
 			ActiveUsers:   res.Summary.ActiveUsers,
+			TodayNewUsers: res.Summary.TodayNewUsers,
 			TodayRequests: res.Summary.TodayRequests,
 			TodayTokens:   res.Summary.TodayTokens,
 			TodayBilled:   res.Summary.TodayBilled,
@@ -562,13 +753,15 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		return
 	}
 	response.Success(c, subsiteBrandDTO{
-		SiteName:              subsite.SiteName,
-		SiteSubtitle:          subsite.SiteSubtitle,
-		LogoURL:               subsite.LogoURL,
-		ContactURL:            subsite.ContactURL,
-		FooterText:            subsite.FooterText,
-		ModelPlazaDescription: subsite.ModelPlazaDescription,
-		ShowMainAnnouncements: subsite.ShowMainAnnouncements,
+		SiteName:                  subsite.SiteName,
+		SiteSubtitle:              subsite.SiteSubtitle,
+		LogoURL:                   subsite.LogoURL,
+		ContactURL:                subsite.ContactURL,
+		FooterText:                subsite.FooterText,
+		ModelPlazaDescription:     subsite.ModelPlazaDescription,
+		ShowMainAnnouncements:     subsite.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   subsite.ShowSelfOperatedMonitor,
+		UsageRankingPublicEnabled: subsite.UsageRankingPublicEnabled,
 	})
 }
 
@@ -579,45 +772,53 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		return
 	}
 	var req struct {
-		SiteName              *string `json:"site_name"`
-		SiteSubtitle          *string `json:"site_subtitle"`
-		LogoURL               *string `json:"logo_url"`
-		ContactURL            *string `json:"contact_url"`
-		FooterText            *string `json:"footer_text"`
-		ModelPlazaDescription *string `json:"model_plaza_description"`
-		ShowMainAnnouncements *bool   `json:"show_main_announcements"`
+		SiteName                  *string `json:"site_name"`
+		SiteSubtitle              *string `json:"site_subtitle"`
+		LogoURL                   *string `json:"logo_url"`
+		ContactURL                *string `json:"contact_url"`
+		FooterText                *string `json:"footer_text"`
+		ModelPlazaDescription     *string `json:"model_plaza_description"`
+		ShowMainAnnouncements     *bool   `json:"show_main_announcements"`
+		ShowSelfOperatedMonitor   *bool   `json:"show_self_operated_monitor"`
+		UsageRankingPublicEnabled *bool   `json:"usage_ranking_public_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	updated, err := h.consoleSvc.SubsiteService().UpdateSubsiteBranding(c.Request.Context(), subsite.ID, service.SubsiteBrandUpdateInput{
-		SiteName:              req.SiteName,
-		SiteSubtitle:          req.SiteSubtitle,
-		LogoURL:               req.LogoURL,
-		ContactURL:            req.ContactURL,
-		FooterText:            req.FooterText,
-		ModelPlazaDescription: req.ModelPlazaDescription,
-		ShowMainAnnouncements: req.ShowMainAnnouncements,
+		SiteName:                  req.SiteName,
+		SiteSubtitle:              req.SiteSubtitle,
+		LogoURL:                   req.LogoURL,
+		ContactURL:                req.ContactURL,
+		FooterText:                req.FooterText,
+		ModelPlazaDescription:     req.ModelPlazaDescription,
+		ShowMainAnnouncements:     req.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   req.ShowSelfOperatedMonitor,
+		UsageRankingPublicEnabled: req.UsageRankingPublicEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.brand.update", "subsite", strconv.FormatInt(subsite.ID, 10), map[string]any{
-		"site_name":                   updated.SiteName,
-		"show_main_announcements":     updated.ShowMainAnnouncements,
-		"model_plaza_description_len": len([]rune(updated.ModelPlazaDescription)),
+		"site_name":                    updated.SiteName,
+		"show_main_announcements":      updated.ShowMainAnnouncements,
+		"show_self_operated_monitor":   updated.ShowSelfOperatedMonitor,
+		"usage_ranking_public_enabled": updated.UsageRankingPublicEnabled,
+		"model_plaza_description_len":  len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
 
 	response.Success(c, subsiteBrandDTO{
-		SiteName:              updated.SiteName,
-		SiteSubtitle:          updated.SiteSubtitle,
-		LogoURL:               updated.LogoURL,
-		ContactURL:            updated.ContactURL,
-		FooterText:            updated.FooterText,
-		ModelPlazaDescription: updated.ModelPlazaDescription,
-		ShowMainAnnouncements: updated.ShowMainAnnouncements,
+		SiteName:                  updated.SiteName,
+		SiteSubtitle:              updated.SiteSubtitle,
+		LogoURL:                   updated.LogoURL,
+		ContactURL:                updated.ContactURL,
+		FooterText:                updated.FooterText,
+		ModelPlazaDescription:     updated.ModelPlazaDescription,
+		ShowMainAnnouncements:     updated.ShowMainAnnouncements,
+		ShowSelfOperatedMonitor:   updated.ShowSelfOperatedMonitor,
+		UsageRankingPublicEnabled: updated.UsageRankingPublicEnabled,
 	})
 }
 
@@ -798,9 +999,101 @@ func (h *SubsiteAdminHandler) ListGroups(c *gin.Context) {
 	for _, v := range views {
 		items = append(items, toSubsiteGroupConfigDTO(v))
 	}
+	autoSyncRule, ruleErr := h.consoleSvc.GetOwnerGroupAutoSyncRule(c.Request.Context(), subsite)
+	if ruleErr != nil {
+		autoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(subsite.GroupAutoSyncRule)
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
 	response.Success(c, gin.H{
 		"items":            items,
 		"max_markup_ratio": subsite.MaxMarkupRatio,
+		"auto_sync_rule":   autoSyncRule,
+	})
+}
+
+// GetGroupAutoSyncRule GET /api/v1/subsite-admin/groups/auto-sync-rule
+func (h *SubsiteAdminHandler) GetGroupAutoSyncRule(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	rule, err := h.consoleSvc.GetOwnerGroupAutoSyncRule(c.Request.Context(), subsite)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, rule)
+}
+
+// UpdateGroupAutoSyncRule PUT /api/v1/subsite-admin/groups/auto-sync-rule
+func (h *SubsiteAdminHandler) UpdateGroupAutoSyncRule(c *gin.Context) {
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Enabled       bool    `json:"enabled"`
+		Visibility    string  `json:"visibility"`
+		PricingMode   string  `json:"pricing_mode"`
+		PricingValue  float64 `json:"pricing_value"`
+		ApplyExisting bool    `json:"apply_existing"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.UpdateOwnerGroupAutoSyncRule(c.Request.Context(), subsite, service.SubsiteGroupAutoSyncRuleUpdateInput{
+		Enabled:       req.Enabled,
+		Visibility:    req.Visibility,
+		PricingMode:   req.PricingMode,
+		PricingValue:  req.PricingValue,
+		ApplyExisting: req.ApplyExisting,
+		ActorUserID:   actorID,
+		ClientIP:      ip.GetClientIP(c),
+	})
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}
+
+// ListAssignableGroups GET /api/v1/subsite-admin/assignable-groups
+func (h *SubsiteAdminHandler) ListAssignableGroups(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	views, err := h.consoleSvc.ListOwnerAssignableGroups(c.Request.Context(), subsite)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
+	response.Success(c, gin.H{
+		"items": views,
+	})
+}
+
+// ListGroupModels GET /api/v1/subsite-admin/groups/:group_id/models
+func (h *SubsiteAdminHandler) ListGroupModels(c *gin.Context) {
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	groupID, valid := parsePositiveInt64Param(c, "group_id")
+	if !valid {
+		return
+	}
+	models, err := h.consoleSvc.GetOwnerGroupAvailableModelsWithChannel(c.Request.Context(), subsite, groupID, h.channelSvc)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"models": models,
 	})
 }
 
@@ -815,28 +1108,46 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Enabled        *bool    `json:"enabled"`
-		DisplayName    *string  `json:"display_name"`
-		Description    *string  `json:"description"`
-		RateMultiplier *float64 `json:"rate_multiplier"`
-		SortOrder      *int     `json:"sort_order"`
+		Enabled              *bool                   `json:"enabled"`
+		DisplayName          *string                 `json:"display_name"`
+		Description          *string                 `json:"description"`
+		HideDescription      *bool                   `json:"hide_description"`
+		RateMultiplier       *float64                `json:"rate_multiplier"`
+		AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
+		ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+		DisabledModels       optionalStringSlice     `json:"disabled_models"`
+		SortOrder            *int                    `json:"sort_order"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	// Name-only inline rename: atomically update display_name without touching
-	// stored enabled/description/rate_multiplier/sort_order (prevents stale overwrites).
-	if req.DisplayName != nil && req.RateMultiplier == nil && req.Enabled == nil && req.Description == nil && req.SortOrder == nil {
-		updated, err := h.consoleSvc.UpdateOwnerGroupDisplayName(c.Request.Context(), subsite, groupID, *req.DisplayName)
+	// Display-only inline update (display_name, description, and/or hide_description):
+	// atomically update only the provided metadata columns without touching stored
+	// enabled/rate_multiplier/allow_image_generation/image_rate_multiplier/disabled_models/sort_order (prevents stale overwrites).
+	isDisplayOnly := (req.DisplayName != nil || req.Description != nil || req.HideDescription != nil) &&
+		req.RateMultiplier == nil && req.Enabled == nil && req.SortOrder == nil &&
+		!req.AllowImageGeneration.Set && !req.ImageRateMultiplier.Set && !req.DisabledModels.Set
+	if isDisplayOnly {
+		updated, err := h.consoleSvc.UpdateOwnerGroupDisplay(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupDisplayInput{
+			DisplayName:     req.DisplayName,
+			Description:     req.Description,
+			HideDescription: req.HideDescription,
+		})
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
 		}
-		h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
-			"display_name": updated.DisplayName,
-			"name_only":    true,
-		}, ip.GetClientIP(c))
+		auditMeta := map[string]any{
+			"display_name":        updated.DisplayName,
+			"display_only":        true,
+			"description_updated": req.Description != nil,
+			"hide_description":    updated.HideDescription,
+		}
+		if req.DisplayName != nil && req.Description == nil && req.HideDescription == nil {
+			auditMeta["name_only"] = true
+		}
+		h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), auditMeta, ip.GetClientIP(c))
 		response.Success(c, toSubsiteGroupConfigDTO(*updated))
 		return
 	}
@@ -848,32 +1159,42 @@ func (h *SubsiteAdminHandler) UpdateGroup(c *gin.Context) {
 	if req.Enabled != nil {
 		enabled = *req.Enabled
 	}
-	var displayName, description string
+	var displayName string
 	if req.DisplayName != nil {
 		displayName = *req.DisplayName
-	}
-	if req.Description != nil {
-		description = *req.Description
 	}
 	var sortOrder int
 	if req.SortOrder != nil {
 		sortOrder = *req.SortOrder
 	}
 	updated, err := h.consoleSvc.UpdateOwnerGroup(c.Request.Context(), subsite, groupID, service.SubsiteOwnerGroupUpdateInput{
-		Enabled:        enabled,
-		DisplayName:    displayName,
-		Description:    description,
-		RateMultiplier: *req.RateMultiplier,
-		SortOrder:      sortOrder,
+		Enabled:                 enabled,
+		DisplayName:             displayName,
+		DescriptionPatch:        req.Description,
+		HideDescription:         req.HideDescription,
+		RateMultiplier:          *req.RateMultiplier,
+		AllowImageGenerationSet: req.AllowImageGeneration.Set,
+		AllowImageGeneration:    req.AllowImageGeneration.Value,
+		ImageRateMultiplierSet:  req.ImageRateMultiplier.Set,
+		ImageRateMultiplier:     req.ImageRateMultiplier.Value,
+		DisabledModelsSet:       req.DisabledModels.Set,
+		DisabledModels:          req.DisabledModels.Value,
+		SortOrder:               sortOrder,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.update", "group", strconv.FormatInt(groupID, 10), map[string]any{
-		"enabled":         updated.Enabled,
-		"rate_multiplier": updated.RateMultiplier,
-		"display_name":    updated.DisplayName,
+		"enabled":                          updated.Enabled,
+		"rate_multiplier":                  updated.RateMultiplier,
+		"display_name":                     updated.DisplayName,
+		"description_updated":              req.Description != nil,
+		"hide_description":                 updated.HideDescription,
+		"allow_image_generation":           updated.AllowImageGeneration,
+		"effective_allow_image_generation": updated.EffectiveAllowImageGeneration,
+		"image_rate_multiplier":            updated.ImageRateMultiplier,
+		"disabled_models_count":            len(updated.DisabledModels),
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteGroupConfigDTO(*updated))
 }
@@ -886,12 +1207,16 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	}
 	var req struct {
 		Items []struct {
-			GroupID        int64   `json:"group_id" binding:"required"`
-			Enabled        bool    `json:"enabled"`
-			DisplayName    string  `json:"display_name"`
-			Description    string  `json:"description"`
-			RateMultiplier float64 `json:"rate_multiplier" binding:"required"`
-			SortOrder      int     `json:"sort_order"`
+			GroupID              int64                   `json:"group_id" binding:"required"`
+			Enabled              bool                    `json:"enabled"`
+			DisplayName          string                  `json:"display_name"`
+			Description          *string                 `json:"description"`
+			HideDescription      *bool                   `json:"hide_description"`
+			RateMultiplier       float64                 `json:"rate_multiplier" binding:"required"`
+			AllowImageGeneration optionalNullableBool    `json:"allow_image_generation"`
+			ImageRateMultiplier  optionalNullableFloat64 `json:"image_rate_multiplier"`
+			DisabledModels       optionalStringSlice     `json:"disabled_models"`
+			SortOrder            int                     `json:"sort_order"`
 		} `json:"items" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -902,34 +1227,38 @@ func (h *SubsiteAdminHandler) BatchUpdateGroups(c *gin.Context) {
 	groupIDs := make([]int64, 0, len(req.Items))
 	for _, it := range req.Items {
 		inputs = append(inputs, service.SubsiteOwnerGroupBatchUpdateItem{
-			GroupID:        it.GroupID,
-			Enabled:        it.Enabled,
-			DisplayName:    it.DisplayName,
-			Description:    it.Description,
-			RateMultiplier: it.RateMultiplier,
-			SortOrder:      it.SortOrder,
+			GroupID:                 it.GroupID,
+			Enabled:                 it.Enabled,
+			DisplayName:             it.DisplayName,
+			DescriptionPatch:        it.Description,
+			HideDescription:         it.HideDescription,
+			RateMultiplier:          it.RateMultiplier,
+			AllowImageGenerationSet: it.AllowImageGeneration.Set,
+			AllowImageGeneration:    it.AllowImageGeneration.Value,
+			ImageRateMultiplierSet:  it.ImageRateMultiplier.Set,
+			ImageRateMultiplier:     it.ImageRateMultiplier.Value,
+			DisabledModelsSet:       it.DisabledModels.Set,
+			DisabledModels:          it.DisabledModels.Value,
+			SortOrder:               it.SortOrder,
 		})
 		groupIDs = append(groupIDs, it.GroupID)
 	}
-	if err := h.consoleSvc.BatchUpdateOwnerGroups(c.Request.Context(), subsite, inputs); err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
-	// Record batch audit right after persistence commits, before any response refresh read
-	// so a transient read failure on ListOwnerGroups never drops the audit trail.
-	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
-		"updated_count": len(inputs),
-		"group_ids":     groupIDs,
-	}, ip.GetClientIP(c))
-	views, err := h.consoleSvc.ListOwnerGroups(c.Request.Context(), subsite)
+	views, err := h.consoleSvc.BatchUpdateOwnerGroupsWithViews(c.Request.Context(), subsite, inputs)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
+	// Record batch audit right after persistence commits.
+	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.group.batch_update", "group", "batch", map[string]any{
+		"updated_count": len(inputs),
+		"group_ids":     groupIDs,
+	}, ip.GetClientIP(c))
 	items := make([]subsiteGroupConfigDTO, 0, len(views))
 	for _, v := range views {
 		items = append(items, toSubsiteGroupConfigDTO(v))
 	}
+	c.Header("Cache-Control", "no-store")
+	c.Header("Vary", "Authorization, Cookie")
 	response.Success(c, gin.H{
 		"items":            items,
 		"updated_count":    len(inputs),
@@ -1101,9 +1430,21 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
+	var balanceDisabledFilter *bool
+	if rawBD := strings.TrimSpace(strings.ToLower(c.Query("balance_disabled"))); rawBD != "" {
+		switch rawBD {
+		case "true", "1":
+			v := true
+			balanceDisabledFilter = &v
+		case "false", "0":
+			v := false
+			balanceDisabledFilter = &v
+		}
+	}
 	items, pageRes, err := h.consoleSvc.ListOwnerUsers(c.Request.Context(), subsite, service.SubsiteUserFilter{
 		Search:           strings.TrimSpace(c.Query("search")),
 		Status:           strings.TrimSpace(c.Query("status")),
+		BalanceDisabled:  balanceDisabledFilter,
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
 	if err != nil {
@@ -1167,6 +1508,75 @@ func (h *SubsiteAdminHandler) UpdateUserStatus(c *gin.Context) {
 		"reason": req.Reason,
 	}, ip.GetClientIP(c))
 	response.Success(c, toSubsiteUserDTO(*updated))
+}
+
+// UpdateUserBalanceDisabled PUT /api/v1/subsite-admin/users/:id/balance-disabled
+func (h *SubsiteAdminHandler) UpdateUserBalanceDisabled(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req struct {
+		BalanceDisabled *bool  `json:"balance_disabled" binding:"required"`
+		Reason          string `json:"reason"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.BalanceDisabled == nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	updated, err := h.consoleSvc.UpdateOwnerUserBalanceDisabled(c.Request.Context(), subsite, actorID, userID, *req.BalanceDisabled, req.Reason, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, toSubsiteUserDTO(*updated))
+}
+
+// DisableUserAndReclaim POST /api/v1/subsite-admin/users/:id/disable-and-reclaim
+func (h *SubsiteAdminHandler) DisableUserAndReclaim(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteDisableAndReclaimInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.DisableOwnerUserAndReclaim(c.Request.Context(), subsite, actorID, userID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	payload := gin.H{
+		"user_id":              res.UserID,
+		"status":               res.Status,
+		"reclaim_mode":         res.ReclaimMode,
+		"balance_deducted":     res.BalanceDeducted,
+		"before_balance":       res.BeforeBalance,
+		"after_balance":        res.AfterBalance,
+		"bonus_deducted":       res.BonusDeducted,
+		"before_bonus_balance": res.BeforeBonusBalance,
+		"after_bonus_balance":  res.AfterBonusBalance,
+		"debt_offset":          res.DebtOffset,
+		"owner_refunded":       res.OwnerRefunded,
+		"forfeited_amount":     res.ForfeitedAmount,
+		"idempotent_replay":    res.IdempotentReplay,
+	}
+	if res.User != nil {
+		payload["user"] = toSubsiteUserDTO(*res.User)
+	}
+	response.Success(c, payload)
 }
 
 // UpdateUserAllowedGroups PUT /api/v1/subsite-admin/users/:id/allowed-groups
@@ -1295,9 +1705,6 @@ func (h *SubsiteAdminHandler) ResetUserPassword(c *gin.Context) {
 		"email_sent":       res.EmailSent,
 		"sessions_revoked": res.SessionsRevoked,
 	}
-	if res.TempPassword != "" {
-		payload["temp_password"] = res.TempPassword
-	}
 	response.Success(c, payload)
 }
 
@@ -1384,6 +1791,49 @@ func (h *SubsiteAdminHandler) DisableUserAPIKey(c *gin.Context) {
 
 // --- 6. Orders, Commission Ledger & Wallet Transfers ---
 
+func toSubsiteOrderDTO(o service.SubsitePaymentOrderSummary) subsiteOrderDTO {
+	currency := o.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	return subsiteOrderDTO{
+		ID:                        o.ID,
+		OutTradeNo:                o.OutTradeNo,
+		UserID:                    o.UserID,
+		UserEmail:                 o.UserEmail,
+		UserName:                  o.UserName,
+		OrderType:                 o.OrderType,
+		PaymentType:               o.PaymentType,
+		Currency:                  currency,
+		Amount:                    o.Amount,
+		PayAmount:                 o.PayAmount,
+		FeeRate:                   o.FeeRate,
+		Status:                    o.Status,
+		RefundAmount:              o.RefundAmount,
+		SettledRefundAmount:       o.SettledRefundAmount,
+		RefundDecision:            o.RefundDecision,
+		RefundRejectedAt:          o.RefundRejectedAt,
+		RefundRejectReason:        o.RefundRejectReason,
+		ActiveRequestAuditID:      o.ActiveRequestAuditID,
+		RefundReason:              o.RefundReason,
+		RefundAt:                  o.RefundAt,
+		ForceRefund:               o.ForceRefund,
+		RefundRequestedAt:         o.RefundRequestedAt,
+		RefundRequestReason:       o.RefundRequestReason,
+		RefundRequestedBy:         o.RefundRequestedBy,
+		PlanID:                    o.PlanID,
+		SubscriptionGroupID:       o.SubscriptionGroupID,
+		SubscriptionDays:          o.SubscriptionDays,
+		ExpiresAt:                 o.ExpiresAt,
+		PaidAt:                    o.PaidAt,
+		CompletedAt:               o.CompletedAt,
+		FailedAt:                  o.FailedAt,
+		FailedReason:              service.SanitizeSubsiteOrderFailedReason(o.Status, o.FailedReason),
+		CreatedAt:                 o.CreatedAt,
+		SubsiteCommissionReversed: o.SubsiteCommissionReversed,
+	}
+}
+
 // ListOrders GET /api/v1/subsite-admin/orders
 func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 	subsite, _, ok := h.requireSubsite(c)
@@ -1391,9 +1841,78 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 		return
 	}
 	page, pageSize := response.ParsePagination(c)
-	items, pageRes, err := h.consoleSvc.SubsiteService().Repository().ListSubsitePaymentOrders(c.Request.Context(), subsite.ID, service.SubsiteOrderFilter{
+	var userID *int64
+	if rawUID := strings.TrimSpace(c.Query("user_id")); rawUID != "" {
+		parsedUID, err := strconv.ParseInt(rawUID, 10, 64)
+		if err != nil || parsedUID <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid user_id", "INVALID_REQUEST", nil)
+			return
+		}
+		userID = &parsedUID
+	}
+	search := strings.TrimSpace(c.Query("search"))
+	if search == "" {
+		search = strings.TrimSpace(c.Query("keyword"))
+	}
+	if searchRunes := []rune(search); len(searchRunes) > 128 {
+		search = string(searchRunes[:128])
+	}
+	userTZ := strings.TrimSpace(c.Query("timezone"))
+	var startTime, endTime *time.Time
+	if raw := strings.TrimSpace(c.Query("start_date")); raw != "" {
+		t, err := parseSubsiteUsageDateBoundary(raw, userTZ, false)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid start_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		startTime = &t
+	}
+	if raw := strings.TrimSpace(c.Query("end_date")); raw != "" {
+		t, err := parseSubsiteUsageDateBoundary(raw, userTZ, true)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid end_date format", "INVALID_DATE_RANGE", nil)
+			return
+		}
+		endTime = &t
+	}
+	if startTime != nil && endTime != nil && !startTime.Before(*endTime) {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "start_date must not be after end_date", "INVALID_DATE_RANGE", nil)
+		return
+	}
+	rawBeforeCreatedAt := strings.TrimSpace(c.Query("before_created_at"))
+	rawBeforeID := strings.TrimSpace(c.Query("before_id"))
+	var beforeCreatedAt *time.Time
+	var beforeID *int64
+	if rawBeforeCreatedAt != "" || rawBeforeID != "" {
+		if rawBeforeCreatedAt == "" || rawBeforeID == "" {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "before_created_at and before_id must be provided together", "INVALID_REQUEST", nil)
+			return
+		}
+		parsedBeforeAt, err := time.Parse(time.RFC3339Nano, rawBeforeCreatedAt)
+		if err != nil {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid before_created_at format", "INVALID_REQUEST", nil)
+			return
+		}
+		parsedBeforeID, err := strconv.ParseInt(rawBeforeID, 10, 64)
+		if err != nil || parsedBeforeID <= 0 {
+			response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid before_id", "INVALID_REQUEST", nil)
+			return
+		}
+		utcBeforeAt := parsedBeforeAt.UTC()
+		beforeCreatedAt = &utcBeforeAt
+		beforeID = &parsedBeforeID
+	}
+
+	items, pageRes, err := h.consoleSvc.ListOwnerPaymentOrders(c.Request.Context(), subsite, service.SubsiteOrderFilter{
 		Status:           strings.TrimSpace(c.Query("status")),
-		Search:           strings.TrimSpace(c.Query("search")),
+		PaymentType:      strings.TrimSpace(c.Query("payment_type")),
+		OrderType:        strings.TrimSpace(c.Query("order_type")),
+		UserID:           userID,
+		Search:           search,
+		StartTime:        startTime,
+		EndTime:          endTime,
+		BeforeCreatedAt:  beforeCreatedAt,
+		BeforeID:         beforeID,
 		PaginationParams: pagination.PaginationParams{Page: page, PageSize: pageSize},
 	})
 	if err != nil {
@@ -1402,29 +1921,130 @@ func (h *SubsiteAdminHandler) ListOrders(c *gin.Context) {
 	}
 	out := make([]subsiteOrderDTO, 0, len(items))
 	for _, o := range items {
-		currency := o.Currency
-		if currency == "" {
-			currency = "USD"
-		}
-		out = append(out, subsiteOrderDTO{
-			ID:          o.ID,
-			OutTradeNo:  o.OutTradeNo,
-			UserID:      o.UserID,
-			UserEmail:   o.UserEmail,
-			Amount:      o.Amount,
-			PayAmount:   o.PayAmount,
-			Currency:    currency,
-			PaymentType: o.PaymentType,
-			Status:      o.Status,
-			CreatedAt:   o.CreatedAt,
-			PaidAt:      o.PaidAt,
-		})
+		out = append(out, toSubsiteOrderDTO(o))
 	}
 	var total int64
 	if pageRes != nil {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// GetOrderDetail GET /api/v1/subsite-admin/orders/:id
+func (h *SubsiteAdminHandler) GetOrderDetail(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	orderID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	detail, err := h.consoleSvc.GetOwnerPaymentOrderDetail(c.Request.Context(), subsite, orderID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"order":        toSubsiteOrderDTO(detail.Order),
+		"user_balance": detail.UserBalance,
+		"auditLogs":    detail.AuditLogs,
+	})
+}
+
+// SubmitOrderRefundRequest POST /api/v1/subsite-admin/orders/:id/refund-request
+func (h *SubsiteAdminHandler) SubmitOrderRefundRequest(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	orderID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteOrderRefundRequestInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.SubmitOwnerOrderRefundRequest(c.Request.Context(), subsite, actorID, orderID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"order":             toSubsiteOrderDTO(res.Order),
+		"idempotent_replay": res.IdempotentReplay,
+	})
+}
+
+// GetUserClawbackPreview GET /api/v1/subsite-admin/users/:id/clawback-preview
+func (h *SubsiteAdminHandler) GetUserClawbackPreview(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	preview, err := h.consoleSvc.GetOwnerUserClawbackPreview(c.Request.Context(), subsite, userID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, preview)
+}
+
+// ClawbackUserBonus POST /api/v1/subsite-admin/users/:id/bonus-clawback
+func (h *SubsiteAdminHandler) ClawbackUserBonus(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteBonusClawbackInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.ClawbackUserBonus(c.Request.Context(), subsite, actorID, userID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
+}
+
+// ClawbackUserBalance POST /api/v1/subsite-admin/users/:id/balance-clawback
+func (h *SubsiteAdminHandler) ClawbackUserBalance(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subsite, actorID, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	userID, valid := parsePositiveInt64Param(c, "id")
+	if !valid {
+		return
+	}
+	var req service.SubsiteBalanceClawbackInput
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	res, err := h.consoleSvc.ClawbackUserBalance(c.Request.Context(), subsite, actorID, userID, req, ip.GetClientIP(c))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, res)
 }
 
 // ListCommissionLedger GET /api/v1/subsite-admin/commission-ledger
@@ -1530,6 +2150,48 @@ func (h *SubsiteAdminHandler) ListRedeemCodes(c *gin.Context) {
 		total = pageRes.Total
 	}
 	response.Paginated(c, out, total, page, pageSize)
+}
+
+// LookupRedeemCode POST /api/v1/subsite-admin/redeem-codes/lookup
+// Read-only exact lookup by plaintext redeem code (sent in JSON body to keep
+// credentials out of URL access logs and browser history). Enforces strict
+// subsite_id isolation and returns an identical neutral not-found payload for
+// missing, main-site, and cross-subsite codes (zero existence oracle).
+func (h *SubsiteAdminHandler) LookupRedeemCode(c *gin.Context) {
+	middleware2.SkipAudit(c)
+	c.Header("Cache-Control", "no-store")
+	subsite, _, ok := h.requireSubsite(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
+		return
+	}
+	normalized := service.NormalizeRedeemCode(req.Code)
+	if normalized == "" || len(normalized) > 128 {
+		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid redeem code", "INVALID_REDEEM_CODE", nil)
+		return
+	}
+	item, err := h.consoleSvc.LookupOwnerRedeemCode(c.Request.Context(), subsite, normalized)
+	if err != nil {
+		if errors.Is(err, service.ErrRedeemCodeNotFound) {
+			response.Success(c, gin.H{
+				"found":       false,
+				"redeem_code": nil,
+			})
+			return
+		}
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"found":       true,
+		"redeem_code": toSubsiteRedeemCodeLookupDTO(*item),
+	})
 }
 
 // CreateRedeemCodes POST /api/v1/subsite-admin/redeem-codes
@@ -2202,6 +2864,26 @@ func (h *SubsiteAdminHandler) TestSecuritySMTP(c *gin.Context) {
 
 // --- R1: Subsite Custom Invite Rebate Config & Per-User Rates ---
 
+type optionalNullableString struct {
+	Set   bool
+	Value string
+}
+
+func (o *optionalNullableString) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = ""
+		return nil
+	}
+	var v string
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = v
+	return nil
+}
+
 type optionalNullableFloat64 struct {
 	Set   bool
 	Value *float64
@@ -2219,6 +2901,46 @@ func (o *optionalNullableFloat64) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	o.Value = &v
+	return nil
+}
+
+type optionalNullableBool struct {
+	Set   bool
+	Value *bool
+}
+
+func (o *optionalNullableBool) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v bool
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = &v
+	return nil
+}
+
+type optionalStringSlice struct {
+	Set   bool
+	Value []string
+}
+
+func (o *optionalStringSlice) UnmarshalJSON(data []byte) error {
+	o.Set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		o.Value = nil
+		return nil
+	}
+	var v []string
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	o.Value = v
 	return nil
 }
 

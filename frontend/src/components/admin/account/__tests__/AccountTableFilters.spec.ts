@@ -44,6 +44,16 @@ describe('AccountTableFilters', () => {
     await nextTick()
     expect(wrapper.emitted('update:searchQuery')).toEqual([['grok']])
     expect(wrapper.emitted('change')).toBeUndefined()
+    expect(wrapper.emitted('search')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('forwards explicit SearchInput submit as search without emitting change', async () => {
+    const wrapper = mountFilters()
+    wrapper.getComponent(SearchInput).vm.$emit('submit', '#42001')
+    await nextTick()
+    expect(wrapper.emitted('search')).toEqual([['#42001']])
+    expect(wrapper.emitted('change')).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -128,5 +138,70 @@ describe('AccountTableFilters', () => {
       external_scope: 'retained'
     })
     expect(wrapper.emitted('change')).toHaveLength(1)
+  })
+
+  it('renders and resets upstream_host when present in filters', async () => {
+    const wrapper = mount(AccountTableFilters, {
+      props: {
+        searchQuery: 'retained search',
+        filters: {
+          ...filters(),
+          upstream_host: 'relay-a.example.com'
+        },
+        groups: [{ id: 12, name: 'Core pool' } as any]
+      },
+      global: { stubs }
+    })
+
+    expect(wrapper.find('[data-filter-key="upstream_host"]').exists()).toBe(true)
+    await wrapper.get('[data-filter-key="upstream_host"]').trigger('click')
+    expect(wrapper.emitted('update:filters')?.[0]?.[0]).toMatchObject({
+      upstream_host: '',
+      platform: 'openai'
+    })
+
+    await wrapper.get('[data-test="reset-account-filters"]').trigger('click')
+    expect(wrapper.emitted('update:filters')?.[1]?.[0]).toEqual({
+      search: 'retained search',
+      platform: '',
+      type: '',
+      status: '',
+      privacy_mode: '',
+      group: '',
+      upstream_host: '',
+      page: 4,
+      external_scope: 'retained'
+    })
+    wrapper.unmount()
+  })
+
+  it('toggles, displays, clears, and resets has_upstream_balance filter', async () => {
+    const wrapper = mount(AccountTableFilters, {
+      props: {
+        searchQuery: '',
+        filters: {
+          ...filters(),
+          has_upstream_balance: false
+        },
+        groups: [{ id: 12, name: 'Core pool' } as any],
+        'onUpdate:filters': (value: any) => wrapper.setProps({ filters: value })
+      },
+      global: { stubs }
+    })
+
+    await wrapper.get('[data-test="account-has-upstream-balance-toggle"]').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('update:filters')?.[0]?.[0]).toMatchObject({
+      has_upstream_balance: true
+    })
+    expect(wrapper.find('[data-filter-key="has_upstream_balance"]').exists()).toBe(true)
+
+    await wrapper.get('[data-filter-key="has_upstream_balance"]').trigger('click')
+    await nextTick()
+    expect(wrapper.emitted('update:filters')?.[1]?.[0]).toMatchObject({
+      has_upstream_balance: false
+    })
+    expect(wrapper.find('[data-filter-key="has_upstream_balance"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

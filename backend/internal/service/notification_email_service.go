@@ -29,6 +29,7 @@ const (
 	NotificationEmailEventBalanceLow                  = "balance.low"
 	NotificationEmailEventBalanceRechargeSuccess      = "balance.recharge_success"
 	NotificationEmailEventAccountQuotaAlert           = "account.quota_alert"
+	NotificationEmailEventUpstreamBalanceAlert        = "account.upstream_balance_alert"
 	NotificationEmailEventContentModerationViolation  = "content_moderation.violation_notice"
 	NotificationEmailEventContentModerationDisabled   = "content_moderation.account_disabled"
 	NotificationEmailEventCyberPolicyNotice           = "content_moderation.cyber_policy_notice"
@@ -45,17 +46,22 @@ const (
 	NotificationEmailEventGroupWatchStatusGreen       = "group.watch_status_green"
 	NotificationEmailEventSubsiteApplicationApproved  = "subsite.application_approved"
 
-	notificationEmailTemplateKeyPrefix    = "notification_email_template:"
-	notificationEmailPreferenceKeyPrefix  = "notification_email_preference:"
-	notificationEmailDeliveryKeyPrefix    = "notification_email_delivery:"
-	notificationEmailLocaleUserKeyPrefix  = "notification_email_locale:user:"
-	notificationEmailLocaleEmailKeyPrefix = "notification_email_locale:email:"
-	notificationEmailUnsubscribeSecretKey = "notification_email_unsubscribe_secret"
-	notificationEmailDefaultLocale        = "en"
-	notificationEmailLocaleChinese        = "zh"
-	notificationEmailMaxSubjectLength     = 200
-	notificationEmailMaxHTMLLength        = 30000
-	notificationEmailUnsubscribeTTL       = 365 * 24 * time.Hour
+	notificationEmailTemplateKeyPrefix      = "notification_email_template:"
+	notificationEmailPreferenceKeyPrefix    = "notification_email_preference:"
+	notificationEmailDeliveryKeyPrefix      = "notification_email_delivery:"
+	notificationEmailLocaleUserKeyPrefix    = "notification_email_locale:user:"
+	notificationEmailLocaleEmailKeyPrefix   = "notification_email_locale:email:"
+	notificationEmailUnsubscribeSecretKey   = "notification_email_unsubscribe_secret"
+	notificationEmailDefaultLocale          = "en"
+	notificationEmailLocaleChinese          = "zh"
+	notificationEmailMaxSubjectLength       = 200
+	notificationEmailMaxHTMLLength          = 30000
+	notificationEmailUnsubscribeTTL         = 365 * 24 * time.Hour
+	notificationEmailDeliveryRetention      = 90 * 24 * time.Hour
+	notificationEmailDeliveryPruneInterval  = time.Hour
+	notificationEmailDeliveryPruneBatch     = 500
+	notificationEmailDeliveryPruneMaxPasses = 10
+	notificationEmailDeliveryPruneBudget    = 5 * time.Second
 )
 
 // NotificationEmailRecordKeyPrefixes 返回「按记录存储、不是配置」的 settings 键前缀。
@@ -533,6 +539,9 @@ func (s *NotificationEmailService) SendDetailed(ctx context.Context, input Notif
 	if IsTransactionalEmailEvent(normalizedEvent) {
 		sendCtx = WithTransactionalEmail(sendCtx)
 	}
+	if IsCloudflareEligibleEmailEvent(normalizedEvent) {
+		sendCtx = WithCloudflareEligibleEmail(sendCtx)
+	}
 	if err := s.emailService.SendEmail(sendCtx, recipient, rendered.Subject, rendered.HTML); err != nil {
 		return false, notificationEmailDeliveryErr(err)
 	}
@@ -550,11 +559,53 @@ func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, 
 		return
 	}
 	if userID > 0 {
-		_ = s.settingRepo.Set(ctx, notificationEmailLocaleUserKeyPrefix+strconv.FormatInt(userID, 10), locale)
+		key := notificationEmailLocaleUserKeyPrefix + strconv.FormatInt(userID, 10)
+		if existing, err := s.settingRepo.GetValue(ctx, key); err != nil || normalizeNotificationLocale(existing) != locale {
+			_ = s.settingRepo.Set(ctx, key, locale)
+		}
 	}
 	if emailHash := notificationEmailHash(email); emailHash != "" {
-		_ = s.settingRepo.Set(ctx, notificationEmailLocaleEmailKeyPrefix+emailHash, locale)
+		key := notificationEmailLocaleEmailKeyPrefix + emailHash
+		if existing, err := s.settingRepo.GetValue(ctx, key); err != nil || normalizeNotificationLocale(existing) != locale {
+			_ = s.settingRepo.Set(ctx, key, locale)
+		}
 	}
+}
+
+// PruneExpiredDeliveryRecords removes historical notification_email_delivery:*
+// deduplication receipts older than notificationEmailDeliveryRetention in
+// bounded batches. Active recipient locale preferences and unsubscribe records
+// are never pruned.
+func (s *NotificationEmailService) PruneExpiredDeliveryRecords(ctx context.Context, now time.Time) (int64, error) {
+	if s == nil || s.settingRepo == nil {
+		return 0, nil
+	}
+	pruner, ok := s.settingRepo.(SettingPrefixPruner)
+	if !ok {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cutoff := now.UTC().Add(-notificationEmailDeliveryRetention)
+	pruneCtx, cancel := context.WithTimeout(ctx, notificationEmailDeliveryPruneBudget)
+	defer cancel()
+
+	var total int64
+	for pass := 0; pass < notificationEmailDeliveryPruneMaxPasses; pass++ {
+		if pruneCtx.Err() != nil {
+			return total, pruneCtx.Err()
+		}
+		deleted, err := pruner.PruneExpiredByKeyPrefix(pruneCtx, notificationEmailDeliveryKeyPrefix, cutoff, notificationEmailDeliveryPruneBatch)
+		total += deleted
+		if err != nil {
+			return total, err
+		}
+		if deleted < int64(notificationEmailDeliveryPruneBatch) {
+			break
+		}
+	}
+	return total, nil
 }
 
 func (s *NotificationEmailService) ResolveRecipientLocale(ctx context.Context, userID int64, email string) string {

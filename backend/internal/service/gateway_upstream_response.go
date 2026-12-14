@@ -11,12 +11,15 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
@@ -223,6 +226,8 @@ func sanitizeStreamError(err error) string {
 		return "unexpected EOF"
 	case errors.Is(err, io.EOF):
 		return "EOF"
+	case errors.Is(err, ErrUpstreamContextCanceled):
+		return "upstream canceled"
 	case errors.Is(err, context.Canceled):
 		return "canceled"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -514,7 +519,7 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 	// credential scope error. This avoids requiring env-var tweaks in a fixed deploy.
 	if isClaudeCodeCredentialScopeError(upstreamMsg) && c != nil {
 		if v, ok := c.Get(claudeMimicDebugInfoKey); ok {
-			if line, ok := v.(string); ok && strings.TrimSpace(line) != "" {
+			if line := resolveClaudeMimicDebugInfo(v); strings.TrimSpace(line) != "" {
 				logger.LegacyPrintf("service.gateway", "[ClaudeMimicDebugOnError] status=%d request_id=%s %s",
 					resp.StatusCode,
 					resp.Header.Get("x-request-id"),
@@ -642,6 +647,13 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		}
 		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, summary)
 	default:
+		// Bedrock 内容过滤是请求级的确定性结果，按请求错误返回，客户端不应原样重试。
+		if account.IsBedrock() && isBedrockContentFilterError(resp.StatusCode, body) && upstreamMsg != "" {
+			statusCode = http.StatusBadRequest
+			errType = "invalid_request_error"
+			errMsg = upstreamMsg
+			break
+		}
 		statusCode, errType, _, errMsg = WrapUpstreamErrorForClientWithContext(c, resp.StatusCode, body)
 		if !IsUpstreamFinancialError(resp.StatusCode, body) && !IsUpstreamRequestBodyBudgetExhausted(body) {
 			if ContextShouldRedactUpstreamErrors(c) {
@@ -712,7 +724,7 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 
 	if isClaudeCodeCredentialScopeError(upstreamMsg) && c != nil {
 		if v, ok := c.Get(claudeMimicDebugInfoKey); ok {
-			if line, ok := v.(string); ok && strings.TrimSpace(line) != "" {
+			if line := resolveClaudeMimicDebugInfo(v); strings.TrimSpace(line) != "" {
 				logger.LegacyPrintf("service.gateway", "[ClaudeMimicDebugOnError] status=%d request_id=%s %s",
 					resp.StatusCode,
 					resp.Header.Get("x-request-id"),
@@ -914,6 +926,7 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ClientDisconnect:              streamResult.clientDisconnect,
+		IncompleteStream:              streamResult.incompleteStream && !nonBillable,
 		SearchCount:                   streamResult.usage.WebSearchRequests,
 	}
 }
@@ -970,12 +983,16 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
 
 	type scanEvent struct {
-		line string
-		err  error
+		line       []byte
+		err        error
+		ringEndPos uint64
 	}
 	// 独立 goroutine 读取上游，避免读取阻塞导致超时/keepalive无法处理
 	events := make(chan scanEvent, 16)
 	done := make(chan struct{})
+	scanDone := make(chan struct{})
+	lineRing := getOpenAISSELineRing()
+	var ringConsumed atomic.Uint64
 	sendEvent := func(ev scanEvent) bool {
 		select {
 		case events <- ev:
@@ -986,20 +1003,38 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 	var lastReadAt int64
 	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-	go func(scanBuf *sseScannerBuf64K) {
+	go func(scanBuf *sseScannerBuf64K, ring *openAISSELineRing) {
+		defer close(scanDone)
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				logSSEReaderPanic("service.gateway", "Gateway", recovered)
+				_ = sendEvent(scanEvent{err: errGatewaySSEPanic})
+			}
+		}()
+		var ringWrite uint64
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
-			if !sendEvent(scanEvent{line: scanner.Text()}) {
+			line, endPos := ring.copyLine(scanner.Bytes(), false, &ringWrite, &ringConsumed, canonicalAnthropicSSEEventLineBytes)
+			if !sendEvent(scanEvent{line: line, ringEndPos: endPos}) {
 				return
 			}
 		}
 		if err := scanner.Err(); err != nil {
 			_ = sendEvent(scanEvent{err: err})
 		}
-	}(scanBuf)
-	defer close(done)
+	}(scanBuf, lineRing)
+	defer func() {
+		close(done)
+		_ = resp.Body.Close()
+		select {
+		case <-scanDone:
+			putOpenAISSELineRing(lineRing)
+		case <-time.After(openAIStreamScannerShutdownTimeout):
+		}
+	}()
 
 	streamInterval := time.Duration(0)
 	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
@@ -1022,36 +1057,26 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		keepaliveInterval = time.Duration(s.cfg.Gateway.StreamKeepaliveInterval) * time.Second
 	}
 	var keepaliveTimer *time.Timer
+	var keepaliveCh <-chan time.Time
 	if keepaliveInterval > 0 {
 		keepaliveTimer = time.NewTimer(keepaliveInterval)
 		defer keepaliveTimer.Stop()
-	}
-	var keepaliveCh <-chan time.Time
-	if keepaliveTimer != nil {
 		keepaliveCh = keepaliveTimer.C
 	}
 	lastDataAt := time.Now()
-	resetKeepaliveTimer := func() {
-		if keepaliveTimer == nil {
-			return
-		}
-		if !keepaliveTimer.Stop() {
-			select {
-			case <-keepaliveTimer.C:
-			default:
-			}
-		}
-		keepaliveTimer.Reset(keepaliveInterval)
-	}
+	toolRewrite := toolNameRewriteFromContext(c)
+	firstEventFlushed := false
+	unflushedOutput := false
+	var pendingRingEndPos uint64
 
 	// 仅发送一次错误事件，避免多次写入导致协议混乱（写失败时尽力通知客户端）。
 	// 事件格式遵循 Anthropic SSE 标准：{"type":"error","error":{"type":<reason>,"message":<message>}}
 	// 这样 Anthropic SDK / Claude Code 等客户端能按标准 error 类型解析，UI 能显示具体错误文案，
 	// 服务端 ExtractUpstreamErrorMessage 也能从透传的 body 中提取 message。
 	errorEventSent := false
-	sendErrorEvent := func(reason, message string) {
+	sendErrorEvent := func(reason, message string) bool {
 		if errorEventSent {
-			return
+			return false
 		}
 		errorEventSent = true
 		if message == "" {
@@ -1068,18 +1093,23 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			// json.Marshal 不可能在已知 string-only 输入上失败，保守 fallback
 			body = []byte(fmt.Sprintf(`{"type":"error","error":{"type":%q,"message":%q}}`, reason, message))
 		}
-		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", body)
+		if _, werr := fmt.Fprintf(w, "event: error\ndata: %s\n\n", body); werr != nil {
+			return false
+		}
 		flusher.Flush()
+		MarkResponseCommitted(c)
 		if !clientOutputCommitted {
 			clientOutputCommitted = true
 			TriggerRequestBodyRelease(ctx, c, account)
 		}
+		return true
 	}
 
 	needModelReplace := originalModel != mappedModel
 	clientDisconnected := false // 客户端断开标志；断开后立即关闭上游，不再排空
 	sawTerminalEvent := false
 	progress := &anthropicStreamProgress{}
+	runawayOutputLimit := resolveRunawayStreamOutputLimit(resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel))
 	clientWatch := newAnthropicClientWatch(ctx, c, resp.Body)
 	defer clientWatch.stop()
 	defer func() {
@@ -1107,11 +1137,33 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 	pendingEventLines := make([]string, 0, 4)
 	lastObservedOutputBytes := 0
+	var sseWriteBuf []byte
+	var sseUnescapeBuf []byte
 
-	processSSEEvent := func(lines []string) ([]string, string, *sseUsagePatch, error) {
+	const sseLoopScratchRetainCap = 64 << 10
+
+	formatSSEBlock := func(eventName, payload string) []byte {
+		need := len("data: \n\n") + len(payload)
+		if eventName != "" {
+			need += len("event: \n") + len(eventName)
+		}
+		buf := slices.Grow(sseWriteBuf[:0], need)
+		if eventName != "" {
+			buf = append(buf, "event: "...)
+			buf = append(buf, eventName...)
+			buf = append(buf, '\n')
+		}
+		buf = append(buf, "data: "...)
+		buf = append(buf, payload...)
+		buf = append(buf, '\n', '\n')
+		sseWriteBuf = buf
+		return buf
+	}
+
+	processSSEEvent := func(lines []string) ([]byte, bool, bool, *sseUsagePatch, error) {
 		lastObservedOutputBytes = 0
 		if len(lines) == 0 {
-			return nil, "", nil, nil
+			return nil, false, false, nil, nil
 		}
 
 		eventName := ""
@@ -1132,39 +1184,125 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 
 		if eventName == "error" {
-			return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
+			return nil, dataLine != "", false, nil, &sseStreamErrorEventError{RawData: strings.Clone(dataLine)}
 		}
 
 		if dataLine == "" {
-			return []string{strings.Join(lines, "\n") + "\n\n"}, "", nil, nil
+			need := 2
+			for _, line := range lines {
+				need += len(line) + 1
+			}
+			buf := slices.Grow(sseWriteBuf[:0], need)
+			for i, line := range lines {
+				if i > 0 {
+					buf = append(buf, '\n')
+				}
+				buf = append(buf, line...)
+			}
+			buf = append(buf, '\n', '\n')
+			sseWriteBuf = buf
+			return buf, false, false, nil, nil
 		}
 
 		if dataLine == "[DONE]" {
 			sawTerminalEvent = true
-			block := ""
-			if eventName != "" {
-				block = "event: " + eventName + "\n"
+			return formatSSEBlock(eventName, dataLine), true, true, nil, nil
+		}
+
+		dataBytes := unsafe.Slice(unsafe.StringData(dataLine), len(dataLine))
+
+		// Fast path for 98%+ high-frequency SSE frames (content_block_delta, ping,
+		// content_block_stop, message_stop, content_block_start) without map[string]any
+		// unmarshaling or redundant gjson rescans.
+		if fast, handled := scanAnthropicFastSSEFrame(dataLine, dataBytes); handled {
+			if !validJSON(dataBytes) {
+				return formatSSEBlock(eventName, dataLine), true, false, nil, nil
 			}
-			block += "data: " + dataLine + "\n\n"
-			return []string{block}, dataLine, nil, nil
+			eventType := fast.eventType
+			if eventName == "" {
+				eventName = eventType
+			}
+			switch eventType {
+			case "content_block_delta":
+				lastObservedOutputBytes, sseUnescapeBuf = observeAnthropicFastDeltaProgress(progress, fast.deltaType, fast.deltaPayloadRaw, sseUnescapeBuf)
+				if cap(sseUnescapeBuf) > sseLoopScratchRetainCap {
+					sseUnescapeBuf = nil
+				}
+				if useNoopDeltaKeepalive && fast.hasIndex && claudeCodeKeepaliveFieldForDeltaType(fast.deltaType) != "" {
+					noopDeltaKeepaliveBlockIndex = fast.index
+					noopDeltaKeepaliveDeltaType = strings.Clone(fast.deltaType)
+				}
+			case "content_block_start":
+				lastObservedOutputBytes, sseUnescapeBuf = observeAnthropicFastStartProgress(progress, fast.blockType, fast.blockPayloadRaw, sseUnescapeBuf)
+				if cap(sseUnescapeBuf) > sseLoopScratchRetainCap {
+					sseUnescapeBuf = nil
+				}
+				if useNoopDeltaKeepalive && fast.hasIndex {
+					noopDeltaKeepaliveBlockIndex = -1
+					noopDeltaKeepaliveDeltaType = ""
+					if deltaType := claudeCodeKeepaliveDeltaTypeForContentBlock(fast.blockType); deltaType != "" {
+						noopDeltaKeepaliveBlockIndex = fast.index
+						noopDeltaKeepaliveDeltaType = deltaType
+					}
+				}
+			case "content_block_stop":
+				if useNoopDeltaKeepalive && fast.hasIndex && fast.index == noopDeltaKeepaliveBlockIndex {
+					noopDeltaKeepaliveBlockIndex = -1
+					noopDeltaKeepaliveDeltaType = ""
+				}
+			case "message_stop":
+				sawTerminalEvent = true
+				if useNoopDeltaKeepalive {
+					noopDeltaKeepaliveBlockIndex = -1
+					noopDeltaKeepaliveDeltaType = ""
+				}
+			}
+			if !sawTerminalEvent && strings.EqualFold(eventName, "message_stop") {
+				sawTerminalEvent = true
+			}
+			return formatSSEBlock(eventName, dataLine), true, false, nil, nil
+		}
+
+		// Typed lifecycle path for message_start / message_delta (and non-mutating frames)
+		// avoids map[string]any unless a field rewrite (Kimi cached_tokens, cache TTL
+		// override, or model replacement) actually triggers.
+		if lifecycle, ok := parseAnthropicSSELifecycleEvent(dataBytes); ok {
+			eventType := lifecycle.Type
+			if eventType == "error" || upstreamFinancialFailureEnvelopeText(dataLine) {
+				return nil, true, false, nil, &sseStreamErrorEventError{RawData: strings.Clone(dataLine)}
+			}
+			if eventType == "message_start" || eventType == "message_delta" {
+				overrideTarget, hasOverride := s.resolveCacheTTLUsageOverrideTarget(ctx, getAPIKeyFromContext(c), account)
+				if !lifecycle.needsJSONRewrite(needModelReplace, mappedModel, hasOverride, overrideTarget) {
+					if eventType == "message_start" || lifecycle.Model != "" || (lifecycle.Message != nil && lifecycle.Message.Model != "") {
+						observer.ObserveAnthropic(dataBytes)
+					}
+					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens.isNumber && lifecycle.Usage.OutputTokens.val > 0 {
+						progress.outputReported = true
+					}
+					if eventName == "" {
+						eventName = eventType
+					}
+					usagePatch := lifecycle.extractUsagePatch()
+					if strings.EqualFold(eventName, "message_stop") {
+						sawTerminalEvent = true
+					}
+					return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
+				}
+			}
 		}
 
 		var event map[string]any
-		if err := json.Unmarshal([]byte(dataLine), &event); err != nil {
+		if err := json.Unmarshal(dataBytes, &event); err != nil {
 			// JSON 解析失败，直接透传原始数据
-			block := ""
-			if eventName != "" {
-				block = "event: " + eventName + "\n"
-			}
-			block += "data: " + dataLine + "\n\n"
-			return []string{block}, dataLine, nil, nil
+			return formatSSEBlock(eventName, dataLine), true, false, nil, nil
 		}
 
 		eventType, _ := event["type"].(string)
-		if eventType == "error" || upstreamFinancialFailureEnvelope([]byte(dataLine)) {
-			return nil, dataLine, nil, &sseStreamErrorEventError{RawData: dataLine}
+		if eventType == "error" || upstreamFinancialFailureEnvelopeText(dataLine) {
+			return nil, true, false, nil, &sseStreamErrorEventError{RawData: strings.Clone(dataLine)}
 		}
-		observer.ObserveAnthropic([]byte(dataLine))
+		observer.ObserveAnthropic(dataBytes)
 		lastObservedOutputBytes = progress.observeData(dataLine)
 		if eventName == "" {
 			eventName = eventType
@@ -1222,17 +1360,19 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		// Cache TTL Override: 重写 SSE 事件中的 cache_creation 分类。
 		// 优先级：密钥 > 账号 > 全局（见 resolveCacheTTLUsageOverrideTarget）。
-		if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, getAPIKeyFromContext(c), account); ok {
-			if eventType == "message_start" {
-				if msg, ok := event["message"].(map[string]any); ok {
-					if u, ok := msg["usage"].(map[string]any); ok {
-						eventChanged = rewriteCacheCreationJSON(u, overrideTarget) || eventChanged
+		if eventType == "message_start" || eventType == "message_delta" {
+			if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, getAPIKeyFromContext(c), account); ok {
+				if eventType == "message_start" {
+					if msg, ok := event["message"].(map[string]any); ok {
+						if u, ok := msg["usage"].(map[string]any); ok {
+							eventChanged = rewriteCacheCreationJSON(u, overrideTarget) || eventChanged
+						}
 					}
 				}
-			}
-			if eventType == "message_delta" {
-				if u, ok := event["usage"].(map[string]any); ok {
-					eventChanged = rewriteCacheCreationJSON(u, overrideTarget) || eventChanged
+				if eventType == "message_delta" {
+					if u, ok := event["usage"].(map[string]any); ok {
+						eventChanged = rewriteCacheCreationJSON(u, overrideTarget) || eventChanged
+					}
 				}
 			}
 		}
@@ -1251,31 +1391,16 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			sawTerminalEvent = true
 		}
 		if !eventChanged {
-			block := ""
-			if eventName != "" {
-				block = "event: " + eventName + "\n"
-			}
-			block += "data: " + dataLine + "\n\n"
-			return []string{block}, dataLine, usagePatch, nil
+			return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
 		}
 
 		newData, err := json.Marshal(event)
 		if err != nil {
 			// 序列化失败，直接透传原始数据
-			block := ""
-			if eventName != "" {
-				block = "event: " + eventName + "\n"
-			}
-			block += "data: " + dataLine + "\n\n"
-			return []string{block}, dataLine, usagePatch, nil
+			return formatSSEBlock(eventName, dataLine), true, false, usagePatch, nil
 		}
 
-		block := ""
-		if eventName != "" {
-			block = "event: " + eventName + "\n"
-		}
-		block += "data: " + string(newData) + "\n\n"
-		return []string{block}, string(newData), usagePatch, nil
+		return formatSSEBlock(eventName, jsonView(newData)), true, false, usagePatch, nil
 	}
 
 	goneResult := func(cause error) (*streamingResult, error) {
@@ -1283,15 +1408,18 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 	}
 
 	for {
-		if !clientDisconnected && clientWatch.isGone() {
+		if !clientDisconnected && clientWatch.isGoneFast() {
 			markClientGone("request context ended")
 		}
 		select {
 		case ev, ok := <-events:
 			if !ok {
+				if unflushedOutput && !clientDisconnected {
+					flusher.Flush()
+				}
 				// 上游完成，返回结果
 				if !sawTerminalEvent {
-					if clientDisconnected || clientWatch.isGone() {
+					if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 						markClientGone("request context ended")
 						return goneResult(errors.New("missing terminal event"))
 					}
@@ -1300,24 +1428,30 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 			}
 			if ev.err != nil {
+				if unflushedOutput && !clientDisconnected {
+					flusher.Flush()
+				}
 				if sawTerminalEvent {
 					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}, nil
 				}
+				if errors.Is(ev.err, errGatewaySSEPanic) {
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, errGatewaySSEPanic
+				}
 				// 客户端已走（写失败或请求 context 结束）：上游是被我们自己关掉的，
 				// 读错误只是关闭的结果，不是上游故障。
-				if clientDisconnected || clientWatch.isGone() {
+				if isClientStreamDisconnect(ctx, c, clientDisconnected, clientWatch.isGone()) {
 					markClientGone("request context ended")
 					return goneResult(ev.err)
 				}
-				// 检测 context 取消（上游 context 被租约方取消等）
-				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true}, fmt.Errorf("stream usage incomplete: %w", ev.err)
-				}
+				// 客户端未断开却收到 context.Canceled / context.DeadlineExceeded：属于上游/传输中断
+				// 而非客户端断开；剥离 context.Canceled 链并交由下方上游读错误路径处理
+				// （尚未写任何输出时走 failover 不计费，已写输出按真实产出结算）。
+				readErr := normalizeNonClientCancelError(ev.err)
 				// 客户端未断开，正常的错误处理
-				if errors.Is(ev.err, bufio.ErrTooLong) {
-					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, ev.err)
+				if errors.Is(readErr, bufio.ErrTooLong) {
+					logger.LegacyPrintf("service.gateway", "SSE line too long: account=%d max_size=%d error=%v", account.ID, maxLineSize, readErr)
 					sendErrorEvent("response_too_large", fmt.Sprintf("upstream SSE line exceeded %d bytes", maxLineSize))
-					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, ev.err
+					return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, readErr
 				}
 				// 上游中途读错误（unexpected EOF / connection reset 等，常见于 HTTP/2 GOAWAY）：
 				// 若尚未向客户端写过任何字节，包成 UpstreamFailoverError 让 handler 层走 failover/重试。
@@ -1325,7 +1459,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				// 注意:面向客户端的 disconnectMsg 必须用 sanitizeStreamError 剥离地址,
 				// 默认 *net.OpError 的 Error() 会泄露内部 IP/端口和上游地址。完整 ev.err
 				// 仅在下方 LegacyPrintf 内部日志中保留供运维诊断。
-				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(ev.err)
+				disconnectMsg := "upstream stream disconnected: " + sanitizeStreamError(readErr)
 				if !c.Writer.Written() {
 					logger.LegacyPrintf("service.gateway", "Upstream stream read error before any client output (account=%d), failing over: %v", account.ID, ev.err)
 					body, _ := json.Marshal(map[string]any{
@@ -1342,38 +1476,85 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 				sendErrorEvent("stream_read_error", disconnectMsg)
-				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", ev.err)
+				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("stream read error: %w", readErr)
 			}
-			line := ev.line
+			line := jsonView(ev.line)
 			trimmed := strings.TrimSpace(line)
 
 			if trimmed == "" {
 				if len(pendingEventLines) == 0 {
+					if ev.ringEndPos != 0 {
+						ringConsumed.Store(ev.ringEndPos)
+					}
 					continue
 				}
 
-				outputBlocks, data, usagePatch, err := processSSEEvent(pendingEventLines)
+				outputBlock, hasData, isDone, usagePatch, err := processSSEEvent(pendingEventLines)
 				pendingEventLines = pendingEventLines[:0]
+				if ev.ringEndPos != 0 {
+					ringConsumed.Store(ev.ringEndPos)
+					pendingRingEndPos = 0
+				} else if pendingRingEndPos != 0 {
+					ringConsumed.Store(pendingRingEndPos)
+					pendingRingEndPos = 0
+				}
 				if err != nil {
+					if unflushedOutput && !clientDisconnected {
+						flusher.Flush()
+					}
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: true, nonBillableUpstreamError: true}, nil
 					}
 					return nil, err
 				}
+				if runawayOutputLimit > 0 && !sawTerminalEvent && progress.bpeApproxTokens() > runawayOutputLimit {
+					_ = resp.Body.Close()
+					logger.LegacyPrintf("service.gateway", "[Anthropic] Aborting runaway upstream stream: account=%d model=%s bpe_approx_tokens=%d limit=%d", accountID, originalModel, progress.bpeApproxTokens(), runawayOutputLimit)
+					setOpsUpstreamError(c, http.StatusBadGateway, anthropicRunawayStreamErrorMessage, "")
+					MarkOpsStreamFailure(c, "upstream_stream_runaway", "", anthropicRunawayStreamErrorMessage, http.StatusBadGateway)
+					wroteErr := false
+					if !clientDisconnected {
+						wroteErr = sendErrorEvent("upstream_error", anthropicRunawayStreamErrorMessage)
+						if !wroteErr {
+							markClientGone("runaway error event write failed")
+						}
+					}
+					if clientDisconnected {
+						MarkResponseCommitted(c)
+					}
+					res := &streamingResult{
+						usage:                    usage,
+						firstTokenMs:             firstTokenMs,
+						clientDisconnect:         clientDisconnected,
+						nonBillableUpstreamError: true,
+					}
+					streamErr := &AnthropicPassthroughStreamError{
+						StatusCode:      http.StatusBadGateway,
+						ErrorType:       "upstream_error",
+						Message:         anthropicRunawayStreamErrorMessage,
+						ResponseWritten: wroteErr || clientDisconnected,
+					}
+					return res, streamErr
+				}
 
-				for _, block := range outputBlocks {
+				if len(outputBlock) > 0 {
 					wroteBlock := false
 					if !clientDisconnected {
-						restored := reverseToolNamesIfPresent(c, []byte(block))
-						if _, werr := fmt.Fprint(w, string(restored)); werr != nil {
+						restored := restoreToolNamesInBytes(outputBlock, toolRewrite)
+						if _, werr := w.Write(restored); werr != nil {
 							// 立即关闭上游，不再排空。不 break：本事件携带的 usage 仍要合并，
 							// 已读入队列的帧也继续处理；后续写入由 clientDisconnected 守卫跳过。
 							markClientGone("client write failed")
 						} else {
-							flusher.Flush()
 							wroteBlock = true
 							lastDataAt = time.Now()
-							resetKeepaliveTimer()
+							if len(events) == 0 || !firstEventFlushed || sawTerminalEvent || isDone {
+								flusher.Flush()
+								firstEventFlushed = true
+								unflushedOutput = false
+							} else {
+								unflushedOutput = true
+							}
 							// 输出块计量：累加已发可见/思考/工具输出字节作 token 上界，跨预扣窗口时补扣。
 							// 补扣失败中止上游流并返回错误，避免继续产生无法结算的输出
 							// 成本。tracker 为 nil 时逐块零开销。
@@ -1381,8 +1562,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 							lastObservedOutputBytes = 0
 							if observedBytes > 0 {
 								if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamBalanceGuardCtx, observedBytes); topUpErr != nil {
-									if data != "" {
-										if firstTokenMs == nil && data != "[DONE]" {
+									if unflushedOutput {
+										flusher.Flush()
+									}
+									if hasData {
+										if firstTokenMs == nil && !isDone {
 											ms := int(time.Since(startTime).Milliseconds())
 											firstTokenMs = &ms
 										}
@@ -1403,8 +1587,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 							}
 						}
 					}
-					if data != "" {
-						if firstTokenMs == nil && data != "[DONE]" {
+					if cap(sseWriteBuf) > sseLoopScratchRetainCap {
+						sseWriteBuf = nil
+					}
+					if hasData {
+						if firstTokenMs == nil && !isDone {
 							ms := int(time.Since(startTime).Milliseconds())
 							firstTokenMs = &ms
 						}
@@ -1427,6 +1614,13 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 
 			pendingEventLines = append(pendingEventLines, line)
+			if ev.ringEndPos != 0 {
+				pendingRingEndPos = ev.ringEndPos
+			}
+			if unflushedOutput && !clientDisconnected && len(events) == 0 {
+				flusher.Flush()
+				unflushedOutput = false
+			}
 
 		case <-intervalCh:
 			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
@@ -1446,10 +1640,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 		case <-keepaliveCh:
 			if clientDisconnected {
+				keepaliveCh = nil
 				continue
 			}
-			if time.Since(lastDataAt) < keepaliveInterval {
-				resetKeepaliveTimer()
+			if elapsed := time.Since(lastDataAt); elapsed < keepaliveInterval {
+				keepaliveTimer.Reset(keepaliveInterval - elapsed)
 				continue
 			}
 			keepaliveBlock := "event: ping\ndata: {\"type\": \"ping\"}\n\n"
@@ -1460,15 +1655,17 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 			if _, werr := fmt.Fprint(w, keepaliveBlock); werr != nil {
 				markClientGone("keepalive write failed")
+				keepaliveCh = nil
 				continue
 			}
 			flusher.Flush()
+			unflushedOutput = false
 			if !clientOutputCommitted {
 				clientOutputCommitted = true
 				TriggerRequestBodyRelease(ctx, c, account)
 			}
 			lastDataAt = time.Now()
-			resetKeepaliveTimer()
+			keepaliveTimer.Reset(keepaliveInterval)
 		}
 	}
 
@@ -1505,7 +1702,8 @@ type sseUsagePatch struct {
 	webSearchRequests        int
 	hasWebSearchRequests     bool
 	// refusal：message_delta.delta.stop_reason == "refusal"。该事件可以不带 usage。
-	refusal bool
+	refusal                              bool
+	cacheCreationRecoveredFromIterations bool
 }
 
 func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePatch {
@@ -1553,6 +1751,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.webSearchRequests = v
 			patch.hasWebSearchRequests = true
 		}
+		mergeAnthropicUsageIterationsFromMap(usageObj, patch)
 		return patch
 
 	case "message_delta":
@@ -1615,6 +1814,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.webSearchRequests = v
 			patch.hasWebSearchRequests = true
 		}
+		mergeAnthropicUsageIterationsFromMap(usageObj, patch)
 		return patch
 	}
 
@@ -1683,6 +1883,9 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 			usage.CacheCreation5mTokens = 0
 			usage.CacheCreation1hTokens = 0
 		}
+	}
+	if patch.cacheCreationRecoveredFromIterations {
+		usage.CacheCreationRecoveredFromIterations = true
 	}
 	if patch.hasCacheReadInput {
 		usage.CacheReadInputTokens = patch.cacheReadInputTokens
@@ -1877,7 +2080,15 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 
 	// 解析usage
 	var response struct {
-		Usage ClaudeUsage `json:"usage"`
+		StopReason string `json:"stop_reason"`
+		Usage      struct {
+			ClaudeUsage
+			CacheCreation *struct {
+				Ephemeral5mInputTokens *int `json:"ephemeral_5m_input_tokens"`
+				Ephemeral1hInputTokens *int `json:"ephemeral_1h_input_tokens"`
+			} `json:"cache_creation"`
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		if resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
@@ -1885,38 +2096,51 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		}
 		return nil, fmt.Errorf("parse response: %w", err)
 	}
+	usage := response.Usage.ClaudeUsage
 	// 违规拒答：只看顶层结构化 stop_reason，不看正文。
-	response.Usage.noteStopReason(gjson.GetBytes(body, "stop_reason").String())
+	usage.noteStopReason(response.StopReason)
 
 	// 解析嵌套的 cache_creation 对象中的 5m/1h 明细
-	cc5m := gjson.GetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens")
-	cc1h := gjson.GetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens")
-	if cc5m.Exists() || cc1h.Exists() {
-		response.Usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
-		response.Usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
+	if cc := response.Usage.CacheCreation; cc != nil && (cc.Ephemeral5mInputTokens != nil || cc.Ephemeral1hInputTokens != nil) {
+		if cc.Ephemeral5mInputTokens != nil {
+			usage.CacheCreation5mTokens = clampNonNegativeInt(*cc.Ephemeral5mInputTokens)
+		}
+		if cc.Ephemeral1hInputTokens != nil {
+			usage.CacheCreation1hTokens = clampNonNegativeInt(*cc.Ephemeral1hInputTokens)
+		}
 	}
-	clampNonNegativeClaudeUsage(&response.Usage)
-
-	// 兼容 Kimi cached_tokens → cache_read_input_tokens
-	if response.Usage.CacheReadInputTokens == 0 {
-		cachedTokens := gjson.GetBytes(body, "usage.cached_tokens").Int()
-		if cachedTokens > 0 {
-			response.Usage.CacheReadInputTokens = int(cachedTokens)
-			if newBody, err := sjson.SetBytes(body, "usage.cache_read_input_tokens", cachedTokens); err == nil {
-				body = newBody
+	mergeAnthropicUsageIterations(gjson.GetBytes(body, "usage"), &usage)
+	clampNonNegativeClaudeUsage(&usage)
+	nonBillable := anthropicNonStreamingUpstreamError(body) || resp.StatusCode >= http.StatusBadRequest
+	if !nonBillable && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
+		if deliveredOut := estimateAnthropicNonStreamOutputTokens(body); deliveredOut > 0 {
+			modelMax := resolveModelMaxOutputTokens(s.billingService, account, mappedModel, originalModel)
+			clamped, _ := clampIncompleteOutputTokens(deliveredOut, resolveIncompleteOutputTokenCap(0, modelMax))
+			if clamped > 0 {
+				usage.OutputTokens = clamped
 			}
 		}
 	}
 
+	// 兼容 Kimi cached_tokens → cache_read_input_tokens
+	if usage.CacheReadInputTokens == 0 && response.Usage.CachedTokens > 0 {
+		cachedTokens := response.Usage.CachedTokens
+		usage.CacheReadInputTokens = cachedTokens
+		if newBody, err := sjson.SetBytes(body, "usage.cache_read_input_tokens", cachedTokens); err == nil {
+			body = newBody
+		}
+	}
+	response.Usage.ClaudeUsage = usage
+
 	// Cache TTL Override: 重写 non-streaming 响应中的 cache_creation 分类。
 	// 优先级：密钥 > 账号 > 全局（见 resolveCacheTTLUsageOverrideTarget）。
 	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, getAPIKeyFromContext(c), account); ok {
-		if applyCacheTTLOverride(&response.Usage, overrideTarget) {
+		if applyCacheTTLOverride(&usage, overrideTarget) {
 			// 同步更新 body JSON 中的嵌套 cache_creation 对象
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens", response.Usage.CacheCreation5mTokens); err == nil {
+			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_5m_input_tokens", usage.CacheCreation5mTokens); err == nil {
 				body = newBody
 			}
-			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens", response.Usage.CacheCreation1hTokens); err == nil {
+			if newBody, err := sjson.SetBytes(body, "usage.cache_creation.ephemeral_1h_input_tokens", usage.CacheCreation1hTokens); err == nil {
 				body = newBody
 			}
 		}
@@ -1942,7 +2166,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, mappedModel, body)
 
-	return &anthropicNonStreamingResult{ClaudeUsage: &response.Usage, nonBillableUpstreamError: anthropicNonStreamingUpstreamError(body)}, nil
+	return &anthropicNonStreamingResult{ClaudeUsage: &usage, nonBillableUpstreamError: nonBillable}, nil
 }
 
 // replaceModelInResponseBody 替换响应体中的model字段
@@ -1974,4 +2198,798 @@ func reconcileCachedTokens(usage map[string]any) bool {
 	}
 	usage["cache_read_input_tokens"] = cached
 	return true
+}
+
+type anthropicFastSSEFrame struct {
+	eventType       string
+	index           int
+	hasIndex        bool
+	deltaType       string
+	deltaPayloadRaw string
+	blockType       string
+	blockPayloadRaw string
+}
+
+// scanAnthropicFastSSEFrame parses high-frequency Anthropic SSE frames
+// (content_block_delta, content_block_start, content_block_stop, ping,
+// message_stop) in a single zero-allocation pass without map[string]any.
+// Any frame carrying error/message/model/usage/status/response fields, escaped
+// keys, duplicate keys, or unknown event types returns handled=false so the
+// caller defers to the lifecycle/map path.
+func scanAnthropicFastSSEFrame(dataLine string, dataBytes []byte) (anthropicFastSSEFrame, bool) {
+	var out anthropicFastSSEFrame
+	if len(dataBytes) < 2 {
+		return out, false
+	}
+	var (
+		seenType, seenIndex, seenDelta, seenBlock bool
+		hasSpecial                                bool
+		deltaRaw, blockRaw, indexRaw              string
+	)
+	ok := jsonForEachMember(dataLine, func(key, val string) bool {
+		switch key {
+		case "type":
+			if seenType {
+				hasSpecial = true
+				return false
+			}
+			seenType = true
+			evType, plain := jsonPlainString(val)
+			if !plain || evType == "" {
+				hasSpecial = true
+				return false
+			}
+			out.eventType = evType
+		case "index":
+			if seenIndex {
+				hasSpecial = true
+				return false
+			}
+			seenIndex = true
+			indexRaw = val
+		case "delta":
+			if seenDelta {
+				hasSpecial = true
+				return false
+			}
+			seenDelta = true
+			deltaRaw = val
+		case "content_block":
+			if seenBlock {
+				hasSpecial = true
+				return false
+			}
+			seenBlock = true
+			blockRaw = val
+		case "error", "errors", "response", "status", "message", "model", "usage":
+			hasSpecial = true
+			return false
+		}
+		return true
+	})
+	if !ok || hasSpecial || !seenType {
+		return out, false
+	}
+	switch out.eventType {
+	case "ping", "message_stop":
+		return out, true
+	case "content_block_stop":
+		if seenIndex {
+			if idx, ok := parseAnthropicFastJSONInt(indexRaw); ok {
+				out.index = idx
+				out.hasIndex = true
+			} else if indexRaw != "null" {
+				return out, false
+			}
+		}
+		return out, true
+	case "content_block_delta":
+		if seenIndex {
+			if idx, ok := parseAnthropicFastJSONInt(indexRaw); ok {
+				out.index = idx
+				out.hasIndex = true
+			} else if indexRaw != "null" {
+				return out, false
+			}
+		}
+		if seenDelta && len(deltaRaw) > 0 && deltaRaw[0] == '{' {
+			var (
+				seenDeltaType    bool
+				deltaScanInvalid bool
+				textRaw          string
+				thinkingRaw      string
+				partialRaw       string
+				contentRaw       string
+			)
+			deltaOK := jsonForEachMember(deltaRaw, func(key, val string) bool {
+				switch key {
+				case "type":
+					if seenDeltaType {
+						deltaScanInvalid = true
+						return false
+					}
+					seenDeltaType = true
+					dt, plain := jsonPlainString(val)
+					if !plain {
+						deltaScanInvalid = true
+						return false
+					}
+					out.deltaType = dt
+				case "text":
+					if textRaw != "" {
+						deltaScanInvalid = true
+						return false
+					}
+					textRaw = val
+				case "thinking":
+					if thinkingRaw != "" {
+						deltaScanInvalid = true
+						return false
+					}
+					thinkingRaw = val
+				case "partial_json":
+					if partialRaw != "" {
+						deltaScanInvalid = true
+						return false
+					}
+					partialRaw = val
+				case "content":
+					if contentRaw != "" {
+						deltaScanInvalid = true
+						return false
+					}
+					contentRaw = val
+				}
+				return true
+			})
+			if !deltaOK || deltaScanInvalid {
+				return out, false
+			}
+			switch out.deltaType {
+			case "text_delta":
+				out.deltaPayloadRaw = textRaw
+			case "thinking_delta":
+				out.deltaPayloadRaw = thinkingRaw
+			case "input_json_delta":
+				out.deltaPayloadRaw = partialRaw
+			case "compaction_delta":
+				out.deltaPayloadRaw = contentRaw
+			}
+		} else if seenDelta && deltaRaw != "null" {
+			return out, false
+		}
+		return out, true
+	case "content_block_start":
+		if seenIndex {
+			if idx, ok := parseAnthropicFastJSONInt(indexRaw); ok {
+				out.index = idx
+				out.hasIndex = true
+			} else if indexRaw != "null" {
+				return out, false
+			}
+		}
+		if seenBlock && len(blockRaw) > 0 && blockRaw[0] == '{' {
+			var (
+				seenBlockType    bool
+				blockScanInvalid bool
+				textRaw          string
+				thinkingRaw      string
+				nameRaw          string
+				contentRaw       string
+				dataRaw          string
+			)
+			blockOK := jsonForEachMember(blockRaw, func(key, val string) bool {
+				switch key {
+				case "type":
+					if seenBlockType {
+						blockScanInvalid = true
+						return false
+					}
+					seenBlockType = true
+					bt, plain := jsonPlainString(val)
+					if !plain {
+						blockScanInvalid = true
+						return false
+					}
+					out.blockType = bt
+				case "text":
+					if textRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					textRaw = val
+				case "thinking":
+					if thinkingRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					thinkingRaw = val
+				case "name":
+					if nameRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					nameRaw = val
+				case "content":
+					if contentRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					contentRaw = val
+				case "data":
+					if dataRaw != "" {
+						blockScanInvalid = true
+						return false
+					}
+					dataRaw = val
+				}
+				return true
+			})
+			if !blockOK || blockScanInvalid {
+				return out, false
+			}
+			switch out.blockType {
+			case "text":
+				out.blockPayloadRaw = textRaw
+			case "thinking":
+				out.blockPayloadRaw = thinkingRaw
+			case "tool_use", "server_tool_use", "mcp_tool_use":
+				out.blockPayloadRaw = nameRaw
+			case "compaction":
+				out.blockPayloadRaw = contentRaw
+			case "redacted_thinking":
+				out.blockPayloadRaw = dataRaw
+			}
+		} else if seenBlock && blockRaw != "null" {
+			return out, false
+		}
+		return out, true
+	default:
+		return out, false
+	}
+}
+
+func parseAnthropicFastJSONInt(raw string) (int, bool) {
+	if raw == "" {
+		return 0, false
+	}
+	if i, err := strconv.Atoi(raw); err == nil {
+		return i, true
+	}
+	if f, err := strconv.ParseFloat(raw, 64); err == nil {
+		return int(f), true
+	}
+	return 0, false
+}
+
+func observeAnthropicFastMeterPayload(meter *anthropicOutputMeter, raw string, scratch []byte) (int, []byte) {
+	if meter == nil || raw == "" || raw == "null" || raw == `""` {
+		return 0, scratch
+	}
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		return meter.addJSONRaw(unsafe.Slice(unsafe.StringData(raw), len(raw))), scratch
+	}
+	decoded := appendGJSONRawAsString(scratch[:0], raw)
+	if len(decoded) > 0 {
+		meter.add(jsonView(decoded))
+	}
+	return len(decoded), decoded
+}
+
+func observeAnthropicFastDeltaProgress(progress *anthropicStreamProgress, deltaType, payloadRaw string, scratch []byte) (int, []byte) {
+	if progress == nil || payloadRaw == "" {
+		return 0, scratch
+	}
+	switch deltaType {
+	case "text_delta", "compaction_delta":
+		return observeAnthropicFastMeterPayload(&progress.text, payloadRaw, scratch)
+	case "thinking_delta":
+		return observeAnthropicFastMeterPayload(&progress.thinking, payloadRaw, scratch)
+	case "input_json_delta":
+		return observeAnthropicFastMeterPayload(&progress.tool, payloadRaw, scratch)
+	default:
+		return 0, scratch
+	}
+}
+
+func observeAnthropicFastStartProgress(progress *anthropicStreamProgress, blockType, payloadRaw string, scratch []byte) (int, []byte) {
+	if progress == nil || payloadRaw == "" {
+		return 0, scratch
+	}
+	switch blockType {
+	case "text", "compaction":
+		return observeAnthropicFastMeterPayload(&progress.text, payloadRaw, scratch)
+	case "thinking":
+		return observeAnthropicFastMeterPayload(&progress.thinking, payloadRaw, scratch)
+	case "tool_use", "server_tool_use", "mcp_tool_use":
+		return observeAnthropicFastMeterPayload(&progress.tool, payloadRaw, scratch)
+	case "redacted_thinking":
+		if len(payloadRaw) >= 2 && payloadRaw[0] == '"' && payloadRaw[len(payloadRaw)-1] == '"' {
+			decLen := apicompat.JSONStringDecodedLen(unsafe.Slice(unsafe.StringData(payloadRaw), len(payloadRaw)))
+			if toks := apicompat.EstimateEncryptedBlobTokens(decLen); toks > 0 {
+				progress.redactedThinkingTokens += toks
+				return toks * 4, scratch
+			}
+		}
+		return 0, scratch
+	default:
+		return 0, scratch
+	}
+}
+
+type anthropicFlexibleInt struct {
+	val      int
+	valid    bool
+	isNumber bool
+}
+
+func decodeAnthropicLifecycleJSONString(raw string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	if strings.IndexByte(raw, '\\') < 0 {
+		return raw[1 : len(raw)-1], true
+	}
+	var s string
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// parseAnthropicFlexibleIntRaw mirrors encoding/json -> map[string]any +
+// parseSSEUsageInt semantics for a single raw JSON value. Returning a zero
+// anthropicFlexibleInt on non-numeric / non-integer values guarantees that a
+// duplicate key (e.g. `"output_tokens":42,"output_tokens":false`) clears the
+// earlier value just like map[string]any overwriting the key.
+func parseAnthropicFlexibleIntRaw(raw string) anthropicFlexibleInt {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 {
+		return anthropicFlexibleInt{}
+	}
+	if raw[0] == '"' {
+		if s, ok := decodeAnthropicLifecycleJSONString(raw); ok {
+			if parsed, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+				return anthropicFlexibleInt{val: parsed, valid: true}
+			}
+		}
+		return anthropicFlexibleInt{}
+	}
+	if raw[0] == '-' || (raw[0] >= '0' && raw[0] <= '9') {
+		if len(raw) <= 15 {
+			if parsed, err := strconv.Atoi(raw); err == nil {
+				return anthropicFlexibleInt{val: parsed, valid: true, isNumber: true}
+			}
+		}
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
+			return anthropicFlexibleInt{val: int(parsed), valid: true, isNumber: true}
+		}
+	}
+	return anthropicFlexibleInt{}
+}
+
+type anthropicSSECacheCreation struct {
+	Ephemeral5mInputTokens anthropicFlexibleInt
+	Ephemeral1hInputTokens anthropicFlexibleInt
+}
+
+type anthropicSSEServerToolUse struct {
+	WebSearchRequests anthropicFlexibleInt
+}
+
+type anthropicSSEUsage struct {
+	InputTokens              anthropicFlexibleInt
+	OutputTokens             anthropicFlexibleInt
+	CacheCreationInputTokens anthropicFlexibleInt
+	CacheReadInputTokens     anthropicFlexibleInt
+	CachedTokens             anthropicFlexibleInt
+	CacheCreation            *anthropicSSECacheCreation
+	ServerToolUse            *anthropicSSEServerToolUse
+}
+
+type anthropicSSELifecycleMessage struct {
+	ID    string
+	Model string
+	Usage *anthropicSSEUsage
+}
+
+type anthropicSSELifecycleDelta struct {
+	StopReason string
+}
+
+type anthropicSSELifecycleEvent struct {
+	Type    string
+	Model   string
+	Message *anthropicSSELifecycleMessage
+	Delta   *anthropicSSELifecycleDelta
+	Usage   *anthropicSSEUsage
+}
+
+func parseAnthropicCacheCreationFast(raw string) (*anthropicSSECacheCreation, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var cc anthropicSSECacheCreation
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		switch key {
+		case "ephemeral_5m_input_tokens":
+			cc.Ephemeral5mInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "ephemeral_1h_input_tokens":
+			cc.Ephemeral1hInputTokens = parseAnthropicFlexibleIntRaw(val)
+		}
+		return true
+	})
+	if !ok {
+		return nil, false
+	}
+	return &cc, true
+}
+
+func parseAnthropicServerToolUseFast(raw string) (*anthropicSSEServerToolUse, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var stu anthropicSSEServerToolUse
+	memberCount := 0
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		memberCount++
+		if key == "web_search_requests" {
+			stu.WebSearchRequests = parseAnthropicFlexibleIntRaw(val)
+		}
+		return true
+	})
+	if !ok {
+		return nil, false
+	}
+	if memberCount == 0 {
+		return nil, true
+	}
+	return &stu, true
+}
+
+func parseAnthropicSSEUsageFast(raw string) (*anthropicSSEUsage, bool) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil, true
+	}
+	var u anthropicSSEUsage
+	memberCount := 0
+	nestedOK := true
+	ok := jsonForEachMember(raw, func(key, val string) bool {
+		memberCount++
+		switch key {
+		case "input_tokens":
+			u.InputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "output_tokens":
+			u.OutputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_creation_input_tokens":
+			u.CacheCreationInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_read_input_tokens":
+			u.CacheReadInputTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cached_tokens":
+			u.CachedTokens = parseAnthropicFlexibleIntRaw(val)
+		case "cache_creation":
+			cc, ccOK := parseAnthropicCacheCreationFast(val)
+			if !ccOK {
+				nestedOK = false
+				return false
+			}
+			u.CacheCreation = cc
+		case "server_tool_use":
+			stu, stuOK := parseAnthropicServerToolUseFast(val)
+			if !stuOK {
+				nestedOK = false
+				return false
+			}
+			u.ServerToolUse = stu
+		case "iterations":
+			nestedOK = false
+			return false
+		}
+		return true
+	})
+	if !ok || !nestedOK {
+		return nil, false
+	}
+	if memberCount == 0 {
+		return nil, true
+	}
+	return &u, true
+}
+
+// parseAnthropicSSELifecycleEvent decodes message_start / message_delta frames
+// via a single-pass exact-key scanner. Unlike encoding/json struct unmarshaling,
+// key matching is strictly case-sensitive and duplicate keys overwrite earlier
+// values identically to map[string]any. Any escaped key or malformed JSON
+// returns ok=false so the caller falls back to map[string]any.
+func parseAnthropicSSELifecycleEvent(data []byte) (anthropicSSELifecycleEvent, bool) {
+	var ev anthropicSSELifecycleEvent
+	if !validJSON(data) {
+		return ev, false
+	}
+	nestedOK := true
+	ok := jsonForEachMember(jsonView(data), func(key, val string) bool {
+		switch key {
+		case "type":
+			if s, sOK := decodeAnthropicLifecycleJSONString(val); sOK {
+				ev.Type = s
+			} else {
+				ev.Type = ""
+			}
+		case "model":
+			if s, sOK := decodeAnthropicLifecycleJSONString(val); sOK {
+				ev.Model = s
+			} else {
+				ev.Model = ""
+			}
+		case "message":
+			trimmed := strings.TrimSpace(val)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				ev.Message = nil
+				return true
+			}
+			msg := &anthropicSSELifecycleMessage{}
+			msgNestedOK := true
+			msgOK := jsonForEachMember(trimmed, func(mk, mv string) bool {
+				switch mk {
+				case "id":
+					if s, sOK := decodeAnthropicLifecycleJSONString(mv); sOK {
+						msg.ID = s
+					} else {
+						msg.ID = ""
+					}
+				case "model":
+					if s, sOK := decodeAnthropicLifecycleJSONString(mv); sOK {
+						msg.Model = s
+					} else {
+						msg.Model = ""
+					}
+				case "usage":
+					u, uOK := parseAnthropicSSEUsageFast(mv)
+					if !uOK {
+						msgNestedOK = false
+						return false
+					}
+					msg.Usage = u
+				}
+				return true
+			})
+			if !msgOK || !msgNestedOK {
+				nestedOK = false
+				return false
+			}
+			ev.Message = msg
+		case "delta":
+			trimmed := strings.TrimSpace(val)
+			if len(trimmed) == 0 || trimmed[0] != '{' {
+				ev.Delta = nil
+				return true
+			}
+			delta := &anthropicSSELifecycleDelta{}
+			deltaOK := jsonForEachMember(trimmed, func(dk, dv string) bool {
+				if dk == "stop_reason" {
+					if s, sOK := decodeAnthropicLifecycleJSONString(dv); sOK {
+						delta.StopReason = s
+					} else {
+						delta.StopReason = ""
+					}
+				}
+				return true
+			})
+			if !deltaOK {
+				nestedOK = false
+				return false
+			}
+			ev.Delta = delta
+		case "usage":
+			u, uOK := parseAnthropicSSEUsageFast(val)
+			if !uOK {
+				nestedOK = false
+				return false
+			}
+			ev.Usage = u
+		}
+		return true
+	})
+	if !ok || !nestedOK {
+		return ev, false
+	}
+	if ev.Type != "message_start" && ev.Type != "message_delta" {
+		return ev, false
+	}
+	return ev, true
+}
+
+func anthropicSSEUsageNeedsReconcileCachedTokens(u *anthropicSSEUsage) bool {
+	if u == nil {
+		return false
+	}
+	if u.CacheReadInputTokens.isNumber && u.CacheReadInputTokens.val > 0 {
+		return false
+	}
+	return u.CachedTokens.isNumber && u.CachedTokens.val > 0
+}
+
+func anthropicSSEUsageNeedsCacheTTLRewrite(u *anthropicSSEUsage, target string) bool {
+	if u == nil || u.CacheCreation == nil {
+		return false
+	}
+	v5m := 0
+	if u.CacheCreation.Ephemeral5mInputTokens.valid {
+		v5m = u.CacheCreation.Ephemeral5mInputTokens.val
+	}
+	v1h := 0
+	if u.CacheCreation.Ephemeral1hInputTokens.valid {
+		v1h = u.CacheCreation.Ephemeral1hInputTokens.val
+	}
+	total := v5m + v1h
+	if total == 0 {
+		return false
+	}
+	if target == "1h" {
+		return v1h != total
+	}
+	return v5m != total
+}
+
+func (ev *anthropicSSELifecycleEvent) needsJSONRewrite(needModelReplace bool, mappedModel string, hasOverride bool, overrideTarget string) bool {
+	if needModelReplace && ev.Message != nil && ev.Message.Model == mappedModel {
+		return true
+	}
+	if ev.Type == "message_start" {
+		if ev.Message != nil && ev.Message.Usage != nil {
+			if anthropicSSEUsageNeedsReconcileCachedTokens(ev.Message.Usage) {
+				return true
+			}
+			if hasOverride && anthropicSSEUsageNeedsCacheTTLRewrite(ev.Message.Usage, overrideTarget) {
+				return true
+			}
+		}
+		return false
+	}
+	if ev.Type == "message_delta" && ev.Usage != nil {
+		if anthropicSSEUsageNeedsReconcileCachedTokens(ev.Usage) {
+			return true
+		}
+		if hasOverride && anthropicSSEUsageNeedsCacheTTLRewrite(ev.Usage, overrideTarget) {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *anthropicSSEUsage) reportsPositiveCacheUsage() bool {
+	if u == nil {
+		return false
+	}
+	if u.CacheReadInputTokens.valid && u.CacheReadInputTokens.val > 0 {
+		return true
+	}
+	if u.CacheCreationInputTokens.valid && u.CacheCreationInputTokens.val > 0 {
+		return true
+	}
+	if u.CachedTokens.valid && u.CachedTokens.val > 0 {
+		return true
+	}
+	if u.CacheCreation != nil {
+		if u.CacheCreation.Ephemeral5mInputTokens.valid && u.CacheCreation.Ephemeral5mInputTokens.val > 0 {
+			return true
+		}
+		if u.CacheCreation.Ephemeral1hInputTokens.valid && u.CacheCreation.Ephemeral1hInputTokens.val > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (u *anthropicSSEUsage) reportsPositiveInputUsage() bool {
+	if u == nil {
+		return false
+	}
+	if u.InputTokens.valid && u.InputTokens.val > 0 {
+		return true
+	}
+	return u.reportsPositiveCacheUsage()
+}
+
+func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
+	switch ev.Type {
+	case "message_start":
+		if ev.Message == nil || ev.Message.Usage == nil {
+			return nil
+		}
+		u := ev.Message.Usage
+		patch := &sseUsagePatch{}
+		if u.OutputTokens.valid {
+			patch.outputTokens = clampNonNegativeInt(u.OutputTokens.val)
+			patch.hasOutputTokens = true
+		}
+		patch.hasInputTokens = true
+		if u.InputTokens.valid {
+			patch.inputTokens = clampNonNegativeInt(u.InputTokens.val)
+		}
+		patch.hasCacheCreationInput = true
+		if u.CacheCreationInputTokens.valid {
+			patch.cacheCreationInputTokens = clampNonNegativeInt(u.CacheCreationInputTokens.val)
+		}
+		patch.hasCacheReadInput = true
+		if u.CacheReadInputTokens.valid {
+			patch.cacheReadInputTokens = clampNonNegativeInt(u.CacheReadInputTokens.val)
+		}
+		if u.CacheCreation != nil {
+			if u.CacheCreation.Ephemeral5mInputTokens.valid {
+				patch.cacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral5mInputTokens.val)
+				patch.hasCacheCreation5m = true
+			}
+			if u.CacheCreation.Ephemeral1hInputTokens.valid {
+				patch.cacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral1hInputTokens.val)
+				patch.hasCacheCreation1h = true
+			}
+		}
+		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests.valid {
+			patch.webSearchRequests = clampNonNegativeInt(u.ServerToolUse.WebSearchRequests.val)
+			patch.hasWebSearchRequests = true
+		}
+		return patch
+
+	case "message_delta":
+		patch := &sseUsagePatch{}
+		if ev.Delta != nil && ev.Delta.StopReason == claudeStopReasonRefusal {
+			patch.refusal = true
+		}
+		u := ev.Usage
+		if u == nil {
+			if patch.refusal {
+				return patch
+			}
+			return nil
+		}
+		hasPositiveInputUsage := u.reportsPositiveInputUsage()
+		if u.InputTokens.valid {
+			raw := u.InputTokens.val
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && u.reportsPositiveCacheUsage()) {
+				patch.inputTokens = v
+				patch.hasInputTokens = true
+			}
+		}
+		if u.OutputTokens.valid {
+			patch.outputTokens = clampNonNegativeInt(u.OutputTokens.val)
+			patch.hasOutputTokens = true
+		}
+		if u.CacheCreationInputTokens.valid {
+			raw := u.CacheCreationInputTokens.val
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
+				patch.cacheCreationInputTokens = v
+				patch.hasCacheCreationInput = true
+			}
+		}
+		if u.CacheReadInputTokens.valid {
+			raw := u.CacheReadInputTokens.val
+			v := clampNonNegativeInt(raw)
+			if v != 0 || (raw == 0 && hasPositiveInputUsage) {
+				patch.cacheReadInputTokens = v
+				patch.hasCacheReadInput = true
+			}
+		}
+		if u.CacheCreation != nil {
+			if u.CacheCreation.Ephemeral5mInputTokens.valid {
+				patch.cacheCreation5mTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral5mInputTokens.val)
+				patch.hasCacheCreation5m = true
+			}
+			if u.CacheCreation.Ephemeral1hInputTokens.valid {
+				patch.cacheCreation1hTokens = clampNonNegativeInt(u.CacheCreation.Ephemeral1hInputTokens.val)
+				patch.hasCacheCreation1h = true
+			}
+		}
+		if u.ServerToolUse != nil && u.ServerToolUse.WebSearchRequests.valid {
+			patch.webSearchRequests = clampNonNegativeInt(u.ServerToolUse.WebSearchRequests.val)
+			patch.hasWebSearchRequests = true
+		}
+		return patch
+	}
+	return nil
 }

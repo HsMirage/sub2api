@@ -32,6 +32,7 @@ func pageLoadReadRoutes() []adminroutepolicy.Route {
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/usage"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/models"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/schedulable-timers"},
+		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/schedulable-timers/batch-summary"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/temp-unschedulable"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/today-stats/batch"},
 		{Method: http.MethodPost, Path: "/api/v1/admin/accounts/usage/batch"},
@@ -148,6 +149,8 @@ func TestAdminGetStepUpRoutesStaySecretOnly(t *testing.T) {
 		"GET /api/v1/admin/promo-codes/:id": {},
 		// 卡密读模型已改为掩码：列表/详情/统计放开；批量 CSV 导出仍 step-up。
 		"GET /api/v1/admin/redeem-codes/export": {},
+		// 0 输出上游原始响应诊断可能包含上游回显片段与脱敏响应头，仅主管理员通过 step-up 可查看。
+		"GET /api/v1/admin/usage/:id/zero-output-diagnostic": {},
 	}
 
 	router := buildFullAdminRouteTree(t, stepUpProbe())

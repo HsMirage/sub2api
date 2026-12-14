@@ -22,6 +22,7 @@ import (
 type PaymentHandler struct {
 	paymentService *service.PaymentService
 	configService  *service.PaymentConfigService
+	invoiceService *service.InvoiceService
 	cfg            *config.Config
 }
 
@@ -46,17 +47,17 @@ func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if h.isSubsitePaymentScope(c) {
+		copied := *cfg
+		service.StripSubsitePaymentConfigBranding(&copied)
+		cfg = &copied
+	}
 	response.Success(c, cfg)
 }
 
 // GetPlans returns subscription plans available for sale.
 // GET /api/v1/payment/plans
 func (h *PaymentHandler) GetPlans(c *gin.Context) {
-	plans, err := h.configService.ListPlansForSale(c.Request.Context())
-	if err != nil {
-		response.ErrorFrom(c, err)
-		return
-	}
 	// Enrich plans with group platform for frontend color coding
 	type planWithPlatform struct {
 		ID                 int64    `json:"id"`
@@ -79,6 +80,15 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 		ProductName        string   `json:"product_name"`
 		ForSale            bool     `json:"for_sale"`
 		SortOrder          int      `json:"sort_order"`
+	}
+	if h.isSubsitePaymentScope(c) {
+		response.Success(c, []planWithPlatform{})
+		return
+	}
+	plans, err := h.configService.ListPlansForSale(c.Request.Context())
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
 	}
 	groupInfo := h.configService.GetGroupInfoMap(c.Request.Context(), plans)
 	result := make([]planWithPlatform, 0, len(plans))
@@ -103,6 +113,7 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 // GET /api/v1/payment/checkout-info
 func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	ctx := c.Request.Context()
+	subsiteScope := h.isSubsitePaymentScope(c)
 
 	// Fetch limits (methods + global range)
 	limitsResp, err := h.configService.GetAvailableMethodLimits(ctx)
@@ -117,6 +128,11 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	if subsiteScope {
+		copied := *cfg
+		service.StripSubsitePaymentConfigBranding(&copied)
+		cfg = &copied
+	}
 	alipayMobilePrecreateDeepLink := false
 	if cfg.AlipayMobilePrecreateDeepLink {
 		alipayMobilePrecreateDeepLink, err = h.configService.UsesOfficialAlipayVisibleMethod(ctx)
@@ -126,26 +142,29 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 		}
 	}
 
-	// Fetch plans with group info
-	plans, _ := h.configService.ListPlansForSale(ctx)
-	groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
-	planList := make([]checkoutPlan, 0, len(plans))
-	for _, p := range plans {
-		gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
-		planList = append(planList, checkoutPlan{
-			ID: int64(p.ID), GroupID: p.GroupID,
-			GroupPlatform: gi.Platform, GroupName: gi.Name,
-			RateMultiplier:  gi.RateMultiplier,
-			PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
-			PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
-			DailyLimitUSD:  gi.DailyLimitUSD,
-			WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
-			ModelScopes: gi.ModelScopes,
-			Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
-			Currency:     p.Currency,
-			ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
-			ProductName: p.ProductName,
-		})
+	// Fetch plans with group info (main-site only; subsites never sell platform subscription plans).
+	planList := make([]checkoutPlan, 0)
+	if !subsiteScope {
+		plans, _ := h.configService.ListPlansForSale(ctx)
+		groupInfo := h.configService.GetGroupInfoMap(ctx, plans)
+		planList = make([]checkoutPlan, 0, len(plans))
+		for _, p := range plans {
+			gi := h.overlaySubsitePlanGroupInfo(c, p.GroupID, groupInfo[p.GroupID])
+			planList = append(planList, checkoutPlan{
+				ID: int64(p.ID), GroupID: p.GroupID,
+				GroupPlatform: gi.Platform, GroupName: gi.Name,
+				RateMultiplier:  gi.RateMultiplier,
+				PeakRateEnabled: gi.PeakRateEnabled, PeakStart: gi.PeakStart,
+				PeakEnd: gi.PeakEnd, PeakRateMultiplier: gi.PeakRateMultiplier,
+				DailyLimitUSD:  gi.DailyLimitUSD,
+				WeeklyLimitUSD: gi.WeeklyLimitUSD, MonthlyLimitUSD: gi.MonthlyLimitUSD,
+				ModelScopes: gi.ModelScopes,
+				Name:        p.Name, Description: p.Description, Price: p.Price, OriginalPrice: p.OriginalPrice,
+				Currency:     p.Currency,
+				ValidityDays: p.ValidityDays, ValidityUnit: p.ValidityUnit, Features: parseFeatures(p.Features),
+				ProductName: p.ProductName,
+			})
+		}
 	}
 
 	response.Success(c, checkoutInfoResponse{
@@ -210,6 +229,30 @@ type checkoutPlan struct {
 	ValidityUnit       string   `json:"validity_unit"`
 	Features           []string `json:"features"`
 	ProductName        string   `json:"product_name"`
+}
+
+func (h *PaymentHandler) isSubsitePaymentScope(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+		if subject.SubsiteID != nil && *subject.SubsiteID > 0 {
+			return true
+		}
+		if h != nil && h.paymentService != nil {
+			if subsiteSvc := h.paymentService.SubsiteService(); subsiteSvc != nil {
+				subID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, subject.UserID)
+				if err != nil || (subID != nil && *subID > 0) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // overlaySubsitePlanGroupInfo overlays subsite DisplayName and retail rate on
@@ -400,7 +443,22 @@ func (h *PaymentHandler) GetMyOrders(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Paginated(c, sanitizePaymentOrdersForResponse(orders), int64(total), page, pageSize)
+	items := sanitizePaymentOrdersForResponse(orders)
+	if h.invoiceService != nil && len(items) > 0 && !h.isSubsitePaymentScope(c) && h.invoiceService.IsEnabled(c.Request.Context()) {
+		orderIDs := make([]int64, 0, len(items))
+		for _, it := range items {
+			orderIDs = append(orderIDs, it.ID)
+		}
+		if invMap, invErr := h.invoiceService.GetActiveOrderInvoiceMap(c.Request.Context(), subject.UserID, orderIDs); invErr == nil && len(invMap) > 0 {
+			for i := range items {
+				if summary, exists := invMap[items[i].ID]; exists {
+					copied := summary
+					items[i].Invoice = &copied
+				}
+			}
+		}
+	}
+	response.Paginated(c, items, int64(total), page, pageSize)
 }
 
 // GetOrder returns a single order for the authenticated user.
@@ -664,27 +722,28 @@ func isMobile(c *gin.Context) bool {
 }
 
 type PaymentOrderResult struct {
-	ID                  int64      `json:"id"`
-	UserID              int64      `json:"user_id"`
-	Amount              float64    `json:"amount"`
-	PayAmount           float64    `json:"pay_amount"`
-	FeeRate             float64    `json:"fee_rate"`
-	Currency            string     `json:"currency"`
-	PaymentType         string     `json:"payment_type"`
-	OutTradeNo          string     `json:"out_trade_no"`
-	Status              string     `json:"status"`
-	OrderType           string     `json:"order_type"`
-	CreatedAt           time.Time  `json:"created_at"`
-	ExpiresAt           time.Time  `json:"expires_at"`
-	PaidAt              *time.Time `json:"paid_at,omitempty"`
-	CompletedAt         *time.Time `json:"completed_at,omitempty"`
-	RefundAmount        float64    `json:"refund_amount"`
-	RefundReason        *string    `json:"refund_reason,omitempty"`
-	RefundRequestedAt   *time.Time `json:"refund_requested_at,omitempty"`
-	RefundRequestedBy   *string    `json:"refund_requested_by,omitempty"`
-	RefundRequestReason *string    `json:"refund_request_reason,omitempty"`
-	PlanID              *int64     `json:"plan_id,omitempty"`
-	ProviderInstanceID  *string    `json:"provider_instance_id,omitempty"`
+	ID                  int64                        `json:"id"`
+	UserID              int64                        `json:"user_id"`
+	Amount              float64                      `json:"amount"`
+	PayAmount           float64                      `json:"pay_amount"`
+	FeeRate             float64                      `json:"fee_rate"`
+	Currency            string                       `json:"currency"`
+	PaymentType         string                       `json:"payment_type"`
+	OutTradeNo          string                       `json:"out_trade_no"`
+	Status              string                       `json:"status"`
+	OrderType           string                       `json:"order_type"`
+	CreatedAt           time.Time                    `json:"created_at"`
+	ExpiresAt           time.Time                    `json:"expires_at"`
+	PaidAt              *time.Time                   `json:"paid_at,omitempty"`
+	CompletedAt         *time.Time                   `json:"completed_at,omitempty"`
+	RefundAmount        float64                      `json:"refund_amount"`
+	RefundReason        *string                      `json:"refund_reason,omitempty"`
+	RefundRequestedAt   *time.Time                   `json:"refund_requested_at,omitempty"`
+	RefundRequestedBy   *string                      `json:"refund_requested_by,omitempty"`
+	RefundRequestReason *string                      `json:"refund_request_reason,omitempty"`
+	PlanID              *int64                       `json:"plan_id,omitempty"`
+	ProviderInstanceID  *string                      `json:"provider_instance_id,omitempty"`
+	Invoice             *service.OrderInvoiceSummary `json:"invoice,omitempty"`
 }
 
 func sanitizePaymentOrdersForResponse(orders []*dbent.PaymentOrder) []PaymentOrderResult {

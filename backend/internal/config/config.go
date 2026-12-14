@@ -3,6 +3,7 @@ package config
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/sysutil"
 	"github.com/spf13/viper"
 	"golang.org/x/net/http/httpguts"
 )
@@ -83,7 +85,7 @@ const (
 
 // DefaultCSPPolicy is the default Content-Security-Policy with nonce support
 // __CSP_NONCE__ will be replaced with actual nonce at request time by the SecurityHeaders middleware
-const DefaultCSPPolicy = "default-src 'self'; worker-src 'self' blob:; script-src 'self' __CSP_NONCE__ https://challenges.cloudflare.com https://*.alicdn.com https://static.cloudflareinsights.com https://turing.captcha.qcloud.com https://turing.captcha.gtimg.com https://ca.turing.captcha.qcloud.com https://global.turing.captcha.gtimg.com https://www.tycaptcha.com https://cloudcache.tencentcs.com https://*.stripe.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; style-src 'self' 'unsafe-inline' https://*.captcha.gtimg.com https://fonts.googleapis.com https://*.alicdn.com https://static.airwallex.com https://checkout.airwallex.com https://static-demo.airwallex.com https://checkout-demo.airwallex.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://turing.captcha.qcloud.com https://www.tycaptcha.com https://rce.tencentrio.com https:; frame-src 'self' https://challenges.cloudflare.com https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://www.tycaptcha.com https://*.stripe.com https://checkout.airwallex.com https://checkout-demo.airwallex.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+const DefaultCSPPolicy = "default-src 'self'; worker-src 'self' blob:; script-src 'self' __CSP_NONCE__ https://challenges.cloudflare.com https://*.alicdn.com https://static.cloudflareinsights.com https://turing.captcha.qcloud.com https://turing.captcha.gtimg.com https://ca.turing.captcha.qcloud.com https://global.turing.captcha.gtimg.com https://www.tycaptcha.com https://cloudcache.tencentcs.com https://*.stripe.com https://static.airwallex.com https://checkout.airwallex.com; style-src 'self' 'unsafe-inline' https://*.captcha.gtimg.com https://fonts.googleapis.com https://*.alicdn.com https://static.airwallex.com https://checkout.airwallex.com; img-src 'self' data: blob: https:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://turing.captcha.qcloud.com https://www.tycaptcha.com https://rce.tencentrio.com https:; frame-src 'self' https://challenges.cloudflare.com https://turing.captcha.qcloud.com https://ca.turing.captcha.qcloud.com https://www.tycaptcha.com https://*.stripe.com https://checkout.airwallex.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
 // UMQ（用户消息队列）模式常量
 const (
@@ -165,10 +167,53 @@ type Config struct {
 // SubsiteConfig 控制分站边缘层认证、DNS CNAME 目标、保留域名与 On-Demand TLS 签发限流。
 type SubsiteConfig struct {
 	EdgeSecret                 string   `mapstructure:"edge_secret"`
+	EdgeSecretPrevious         string   `mapstructure:"edge_secret_previous"`
 	CnameTarget                string   `mapstructure:"cname_target"`
 	ReservedDomains            []string `mapstructure:"reserved_domains"`
 	TLSCertRatePerDomainPerDay int      `mapstructure:"tls_cert_rate_per_domain_per_day"`
 	TLSCertGlobalPerMinute     int      `mapstructure:"tls_cert_global_per_minute"`
+}
+
+// EdgeSecrets returns the deduplicated, trimmed, non-empty secrets accepted for
+// X-Subsite-Edge-Secret verification. EdgeSecret is treated as one opaque
+// literal secret (never split on commas so existing secrets containing commas
+// remain compatible with Caddy/Nginx templates); zero-downtime key rotation is
+// performed via EdgeSecretPrevious (SUBSITE_EDGE_SECRET_PREVIOUS).
+func (c SubsiteConfig) EdgeSecrets() []string {
+	out := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	add(c.EdgeSecret)
+	add(c.EdgeSecretPrevious)
+	return out
+}
+
+// MatchSubsiteEdgeSecrets checks whether provided matches any configured secret
+// in expected using constant-time comparison across all slots without
+// short-circuiting.
+func MatchSubsiteEdgeSecrets(provided string, expected []string) bool {
+	if provided == "" || len(expected) == 0 {
+		return false
+	}
+	providedBytes := []byte(provided)
+	matched := 0
+	for _, secret := range expected {
+		if secret == "" {
+			continue
+		}
+		matched |= subtle.ConstantTimeCompare(providedBytes, []byte(secret))
+	}
+	return matched == 1
 }
 
 // PluginConfig 控制管理员手动上传的本地进程插件。
@@ -629,6 +674,24 @@ func shouldApplyLegacyWeChatEnv(configKey, envKey string) bool {
 	}
 	_, hasNewEnv := os.LookupEnv(envKey)
 	return !hasNewEnv
+}
+
+// detectMemoryLimitBytes is replaced in tests so defaults do not depend on the host.
+var detectMemoryLimitBytes = sysutil.MemoryLimitBytes
+
+const (
+	defaultRequestBodyMemoryBudgetBytes = int64(1 << 30)
+	// requestBodyMemoryBudgetDivisor leaves the rest of memory for conversion
+	// state, SSE buffers, caches and GC headroom.
+	requestBodyMemoryBudgetDivisor = 4
+)
+
+// autoRequestBodyMemoryBudget sizes the unconfigured ingress budget to a
+// quarter of the process memory limit. It never goes below the historical
+// 1 GiB default, so small instances keep their previous behavior.
+func autoRequestBodyMemoryBudget(memoryLimitBytes uint64) int64 {
+	// uint64 / 4 always fits in int64.
+	return max(int64(memoryLimitBytes/requestBodyMemoryBudgetDivisor), defaultRequestBodyMemoryBudgetBytes)
 }
 
 func hasExplicitConfigOrEnv(configKey, envKey string) bool {
@@ -1134,7 +1197,7 @@ func normalizeProxyProbeURLs(targets []ProbeURLConfig) ([]ProbeURLConfig, error)
 			return nil, fmt.Errorf("entry %d: parser is required", i)
 		}
 		switch parser {
-		case "ip-api", "ipify", "chatgpt-trace":
+		case "ip-api", "ipwhois", "ipify", "chatgpt-trace":
 		default:
 			return nil, fmt.Errorf("entry %d: unsupported parser %q", i, target.Parser)
 		}
@@ -1285,6 +1348,11 @@ const (
 	ImageConcurrencyOverflowModeWait   = "wait"
 )
 
+const (
+	OpenAICapacityShedLongRetryAfterPolicySwitch = "switch"
+	OpenAICapacityShedLongRetryAfterPolicyRetry  = "retry"
+)
+
 // GatewayConfig API网关相关配置
 type GatewayConfig struct {
 	APIKeyQueue                      APIKeyQueueConfig `mapstructure:"api_key_queue"`
@@ -1296,6 +1364,8 @@ type GatewayConfig struct {
 	// OpenAI/Codex 请求可能在上游排队较久；默认不使用通用响应头超时截断。
 	OpenAIResponseHeaderTimeout         int  `mapstructure:"openai_response_header_timeout"`
 	DisableOpenAITransportErrorCooldown bool `mapstructure:"disable_openai_transport_error_cooldown"`
+	// OpenAICapacityShedLongRetryAfterPolicy controls non-pool OpenAI capacity-shed 503s with Retry-After over 8 seconds.
+	OpenAICapacityShedLongRetryAfterPolicy string `mapstructure:"openai_capacity_shed_long_retry_after_policy"`
 	// GrokResponseHeaderTimeout bounds the pre-first-byte wait for xAI/Grok.
 	// A zero value uses the provider-safe default instead of the generic gateway timeout.
 	GrokResponseHeaderTimeout int `mapstructure:"grok_response_header_timeout"`
@@ -1309,6 +1379,17 @@ type GatewayConfig struct {
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// DeepSeekChatMaxBodySize limits chat-style DeepSeek requests
+	// (/v1/responses, /v1/chat/completions, /v1/messages); 0 disables the
+	// DeepSeek-specific cap so gateway.max_body_size applies instead.
+	DeepSeekChatMaxBodySize int64 `mapstructure:"deepseek_chat_max_body_size"`
+	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
+	// When unset in config and env it defaults to 1/4 of the memory limit (at least 1 GiB).
+	RequestBodyMemoryBudgetBytes int64 `mapstructure:"request_body_memory_budget_bytes"`
+	// RequestBodyReadTimeoutSeconds bounds each socket read during upload; 0 disables it.
+	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
+	// DownstreamWriteTimeoutSeconds bounds each HTTP write/flush, not the lifetime of a stream.
+	DownstreamWriteTimeoutSeconds int `mapstructure:"downstream_write_timeout_seconds"`
 	// MaxSameAccountRetriesGemini 是 Gemini 三条转发路径对可重试上游错误
 	// （429/5xx 等）在同一账号上的重试次数，不含首次请求。默认 4（即每号最多 5 次
 	// 请求），范围 0-10；调小可以让调度更快换号，代价是单号容忍瞬时报错的能力下降。
@@ -1423,6 +1504,11 @@ type GatewayConfig struct {
 	// 超过此时间未使用的客户端会被标记为可回收
 	// 建议值：根据用户访问频率设置，一般 10-30 分钟
 	ClientIdleTTLSeconds int `mapstructure:"client_idle_ttl_seconds"`
+	// UpstreamRequestGzipHosts: 允许发送 Content-Encoding: gzip 压缩 JSON 请求体的上游主机白名单
+	// 每项支持精确 "host:port" 或裸主机名/IP；默认为空（按需显式启用）。
+	UpstreamRequestGzipHosts []string `mapstructure:"upstream_request_gzip_hosts"`
+	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节，设为 0 时回退默认 4096 字节）
+	UpstreamRequestGzipMinBytes int `mapstructure:"upstream_request_gzip_min_bytes"`
 	// ConcurrencySlotTTLMinutes: 并发槽位过期时间（分钟）
 	// 应大于最长 LLM 请求时间，防止请求完成前槽位过期
 	ConcurrencySlotTTLMinutes int `mapstructure:"concurrency_slot_ttl_minutes"`
@@ -1433,6 +1519,9 @@ type GatewayConfig struct {
 
 	// StreamDataIntervalTimeout: 流数据间隔超时（秒），0表示禁用
 	StreamDataIntervalTimeout int `mapstructure:"stream_data_interval_timeout"`
+	// NonStreamClientDisconnectTimeout: 非流式请求客户端断开后继续等待上游完成并计费的上限（秒），
+	// 0 表示不等待（客户端断开即取消上游请求）。仅 Anthropic 网关入口生效。
+	NonStreamClientDisconnectTimeout int `mapstructure:"non_stream_client_disconnect_timeout"`
 	// StreamKeepaliveInterval: 流式 keepalive 间隔（秒），0表示禁用
 	StreamKeepaliveInterval int `mapstructure:"stream_keepalive_interval"`
 	// ImageStreamDataIntervalTimeout: 图片流数据间隔超时（秒），0表示禁用
@@ -1518,8 +1607,8 @@ type AccountCircuitBreakerConfig struct {
 	MinRequests int `mapstructure:"min_requests"`
 	// CooldownSeconds 熔断后临时不可调度的秒数。
 	CooldownSeconds int `mapstructure:"cooldown_seconds"`
-	// BackoffEnabled 打开后，同一账号在窗口内连续再次熔断时冷却时间按 2 倍递增，
-	// 上限 MaxCooldownSeconds。默认关闭（每次都是 CooldownSeconds）。
+	// BackoffEnabled 打开后，同一账号在窗口内连续再次熔断时冷却时间按 2 倍递增
+	// （最多 2^4 倍并封顶 MaxCooldownSeconds）。默认开启（MaxCooldownSeconds=900s / 15m）。
 	BackoffEnabled     bool `mapstructure:"backoff_enabled"`
 	MaxCooldownSeconds int  `mapstructure:"max_cooldown_seconds"`
 	// ValveMinAccounts 是安全阀的参与账号门槛：同一平台参与统计的账号（含本账号、含 1 分钟内已被熔断的）
@@ -1627,15 +1716,17 @@ type GatewayOpenAIHTTP2Config struct {
 }
 
 // GatewayOpenAIProxyStreamCircuitConfig controls the bounded, in-process
-// proxy-ID circuit used for incomplete OpenAI Responses SSE streams.
+// account+proxy circuit used for incomplete OpenAI Responses SSE streams.
+// Entries are scoped to the account that owned the stream, so one account
+// cannot quarantine other accounts that share the same egress proxy.
 type GatewayOpenAIProxyStreamCircuitConfig struct {
-	// Disabled: 完全关闭代理断流熔断（默认开启）。
+	// Disabled: 完全关闭账号+代理断流熔断（默认开启）。
 	Disabled bool `mapstructure:"disabled"`
-	// FailureThreshold: 统计窗口内多少次断流后隔离代理。
+	// FailureThreshold: 统计窗口内多少次断流后隔离该账号在该代理上的熔断项。
 	FailureThreshold int `mapstructure:"failure_threshold"`
 	// WindowSeconds: 断流统计窗口（秒）。
 	WindowSeconds int `mapstructure:"window_seconds"`
-	// TTLSeconds: 代理隔离持续时间（秒）。
+	// TTLSeconds: 熔断项隔离持续时间（秒）。
 	TTLSeconds int `mapstructure:"ttl_seconds"`
 }
 
@@ -2180,6 +2271,14 @@ type JWTConfig struct {
 	RefreshTokenReuseLeewaySeconds int `mapstructure:"refresh_token_reuse_leeway_seconds"`
 	// RefreshWindowMinutes: 刷新窗口（分钟），在Access Token过期前多久开始允许刷新
 	RefreshWindowMinutes int `mapstructure:"refresh_window_minutes"`
+	// Issuer: JWT iss claim signed into access tokens (default "sub2api").
+	Issuer string `mapstructure:"issuer"`
+	// Audience: JWT aud claim signed into access tokens (default "sub2api-api").
+	Audience string `mapstructure:"audience"`
+	// RequireIssAud: when false (Phase 1 zero-logout default), ValidateToken accepts
+	// legacy tokens with empty iss/aud while still rejecting mismatched non-empty
+	// iss/aud. When true (JWT_REQUIRE_ISS_AUD=true), missing iss/aud is rejected.
+	RequireIssAud bool `mapstructure:"require_iss_aud"`
 }
 
 // TotpConfig TOTP 双因素认证配置
@@ -2402,6 +2501,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	// viper 的 AutomaticEnv 无法把逗号分隔的字符串反序列化成 []string，列表型配置
 	// 需要像 trusted_proxies 一样显式读取环境变量。
 	imagesExtraPrefixesEnv, imagesExtraPrefixesEnvConfigured := os.LookupEnv("GATEWAY_OPENAI_IMAGES_EXTRA_MODEL_PREFIXES")
+	upstreamRequestGzipHostsEnv, upstreamRequestGzipHostsEnvConfigured := os.LookupEnv("GATEWAY_UPSTREAM_REQUEST_GZIP_HOSTS")
 	trustedProxiesConfigured := viper.InConfig("server.trusted_proxies") ||
 		viper.IsSet("server.trusted_proxies") || trustedProxiesEnvConfigured
 
@@ -2418,10 +2518,24 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	if imagesExtraPrefixesEnvConfigured {
 		cfg.Gateway.OpenAIImagesExtraModelPrefixes = normalizeStringSlice(strings.Split(imagesExtraPrefixesEnv, ","))
 	}
+	if upstreamRequestGzipHostsEnvConfigured {
+		cfg.Gateway.UpstreamRequestGzipHosts = normalizeStringSlice(strings.Split(upstreamRequestGzipHostsEnv, ","))
+	} else {
+		cfg.Gateway.UpstreamRequestGzipHosts = normalizeStringSlice(cfg.Gateway.UpstreamRequestGzipHosts)
+	}
 	if honeypotExemptEnv, ok := os.LookupEnv("SECURITY_HONEYPOT_EXEMPT_NETS"); ok {
 		cfg.Security.HoneypotExemptNets = normalizeStringSlice(strings.Split(honeypotExemptEnv, ","))
 	}
 	cfg.Server.TrustedProxiesConfigured = trustedProxiesConfigured
+	// Mirror viper's own precedence: an empty environment variable is ignored by
+	// viper, so it must not pin the static default either (e.g. Compose ${VAR:-}).
+	if !viper.InConfig("gateway.request_body_memory_budget_bytes") && os.Getenv("GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES") == "" {
+		memoryLimit := detectMemoryLimitBytes()
+		cfg.Gateway.RequestBodyMemoryBudgetBytes = autoRequestBodyMemoryBudget(memoryLimit)
+		slog.Info("gateway.request_body_memory_budget_bytes auto-sized from memory limit",
+			"budget_bytes", cfg.Gateway.RequestBodyMemoryBudgetBytes,
+			"memory_limit_bytes", memoryLimit)
+	}
 	if cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs == 0 {
 		cfg.Gateway.OpenAIScheduler.StickyEscapeTTFTMs = 15000
 	}
@@ -2943,6 +3057,9 @@ func setDefaults() {
 	// 已轮换 Refresh Token 的重试宽限（秒）；0 = 关闭
 	viper.SetDefault("jwt.refresh_token_reuse_leeway_seconds", DefaultRefreshTokenReuseLeewaySeconds)
 	viper.SetDefault("jwt.refresh_window_minutes", 2) // 过期前2分钟开始允许刷新
+	viper.SetDefault("jwt.issuer", "sub2api")
+	viper.SetDefault("jwt.audience", "sub2api-api")
+	viper.SetDefault("jwt.require_iss_aud", false)
 
 	// TOTP
 	viper.SetDefault("totp.encryption_key", "")
@@ -3051,6 +3168,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.gemini_cached_content_max_ttl_seconds", 86400)
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
+	viper.SetDefault("gateway.openai_capacity_shed_long_retry_after_policy", OpenAICapacityShedLongRetryAfterPolicySwitch)
 	viper.SetDefault("gateway.grok_response_header_timeout", 120)
 	viper.SetDefault("gateway.openai_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
@@ -3065,8 +3183,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.account_circuit_breaker.error_rate", 0.95)
 	viper.SetDefault("gateway.account_circuit_breaker.min_requests", 20)
 	viper.SetDefault("gateway.account_circuit_breaker.cooldown_seconds", 60)
-	viper.SetDefault("gateway.account_circuit_breaker.backoff_enabled", false)
-	viper.SetDefault("gateway.account_circuit_breaker.max_cooldown_seconds", 300)
+	viper.SetDefault("gateway.account_circuit_breaker.backoff_enabled", true)
+	viper.SetDefault("gateway.account_circuit_breaker.max_cooldown_seconds", 900)
 	viper.SetDefault("gateway.account_circuit_breaker.valve_min_accounts", 3)
 	viper.SetDefault("gateway.account_circuit_breaker.fast_trip_min_requests", 100)
 	viper.SetDefault("gateway.retry_guard.max_attempts", 30)
@@ -3186,6 +3304,12 @@ func setDefaults() {
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.deepseek_chat_max_body_size", int64(128*1024*1024))
+	// Without explicit config or env, load() replaces this with a size derived
+	// from the memory limit (see autoRequestBodyMemoryBudget).
+	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
+	viper.SetDefault("gateway.request_body_read_timeout_seconds", 120)
+	viper.SetDefault("gateway.downstream_write_timeout_seconds", 120)
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
 	viper.SetDefault("gateway.upstream_response_read_max_bytes", DefaultUpstreamResponseReadMaxBytes)
 	viper.SetDefault("gateway.models_list_read_max_bytes", DefaultModelsListReadMaxBytes)
@@ -3196,11 +3320,14 @@ func setDefaults() {
 	viper.SetDefault("gateway.max_idle_conns", 2560)          // 最大空闲连接总数（高并发场景可调大）
 	viper.SetDefault("gateway.max_idle_conns_per_host", 120)  // 每主机最大空闲连接（HTTP/2 场景默认）
 	viper.SetDefault("gateway.max_conns_per_host", 1024)      // 每主机最大连接数（含活跃；流式/HTTP1.1 场景可调大，如 2400+）
-	viper.SetDefault("gateway.idle_conn_timeout_seconds", 90) // 空闲连接超时（秒）
+	viper.SetDefault("gateway.idle_conn_timeout_seconds", 45) // 空闲连接超时（秒，严格小于上游常见 60–65s 空闲断连阈值）
 	viper.SetDefault("gateway.max_upstream_clients", 5000)
 	viper.SetDefault("gateway.client_idle_ttl_seconds", 900)
+	viper.SetDefault("gateway.upstream_request_gzip_hosts", []string{})
+	viper.SetDefault("gateway.upstream_request_gzip_min_bytes", 4096)
 	viper.SetDefault("gateway.concurrency_slot_ttl_minutes", 30) // 并发槽位过期时间（支持超长请求）
 	viper.SetDefault("gateway.stream_data_interval_timeout", 180)
+	viper.SetDefault("gateway.non_stream_client_disconnect_timeout", 1800)
 	viper.SetDefault("gateway.stream_keepalive_interval", 10)
 	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
 	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
@@ -3383,6 +3510,7 @@ func setEnvReachableDefaults() {
 
 	// Subsite edge / TLS / DNS configuration (SUBSITE_* env vars).
 	viper.SetDefault("subsite.edge_secret", "")
+	viper.SetDefault("subsite.edge_secret_previous", "")
 	viper.SetDefault("subsite.cname_target", "")
 	viper.SetDefault("subsite.reserved_domains", []string{})
 	viper.SetDefault("subsite.tls_cert_rate_per_domain_per_day", 5)
@@ -3443,7 +3571,16 @@ func (c *Config) Validate() error {
 	if c.Subsite.TLSCertGlobalPerMinute < 0 || c.Subsite.TLSCertGlobalPerMinute > 10000 {
 		return fmt.Errorf("subsite.tls_cert_global_per_minute must be between 0 and 10000")
 	}
-	c.Subsite.EdgeSecret = strings.TrimSpace(c.Subsite.EdgeSecret)
+	rawEdgeSecret := c.Subsite.EdgeSecret
+	c.Subsite.EdgeSecret = strings.TrimSpace(rawEdgeSecret)
+	if rawEdgeSecret != "" && c.Subsite.EdgeSecret == "" {
+		return fmt.Errorf("subsite.edge_secret must not be whitespace-only")
+	}
+	rawEdgeSecretPrevious := c.Subsite.EdgeSecretPrevious
+	c.Subsite.EdgeSecretPrevious = strings.TrimSpace(rawEdgeSecretPrevious)
+	if rawEdgeSecretPrevious != "" && c.Subsite.EdgeSecretPrevious == "" {
+		return fmt.Errorf("subsite.edge_secret_previous must not be whitespace-only")
+	}
 	c.Subsite.CnameTarget = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(c.Subsite.CnameTarget), "."))
 	if c.Server.ReadHeaderTimeout < 1 || c.Server.ReadHeaderTimeout > 60 {
 		return fmt.Errorf("server.read_header_timeout must be between 1 and 60 seconds")
@@ -4147,6 +4284,18 @@ func (c *Config) Validate() error {
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
 	}
+	if c.Gateway.DeepSeekChatMaxBodySize < 0 {
+		return fmt.Errorf("gateway.deepseek_chat_max_body_size must be non-negative")
+	}
+	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
+		return fmt.Errorf("gateway.request_body_memory_budget_bytes must be non-negative")
+	}
+	if c.Gateway.RequestBodyReadTimeoutSeconds < 0 || c.Gateway.RequestBodyReadTimeoutSeconds > 3600 {
+		return fmt.Errorf("gateway.request_body_read_timeout_seconds must be between 0 and 3600")
+	}
+	if c.Gateway.DownstreamWriteTimeoutSeconds < 0 || c.Gateway.DownstreamWriteTimeoutSeconds > 3600 {
+		return fmt.Errorf("gateway.downstream_write_timeout_seconds must be between 0 and 3600")
+	}
 	if c.Gateway.TextMaxBodySize <= 0 || c.Gateway.TextMaxBodySize > c.Gateway.MaxBodySize {
 		return fmt.Errorf("gateway.text_max_body_size must be positive and no greater than gateway.max_body_size")
 	}
@@ -4164,6 +4313,15 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.openai_response_header_timeout must be non-negative")
+	}
+	if strings.TrimSpace(c.Gateway.OpenAICapacityShedLongRetryAfterPolicy) == "" {
+		c.Gateway.OpenAICapacityShedLongRetryAfterPolicy = OpenAICapacityShedLongRetryAfterPolicySwitch
+	}
+	switch c.Gateway.OpenAICapacityShedLongRetryAfterPolicy {
+	case OpenAICapacityShedLongRetryAfterPolicySwitch, OpenAICapacityShedLongRetryAfterPolicyRetry:
+	default:
+		return fmt.Errorf("gateway.openai_capacity_shed_long_retry_after_policy must be one of: %s/%s",
+			OpenAICapacityShedLongRetryAfterPolicySwitch, OpenAICapacityShedLongRetryAfterPolicyRetry)
 	}
 	if c.Gateway.GrokResponseHeaderTimeout < 0 || c.Gateway.GrokResponseHeaderTimeout > 1800 {
 		return fmt.Errorf("gateway.grok_response_header_timeout must be between 0-1800 seconds")
@@ -4215,13 +4373,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("gateway.idle_conn_timeout_seconds must be positive")
 	}
 	if c.Gateway.IdleConnTimeoutSeconds > 180 {
-		slog.Warn("gateway.idle_conn_timeout_seconds is high; consider 60-120 seconds for better connection reuse", "idle_conn_timeout_seconds", c.Gateway.IdleConnTimeoutSeconds)
+		slog.Warn("gateway.idle_conn_timeout_seconds is high; consider 30-55 seconds to stay below upstream keep-alive timeouts", "idle_conn_timeout_seconds", c.Gateway.IdleConnTimeoutSeconds)
 	}
 	if c.Gateway.MaxUpstreamClients <= 0 {
 		return fmt.Errorf("gateway.max_upstream_clients must be positive")
 	}
 	if c.Gateway.ClientIdleTTLSeconds <= 0 {
 		return fmt.Errorf("gateway.client_idle_ttl_seconds must be positive")
+	}
+	if c.Gateway.UpstreamRequestGzipMinBytes < 0 {
+		return fmt.Errorf("gateway.upstream_request_gzip_min_bytes must be non-negative")
 	}
 	if c.Gateway.ConcurrencySlotTTLMinutes <= 0 {
 		return fmt.Errorf("gateway.concurrency_slot_ttl_minutes must be positive")
@@ -4232,6 +4393,13 @@ func (c *Config) Validate() error {
 	if c.Gateway.StreamDataIntervalTimeout != 0 &&
 		(c.Gateway.StreamDataIntervalTimeout < 30 || c.Gateway.StreamDataIntervalTimeout > 3600) {
 		return fmt.Errorf("gateway.stream_data_interval_timeout must be 0 or between 30-3600 seconds")
+	}
+	if c.Gateway.NonStreamClientDisconnectTimeout < 0 {
+		return fmt.Errorf("gateway.non_stream_client_disconnect_timeout must be non-negative")
+	}
+	if c.Gateway.NonStreamClientDisconnectTimeout != 0 &&
+		(c.Gateway.NonStreamClientDisconnectTimeout < 30 || c.Gateway.NonStreamClientDisconnectTimeout > 3600) {
+		return fmt.Errorf("gateway.non_stream_client_disconnect_timeout must be 0 or between 30-3600 seconds")
 	}
 	if c.Gateway.StreamKeepaliveInterval < 0 {
 		return fmt.Errorf("gateway.stream_keepalive_interval must be non-negative")

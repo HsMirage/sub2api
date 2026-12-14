@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -70,6 +71,12 @@ func (e GrokMediaEndpoint) IsImageGenerationRequest() bool {
 	}
 }
 
+type grokMediaInputRef struct {
+	URL         string
+	Upload      *OpenAIImagesUpload
+	IsReference bool
+}
+
 type GrokMediaRequestInfo struct {
 	Model           string
 	Prompt          string
@@ -81,10 +88,64 @@ type GrokMediaRequestInfo struct {
 	ImageResolution string
 	Resolution      string
 	DurationSeconds int
+	WithAudio       bool
 	InputImageURLs  []string
 	MaskImageURL    string
 	Uploads         []OpenAIImagesUpload
 	MaskUpload      *OpenAIImagesUpload
+	orderedInputs   []grokMediaInputRef
+	ParseErr        error
+}
+
+func (r GrokMediaRequestInfo) orderedImageObjects() ([]map[string]string, error) {
+	if len(r.orderedInputs) > 0 {
+		images := make([]map[string]string, 0, len(r.orderedInputs))
+		appendRef := func(ref grokMediaInputRef) error {
+			if ref.Upload != nil {
+				dataURL, err := openAIImageUploadToDataURL(*ref.Upload)
+				if err != nil {
+					return err
+				}
+				images = append(images, grokMediaImageObject(dataURL))
+				return nil
+			}
+			if imageURL := strings.TrimSpace(ref.URL); imageURL != "" {
+				images = append(images, grokMediaImageObject(imageURL))
+			}
+			return nil
+		}
+		// Keep primary/source inputs ahead of explicit reference_image* fields while
+		// preserving the client's arrival order within each group.
+		for _, ref := range r.orderedInputs {
+			if !ref.IsReference {
+				if err := appendRef(ref); err != nil {
+					return nil, err
+				}
+			}
+		}
+		for _, ref := range r.orderedInputs {
+			if ref.IsReference {
+				if err := appendRef(ref); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return images, nil
+	}
+	images := make([]map[string]string, 0, len(r.InputImageURLs)+len(r.Uploads))
+	for _, upload := range r.Uploads {
+		dataURL, err := openAIImageUploadToDataURL(upload)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, grokMediaImageObject(dataURL))
+	}
+	for _, imageURL := range r.InputImageURLs {
+		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
+			images = append(images, grokMediaImageObject(imageURL))
+		}
+	}
+	return images, nil
 }
 
 func (r GrokMediaRequestInfo) ModerationBody() []byte {
@@ -149,7 +210,7 @@ func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo
 	info.SizeTier = NormalizeImageBillingTierOrDefault(info.Size)
 	info.AspectRatio = strings.TrimSpace(info.AspectRatio)
 	info.ImageResolution = grokImagineImageResolution(info.ImageResolution)
-	info.Resolution = NormalizeVideoBillingResolutionOrDefault(info.Resolution)
+	info.Resolution = NormalizeVideoBillingResolutionForModel(info.Model, info.Resolution)
 	info.DurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(info.DurationSeconds)
 	if info.N <= 0 {
 		info.N = 1
@@ -177,6 +238,11 @@ func parseGrokMediaJSONRequest(body []byte, info *GrokMediaRequestInfo) {
 	}
 	if n := gjson.GetBytes(body, "n"); n.Exists() && n.Type == gjson.Number {
 		info.N = int(n.Int())
+	}
+	// Grok Imagine Video strips generate_audio before forwarding (applyGrokImagineVideoGeometry),
+	// so only parse audio flags for non-Grok video models whose forwarded body carries the flag.
+	if CanonicalGrokImagineVideoPriceFamily(info.Model) == "" {
+		info.WithAudio = parseVideoWithAudioFlag(body)
 	}
 	appendJSONImageURLs := func(value gjson.Result) {
 		if !value.Exists() {
@@ -228,12 +294,22 @@ func grokMediaImageObject(imageURL string) map[string]string {
 	return map[string]string{"url": imageURL, "type": "image_url"}
 }
 
+func isGrokMediaReferenceImageField(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	return lower == "reference_image" ||
+		lower == "reference_images" ||
+		strings.HasPrefix(lower, "reference_images[")
+}
+
 func isGrokMediaImageUploadField(name string) bool {
-	switch strings.TrimSpace(name) {
-	case "image", "input_reference", "first_frame", "last_frame":
+	if isOpenAIImagesMultipartImageField(name) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "input_reference", "first_frame", "last_frame":
 		return true
 	default:
-		return strings.HasPrefix(name, "image[")
+		return false
 	}
 }
 
@@ -263,9 +339,13 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			_ = part.Close()
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize))
+		data, err := io.ReadAll(io.LimitReader(part, openAIImageMaxUploadPartSize+1))
 		_ = part.Close()
 		if err != nil {
+			return
+		}
+		if int64(len(data)) > openAIImageMaxUploadPartSize {
+			info.ParseErr = fmt.Errorf("multipart field %s exceeds maximum size of %d bytes", name, openAIImageMaxUploadPartSize)
 			return
 		}
 		fileName := strings.TrimSpace(part.FileName())
@@ -277,12 +357,68 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 				ContentType: partContentType,
 				Data:        data,
 			}
-			if name == "mask" {
+			if strings.EqualFold(name, "mask") {
 				info.MaskUpload = &upload
 				continue
 			}
 			if isGrokMediaImageUploadField(name) {
 				info.Uploads = append(info.Uploads, upload)
+				uploadCopy := upload
+				info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{
+					Upload:      &uploadCopy,
+					IsReference: isGrokMediaReferenceImageField(name),
+				})
+			}
+			continue
+		}
+
+		if strings.EqualFold(name, "mask") || strings.EqualFold(name, "mask_image_url") {
+			if upload, ok := multipartUploadFromRawBytes(name, "mask", partContentType, data); ok {
+				info.MaskUpload = &upload
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "{") || strings.HasPrefix(value, "[") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+					if extracted := extractGrokMediaImageURL(gjson.Parse(value)); extracted != "" {
+						info.MaskImageURL = extracted
+					}
+				} else {
+					info.MaskImageURL = value
+				}
+			}
+			continue
+		}
+		if isGrokMediaImageUploadField(name) || strings.EqualFold(name, "image_url") {
+			isRef := isGrokMediaReferenceImageField(name)
+			if upload, ok := multipartUploadFromRawBytes(name, "image", partContentType, data); ok {
+				info.Uploads = append(info.Uploads, upload)
+				uploadCopy := upload
+				info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{
+					Upload:      &uploadCopy,
+					IsReference: isRef,
+				})
+				continue
+			}
+			value := strings.TrimSpace(string(data))
+			if value != "" {
+				if (strings.HasPrefix(value, "[") || strings.HasPrefix(value, "{") || strings.HasPrefix(value, "\"")) && gjson.Valid(value) {
+					parsed := gjson.Parse(value)
+					if parsed.IsArray() {
+						for _, item := range parsed.Array() {
+							if extracted := extractGrokMediaImageURL(item); extracted != "" {
+								info.InputImageURLs = append(info.InputImageURLs, extracted)
+								info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: extracted, IsReference: isRef})
+							}
+						}
+					} else if extracted := extractGrokMediaImageURL(parsed); extracted != "" {
+						info.InputImageURLs = append(info.InputImageURLs, extracted)
+						info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: extracted, IsReference: isRef})
+					}
+				} else {
+					info.InputImageURLs = append(info.InputImageURLs, value)
+					info.orderedInputs = append(info.orderedInputs, grokMediaInputRef{URL: value, IsReference: isRef})
+				}
 			}
 			continue
 		}
@@ -309,12 +445,6 @@ func parseGrokMediaMultipartRequest(contentType string, body []byte, info *GrokM
 			if n, err := strconv.Atoi(value); err == nil {
 				info.N = n
 			}
-		case "image", "image_url":
-			if value != "" {
-				info.InputImageURLs = append(info.InputImageURLs, value)
-			}
-		case "mask", "mask_image_url":
-			info.MaskImageURL = value
 		}
 	}
 }
@@ -354,13 +484,57 @@ type grokVideoLocalBinding struct {
 	ExpiresAt time.Time
 }
 
+const (
+	grokVideoLocalBindingsMaxEntries = 8192
+	grokVideoAccountsByIDMaxEntries  = 4096
+)
+
 var (
-	grokVideoLocalBindings sync.Map
-	grokVideoAccountsByID  sync.Map
+	grokVideoLocalBindings        sync.Map
+	grokVideoAccountsByID         sync.Map
+	grokVideoLocalBindingsOps     atomic.Uint64
+	grokVideoAccountsByIDOps      atomic.Uint64
+	grokVideoLocalBindingsPruneMu sync.Mutex
+	grokVideoAccountsByIDPruneMu  sync.Mutex
 )
 
 func grokVideoLocalBindingKey(groupID, userID, apiKeyID int64, requestID string) string {
 	return fmt.Sprintf("%d:%d:%d:%s", groupID, userID, apiKeyID, strings.TrimSpace(requestID))
+}
+
+func pruneGrokVideoLocalBindings(now time.Time) {
+	if !grokVideoLocalBindingsPruneMu.TryLock() {
+		return
+	}
+	defer grokVideoLocalBindingsPruneMu.Unlock()
+	kept := 0
+	grokVideoLocalBindings.Range(func(k, v any) bool {
+		entry, ok := v.(grokVideoLocalBinding)
+		if !ok || now.After(entry.ExpiresAt) || entry.AccountID <= 0 {
+			grokVideoLocalBindings.Delete(k)
+			return true
+		}
+		kept++
+		if kept > grokVideoLocalBindingsMaxEntries {
+			grokVideoLocalBindings.Delete(k)
+		}
+		return true
+	})
+}
+
+func pruneGrokVideoAccountsByID() {
+	if !grokVideoAccountsByIDPruneMu.TryLock() {
+		return
+	}
+	defer grokVideoAccountsByIDPruneMu.Unlock()
+	kept := 0
+	grokVideoAccountsByID.Range(func(k, _ any) bool {
+		kept++
+		if kept > grokVideoAccountsByIDMaxEntries {
+			grokVideoAccountsByID.Delete(k)
+		}
+		return true
+	})
 }
 
 func rememberGrokVideoAccount(groupID, userID, apiKeyID int64, requestID string, account *Account, ttl time.Duration) {
@@ -370,12 +544,19 @@ func rememberGrokVideoAccount(groupID, userID, apiKeyID int64, requestID string,
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
+	now := time.Now()
 	grokVideoLocalBindings.Store(grokVideoLocalBindingKey(groupID, userID, apiKeyID, requestID), grokVideoLocalBinding{
 		AccountID: account.ID,
 		Account:   account,
-		ExpiresAt: time.Now().Add(ttl),
+		ExpiresAt: now.Add(ttl),
 	})
+	if grokVideoLocalBindingsOps.Add(1)&511 == 0 {
+		pruneGrokVideoLocalBindings(now)
+	}
 	grokVideoAccountsByID.Store(account.ID, account)
+	if grokVideoAccountsByIDOps.Add(1)&511 == 0 {
+		pruneGrokVideoAccountsByID()
+	}
 }
 
 func recallGrokVideoAccountID(groupID, userID, apiKeyID int64, requestID string) int64 {
@@ -570,6 +751,7 @@ type GrokVideoPendingBilling struct {
 	BindingGroupID       int64  `json:"binding_group_id,omitempty"`
 	VideoResolution      string `json:"video_resolution,omitempty"`
 	VideoDurationSeconds int    `json:"video_duration_seconds,omitempty"`
+	VideoWithAudio       bool   `json:"video_with_audio,omitempty"`
 	OriginalModel        string `json:"original_model,omitempty"`
 	// CreatedAt is when the gateway accepted the async create (RFC3339Nano UTC).
 	// duration_ms for deferred billing is measured from this instant until the
@@ -648,7 +830,7 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
 	if pending.VideoResolution != "" {
-		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
+		pending.VideoResolution = NormalizeVideoBillingResolutionForModel(firstNonEmptyString(pending.BillingModel, pending.Model), pending.VideoResolution)
 	}
 	if pending.VideoDurationSeconds > 0 {
 		pending.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
@@ -864,6 +1046,7 @@ func ExtractGrokVideoBillingFromStatusBody(statusBody []byte, pending *GrokVideo
 		VideoCount:           1,
 		VideoResolution:      resolution,
 		VideoDurationSeconds: durationSeconds,
+		VideoWithAudio:       pending != nil && pending.VideoWithAudio,
 	}
 }
 
@@ -1344,6 +1527,9 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 	}
 
 	info := ParseGrokMediaRequest(contentType, body)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	payload := make(map[string]any)
 	if info.Model != "" {
 		payload["model"] = info.Model
@@ -1367,18 +1553,9 @@ func prepareGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, conten
 		payload["aspect_ratio"] = info.AspectRatio
 	}
 
-	images := make([]map[string]string, 0, len(info.InputImageURLs)+len(info.Uploads))
-	for _, imageURL := range info.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, grokMediaImageObject(imageURL))
-		}
-	}
-	for _, upload := range info.Uploads {
-		dataURL, err := openAIImageUploadToDataURL(upload)
-		if err != nil {
-			return nil, "", err
-		}
-		images = append(images, grokMediaImageObject(dataURL))
+	images, err := info.orderedImageObjects()
+	if err != nil {
+		return nil, "", err
 	}
 	if len(images) > grokMediaMaxEditSourceImages {
 		return nil, "", fmt.Errorf("a maximum of %d source images is supported for image edits", grokMediaMaxEditSourceImages)
@@ -1423,6 +1600,9 @@ func prepareGrokVideoForwardBody(body []byte, contentType string) ([]byte, strin
 
 	info := GrokMediaRequestInfo{}
 	parseGrokMediaMultipartRequest(contentType, body, &info)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	payload := make(map[string]any)
 	if model := strings.TrimSpace(info.Model); model != "" {
 		payload["model"] = model
@@ -1442,18 +1622,9 @@ func prepareGrokVideoForwardBody(body []byte, contentType string) ([]byte, strin
 		payload["resolution"] = resolution
 	}
 
-	images := make([]map[string]string, 0, len(info.InputImageURLs)+len(info.Uploads))
-	for _, imageURL := range info.InputImageURLs {
-		if imageURL = strings.TrimSpace(imageURL); imageURL != "" {
-			images = append(images, grokMediaImageObject(imageURL))
-		}
-	}
-	for _, upload := range info.Uploads {
-		dataURL, err := openAIImageUploadToDataURL(upload)
-		if err != nil {
-			return nil, "", err
-		}
-		images = append(images, grokMediaImageObject(dataURL))
+	images, err := info.orderedImageObjects()
+	if err != nil {
+		return nil, "", err
 	}
 	if len(images) == 1 {
 		payload["image"] = images[0]
@@ -1521,7 +1692,7 @@ func normalizeGrokMediaJSONImageRefs(body []byte) ([]byte, error) {
 	}
 	out := body
 	var err error
-	for _, field := range []string{"image", "images", "mask"} {
+	for _, field := range []string{"image", "images", "reference_images", "mask"} {
 		out, err = rewriteGrokMediaJSONImageField(out, field)
 		if err != nil {
 			return nil, err
@@ -1568,7 +1739,7 @@ func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, cont
 	var imageFields []string
 	switch endpoint {
 	case GrokMediaEndpointImagesEdits:
-		imageFields = []string{"image", "images", "mask"}
+		imageFields = []string{"image", "images", "reference_images", "mask"}
 	case GrokMediaEndpointVideosGenerations:
 		imageFields = []string{"image", "images", "reference_images", "first_frame", "last_frame"}
 	}
@@ -1585,6 +1756,9 @@ func normalizeGrokMediaForwardBody(endpoint GrokMediaEndpoint, body []byte, cont
 		return nil, "", err
 	}
 	info := ParseGrokMediaRequest(contentType, body)
+	if info.ParseErr != nil {
+		return nil, "", info.ParseErr
+	}
 	upstreamModel := NormalizeGrokMediaModelForEndpoint(endpoint, info.Model, info.HasInputImage())
 	if upstreamModel == "" || upstreamModel == info.Model {
 		return body, contentType, nil
@@ -1959,17 +2133,30 @@ func writeGrokMediaResponse(c *gin.Context, resp *http.Response, body []byte, fi
 	c.Data(resp.StatusCode, contentType, body)
 }
 
+func safeGrokMediaContentType(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	mediaType := strings.ToLower(strings.TrimSpace(strings.Split(trimmed, ";")[0]))
+	switch {
+	case strings.HasPrefix(mediaType, "video/"):
+		return mediaType
+	case strings.HasPrefix(mediaType, "audio/"):
+		return mediaType
+	case mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/webp" || mediaType == "image/gif":
+		return mediaType
+	default:
+		return "application/octet-stream"
+	}
+}
+
 func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	if c == nil || resp == nil || resp.Body == nil {
 		return fmt.Errorf("grok media content response is incomplete")
 	}
 
 	for _, name := range []string{
-		"Content-Type",
 		"Content-Length",
 		"Content-Range",
 		"Accept-Ranges",
-		"Content-Disposition",
 	} {
 		if value := strings.TrimSpace(resp.Header.Get(name)); value != "" {
 			c.Header(name, value)
@@ -1978,8 +2165,11 @@ func writeGrokMediaContentResponse(c *gin.Context, resp *http.Response) error {
 	if strings.TrimSpace(c.Writer.Header().Get("Content-Length")) == "" && resp.ContentLength >= 0 {
 		c.Header("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
 	}
-	if strings.TrimSpace(c.Writer.Header().Get("Content-Type")) == "" {
-		c.Header("Content-Type", "application/octet-stream")
+	c.Header("Content-Type", safeGrokMediaContentType(resp.Header.Get("Content-Type")))
+	if strings.TrimSpace(resp.Header.Get("Content-Disposition")) == "" {
+		c.Header("Content-Disposition", "attachment")
+	} else {
+		c.Header("Content-Disposition", strings.TrimSpace(resp.Header.Get("Content-Disposition")))
 	}
 	c.Status(resp.StatusCode)
 	MarkResponseCommitted(c)

@@ -54,6 +54,14 @@ func (h *APIKeyHandler) SetPasswordAttemptLimiter(limiter service.APIKeyPassword
 	h.verificationService.SetPasswordAttemptLimiter(limiter)
 }
 
+// SetVerificationSettingService 注入系统设置服务，供创建 API Key 身份验证全局开关读取。
+func (h *APIKeyHandler) SetVerificationSettingService(settingService *service.SettingService) {
+	if h == nil || h.verificationService == nil {
+		return
+	}
+	h.verificationService.SetSettingService(settingService)
+}
+
 // NewAPIKeyHandler creates a new APIKeyHandler
 func NewAPIKeyHandler(apiKeyService *service.APIKeyService, secretService *service.APIKeySecretService) *APIKeyHandler {
 	return &APIKeyHandler{
@@ -161,7 +169,7 @@ func validateAPIKeyCreateRequest(req CreateAPIKeyRequest) error {
 	if req.RateLimit7d != nil && !validAPIKeyLimit(*req.RateLimit7d) {
 		return errors.New("invalid rate_limit_7d")
 	}
-	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
+	if req.ExpiresInDays != nil && (*req.ExpiresInDays <= 0 || *req.ExpiresInDays > service.MaxAPIKeyExpiresInDays) {
 		return errors.New("invalid expires_in_days")
 	}
 	return nil
@@ -282,7 +290,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		return
 	}
 	if err := validateAPIKeyCreateRequest(req); err != nil {
-		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be greater than zero")
+		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be between 1 and 36500")
 		return
 	}
 
@@ -629,7 +637,7 @@ func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {
 	signals := h.apiKeyService.GetGroupSignals(c.Request.Context(), subject.UserID, groups, time.Now())
 	out := make([]dto.Group, 0, len(groups))
 	for i := range groups {
-		item := dto.GroupFromService(&groups[i])
+		item := dto.GroupFromServiceForUser(&groups[i])
 		dto.ApplyGroupSignals(item, signals[groups[i].ID])
 		out = append(out, *item)
 	}

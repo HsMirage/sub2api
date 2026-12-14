@@ -24,10 +24,10 @@ func RegisterAdminRoutes(
 	panelRateLimiter *middleware.PanelRateLimiter,
 	adminAuthProbes ...*service.AdminAuthProbeMonitor,
 ) {
-	// 插件 UI 使用短时能力 URL，仅提供经过安装校验的静态资源。
-	v1.GET("/plugin-ui/:token/*path", h.Admin.Plugin.ServeUIAsset)
-
 	admin := v1.Group("/admin")
+	// 主站门禁必须挂在探测监视器与 adminAuth 之前：分站域名经 Caddy Edge 绕过主站 WAF，
+	// 严禁在分站 Host 上暴露管理面或因扫描污染 AdminAuthProbeMonitor 告警。
+	admin.Use(middleware.NewMainSiteOnlyMiddleware())
 	var adminAuthProbe *service.AdminAuthProbeMonitor
 	if len(adminAuthProbes) > 0 {
 		adminAuthProbe = adminAuthProbes[0]
@@ -58,7 +58,6 @@ func RegisterAdminRoutes(
 	}
 	registerAdminTicketRoutes(admin, h.Ticket)
 	registerAccountOperationsRoutes(admin, h)
-	registerMihomoRoutes(admin, h)
 	if h.Admin.IPRisk != nil {
 		risk := admin.Group("/settings/ip-risk")
 		risk.GET("", h.Admin.IPRisk.GetIPRisk)
@@ -78,12 +77,6 @@ func RegisterAdminRoutes(
 		capture := admin.Group("/request-captures")
 		capture.GET("/config", h.Admin.RequestCapture.GetConfig)
 		capture.PUT("/config", h.Admin.RequestCapture.UpdateConfig)
-		capture.PUT("/small/config", h.Admin.RequestCapture.SmallUpdateConfig)
-		small := capture.Group("/small", h.Admin.RequestCapture.SmallGate)
-		small.GET("/stats", h.Admin.RequestCapture.SmallStats)
-		small.GET("", h.Admin.RequestCapture.SmallList)
-		small.GET("/:record", h.Admin.RequestCapture.SmallDetail)
-		small.DELETE("", h.Admin.RequestCapture.SmallClear)
 		capture.Use(h.Admin.RequestCapture.Gate)
 		capture.GET("/sensitive-access", h.Admin.RequestCapture.AuthorizeSensitiveRead)
 		capture.GET("", h.Admin.RequestCapture.List)
@@ -97,49 +90,50 @@ func RegisterAdminRoutes(
 		capture.GET("/:task/requests/:record/export", h.Admin.RequestCapture.Export)
 	}
 
-	if h.Admin.UpstreamMonitor != nil {
-		monitor := admin.Group("/upstream-monitor")
-		monitor.GET("/overview", h.Admin.UpstreamMonitor.Overview)
-		monitor.GET("/accounts", h.Admin.UpstreamMonitor.Accounts)
-		monitor.GET("/accounts/:id/history", h.Admin.UpstreamMonitor.AccountHistory)
-		monitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
-		monitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
-		monitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
-		monitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
-		monitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
-		monitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
-		monitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
-		monitor.GET("/export", h.Admin.UpstreamMonitor.Export)
-		monitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
-	}
+	if h.Admin.UpstreamMonitor != nil || h.Admin.UpstreamChannel != nil {
+		upstreamMonitor := admin.Group("/upstream-monitor")
+		if h.Admin.UpstreamMonitor != nil {
+			upstreamMonitor.GET("/overview", h.Admin.UpstreamMonitor.Overview)
+			upstreamMonitor.GET("/accounts", h.Admin.UpstreamMonitor.Accounts)
+			upstreamMonitor.GET("/accounts/:id/history", h.Admin.UpstreamMonitor.AccountHistory)
+			upstreamMonitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
+			upstreamMonitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
+			upstreamMonitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
+			upstreamMonitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
+			upstreamMonitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
+			upstreamMonitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
+			upstreamMonitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
+			upstreamMonitor.GET("/export", h.Admin.UpstreamMonitor.Export)
+			upstreamMonitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
+		}
 
-	if h.Admin.UpstreamChannel != nil {
-		channel := admin.Group("/upstream-monitor")
-		channel.GET("/channels", h.Admin.UpstreamChannel.List)
-		// 渠道凭证/中转站点配置：创建与改写等于写入或替换上游访问凭据，
-		// 与"账号导出/API Key 明文回读"同级，要求 step-up 2FA（机器凭据一律 403）。
-		channel.POST("/channels", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Create)
-		channel.GET("/channels/:id", h.Admin.UpstreamChannel.Get)
-		channel.PUT("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Update)
-		channel.DELETE("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Delete)
-		channel.POST("/channels/:id/login", h.Admin.UpstreamChannel.Login)
-		channel.GET("/channels/:id/balance", h.Admin.UpstreamChannel.Balance)
-		channel.GET("/announcements", h.Admin.UpstreamChannel.Announcements)
-		channel.POST("/channels/:id/announcements/sync", h.Admin.UpstreamChannel.SyncAnnouncements)
-		channel.GET("/channels/:id/api-keys", h.Admin.UpstreamChannel.APIKeys)
-		channel.GET("/channels/:id/api-key-groups", h.Admin.UpstreamChannel.APIKeyGroups)
-		// 上游子密钥的创建/修改/删除可直接产出可用的上游调用凭据：要求 step-up 2FA。
-		channel.POST("/channels/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateAPIKey)
-		channel.PUT("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.UpdateAPIKey)
-		channel.DELETE("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.DeleteAPIKey)
-		channel.POST("/channels/:id/api-keys/:key_id/reveal", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.RevealAPIKey)
-		channel.GET("/channels/:id/recharge", h.Admin.UpstreamChannel.RechargeInfo)
-		// 上游账户充值/兑换码/订阅采购会直接消耗或新增上游额度（资金操作）：要求 step-up 2FA。
-		channel.POST("/channels/:id/recharge", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateRecharge)
-		channel.POST("/channels/:id/redeem", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Redeem)
-		channel.GET("/channels/:id/subscriptions", h.Admin.UpstreamChannel.SubscriptionInfo)
-		channel.GET("/channels/:id/subscriptions/usage", h.Admin.UpstreamChannel.SubscriptionUsage)
-		channel.POST("/channels/:id/subscriptions", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateSubscription)
+		if h.Admin.UpstreamChannel != nil {
+			upstreamMonitor.GET("/channels", h.Admin.UpstreamChannel.List)
+			// 渠道凭证/中转站点配置：创建与改写等于写入或替换上游访问凭据，
+			// 与"账号导出/API Key 明文回读"同级，要求 step-up 2FA（机器凭据一律 403）。
+			upstreamMonitor.POST("/channels", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Create)
+			upstreamMonitor.GET("/channels/:id", h.Admin.UpstreamChannel.Get)
+			upstreamMonitor.PUT("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Update)
+			upstreamMonitor.DELETE("/channels/:id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Delete)
+			upstreamMonitor.POST("/channels/:id/login", h.Admin.UpstreamChannel.Login)
+			upstreamMonitor.GET("/channels/:id/balance", h.Admin.UpstreamChannel.Balance)
+			upstreamMonitor.GET("/announcements", h.Admin.UpstreamChannel.Announcements)
+			upstreamMonitor.POST("/channels/:id/announcements/sync", h.Admin.UpstreamChannel.SyncAnnouncements)
+			upstreamMonitor.GET("/channels/:id/api-keys", h.Admin.UpstreamChannel.APIKeys)
+			upstreamMonitor.GET("/channels/:id/api-key-groups", h.Admin.UpstreamChannel.APIKeyGroups)
+			// 上游子密钥的创建/修改/删除可直接产出可用的上游调用凭据：要求 step-up 2FA。
+			upstreamMonitor.POST("/channels/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateAPIKey)
+			upstreamMonitor.PUT("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.UpdateAPIKey)
+			upstreamMonitor.DELETE("/channels/:id/api-keys/:key_id", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.DeleteAPIKey)
+			upstreamMonitor.POST("/channels/:id/api-keys/:key_id/reveal", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.RevealAPIKey)
+			upstreamMonitor.GET("/channels/:id/recharge", h.Admin.UpstreamChannel.RechargeInfo)
+			// 上游账户充值/兑换码/订阅采购会直接消耗或新增上游额度（资金操作）：要求 step-up 2FA。
+			upstreamMonitor.POST("/channels/:id/recharge", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateRecharge)
+			upstreamMonitor.POST("/channels/:id/redeem", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.Redeem)
+			upstreamMonitor.GET("/channels/:id/subscriptions", h.Admin.UpstreamChannel.SubscriptionInfo)
+			upstreamMonitor.GET("/channels/:id/subscriptions/usage", h.Admin.UpstreamChannel.SubscriptionUsage)
+			upstreamMonitor.POST("/channels/:id/subscriptions", gin.HandlerFunc(stepUpAuth), h.Admin.UpstreamChannel.CreateSubscription)
+		}
 	}
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
@@ -157,7 +151,7 @@ func RegisterAdminRoutes(
 		registerGroupRoutes(admin, h, stepUpAuth)
 
 		// 账号管理
-		registerAccountRoutes(admin, h, stepUpAuth)
+		registerAccountRoutes(admin, h, stepUpAuth, panelRateLimiter)
 
 		// 公告管理
 		registerAnnouncementRoutes(admin, h)
@@ -216,9 +210,6 @@ func RegisterAdminRoutes(
 		// TLS 指纹模板管理
 		registerTLSFingerprintProfileRoutes(admin, h)
 
-		// 本地进程插件管理
-		registerPluginRoutes(admin, h, stepUpAuth)
-
 		// API Key 管理
 		registerAdminAPIKeyRoutes(admin, h)
 
@@ -232,7 +223,6 @@ func RegisterAdminRoutes(
 		registerChannelRoutes(admin, h)
 
 		// 渠道监控
-		registerChannelMonitorRoutes(admin, h, settingService)
 		registerChannelMonitorV2Routes(admin, h, settingService)
 
 		// 风控中心
@@ -476,6 +466,8 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 		// 窗口）。限流挂在 step-up 之后、处理器之前：每个管理员每分钟 3 次、每小时 20 次
 		// （被自重置/新鲜度检查拒绝的请求也计数，那也是一次对这个高危接口的尝试）。
 		users.POST("/:id/reset-2fa", gin.HandlerFunc(stepUpAuth), panelRateLimiter.Admin2FAReset(), h.Admin.User.ResetUser2FA)
+		// 解除账号登录失败锁定：清除该用户邮箱在 Redis 中的连续登录失败计数。
+		users.POST("/:id/unlock-login", gin.HandlerFunc(stepUpAuth), h.Admin.User.UnlockUserLogin)
 
 		// User attribute values
 		users.GET("/:id/attributes", h.Admin.UserAttribute.GetUserAttributes)
@@ -513,12 +505,15 @@ func registerGroupRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth
 		groups.DELETE("/:id/rate-multipliers", gin.HandlerFunc(stepUpAuth), h.Admin.Group.ClearGroupRateMultipliers)
 		groups.PUT("/:id/rpm-overrides", h.Admin.Group.BatchSetGroupRPMOverrides)
 		groups.DELETE("/:id/rpm-overrides", h.Admin.Group.ClearGroupRPMOverrides)
+		groups.GET("/:id/auto-priority/preview", h.Admin.Group.PreviewAutoPriority)
+		groups.POST("/:id/auto-priority", gin.HandlerFunc(stepUpAuth), h.Admin.Group.AutoConfigurePriority)
 		groups.GET("/:id/api-keys", gin.HandlerFunc(stepUpAuth), h.Admin.Group.GetGroupAPIKeys)
 	}
 }
 
-func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
+func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware, panelRateLimiter *middleware.PanelRateLimiter) {
 	accounts := admin.Group("/accounts")
+	accounts.POST("/schedulable-timers/batch-summary", h.Admin.Account.BatchSchedulableTimerSummaries)
 	accounts.GET("/:id/schedulable-timers", h.Admin.Account.ListSchedulableTimers)
 	accounts.POST("/:id/schedulable-timers/preview", h.Admin.Account.PreviewSchedulableTimer)
 	accounts.POST("/:id/schedulable-timers", h.Admin.Account.SaveSchedulableTimer)
@@ -542,6 +537,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
+		accounts.GET("/model-whitelist-auto-sync/settings", h.Admin.Account.GetModelWhitelistAutoSyncSettings)
+		accounts.PUT("/model-whitelist-auto-sync/settings", h.Admin.Account.UpdateModelWhitelistAutoSyncSettings)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
@@ -588,6 +585,7 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/revert-proxy-fallback", h.Admin.Account.RevertProxyFallback)
 		accounts.GET("/:id/usage", h.Admin.Account.GetUsage)
 		accounts.GET("/:id/today-stats", h.Admin.Account.GetTodayStats)
+		accounts.GET("/:id/zero-output-profile", h.Admin.Account.GetZeroOutputProfile)
 		accounts.POST("/usage/batch", h.Admin.Account.GetBatchUsage)
 		accounts.POST("/today-stats/batch", h.Admin.Account.GetBatchTodayStats)
 		accounts.POST("/:id/clear-rate-limit", h.Admin.Account.ClearRateLimit)
@@ -595,9 +593,11 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.GET("/:id/temp-unschedulable", h.Admin.Account.GetTempUnschedulable)
 		accounts.DELETE("/:id/temp-unschedulable", h.Admin.Account.ClearTempUnschedulable)
 		accounts.POST("/:id/schedulable", h.Admin.Account.SetSchedulable)
-		accounts.POST("/models/sync-upstream-preview", h.Admin.Account.SyncUpstreamModelsPreview)
+		accounts.POST("/models/sync-upstream-preview", panelRateLimiter.Heavy(), h.Admin.Account.SyncUpstreamModelsPreview)
 		accounts.GET("/:id/models", h.Admin.Account.GetAvailableModels)
-		accounts.POST("/:id/models/sync-upstream", h.Admin.Account.SyncUpstreamModels)
+		accounts.POST("/:id/models/sync-upstream", panelRateLimiter.Heavy(), h.Admin.Account.SyncUpstreamModels)
+		accounts.POST("/upstream-request-id-header/detect-preview", panelRateLimiter.Heavy(), h.Admin.Account.DetectUpstreamRequestIDHeaderPreview)
+		accounts.POST("/:id/upstream-request-id-header/detect", panelRateLimiter.Heavy(), h.Admin.Account.DetectUpstreamRequestIDHeader)
 		accounts.POST("/batch", h.Admin.Account.BatchCreate)
 		// 账号导出泄露上游凭证原文——要求 step-up 2FA
 		accounts.GET("/data", gin.HandlerFunc(stepUpAuth), h.Admin.Account.ExportData)
@@ -942,6 +942,7 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 
 	{
 		usage.GET("", h.Admin.Usage.List)
+		usage.GET("/:id/zero-output-diagnostic", h.Admin.Usage.GetZeroOutputDiagnostic)
 		usage.GET("/stats", h.Admin.Usage.Stats)
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)
 		usage.GET("/search-api-keys", h.Admin.Usage.SearchAPIKeys)
@@ -949,6 +950,10 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		usage.POST("/cleanup-tasks/preview", h.Admin.Usage.PreviewCleanupTask)
 		usage.POST("/cleanup-tasks", h.Admin.Usage.CreateCleanupTask)
 		usage.POST("/cleanup-tasks/:id/cancel", h.Admin.Usage.CancelCleanupTask)
+		usage.POST("/exports", h.Admin.Usage.CreateExportJob)
+		usage.GET("/exports", h.Admin.Usage.ListExportJobs)
+		usage.POST("/exports/:id/cancel", h.Admin.Usage.CancelExportJob)
+		usage.GET("/exports/:id/download", h.Admin.Usage.DownloadExportJob)
 	}
 }
 
@@ -1008,22 +1013,6 @@ func registerTLSFingerprintProfileRoutes(admin *gin.RouterGroup, h *handler.Hand
 	}
 }
 
-func registerPluginRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAuth middleware.StepUpAuthMiddleware) {
-	plugins := admin.Group("/plugins")
-	{
-		plugins.GET("", h.Admin.Plugin.List)
-		plugins.GET("/:id", h.Admin.Plugin.Get)
-		plugins.POST("/upload", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Upload)
-		plugins.POST("/:id/enable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Enable)
-		plugins.POST("/:id/disable", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Disable)
-		plugins.DELETE("/:id", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Delete)
-		plugins.GET("/:id/config", h.Admin.Plugin.GetConfig)
-		plugins.PUT("/:id/config", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.SaveConfig)
-		plugins.POST("/:id/test", gin.HandlerFunc(stepUpAuth), h.Admin.Plugin.Test)
-		plugins.POST("/:id/ui-session", h.Admin.Plugin.CreateUISession)
-	}
-}
-
 func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	channels := admin.Group("/channels")
 	{
@@ -1033,38 +1022,13 @@ func registerChannelRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		channels.GET("/:id/operations", h.Admin.Channel.OperationsCatalog)
 		channels.POST("/:id/operations", h.Admin.Channel.MutateOperations)
 		channels.GET("/pricing/sync-models", h.Admin.Channel.SyncPricingModels)
+		channels.POST("/pricing/sync-upstream-time-pricing", h.Admin.Channel.SyncUpstreamTimePricing)
+		channels.POST("/domestic-pricing-batch", h.Admin.Channel.DomesticPricingBatch)
 		channels.GET("/:id", h.Admin.Channel.GetByID)
 		channels.POST("", h.Admin.Channel.Create)
+		channels.POST("/:id/duplicate", h.Admin.Channel.Duplicate)
 		channels.PUT("/:id", h.Admin.Channel.Update)
 		channels.DELETE("/:id", h.Admin.Channel.Delete)
-	}
-}
-
-func registerChannelMonitorRoutes(admin *gin.RouterGroup, h *handler.Handlers, settingService *service.SettingService) {
-	guard := channelMonitorAdminFeatureGuard(settingService)
-	monitors := admin.Group("/channel-monitors")
-	monitors.Use(guard)
-	{
-		monitors.GET("", h.Admin.ChannelMonitor.List)
-		monitors.POST("", h.Admin.ChannelMonitor.Create)
-		monitors.GET("/:id", h.Admin.ChannelMonitor.Get)
-		monitors.POST("/:id/duplicate", h.Admin.ChannelMonitor.Duplicate)
-		monitors.PUT("/:id", h.Admin.ChannelMonitor.Update)
-		monitors.DELETE("/:id", h.Admin.ChannelMonitor.Delete)
-		monitors.POST("/:id/run", h.Admin.ChannelMonitor.Run)
-		monitors.GET("/:id/history", h.Admin.ChannelMonitor.History)
-	}
-
-	templates := admin.Group("/channel-monitor-templates")
-	templates.Use(guard)
-	{
-		templates.GET("", h.Admin.ChannelMonitorTemplate.List)
-		templates.POST("", h.Admin.ChannelMonitorTemplate.Create)
-		templates.GET("/:id", h.Admin.ChannelMonitorTemplate.Get)
-		templates.PUT("/:id", h.Admin.ChannelMonitorTemplate.Update)
-		templates.DELETE("/:id", h.Admin.ChannelMonitorTemplate.Delete)
-		templates.GET("/:id/monitors", h.Admin.ChannelMonitorTemplate.AssociatedMonitors)
-		templates.POST("/:id/apply", h.Admin.ChannelMonitorTemplate.Apply)
 	}
 }
 
@@ -1115,6 +1079,11 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.PATCH("/self-operated/accounts/:id/status", h.Admin.Subsite.UpdateSelfOperatedAccountStatus)
 		subsites.GET("/ledger", h.Admin.Subsite.ListLedger)
 		subsites.GET("/audit-logs", h.Admin.Subsite.ListAuditLogs)
+		subsites.GET("/withdrawals", h.Admin.Subsite.ListWithdrawals)
+		subsites.GET("/withdrawals/:id/alipay-qr", h.Admin.Subsite.GetWithdrawalAlipayQR)
+		subsites.POST("/withdrawals/:id/approve", h.Admin.Subsite.ApproveWithdrawal)
+		subsites.POST("/withdrawals/:id/mark-paid", h.Admin.Subsite.MarkWithdrawalPaid)
+		subsites.POST("/withdrawals/:id/reject", h.Admin.Subsite.RejectWithdrawal)
 		subsites.GET("/:id", h.Admin.Subsite.Get)
 		subsites.POST("/:id/approve", h.Admin.Subsite.Approve)
 		subsites.POST("/:id/suspend", h.Admin.Subsite.Suspend)
@@ -1126,6 +1095,11 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.DELETE("/:id/domains/:domain_id", h.Admin.Subsite.DeleteDomain)
 		subsites.GET("/:id/security", h.Admin.Subsite.GetSecurity)
 		subsites.POST("/:id/security/reset", h.Admin.Subsite.ResetSecurity)
+		subsites.POST("/:id/user-migrations/preview", h.Admin.Subsite.PreviewUserMigration)
+		subsites.POST("/:id/user-migrations", h.Admin.Subsite.ExecuteUserMigration)
+		subsites.GET("/:id/user-migrations", h.Admin.Subsite.ListUserMigrationBatches)
+		subsites.GET("/:id/user-migrations/:batch_id", h.Admin.Subsite.GetUserMigrationBatch)
+		subsites.POST("/:id/user-migrations/:batch_id/rollback", h.Admin.Subsite.RollbackUserMigration)
 	}
 }
 
@@ -1191,22 +1165,11 @@ func channelMonitorAdminFeatureGuard(settingService *service.SettingService) gin
 	}
 }
 
-// channelMonitorModeV2Guard requires feature enabled and channel_monitor_mode=v2.
+// channelMonitorModeV2Guard requires channel monitor feature enabled.
 func channelMonitorModeV2Guard(settingService *service.SettingService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if settingService == nil {
+		if settingService == nil || !settingService.GetChannelMonitorRuntime(c.Request.Context()).PassiveAggregationAllowed() {
 			response.ErrorFrom(c, service.ErrChannelMonitorDisabled)
-			c.Abort()
-			return
-		}
-		rt := settingService.GetChannelMonitorRuntime(c.Request.Context())
-		if !rt.Enabled {
-			response.ErrorFrom(c, service.ErrChannelMonitorDisabled)
-			c.Abort()
-			return
-		}
-		if !rt.PassiveAggregationAllowed() {
-			response.ErrorFrom(c, service.ErrChannelMonitorModeMismatch)
 			c.Abort()
 			return
 		}

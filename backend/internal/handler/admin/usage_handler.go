@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
@@ -38,6 +37,7 @@ type UsageHandler struct {
 	apiKeyService             *service.APIKeyService
 	adminService              service.AdminService
 	cleanupService            *service.UsageCleanupService
+	exportService             *service.UsageExportService
 }
 
 // NewUsageHandler creates a new admin usage handler
@@ -329,34 +329,15 @@ func filterAdminUsageInflightRequestID(rows []service.UsageInflightSnapshot, inp
 
 // Short LIKE patterns have no useful trigrams; require a bounded date range.
 func validateAdminUsageRequestIDSearch(input string, start, end *time.Time) error {
-	if input == "" {
-		return nil
-	}
-	exact := strings.HasPrefix(input, "=")
-	if exact || strings.HasPrefix(input, "^") {
-		input = strings.TrimSpace(input[1:])
-	}
-	if service.NormalizeUsageRequestIDKey(input) == "" {
+	err := ValidateUsageRequestIDSearch(input, start, end)
+	switch {
+	case errors.Is(err, ErrUsageRequestIDEmpty):
 		return fmt.Errorf("请求 ID 不能为空")
-	}
-	if exact {
-		return nil
-	}
-	run := 0
-	for _, r := range service.NormalizeUsageRequestIDKey(input) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			run++
-		} else {
-			run = 0
-		}
-		if run >= 3 {
-			return nil
-		}
-	}
-	if start == nil || end == nil || end.Sub(*start) > 24*time.Hour+time.Second {
+	case errors.Is(err, ErrUsageRequestIDRangeWide):
 		return fmt.Errorf("短 ID 或特殊字符搜索请限定在 24 小时内，或使用 =完整ID 精确查找")
+	default:
+		return err
 	}
-	return nil
 }
 
 // Stats handles getting usage statistics with filters
@@ -487,12 +468,16 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 		period := c.DefaultQuery("period", "today")
 		switch period {
 		case "today":
+			now = now.Truncate(time.Minute)
 			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
 		case "week":
+			now = now.Truncate(5 * time.Minute)
 			startTime = now.AddDate(0, 0, -7)
 		case "month":
+			now = now.Truncate(5 * time.Minute)
 			startTime = now.AddDate(0, -1, 0)
 		default:
+			now = now.Truncate(time.Minute)
 			startTime = timezone.StartOfDayInUserLocation(now, userTZ)
 		}
 		endTime = now
@@ -543,7 +528,7 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 // SearchUsers handles searching users by email keyword
 // GET /api/v1/admin/usage/search-users
 func (h *UsageHandler) SearchUsers(c *gin.Context) {
-	keyword := c.Query("q")
+	keyword := strings.TrimSpace(c.Query("q"))
 	if keyword == "" {
 		response.Success(c, []any{})
 		return
@@ -934,4 +919,34 @@ func writeAdminUsagePage(c *gin.Context, records []dto.AdminUsageLog, total int6
 		return
 	}
 	response.Paginated(c, records, total, page, pageSize)
+}
+
+// GetZeroOutputDiagnostic returns the bounded, redacted raw upstream response
+// diagnostic captured for a billed zero-output LLM usage log row.
+// Super-admin only (ClassStepUpRequired; observers are strictly denied).
+// GET /api/v1/admin/usage/:id/zero-output-diagnostic
+func (h *UsageHandler) GetZeroOutputDiagnostic(c *gin.Context) {
+	if middleware.IsAdminObserver(c) {
+		response.Forbidden(c, "Zero-output upstream diagnostics are unavailable for observers")
+		return
+	}
+	idStr := strings.TrimSpace(c.Param("id"))
+	usageLogID, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || usageLogID <= 0 {
+		response.BadRequest(c, "Invalid usage log id")
+		return
+	}
+	if h.usageService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "Usage service unavailable")
+		return
+	}
+	diag, err := h.usageService.GetZeroOutputDiagnostic(c.Request.Context(), usageLogID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{
+		"found":      diag != nil,
+		"diagnostic": diag,
+	})
 }

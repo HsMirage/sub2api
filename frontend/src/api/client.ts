@@ -66,6 +66,7 @@ const longRunningReportPath = (url: string): boolean => {
   return (
     /^\/?admin\/accounts\/[^/]+\/stats(?:\/|$)/i.test(path) ||
     /^\/?admin\/(?:usage\/stats|dashboard\/|ops\/(?:dashboard\/|errors(?:\/|$)|request-errors(?:\/|$)|upstream-errors(?:\/|$)))/i.test(path) ||
+    /^\/?subsite-admin\/usage(?:\/|$)/i.test(path) ||
     /^\/?usage\/(?:stats|dashboard\/)/i.test(path)
   )
 }
@@ -242,8 +243,33 @@ apiClient.interceptors.response.use(
       syncStepUpSkipFromHeaders(error.response.headers)
       const url = String(error.config?.url || '')
 
+      let parsedData = data
+      if (
+        typeof Blob !== 'undefined' &&
+        data instanceof Blob &&
+        (data.type.toLowerCase().includes('json') || data.size <= 65536)
+      ) {
+        try {
+          const text =
+            typeof data.text === 'function'
+              ? await data.text()
+              : await new Response(data).text()
+          if (text) {
+            parsedData = JSON.parse(text)
+          }
+        } catch {
+          parsedData = data
+        }
+      }
+
       // Validate `data` shape to avoid HTML error pages breaking our error handling.
-      const apiData = (typeof data === 'object' && data !== null ? data : {}) as Record<string, any>
+      const apiData = (
+        typeof parsedData === 'object' &&
+        parsedData !== null &&
+        !(parsedData instanceof Blob)
+          ? parsedData
+          : {}
+      ) as Record<string, any>
 
       // Step-up (sudo) 2FA: the backend gates sensitive admin operations behind a
       // fresh TOTP grant and answers 403 STEP_UP_REQUIRED. Every admin API call goes
@@ -371,7 +397,7 @@ apiClient.interceptors.response.use(
       const isInteractiveAuthPath =
         url.includes('/auth/login') ||
         url.includes('/auth/register') ||
-        url.includes('/auth/subsite-exchange') ||
+        url.includes('/auth/handoff-exchange') ||
         url.includes('/auth/oauth/') ||
         url.includes('/auth/passkey/login')
       if (isSubsiteLoginBlocked && !isInteractiveAuthPath && typeof window !== 'undefined') {
@@ -392,13 +418,14 @@ apiClient.interceptors.response.use(
       }
 
       if (cookieSession && status === 401 && typeof window !== 'undefined') {
-        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
-        if (!isSubsiteExchange) {
+        const isHandoffExchange = url.includes('/auth/handoff-exchange')
+        if (!isHandoffExchange) {
           window.dispatchEvent(new CustomEvent('auth-session-expired'))
         }
         if (
           !window.location.pathname.includes('/login') &&
-          !window.location.pathname.startsWith('/auth/subsite-callback')
+          !window.location.pathname.startsWith('/auth/handoff-callback') &&
+          !window.location.pathname.endsWith('-callback')
         ) {
           window.location.href = '/login'
         }
@@ -413,7 +440,8 @@ apiClient.interceptors.response.use(
             { code: apiData.code, reason: apiData.reason, metadata: apiData.metadata },
             apiData.message || apiData.detail || error.message,
           ),
-          metadata: apiData.metadata })
+          metadata: apiData.metadata,
+          ...(apiData.data !== undefined ? { data: apiData.data } : {}) })
       }
 
       // 401: Try to refresh the token if we have a refresh token
@@ -424,7 +452,7 @@ apiClient.interceptors.response.use(
           url.includes('/auth/login') ||
           url.includes('/auth/register') ||
           url.includes('/auth/refresh') ||
-          url.includes('/auth/subsite-exchange')
+          url.includes('/auth/handoff-exchange')
 
         // If we have a refresh token and this is not an auth endpoint, try to refresh
         if (refreshToken && !isAuthEndpoint) {
@@ -495,7 +523,7 @@ apiClient.interceptors.response.use(
         }
 
         // No refresh token or is auth endpoint - clear auth and redirect
-        const isSubsiteExchange = url.includes('/auth/subsite-exchange')
+        const isHandoffExchange = url.includes('/auth/handoff-exchange')
         const hasToken = !!localStorage.getItem('auth_token')
         const headers = error.config?.headers as Record<string, unknown> | undefined
         const authHeader = headers?.Authorization ?? headers?.authorization
@@ -506,7 +534,7 @@ apiClient.interceptors.response.use(
               ? authHeader.length > 0
               : !!authHeader
 
-        if (!isSubsiteExchange) {
+        if (!isHandoffExchange) {
           localStorage.removeItem('auth_token')
           localStorage.removeItem('refresh_token')
           localStorage.removeItem('auth_user')
@@ -515,10 +543,11 @@ apiClient.interceptors.response.use(
         if ((hasToken || sentAuth) && !isAuthEndpoint) {
           sessionStorage.setItem('auth_expired', '1')
         }
-        // Only redirect if not already on login page or subsite callback error flow
+        // Only redirect if not already on login page or handoff callback error flow
         if (
           !window.location.pathname.includes('/login') &&
-          !window.location.pathname.startsWith('/auth/subsite-callback')
+          !window.location.pathname.startsWith('/auth/handoff-callback') &&
+          !window.location.pathname.endsWith('-callback')
         ) {
           window.location.href = '/login'
         }
@@ -535,6 +564,7 @@ apiClient.interceptors.response.use(
           apiData.message || apiData.detail || error.message,
         ),
         metadata: apiData.metadata,
+        ...(apiData.data !== undefined ? { data: apiData.data } : {}),
       })
     }
 

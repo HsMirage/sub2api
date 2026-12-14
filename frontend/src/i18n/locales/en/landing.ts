@@ -31,6 +31,19 @@ export default {
       antigravity: 'Antigravity',
       more: 'More'
     },
+    ecosystem: {
+      directImport: 'One-click import supported',
+      subtitle: 'Works with any coding agent or client speaking OpenAI, Anthropic, or Gemini APIs—guided console setup fills your endpoint and key automatically.'
+    },
+    pricing: {
+      title: 'Transparent pay-as-you-go pricing',
+      subtitle: 'Standard-period rates for public models on this site (USD per 1M tokens); time-of-day multipliers apply where configured in Model Plaza.',
+      model: 'Model',
+      input: 'Input / 1M',
+      cacheRead: 'Cache read / 1M',
+      output: 'Output / 1M',
+      viewAll: 'View all {count} models'
+    },
     // Quick start: three steps to the first call
     quickStart: {
       title: 'Three steps to your first call',
@@ -46,18 +59,22 @@ export default {
       },
       request: {
         title: 'Send your first request',
-        description: 'Send the key in the Authorization header and use a complete model ID from this site model list.',
-        docs: 'Read the full API docs'
+        description: 'Switch between OpenAI, Anthropic, and Gemini wire formats in cURL, Python, or JavaScript.',
+        docs: 'Read the full API docs',
+        protocolLabel: 'Select API format',
+        languageLabel: 'Select code language',
+        copyEndpoint: 'Click to copy endpoint'
       }
     },
     agentSetup: {
       navLabel: 'Agent Setup',
       title: 'Pick your AI agent',
-      description: 'Install in CC Switch → Apps, then push your key from this site with "Import to CCS".',
+      description: 'Import in one click with CC Switch or magpie, or follow a clean step-by-step setup guide.',
       viewAll: 'Full setup guide',
       viewGuide: 'View setup',
-      ccSwitchStrip: 'Native one-click "Import to CCS" across 14 CC Switch apps including Claude Code, Codex, Gemini CLI, and OpenCode.',
-      openCcSwitchGuide: '4-step guide'
+      ccSwitchStrip: 'Native one-click import for CC Switch (14 apps) and magpie (import once, share across every agent).',
+      openCcSwitchGuide: '4-step guide',
+      openMagpieConnect: 'Import with magpie'
     },
     footer: {
       allRightsReserved: 'All rights reserved.',
@@ -139,70 +156,4 @@ export default {
     queryFailedRetry: 'Query failed, please try again later',
     noDailyUsage: 'No daily usage data',
   },
-
-  // Setup Wizard
-  setup: {
-    title: 'Sub2API Setup',
-    description: 'Configure your Sub2API instance',
-    database: {
-      title: 'Database Configuration',
-      description: 'Connect to your PostgreSQL database',
-      host: 'Host',
-      port: 'Port',
-      username: 'Username',
-      password: 'Password',
-      databaseName: 'Database Name',
-      sslMode: 'SSL Mode',
-      passwordPlaceholder: 'Password',
-      ssl: {
-        disable: 'Disable',
-        require: 'Require',
-        verifyCa: 'Verify CA',
-        verifyFull: 'Verify Full'
-      }
-    },
-    redis: {
-      title: 'Redis Configuration',
-      description: 'Connect to your Redis server',
-      host: 'Host',
-      port: 'Port',
-      username: 'Username (optional)',
-      password: 'Password (optional)',
-      database: 'Database',
-      usernamePlaceholder: 'Leave empty for default user',
-      passwordPlaceholder: 'Password',
-      enableTls: 'Enable TLS',
-      enableTlsHint: 'Use TLS when connecting to Redis (public CA certs)'
-    },
-    admin: {
-      title: 'Admin Account',
-      description: 'Create your administrator account',
-      email: 'Email',
-      password: 'Password',
-      confirmPassword: 'Confirm Password',
-      passwordPlaceholder: 'Min 8 characters',
-      confirmPasswordPlaceholder: 'Confirm password',
-      passwordMismatch: 'Passwords do not match'
-    },
-    ready: {
-      title: 'Ready to Install',
-      description: 'Review your configuration and complete setup',
-      database: 'Database',
-      redis: 'Redis',
-      adminEmail: 'Admin Email'
-    },
-    status: {
-      testing: 'Testing...',
-      success: 'Connection Successful',
-      testConnection: 'Test Connection',
-      installing: 'Installing...',
-      completeInstallation: 'Complete Installation',
-      completed: 'Installation completed!',
-      redirecting: 'Redirecting to login page...',
-      restarting: 'Service is restarting, please wait...',
-      timeout: 'Service restart is taking longer than expected. Please refresh the page manually.'
-    }
-  },
-
-  // Common
 }

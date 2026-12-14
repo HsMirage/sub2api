@@ -178,8 +178,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 				clientErr = c.Request.Context().Err()
 			}
 			if result != nil && result.dispatched {
-				return geminiClientGoneForwardResult(
-					"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime,
+				return geminiClientGoneForwardResultForProtocol(
+					"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime, incompleteProtocolGemini,
 				), clientErr
 			}
 			return nil, s.writeGoogleError(c, http.StatusBadGateway, "Client disconnected before upstream response")
@@ -227,9 +227,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 							if clientErr == nil && c != nil && c.Request != nil {
 								clientErr = c.Request.Context().Err()
 							}
-							if fallbackTrace.dispatched() {
-								return geminiClientGoneForwardResult(
-									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime,
+							if geminiClientCancelDispatched(ctx, c, err, fallbackTrace) {
+								return geminiClientGoneForwardResultForProtocol(
+									"antigravity_usage.client_gone_estimated", account, body, originalModel, fallbackModel, stream, startTime, incompleteProtocolGemini,
 								), clientErr
 							}
 							return nil, clientErr
@@ -340,8 +340,8 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 							clientErr = c.Request.Context().Err()
 						}
 						if retryResult != nil && retryResult.dispatched {
-							return geminiClientGoneForwardResult(
-								"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime,
+							return geminiClientGoneForwardResultForProtocol(
+								"antigravity_usage.client_gone_estimated", account, body, originalModel, forwardedModel, stream, startTime, incompleteProtocolGemini,
 							), clientErr
 						}
 						return nil, clientErr
@@ -458,13 +458,15 @@ handleSuccess:
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
+	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 
 	if stream {
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolGemini, forwardedModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolGemini)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -478,7 +480,11 @@ handleSuccess:
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, observedGeminiImageOutputs(c))
+			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -499,6 +505,9 @@ handleSuccess:
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
 			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -524,14 +533,19 @@ handleSuccess:
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithEstimate(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, forwardedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
+	} else if responseErr != nil && !nonBillableUpstreamError {
+		// Attached client hit an upstream read error/deadline after output was
+		// observed: preserve observed usage and metered output without charging
+		// client-disconnect input estimates.
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, account, forwardedModel, originalModel)
 	}
 
 	// 判断是否为图片生成模型
 	imageCount := 0
 	if nonBillableUpstreamError {
 		imageCount = 0
-	} else if clientDisconnect || balanceAborted {
+	} else if clientDisconnect || balanceAborted || responseErr != nil {
 		// The model-name floor of one image only applies when the request completed;
 		// an interrupted stream bills only images actually observed before abort.
 		imageCount = observedGeminiImageOutputs(c)

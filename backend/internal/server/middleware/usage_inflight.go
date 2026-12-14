@@ -20,11 +20,12 @@ import (
 const (
 	usageInflightInitialDelay      = time.Second
 	usageInflightRefreshInterval   = 15 * time.Second
-	usageInflightDeleteQueueCap    = 8192
+	usageInflightDeleteQueueCap    = 65536
 	usageInflightBatchLimit        = 200
 	usageInflightWarnInterval      = 30 * time.Second
 	usageInflightDeleteMaxAttempts = 3
 	usageInflightDeleteRetryBase   = 100 * time.Millisecond
+	usageInflightHeapShrinkCap     = 4096
 )
 
 // proceedAuthenticated 鉴权已经通过。包一层在途记录，再进入后面的处理。
@@ -89,15 +90,14 @@ func trackUsageInflight(c *gin.Context) func() {
 		userID:      userID,
 		requestID:   requestID,
 		snap:        snap,
-		done:        make(chan struct{}),
 		nextFlushAt: now.Add(usageInflightInitialDelay),
 	}
 	c.Writer = &usageInflightWriter{ResponseWriter: c.Writer, state: state}
 
-	// 即使未配置 store 也必须挂 writer 与 AfterFunc，确保取消时关闭 state.done。
 	if service.HasUsageInflightStore() && reqCtx.Err() == nil {
-		state.sweeper = defaultUsageInflightSweeper
-		defaultUsageInflightSweeper.register(state, state.nextFlushAt)
+		sw := defaultUsageInflightSweeper.shardFor(userID, requestID)
+		state.sweeper = sw
+		sw.register(state, state.nextFlushAt)
 	}
 
 	// closeState 无条件先拿 state.mu.Lock() 再置 closed=true; ginCtx=nil，
@@ -107,12 +107,12 @@ func trackUsageInflight(c *gin.Context) func() {
 		state.mu.Lock()
 		alreadyClosed := state.closed
 		state.closed = true
+		state.closedFlag.Store(true)
 		state.ginCtx = nil
 		persisted := state.persisted
 		sweeper := state.sweeper
 		key := service.UsageInflightKey{UserID: state.userID, RequestID: state.requestID}
 		state.mu.Unlock()
-		state.doneOnce.Do(func() { close(state.done) })
 		if alreadyClosed {
 			return
 		}
@@ -198,21 +198,30 @@ func usageInflightInputTokens(c *gin.Context) int {
 }
 
 type usageInflightWriteState struct {
-	ginCtx      *gin.Context
-	requestCtx  context.Context
-	userID      int64
-	requestID   string
-	snap        service.UsageInflightSnapshot
-	bytes       int
-	first       *int
-	done        chan struct{}
-	doneOnce    sync.Once
-	closed      bool
-	persisted   bool
-	dirty       bool
-	nextFlushAt time.Time
-	sweeper     *usageInflightSweeper
-	mu          sync.Mutex
+	ginCtx        *gin.Context
+	requestCtx    context.Context
+	userID        int64
+	requestID     string
+	snap          service.UsageInflightSnapshot
+	bytes         atomic.Int64
+	firstRecorded atomic.Bool
+	closedFlag    atomic.Bool
+	streamFlag    atomic.Bool
+	first         *int
+	closed        bool
+	persisted     bool
+	dirty         bool
+	nextFlushAt   time.Time
+	sweeper       *usageInflightSweeper
+	mu            sync.Mutex
+
+	// Sweeper-owned scheduling metadata (protected exclusively by sweeper.mu).
+	// heapPos is 1-based: 0 means not currently in sweeper.heap, pos >= 1 means
+	// sweeper.heap[pos-1] == this state.
+	registered       bool
+	heapPos          int
+	heapDueAt        time.Time
+	heapDirtyPending bool
 }
 
 // note 只在请求 goroutine 里调。header 也只能在这里读：后台扫表 goroutine 读它，
@@ -222,47 +231,53 @@ type usageInflightWriteState struct {
 // 它由心跳 goroutine 写出，所以这里不读 header；它也不是上游的输出，不记首字、
 // 不计字节。否则上游一个字没回的请求会显示成「首字 10 秒、每秒 0.3 个 token」。
 func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) {
-	if s == nil || n <= 0 {
-		return
-	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
+	if s == nil || n <= 0 || s.closedFlag.Load() {
 		return
 	}
 	if padding {
-		s.snap.Stream = true
+		s.streamFlag.Store(true)
+		return
+	}
+	s.bytes.Add(int64(n))
+	if s.firstRecorded.Load() {
+		return
+	}
+
+	// Slow path: first non-padding write only (at most once per request).
+	s.mu.Lock()
+	if s.closed || s.first != nil {
 		s.mu.Unlock()
 		return
 	}
-	now := time.Now()
-	wakeSweeper := false
-	if s.first == nil {
-		ms := int(now.Sub(s.snap.StartedAt).Milliseconds())
-		if ms < 0 {
-			ms = 0
-		}
-		s.first = &ms
-		if s.persisted {
-			s.dirty = true
-			wakeSweeper = true
-		}
-		if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/event-stream") {
-			s.snap.Stream = true
-		}
+	ms := int(time.Since(s.snap.StartedAt).Milliseconds())
+	if ms < 0 {
+		ms = 0
 	}
-	s.bytes += n
+	s.first = &ms
+	s.firstRecorded.Store(true)
+	wakeSweeper := false
+	if s.persisted {
+		s.dirty = true
+		wakeSweeper = true
+	}
+	if strings.Contains(strings.ToLower(header.Get("Content-Type")), "text/event-stream") {
+		s.snap.Stream = true
+		s.streamFlag.Store(true)
+	}
 	sweeper := s.sweeper
 	s.mu.Unlock()
 	if wakeSweeper && sweeper != nil {
-		sweeper.markDirtyAndWake()
+		sweeper.markDirtyAndWake(s)
 	}
 }
 
 func (s *usageInflightWriteState) snapshotLocked() service.UsageInflightSnapshot {
 	snap := s.snap
-	snap.OutputTokens = s.bytes / 4
+	snap.OutputTokens = int(s.bytes.Load() / 4)
 	snap.FirstTokenMs = s.first
+	if s.streamFlag.Load() {
+		snap.Stream = true
+	}
 	ctx := s.requestCtx
 	if s.ginCtx != nil {
 		if value, ok := s.ginCtx.Get(service.UsageInflightRequestContextKey); ok {
@@ -299,12 +314,17 @@ type usageInflightDeleteItem struct {
 	readyAt  time.Time
 }
 
-const usageInflightStatesScratchRetainCap = 4096
+type usageInflightRequeueItem struct {
+	state *usageInflightWriteState
+	dueAt time.Time
+}
 
 // usageInflightSweepScratch holds per-sweeper reusable slices owned exclusively
-// by the single active run() goroutine (cleared on exit and capped on burst).
+// by the single active run() goroutine (cleared on exit). All per-sweep slices
+// are bounded to at most usageInflightBatchLimit items.
 type usageInflightSweepScratch struct {
 	states          []*usageInflightWriteState
+	requeue         []usageInflightRequeueItem
 	toSave          []usageInflightFlushItem
 	closedStates    []*usageInflightWriteState
 	deleteBatch     []usageInflightDeleteItem
@@ -314,28 +334,175 @@ type usageInflightSweepScratch struct {
 }
 
 // usageInflightSweeper 共享懒启停扫表器：0->1 自动启动，active 为空且删除队列排空时自动退出。
+// 使用按到期时间排序的侵入式最小堆，单次扫表仅弹出不超过 batch limit 的到期项（O(due * log N)），
+// 避免高并发长流下每次扫表拷贝全量 active map 引发锁抖动与 GC 风暴。
 type usageInflightSweeper struct {
-	mu                sync.Mutex
-	active            map[*usageInflightWriteState]struct{}
-	activeGen         uint64
-	deleteQueue       []service.UsageInflightKey
-	deleteHead        int
-	retryDeletes      []usageInflightDeleteItem
-	deleteSet         map[service.UsageInflightKey]struct{}
-	running           bool
-	scheduledWakeAt   time.Time
-	nextActiveFlushAt time.Time
-	activeDirty       atomic.Bool
-	sweepScratch      usageInflightSweepScratch
-	wakeCh            chan struct{}
-	lastWarnAt        atomic.Int64
+	mu              sync.Mutex
+	heap            []*usageInflightWriteState
+	activeCount     int
+	deleteQueue     []service.UsageInflightKey
+	deleteHead      int
+	retryDeletes    []usageInflightDeleteItem
+	deleteSet       map[service.UsageInflightKey]struct{}
+	running         bool
+	scheduledWakeAt time.Time
+	sweepScratch    usageInflightSweepScratch
+	wakeCh          chan struct{}
+	lastWarnAt      atomic.Int64
+	deleteDropped   atomic.Uint64
+	lastDropWarnAt  atomic.Int64
 }
 
-var defaultUsageInflightSweeper = newUsageInflightSweeper()
+const usageInflightSweeperShards = 16
+
+type usageInflightSweeperPool struct {
+	shards [usageInflightSweeperShards]*usageInflightSweeper
+}
+
+func newUsageInflightSweeperPool() *usageInflightSweeperPool {
+	p := &usageInflightSweeperPool{}
+	for i := range p.shards {
+		p.shards[i] = newUsageInflightSweeper()
+	}
+	return p
+}
+
+func (p *usageInflightSweeperPool) shardFor(userID int64, requestID string) *usageInflightSweeper {
+	// Mix userID and requestID with FNV-1a without allocating.
+	h := uint64(14695981039346656037) ^ uint64(userID)
+	h *= 1099511628211
+	for i := 0; i < len(requestID); i++ {
+		h ^= uint64(requestID[i])
+		h *= 1099511628211
+	}
+	return p.shards[h&(usageInflightSweeperShards-1)]
+}
+
+func (p *usageInflightSweeperPool) isIdle() bool {
+	if p == nil {
+		return true
+	}
+	for _, sw := range p.shards {
+		if !sw.isIdle() {
+			return false
+		}
+	}
+	return true
+}
+
+var defaultUsageInflightSweeper = newUsageInflightSweeperPool()
 
 func newUsageInflightSweeper() *usageInflightSweeper {
 	return &usageInflightSweeper{
 		wakeCh: make(chan struct{}, 1),
+	}
+}
+
+func (sw *usageInflightSweeper) isIdle() bool {
+	if sw == nil {
+		return true
+	}
+	sw.mu.Lock()
+	idle := !sw.running && sw.activeCount == 0 && len(sw.heap) == 0 && sw.pendingDeleteCountLocked() == 0
+	sw.mu.Unlock()
+	return idle
+}
+
+func usageInflightHeapBefore(a, b *usageInflightWriteState) bool {
+	return a.heapDueAt.Before(b.heapDueAt)
+}
+
+func (sw *usageInflightSweeper) heapSwapLocked(i, j int) {
+	a, b := sw.heap[i], sw.heap[j]
+	sw.heap[i], sw.heap[j] = b, a
+	b.heapPos = i + 1
+	a.heapPos = j + 1
+}
+
+func (sw *usageInflightSweeper) heapSiftUpLocked(i int) {
+	for i > 0 {
+		parent := (i - 1) / 2
+		if !usageInflightHeapBefore(sw.heap[i], sw.heap[parent]) {
+			break
+		}
+		sw.heapSwapLocked(i, parent)
+		i = parent
+	}
+}
+
+func (sw *usageInflightSweeper) heapSiftDownLocked(i int) {
+	n := len(sw.heap)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			break
+		}
+		smallest := left
+		if right := left + 1; right < n && usageInflightHeapBefore(sw.heap[right], sw.heap[left]) {
+			smallest = right
+		}
+		if !usageInflightHeapBefore(sw.heap[smallest], sw.heap[i]) {
+			break
+		}
+		sw.heapSwapLocked(i, smallest)
+		i = smallest
+	}
+}
+
+func (sw *usageInflightSweeper) heapPushLocked(s *usageInflightWriteState) {
+	sw.heap = append(sw.heap, s)
+	idx := len(sw.heap) - 1
+	s.heapPos = idx + 1
+	sw.heapSiftUpLocked(idx)
+}
+
+func (sw *usageInflightSweeper) heapPopLocked() *usageInflightWriteState {
+	n := len(sw.heap)
+	top := sw.heap[0]
+	last := sw.heap[n-1]
+	sw.heap[n-1] = nil
+	sw.heap = sw.heap[:n-1]
+	top.heapPos = 0
+	if n > 1 {
+		sw.heap[0] = last
+		last.heapPos = 1
+		sw.heapSiftDownLocked(0)
+	}
+	return top
+}
+
+func (sw *usageInflightSweeper) heapRemoveLocked(s *usageInflightWriteState) {
+	pos := s.heapPos
+	if pos <= 0 {
+		return
+	}
+	idx := pos - 1
+	n := len(sw.heap)
+	last := sw.heap[n-1]
+	sw.heap[n-1] = nil
+	sw.heap = sw.heap[:n-1]
+	s.heapPos = 0
+	if idx < n-1 {
+		sw.heap[idx] = last
+		last.heapPos = idx + 1
+		if idx > 0 && usageInflightHeapBefore(sw.heap[idx], sw.heap[(idx-1)/2]) {
+			sw.heapSiftUpLocked(idx)
+		} else {
+			sw.heapSiftDownLocked(idx)
+		}
+	}
+}
+
+func (sw *usageInflightSweeper) maybeShrinkHeapLocked() {
+	if len(sw.heap) == 0 && sw.activeCount == 0 {
+		sw.heap = nil
+		return
+	}
+	if cap(sw.heap) > usageInflightHeapShrinkCap && len(sw.heap)*4 <= cap(sw.heap) {
+		newCap := max(len(sw.heap)*2, 1024)
+		shrunk := make([]*usageInflightWriteState, len(sw.heap), newCap)
+		copy(shrunk, sw.heap)
+		sw.heap = shrunk
 	}
 }
 
@@ -346,13 +513,30 @@ func (sw *usageInflightSweeper) wake() {
 	}
 }
 
-func (sw *usageInflightSweeper) markDirtyAndWake() {
-	sw.activeDirty.Store(true)
-	sw.wake()
+func (sw *usageInflightSweeper) markDirtyAndWake(state *usageInflightWriteState) {
+	if state == nil {
+		return
+	}
+	sw.mu.Lock()
+	needWake := false
+	if state.registered {
+		if state.heapPos > 0 {
+			state.heapDueAt = time.Time{}
+			sw.heapSiftUpLocked(state.heapPos - 1)
+		} else {
+			state.heapDirtyPending = true
+		}
+		needWake = sw.running
+	}
+	sw.mu.Unlock()
+	if needWake {
+		sw.wake()
+	}
 }
 
 func (sw *usageInflightSweeper) resetSweepScratchLocked() {
 	clear(sw.sweepScratch.states)
+	clear(sw.sweepScratch.requeue)
 	clear(sw.sweepScratch.toSave)
 	clear(sw.sweepScratch.closedStates)
 	clear(sw.sweepScratch.deleteBatch)
@@ -371,16 +555,32 @@ func (sw *usageInflightSweeper) ensureStartedLocked() bool {
 	return true
 }
 
+func (sw *usageInflightSweeper) registerLocked(state *usageInflightWriteState, nextFlushAt time.Time) {
+	if state == nil {
+		return
+	}
+	if state.registered {
+		state.heapDueAt = nextFlushAt
+		if state.heapPos > 0 {
+			idx := state.heapPos - 1
+			if idx > 0 && usageInflightHeapBefore(sw.heap[idx], sw.heap[(idx-1)/2]) {
+				sw.heapSiftUpLocked(idx)
+			} else {
+				sw.heapSiftDownLocked(idx)
+			}
+		}
+		return
+	}
+	state.registered = true
+	state.heapDirtyPending = false
+	state.heapDueAt = nextFlushAt
+	sw.activeCount++
+	sw.heapPushLocked(state)
+}
+
 func (sw *usageInflightSweeper) register(state *usageInflightWriteState, nextFlushAt time.Time) {
 	sw.mu.Lock()
-	if sw.active == nil {
-		sw.active = make(map[*usageInflightWriteState]struct{})
-	}
-	sw.active[state] = struct{}{}
-	sw.activeGen++
-	if !sw.nextActiveFlushAt.IsZero() && nextFlushAt.Before(sw.nextActiveFlushAt) {
-		sw.nextActiveFlushAt = nextFlushAt
-	}
+	sw.registerLocked(state, nextFlushAt)
 	startedNow := sw.ensureStartedLocked()
 	needWake := !startedNow && (sw.scheduledWakeAt.IsZero() || nextFlushAt.Before(sw.scheduledWakeAt))
 	sw.mu.Unlock()
@@ -391,22 +591,27 @@ func (sw *usageInflightSweeper) register(state *usageInflightWriteState, nextFlu
 
 func (sw *usageInflightSweeper) unregister(state *usageInflightWriteState, key service.UsageInflightKey, enqueueDelete bool) {
 	sw.mu.Lock()
-	delete(sw.active, state)
-	becameEmpty := len(sw.active) == 0
-	if becameEmpty {
-		sw.active = nil
-		sw.nextActiveFlushAt = time.Time{}
+	becameEmpty := false
+	if state != nil && state.registered {
+		state.registered = false
+		state.heapDirtyPending = false
+		sw.heapRemoveLocked(state)
+		sw.activeCount--
+		becameEmpty = sw.activeCount == 0
+		sw.maybeShrinkHeapLocked()
 	}
-	dropped := false
-	needWake := becameEmpty
+	dropped := uint64(0)
+	needWake := becameEmpty && sw.running
 	if enqueueDelete {
-		dropped = sw.enqueueDeleteLocked(key)
+		if sw.enqueueDeleteLocked(key) {
+			dropped = 1
+		}
 		startedNow := sw.ensureStartedLocked()
 		needWake = !startedNow
 	}
 	sw.mu.Unlock()
-	if dropped {
-		sw.warnThrottled("delete_queue_full", nil)
+	if dropped > 0 {
+		sw.recordDeleteDrop(dropped)
 	}
 	if needWake {
 		sw.wake()
@@ -418,16 +623,16 @@ func (sw *usageInflightSweeper) enqueueDeletes(keys []service.UsageInflightKey) 
 		return
 	}
 	sw.mu.Lock()
-	dropped := false
+	dropped := uint64(0)
 	for _, key := range keys {
 		if sw.enqueueDeleteLocked(key) {
-			dropped = true
+			dropped++
 		}
 	}
 	startedNow := sw.ensureStartedLocked()
 	sw.mu.Unlock()
-	if dropped {
-		sw.warnThrottled("delete_queue_full", nil)
+	if dropped > 0 {
+		sw.recordDeleteDrop(dropped)
 	}
 	if !startedNow {
 		sw.wake()
@@ -463,7 +668,7 @@ func (sw *usageInflightSweeper) requeueFailedDeletes(items []usageInflightDelete
 		return
 	}
 	sw.mu.Lock()
-	dropped := false
+	dropped := uint64(0)
 	for _, item := range items {
 		nextAttempts := item.attempts + 1
 		if nextAttempts >= usageInflightDeleteMaxAttempts {
@@ -478,7 +683,7 @@ func (sw *usageInflightSweeper) requeueFailedDeletes(items []usageInflightDelete
 			}
 		}
 		if sw.pendingDeleteCountLocked() >= usageInflightDeleteQueueCap {
-			dropped = true
+			dropped++
 			continue
 		}
 		if sw.deleteSet == nil {
@@ -492,8 +697,8 @@ func (sw *usageInflightSweeper) requeueFailedDeletes(items []usageInflightDelete
 		})
 	}
 	sw.mu.Unlock()
-	if dropped {
-		sw.warnThrottled("delete_queue_full", nil)
+	if dropped > 0 {
+		sw.recordDeleteDrop(dropped)
 	}
 }
 
@@ -574,15 +779,14 @@ func (sw *usageInflightSweeper) popDeleteBatchInto(now time.Time, limit int, dst
 func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageInflightFlushItem, time.Time, bool) {
 	sw.mu.Lock()
 	sw.scheduledWakeAt = time.Time{}
-	if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
-		sw.nextActiveFlushAt = time.Time{}
+	if sw.activeCount == 0 && sw.pendingDeleteCountLocked() == 0 {
+		sw.heap = nil
 		sw.resetSweepScratchLocked()
 		sw.running = false
 		sw.mu.Unlock()
 		return nil, time.Time{}, true
 	}
-	if len(sw.active) == 0 {
-		sw.nextActiveFlushAt = time.Time{}
+	if len(sw.heap) == 0 {
 		delWake, hasDel := sw.nextDeleteWakeLocked(now)
 		if hasDel && delWake.After(now) {
 			sw.scheduledWakeAt = delWake
@@ -592,13 +796,13 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		sw.mu.Unlock()
 		return nil, now, false
 	}
-	if !sw.nextActiveFlushAt.IsZero() && now.Before(sw.nextActiveFlushAt) && !sw.activeDirty.Load() {
+	if sw.heap[0].heapDueAt.After(now) {
 		delWake, hasDel := sw.nextDeleteWakeLocked(now)
 		if hasDel && !delWake.After(now) {
 			sw.mu.Unlock()
 			return nil, now, false
 		}
-		wake := sw.nextActiveFlushAt
+		wake := sw.heap[0].heapDueAt
 		if hasDel && delWake.Before(wake) {
 			wake = delWake
 		}
@@ -606,23 +810,26 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		sw.mu.Unlock()
 		return nil, wake, false
 	}
-	// Clear dirty before reading sw.active so any concurrent note() that sets
-	// s.dirty=true -> activeDirty.Store(true) -> wake() is either seen in this
-	// scan or triggers a follow-up sweep.
-	sw.activeDirty.Store(false)
-	sw.nextActiveFlushAt = time.Time{}
-	gen := sw.activeGen
-	states := slices.Grow(sw.sweepScratch.states[:0], len(sw.active))
-	for s := range sw.active {
-		states = append(states, s)
+
+	states := sw.sweepScratch.states[:0]
+	if cap(states) < usageInflightBatchLimit && len(sw.heap) > cap(states) {
+		states = make([]*usageInflightWriteState, 0, min(len(sw.heap), usageInflightBatchLimit))
+	}
+	for len(sw.heap) > 0 && len(states) < usageInflightBatchLimit && !sw.heap[0].heapDueAt.After(now) {
+		states = append(states, sw.heapPopLocked())
 	}
 	sw.mu.Unlock()
 
 	clear(sw.sweepScratch.toSave)
 	toSave := sw.sweepScratch.toSave[:0]
+	if cap(toSave) < len(states) {
+		toSave = make([]usageInflightFlushItem, 0, len(states))
+	}
 	closedStates := sw.sweepScratch.closedStates[:0]
-	var nextWake time.Time
-	hasMore := false
+	requeue := sw.sweepScratch.requeue[:0]
+	if cap(requeue) < len(states) {
+		requeue = make([]usageInflightRequeueItem, 0, len(states))
+	}
 	for _, s := range states {
 		s.mu.Lock()
 		if s.closed {
@@ -632,86 +839,96 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		}
 		due := (!s.persisted && !now.Before(s.nextFlushAt)) || (s.persisted && (s.dirty || !now.Before(s.nextFlushAt)))
 		if due {
-			if len(toSave) >= usageInflightBatchLimit {
-				hasMore = true
-				s.mu.Unlock()
-				break
-			}
 			s.persisted = true
 			s.dirty = false
 			s.nextFlushAt = now.Add(usageInflightRefreshInterval)
 			snap := s.snapshotLocked()
+			nextAt := s.nextFlushAt
 			s.mu.Unlock()
 			toSave = append(toSave, usageInflightFlushItem{state: s, snap: snap})
+			requeue = append(requeue, usageInflightRequeueItem{state: s, dueAt: nextAt})
 			continue
 		}
-		if nextWake.IsZero() || s.nextFlushAt.Before(nextWake) {
-			nextWake = s.nextFlushAt
-		}
+		nextAt := s.nextFlushAt
 		s.mu.Unlock()
+		requeue = append(requeue, usageInflightRequeueItem{state: s, dueAt: nextAt})
 	}
 	clear(states)
-	if cap(states) > usageInflightStatesScratchRetainCap {
-		sw.sweepScratch.states = nil
-	} else {
-		sw.sweepScratch.states = states[:0]
-	}
+	sw.sweepScratch.states = states[:0]
 
-	if len(closedStates) > 0 || (len(toSave) == 0 && !hasMore) {
-		sw.mu.Lock()
-		for _, s := range closedStates {
-			delete(sw.active, s)
+	sw.mu.Lock()
+	for _, s := range closedStates {
+		if s.registered {
+			s.registered = false
+			s.heapDirtyPending = false
+			sw.activeCount--
 		}
-		clear(closedStates)
-		if cap(closedStates) > usageInflightStatesScratchRetainCap {
-			sw.sweepScratch.closedStates = nil
-		} else {
-			sw.sweepScratch.closedStates = closedStates[:0]
+	}
+	clear(closedStates)
+	sw.sweepScratch.closedStates = closedStates[:0]
+
+	for _, item := range requeue {
+		s := item.state
+		if !s.registered {
+			continue
 		}
-		if len(sw.active) == 0 {
-			sw.active = nil
-			sw.nextActiveFlushAt = time.Time{}
+		dueAt := item.dueAt
+		if s.heapDirtyPending {
+			s.heapDirtyPending = false
+			dueAt = time.Time{}
 		}
-		if len(toSave) == 0 && !hasMore {
-			sw.sweepScratch.toSave = toSave[:0]
-			if len(sw.active) == 0 && sw.pendingDeleteCountLocked() == 0 {
-				sw.nextActiveFlushAt = time.Time{}
-				sw.resetSweepScratchLocked()
-				sw.running = false
-				sw.mu.Unlock()
-				return nil, time.Time{}, true
+		s.heapDueAt = dueAt
+		sw.heapPushLocked(s)
+	}
+	clear(requeue)
+	sw.sweepScratch.requeue = requeue[:0]
+	sw.maybeShrinkHeapLocked()
+
+	if len(toSave) > 0 {
+		sw.sweepScratch.toSave = toSave
+		var nextWake time.Time
+		if len(sw.heap) > 0 {
+			if !sw.heap[0].heapDueAt.After(now) {
+				nextWake = now
+			} else {
+				nextWake = sw.heap[0].heapDueAt
 			}
-			delWake, hasDel := sw.nextDeleteWakeLocked(now)
-			if hasDel && !delWake.After(now) {
-				sw.mu.Unlock()
-				return nil, now, false
-			}
-			if sw.activeGen != gen || sw.activeDirty.Load() {
-				sw.mu.Unlock()
-				return nil, now, false
-			}
-			if !nextWake.IsZero() {
-				sw.nextActiveFlushAt = nextWake
-			}
-			wake := nextWake
-			if hasDel && (wake.IsZero() || delWake.Before(wake)) {
-				wake = delWake
-			}
-			if wake.IsZero() {
-				sw.mu.Unlock()
-				return nil, now, false
-			}
-			sw.scheduledWakeAt = wake
-			sw.mu.Unlock()
-			return nil, wake, false
 		}
 		sw.mu.Unlock()
+		return toSave, nextWake, false
 	}
-	sw.sweepScratch.toSave = toSave
-	if hasMore {
-		return toSave, now, false
+
+	sw.sweepScratch.toSave = toSave[:0]
+	if sw.activeCount == 0 && sw.pendingDeleteCountLocked() == 0 {
+		sw.heap = nil
+		sw.resetSweepScratchLocked()
+		sw.running = false
+		sw.mu.Unlock()
+		return nil, time.Time{}, true
 	}
-	return toSave, nextWake, false
+	delWake, hasDel := sw.nextDeleteWakeLocked(now)
+	if hasDel && !delWake.After(now) {
+		sw.mu.Unlock()
+		return nil, now, false
+	}
+	var wake time.Time
+	if len(sw.heap) > 0 {
+		wake = sw.heap[0].heapDueAt
+		if !wake.After(now) {
+			sw.mu.Unlock()
+			return nil, now, false
+		}
+	}
+	if hasDel && (wake.IsZero() || delWake.Before(wake)) {
+		wake = delWake
+	}
+	if wake.IsZero() {
+		sw.mu.Unlock()
+		return nil, now, false
+	}
+	sw.scheduledWakeAt = wake
+	sw.mu.Unlock()
+	return nil, wake, false
 }
 
 func (sw *usageInflightSweeper) run() {
@@ -816,6 +1033,29 @@ func (sw *usageInflightSweeper) warnThrottled(op string, err error) {
 		fields = append(fields, zap.Error(err))
 	}
 	logger.L().Warn("usage_inflight_sweeper_warning", fields...)
+}
+
+func (sw *usageInflightSweeper) recordDeleteDrop(n uint64) {
+	if n == 0 {
+		return
+	}
+	sw.deleteDropped.Add(n)
+	now := time.Now().UnixNano()
+	last := sw.lastDropWarnAt.Load()
+	if now-last < int64(usageInflightWarnInterval) {
+		return
+	}
+	if !sw.lastDropWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	dropped := sw.deleteDropped.Swap(0)
+	if dropped > 0 {
+		logger.L().Warn("usage_inflight_sweeper_warning",
+			zap.String("op", "delete_queue_full"),
+			zap.Uint64("dropped", dropped),
+			zap.Int("queue_cap", usageInflightDeleteQueueCap),
+		)
+	}
 }
 
 type usageInflightWriter struct {

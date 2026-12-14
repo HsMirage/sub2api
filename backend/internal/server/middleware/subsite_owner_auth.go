@@ -35,6 +35,17 @@ func GetOwnedSubsiteFromContext(c *gin.Context) (*service.Subsite, bool) {
 	return sub, ok && sub != nil
 }
 
+// isReadOnlySubsitePostQuery identifies POST endpoints that perform strictly
+// read-only queries (using POST body only to keep sensitive lookup inputs such
+// as plaintext redeem codes out of URL query strings and access logs).
+func isReadOnlySubsitePostQuery(method, fullPath, rawPath string) bool {
+	if strings.ToUpper(strings.TrimSpace(method)) != http.MethodPost {
+		return false
+	}
+	const lookupPath = "/api/v1/subsite-admin/redeem-codes/lookup"
+	return strings.TrimSpace(fullPath) == lookupPath || strings.TrimSpace(rawPath) == lookupPath
+}
+
 // isPendingSubsiteAllowedMutation returns true for brand/domain setup writes
 // permitted while a subsite is still in `pending` status so owners can prepare
 // branding and verify DNS ownership ahead of approval.
@@ -71,10 +82,42 @@ func isPendingSubsiteAllowedMutation(method, fullPath, rawPath string) bool {
 	return check(fullPath) || check(rawPath)
 }
 
+func abortNeutralNotFound(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+		"code":    "NOT_FOUND",
+		"message": "Not found",
+	})
+}
+
+// NewMainSiteOnlyMiddleware silently returns a neutral 404 Not Found whenever a
+// main-site-only route is invoked on a subsite host so isolated tenants cannot
+// probe or discover platform-only management/application endpoints.
+func NewMainSiteOnlyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c != nil && c.Request != nil {
+			if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
 // NewSubsiteOwnerAuthMiddleware constructs the subsite owner authentication
 // and status-gating middleware.
 func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) SubsiteOwnerAuthMiddleware {
 	return SubsiteOwnerAuthMiddleware(func(c *gin.Context) {
+		if c != nil && c.Request != nil {
+			if tenant, hasTenant := service.SubsiteTenantFromContext(c.Request.Context()); hasTenant && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
 		subject, ok := GetAuthSubjectFromContext(c)
 		if !ok || subject.UserID <= 0 {
 			AbortWithError(c, http.StatusUnauthorized, "UNAUTHORIZED", "User not authenticated")
@@ -97,6 +140,13 @@ func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) Subsi
 			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Subsite service is unavailable")
 			return
 		}
+		if enabled, enabledErr := subsiteService.IsSubsiteEnabled(c.Request.Context()); enabledErr != nil {
+			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Failed to verify subsite feature availability")
+			return
+		} else if !enabled {
+			AbortWithError(c, http.StatusForbidden, "SUBSITE_DISABLED", "Subsite feature is currently disabled")
+			return
+		}
 
 		subsite, err := subsiteService.Repository().GetSubsiteByOwnerUserID(c.Request.Context(), subject.UserID)
 		if err != nil {
@@ -113,17 +163,21 @@ func NewSubsiteOwnerAuthMiddleware(subsiteService *service.SubsiteService) Subsi
 		}
 
 		c.Set(ContextKeySubsiteOwnerSubsite, subsite)
+		c.Request = c.Request.WithContext(
+			service.WithActorScope(c.Request.Context(), service.SubsiteOwnerActorScope(subject.UserID, subsite.ID)),
+		)
 
 		// Read-only methods remain visible for pending/suspended/closed owners so
 		// they can inspect status banners, ledger history, and audit logs.
 		method := strings.ToUpper(strings.TrimSpace(c.Request.Method))
-		isReadOnly := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
+		rawPath := ""
+		if c.Request != nil && c.Request.URL != nil {
+			rawPath = c.Request.URL.Path
+		}
+		isReadOnly := method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions ||
+			isReadOnlySubsitePostQuery(method, c.FullPath(), rawPath)
 		if !isReadOnly && subsite.Status != service.SubsiteStatusActive {
 			if subsite.Status == service.SubsiteStatusPending {
-				rawPath := ""
-				if c.Request != nil && c.Request.URL != nil {
-					rawPath = c.Request.URL.Path
-				}
 				if !isPendingSubsiteAllowedMutation(method, c.FullPath(), rawPath) {
 					AbortWithError(c, http.StatusForbidden, "SUBSITE_PENDING_APPROVAL", "Subsite is pending approval; only branding and domain verification are allowed")
 					return

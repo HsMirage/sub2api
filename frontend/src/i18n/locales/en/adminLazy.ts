@@ -1,6 +1,9 @@
 import adminAccessKeys from './adminAccessKeys'
+import adminCompliance from './adminCompliance'
+import onboardingAdmin from './onboardingAdmin'
 import opsCenter from './opsCenter'
 import upstreamChannels from './upstreamChannels'
+import overview from './admin/overview'
 import channels from './admin/channels'
 import accounts from './admin/accounts'
 import resources from './admin/resources'
@@ -8,7 +11,6 @@ import ops from './admin/ops'
 import settings from './admin/settings'
 import audit from './admin/audit'
 import promptAudit from './admin/promptAudit'
-import plugins from './admin/plugins'
 import crypto from './admin/crypto'
 import subsites from './admin/subsites'
 import adminTeams from './admin/teams'
@@ -25,6 +27,10 @@ import { opsAutomationMessages } from '@/components/admin/operations/opsAutomati
 import { serverlessMessages } from '@/components/admin/operations/serverlessMessages'
 
 export default {
+  ...adminCompliance,
+  onboarding: {
+    admin: onboardingAdmin,
+  },
   serverless: serverlessMessages.en.serverless,
   opsAutomation: opsAutomationMessages.en.opsAutomation,
   accountOps,
@@ -36,6 +42,7 @@ export default {
   ipAudit,
   moderationCategories,
   admin: {
+    ...overview,
     ...channels,
     ...accounts,
     ...resources,
@@ -43,7 +50,6 @@ export default {
     ...settings,
     ...audit,
     ...promptAudit,
-    ...plugins,
     ...crypto,
     ...subsites,
     ...adminTeams,

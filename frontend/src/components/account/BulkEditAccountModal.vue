@@ -251,7 +251,18 @@
         </template>
         <template #title><span id="bulk-edit-concurrency-label" class="setting-row__label-text">{{ t('admin.accounts.concurrency') }}</span></template>
         <template #control>
-          <UInput v-model.number="concurrency" id="bulk-edit-concurrency" type="number" min="1" :disabled="!enableConcurrency" aria-labelledby="bulk-edit-concurrency-label" @input="concurrency = Math.max(1, concurrency || 1)" class="w-28" />
+          <UInput
+            ref="concurrencyInputEl"
+            v-model.number="concurrency"
+            id="bulk-edit-concurrency"
+            data-testid="account-concurrency-input"
+            type="number"
+            min="1"
+            :required="enableConcurrency"
+            :disabled="!enableConcurrency"
+            aria-labelledby="bulk-edit-concurrency-label"
+            class="w-28"
+          />
         </template>
       </SettingRow>
       <SettingRow :label="t('admin.accounts.loadFactor')" :hint="t('admin.accounts.loadFactorHint')" :on="enableLoadFactor" test-id="bulk-edit-row-load-factor">
@@ -315,8 +326,8 @@
       </SettingRow>
       </SettingGroup>
 
-      <UCollapsible :unmount-on-hide="false">
-        <UButton type="button" color="neutral" variant="ghost" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
+      <UCollapsible>
+        <UButton type="button" color="neutral" variant="ghost" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" data-testid="bulk-edit-advanced-options-toggle" />
         <template #content>
           <div class="space-y-6 pt-4">
       <SettingGroup :title="t('admin.accounts.formSections.forwarding')">
@@ -493,6 +504,28 @@
         </template>
       </SettingRow>
 
+      <!-- OpenAI OAuth / Setup Token: Codex request zstd compression -->
+      <SettingRow
+        v-if="allOpenAIOAuth"
+        :label="t('admin.accounts.openai.codexRequestCompression')"
+        :hint="t('admin.accounts.openai.codexRequestCompressionDesc')"
+        :on="enableCodexRequestCompression"
+        test-id="bulk-edit-row-openai-codex-request-compression"
+      >
+        <template #leading>
+          <UCheckbox v-model="enableCodexRequestCompression" id="bulk-edit-openai-codex-request-compression-enabled" aria-controls="bulk-edit-openai-codex-request-compression" aria-labelledby="bulk-edit-openai-codex-request-compression-label" />
+        </template>
+        <template #title><span id="bulk-edit-openai-codex-request-compression-label" class="setting-row__label-text">{{ t('admin.accounts.openai.codexRequestCompression') }}</span></template>
+        <template #control>
+        <div
+          id="bulk-edit-openai-codex-request-compression"
+          :class="!enableCodexRequestCompression && 'pointer-events-none opacity-50'"
+        >
+          <Toggle v-model="codexRequestCompressionEnabled" id="bulk-edit-openai-codex-request-compression-toggle" />
+        </div>
+        </template>
+      </SettingRow>
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <SettingRow
         v-if="allOpenAIOAuth"
@@ -509,6 +542,55 @@
         <template #fields>
         <div :class="!enableCodexFingerprintMode && 'pointer-events-none opacity-50'">
           <Select v-model="codexFingerprintMode" data-testid="bulk-codex-fingerprint-mode-select" :options="codexFingerprintModeOptions" aria-labelledby="bulk-edit-openai-codex-fingerprint-mode-label" />
+        </div>
+        </template>
+      </SettingRow>
+
+      <!-- Upstream rate guard auto-stop (#877) -->
+      <SettingRow
+        :label="t('admin.accounts.upstreamRateGuard.title')"
+        :hint="t('admin.accounts.upstreamRateGuard.hint')"
+        :summary="enableUpstreamRateGuard ? (upstreamRateGuardEnabled ? upstreamRateGuardModeOptions.find((o) => o.value === upstreamRateGuardMode)?.label : t('common.disabled')) : undefined"
+        :on="enableUpstreamRateGuard"
+        test-id="bulk-edit-row-upstream-rate-guard"
+      >
+        <template #leading>
+          <UCheckbox v-model="enableUpstreamRateGuard" id="bulk-edit-upstream-rate-guard-enabled" aria-controls="bulk-edit-upstream-rate-guard-body" aria-labelledby="bulk-edit-upstream-rate-guard-label" />
+        </template>
+        <template #title><span id="bulk-edit-upstream-rate-guard-label" class="setting-row__label-text">{{ t('admin.accounts.upstreamRateGuard.title') }}</span></template>
+        <template #fields>
+        <div
+          id="bulk-edit-upstream-rate-guard-body"
+          :class="!enableUpstreamRateGuard && 'pointer-events-none opacity-50'"
+          role="group"
+          aria-labelledby="bulk-edit-upstream-rate-guard-label"
+          class="space-y-3"
+        >
+          <div class="flex items-center justify-between gap-3 rounded-lg border border-default px-3 py-2">
+            <span class="text-sm text-default">{{ t('admin.accounts.upstreamRateGuard.title') }}</span>
+            <Toggle v-model="upstreamRateGuardEnabled" data-testid="bulk-edit-upstream-rate-guard-switch" />
+          </div>
+          <div v-if="upstreamRateGuardEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Select
+              v-model="upstreamRateGuardMode"
+              :options="upstreamRateGuardModeOptions"
+              data-testid="bulk-edit-upstream-rate-guard-mode"
+            />
+            <UInput
+              v-if="upstreamRateGuardMode === 'custom' || upstreamRateGuardMode === 'both'"
+              v-model.number="upstreamRateGuardMaxRate"
+              type="number"
+              min="0"
+              max="1000"
+              step="0.01"
+              :placeholder="t('admin.accounts.upstreamRateGuard.maxRateLabel')"
+              data-testid="bulk-edit-upstream-rate-guard-max-rate"
+            />
+          </div>
+          <div v-if="upstreamRateGuardEnabled" class="flex items-center justify-between gap-3 rounded-lg border border-default px-3 py-2">
+            <span class="text-xs text-muted">{{ t('admin.accounts.upstreamRateGuard.autoResumeLabel') }}</span>
+            <Toggle v-model="upstreamRateGuardAutoResume" data-testid="bulk-edit-upstream-rate-guard-auto-resume" />
+          </div>
         </div>
         </template>
       </SettingRow>
@@ -774,6 +856,44 @@
         </template>
       </SettingRow>
 
+      <!-- OpenAI API Key ignore default service_tier downgrade -->
+      <SettingRow
+        v-if="allOpenAIAPIKey"
+        :label="t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade')"
+        :hint="t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeDesc')"
+        :on="enableOpenAIIgnoreDefaultServiceTierDowngrade"
+        test-id="bulk-edit-row-openai-ignore-default-service-tier-downgrade"
+      >
+        <template #leading>
+          <UCheckbox
+            v-model="enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            id="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-enabled"
+            aria-controls="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+            aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+          />
+        </template>
+        <template #title>
+          <span id="bulk-edit-openai-ignore-default-service-tier-downgrade-label" class="setting-row__label-text">
+            {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngrade') }}
+          </span>
+        </template>
+        <template #control>
+          <div
+            id="bulk-edit-openai-ignore-default-service-tier-downgrade-body"
+            :class="!enableOpenAIIgnoreDefaultServiceTierDowngrade && 'pointer-events-none opacity-50'"
+            role="group"
+            aria-labelledby="bulk-edit-openai-ignore-default-service-tier-downgrade-label"
+          >
+            <Toggle
+              v-model="openAIIgnoreDefaultServiceTierDowngradeEnabled"
+              data-testid="bulk-edit-openai-ignore-default-service-tier-downgrade-toggle"
+              :disabled="!enableOpenAIIgnoreDefaultServiceTierDowngrade"
+            />
+          </div>
+        </template>
+      </SettingRow>
+
       <!-- OpenAI images: size tier routing -->
       <SettingRow
         v-if="allOpenAIPassthroughCapable"
@@ -857,7 +977,7 @@
           <!-- Selected codes summary -->
           <div class="flex flex-wrap gap-1.5">
             <span
-              v-for="code in selectedErrorCodes.sort((a, b) => a - b)"
+              v-for="code in [...selectedErrorCodes].sort((a, b) => a - b)"
               :key="code"
               class="inline-flex items-center gap-1 rounded-full bg-error/10 px-2.5 py-0.5 text-sm font-medium text-error"
             >
@@ -1054,6 +1174,8 @@
 <script setup lang="ts">
 import '@/components/admin/page/admin-page.css'
 import { ref, watch, computed } from 'vue'
+import { ensureSubmittableAccountConcurrency, type ConcurrencyInputLike } from '@/components/account/accountConcurrency'
+import { OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from '@/components/account/openaiServiceTierBilling'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminAPI } from '@/api/admin'
@@ -1260,14 +1382,26 @@ const enableGroups = ref(false)
 const enableOpenAIPassthrough = ref(false)
 const enableOpenAIFlattenNamespaces = ref(false)
 const enableOpenAILongContextBilling = ref(false)
+const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
 const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
 const enableUpstreamBillingAutoProbe = ref(false)
+const enableUpstreamRateGuard = ref(false)
+const upstreamRateGuardEnabled = ref(false)
+const upstreamRateGuardMode = ref<'selling_price' | 'custom' | 'both'>('selling_price')
+const upstreamRateGuardMaxRate = ref<number | null>(null)
+const upstreamRateGuardAutoResume = ref(true)
+const upstreamRateGuardModeOptions = computed(() => [
+  { value: 'selling_price', label: t('admin.accounts.upstreamRateGuard.modes.sellingPrice') },
+  { value: 'custom', label: t('admin.accounts.upstreamRateGuard.modes.custom') },
+  { value: 'both', label: t('admin.accounts.upstreamRateGuard.modes.both') }
+])
 const enableCodexCLIOnly = ref(false)
 const enableCodexCLIOnlyAppServer = ref(false)
+const enableCodexRequestCompression = ref(false)
 const enableOpenAICompactMode = ref(false)
 const enableOpenAICompactModelMapping = ref(false)
 const enableRpmLimit = ref(false)
@@ -1289,6 +1423,7 @@ const headerOverrideEnabled = ref(false)
 const headerOverrideRows = ref<HeaderOverrideRow[]>([])
 const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
+const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
 const loadFactor = ref<number | null>(null)
 const priority = ref(1)
 const rateMultiplier = ref(1)
@@ -1298,6 +1433,7 @@ const openaiPassthroughEnabled = ref(false)
 // Codex namespace 工具摊平兼容开关（仅 OAuth），缺省关闭即原样保留
 const openaiFlattenNamespacesEnabled = ref(false)
 const openAILongContextBillingEnabled = ref(false)
+const openAIIgnoreDefaultServiceTierDowngradeEnabled = ref(false)
 // 生图尺寸档位批量值：全选提交空列表表示不限。
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
@@ -1310,6 +1446,7 @@ const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OF
 const upstreamBillingAutoProbeMode = ref<'enabled' | 'disabled'>('enabled')
 const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
+const codexRequestCompressionEnabled = ref(false)
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const enableCodexFingerprintMode = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
@@ -1325,7 +1462,7 @@ const rpmLimitEnabled = ref(false)
 const modelAutoSyncEnabled = ref(true)
 const modelAutoSyncInterval = ref('24')
 const { state: modelSyncState, start: startSerialModelSync, reset: resetSerialModelSync } = useSerialModelWhitelistSync()
-const autoSyncIntervalOptions = computed(() => [6, 12, 24, 72].map(hours => ({
+const autoSyncIntervalOptions = computed(() => [1, 6, 12, 24, 72].map(hours => ({
   value: String(hours),
   label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours }),
 })))
@@ -1610,6 +1747,12 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     extra.openai_long_context_billing_enabled = openAILongContextBillingEnabled.value
   }
 
+  if (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) {
+    const extra = ensureExtra()
+    extra[OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY] =
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value
+  }
+
   // extra 按 JSONB 合并写入，不限档位用空列表覆盖旧值。
   if (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) {
     ensureExtra()[OPENAI_IMAGE_SIZE_TIERS_EXTRA_KEY] = openAIImageSizeTiersPayload(openAIImageSizeTiers.value) ?? []
@@ -1704,6 +1847,23 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     updates.upstream_billing_probe_enabled = upstreamBillingAutoProbeMode.value === 'enabled'
   }
 
+  if (enableUpstreamRateGuard.value) {
+    const extra = ensureExtra()
+    const payloadGuard: Record<string, unknown> = {
+      enabled: upstreamRateGuardEnabled.value,
+      mode: upstreamRateGuardMode.value,
+      auto_resume: upstreamRateGuardAutoResume.value,
+    }
+    if (
+      upstreamRateGuardMaxRate.value != null &&
+      Number.isFinite(upstreamRateGuardMaxRate.value) &&
+      upstreamRateGuardMaxRate.value >= 0
+    ) {
+      payloadGuard.max_rate_multiplier = upstreamRateGuardMaxRate.value
+    }
+    extra.upstream_rate_guard = payloadGuard
+  }
+
   if (enableCodexCLIOnly.value) {
     const extra = ensureExtra()
     extra.codex_cli_only = codexCLIOnlyEnabled.value
@@ -1718,6 +1878,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   ) {
     const extra = ensureExtra()
     extra.codex_cli_only_allow_app_server = codexCLIOnlyAppServerEnabled.value
+  }
+
+  if (enableCodexRequestCompression.value) {
+    const extra = ensureExtra()
+    extra.codex_request_compression = codexRequestCompressionEnabled.value
   }
 
   if (enableCodexFingerprintMode.value) {
@@ -1836,6 +2001,7 @@ const handleSubmit = async () => {
     enableOpenAIPassthrough.value ||
     enableOpenAIFlattenNamespaces.value ||
     (enableOpenAILongContextBilling.value && allOpenAIPassthroughCapable.value) ||
+    (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
@@ -1854,8 +2020,10 @@ const handleSubmit = async () => {
     enableOpenAIWSMode.value ||
     enableOpenAIAPIKeyWSMode.value ||
     enableUpstreamBillingAutoProbe.value ||
+    enableUpstreamRateGuard.value ||
     enableCodexCLIOnly.value ||
     enableCodexCLIOnlyAppServer.value ||
+    enableCodexRequestCompression.value ||
     enableCodexFingerprintMode.value ||
     enableOpenAICompactMode.value ||
     enableOpenAICompactModelMapping.value ||
@@ -1891,6 +2059,23 @@ const handleSubmit = async () => {
       appStore.showError(t(`admin.accounts.headerOverride.${headerError}`))
       return
     }
+  }
+
+  if (
+    enableUpstreamRateGuard.value &&
+    upstreamRateGuardEnabled.value &&
+    (upstreamRateGuardMode.value === 'custom' || upstreamRateGuardMode.value === 'both') &&
+    (upstreamRateGuardMaxRate.value == null || !Number.isFinite(upstreamRateGuardMaxRate.value) || upstreamRateGuardMaxRate.value < 0)
+  ) {
+    appStore.showError(t('admin.accounts.upstreamRateGuard.maxRateRequired'))
+    return
+  }
+
+  if (
+    enableConcurrency.value &&
+    !ensureSubmittableAccountConcurrency(concurrency.value, concurrencyInputEl.value)
+  ) {
+    return
   }
 
   const built = buildUpdatePayload()
@@ -2018,14 +2203,21 @@ watch(
       enableOpenAIPassthrough.value = false
       enableOpenAIFlattenNamespaces.value = false
       enableOpenAILongContextBilling.value = false
+      enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIEndpointCapabilities.value = false
       enableOpenAIResponsesMode.value = false
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
       enableUpstreamBillingAutoProbe.value = false
+      enableUpstreamRateGuard.value = false
+      upstreamRateGuardEnabled.value = false
+      upstreamRateGuardMode.value = 'selling_price'
+      upstreamRateGuardMaxRate.value = null
+      upstreamRateGuardAutoResume.value = true
       enableCodexCLIOnly.value = false
       enableCodexCLIOnlyAppServer.value = false
+      enableCodexRequestCompression.value = false
       enableCodexFingerprintMode.value = false
       codexFingerprintMode.value = 'off'
       enableOpenAICompactMode.value = false
@@ -2041,6 +2233,7 @@ watch(
       openaiPassthroughEnabled.value = false
       openaiFlattenNamespacesEnabled.value = false
       openAILongContextBillingEnabled.value = false
+      openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
       openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
       openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
       openAIResponsesMode.value = 'auto'
@@ -2064,6 +2257,7 @@ watch(
       upstreamBillingAutoProbeMode.value = 'enabled'
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
+      codexRequestCompressionEnabled.value = false
       openAICompactMode.value = 'auto'
       openAICompactModelMappings.value = []
       rpmLimitEnabled.value = false

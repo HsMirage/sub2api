@@ -9,7 +9,7 @@
           :description="t('admin.users.description')"
         >
           <template #actions>
-            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" @click="showCreateModal = true" />
+            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <PageToolbar>
@@ -31,7 +31,7 @@
               @update:model-value="handleSearch"
             />
 
-            <div v-if="visibleFilters.has('role')" class="w-36">
+            <div v-if="visibleFilters.has('role')" class="w-[calc(50%-0.25rem)] sm:w-36">
               <Select
                 v-model="filters.role"
                 :options="[
@@ -43,7 +43,7 @@
               />
             </div>
 
-            <div v-if="visibleFilters.has('status')" class="w-36">
+            <div v-if="visibleFilters.has('status')" class="w-[calc(50%-0.25rem)] sm:w-36">
               <Select
                 v-model="filters.status"
                 :options="[
@@ -184,7 +184,7 @@
         <DataTable
           :columns="columns"
           :data="sortedUsers"
-          :loading="loading"
+          :loading="tableLoading"
           row-key="id"
           selectable
           :selected-keys="selectedIds"
@@ -199,14 +199,22 @@
           @update:selected-keys="handleSelectedKeysUpdate"
         >
           <template #cell-email="{ value }">
-            <div class="flex items-center gap-3">
-              <UAvatar :alt="value" :text="(value || '').charAt(0).toUpperCase()" size="sm" />
-              <span class="font-medium text-highlighted">{{ value }}</span>
+            <div class="flex max-w-[232px] items-center gap-2.5">
+              <UAvatar :alt="value" :text="(value || '').charAt(0).toUpperCase()" size="sm" class="shrink-0" />
+              <span class="min-w-0 truncate font-medium text-highlighted" :title="value">{{ value }}</span>
             </div>
           </template>
 
-          <template #cell-username="{ value }">
-            <span class="text-default">{{ value || '-' }}</span>
+          <template #cell-username="{ value, row }">
+            <button
+              type="button"
+              class="inline-flex max-w-[160px] cursor-pointer items-center truncate rounded px-1 py-0.5 text-left text-default transition-colors hover:bg-primary/8 hover:text-primary hover:underline max-md:min-h-9"
+              :title="t('admin.users.viewUsageTip')"
+              :data-testid="`user-usage-link-${row.id}`"
+              @click="handleNavigateToUserUsage(row)"
+            >
+              <span class="truncate">{{ value || '-' }}</span>
+            </button>
           </template>
 
           <template #cell-notes="{ value }">
@@ -235,6 +243,7 @@
             <UBadge
               :color="value === 'admin' ? 'primary' : 'neutral'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="t('admin.users.roles.' + value)"
             />
           </template>
@@ -280,7 +289,7 @@
           </template>
 
           <template #cell-subscriptions="{ row }">
-            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex flex-wrap gap-1.5">
+            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex max-w-[260px] flex-wrap gap-1.5">
               <GroupBadge
                 v-for="sub in row.subscriptions"
                 :key="sub.id"
@@ -296,22 +305,22 @@
           </template>
 
           <template #cell-balance="{ value, row }">
-            <div class="flex items-center gap-1">
-              <UTooltip :text="t('admin.users.balanceHistoryTip')">
-                <UButton
-                  color="neutral"
-                  variant="link"
-                  size="sm"
-                  class="-mx-2 font-medium tabular-nums text-highlighted"
-                  :label="`$${value.toFixed(2)}`"
-                  @click="handleBalanceHistory(row)"
-                />
-              </UTooltip>
+            <div class="flex items-center gap-1 whitespace-nowrap">
+              <UButton
+                color="neutral"
+                variant="link"
+                size="sm"
+                class="-mx-2 font-medium tabular-nums text-highlighted hover:text-primary max-md:min-h-9"
+                :label="`$${value.toFixed(2)}`"
+                :title="t('admin.users.viewOrdersTip')"
+                :data-testid="`user-orders-link-${row.id}`"
+                @click="handleNavigateToUserOrders(row)"
+              />
               <UButton
                 color="success"
-                variant="ghost"
+                variant="soft"
                 size="xs"
-                class="max-sm:min-h-11 pointer-coarse:min-h-11"
+                class="rounded-md px-2.5 py-1 max-md:min-h-8"
                 :label="t('admin.users.deposit')"
                 :title="t('admin.users.deposit')"
                 @click.stop="handleDeposit(row)"
@@ -385,6 +394,7 @@
             <UBadge
               :color="value === 'active' ? 'success' : 'error'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="value === 'active' ? t('common.active') : t('admin.users.disabled')"
             />
           </template>
@@ -400,8 +410,8 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center justify-end gap-0.5">
-              <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" @click="handleEdit(row)" />
+            <div class="flex items-center justify-end gap-0.5 whitespace-nowrap">
+              <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" v-on="userEditModal.prefetchHandlers" @click="handleEdit(row)" />
               <AdminRowAction
                 v-if="row.role !== 'admin'"
                 :label="row.status === 'active' ? t('admin.users.disable') : t('admin.users.enable')"
@@ -448,27 +458,30 @@
       @confirm="confirmBulkDelete"
       @cancel="bulkDeleteIds = []"
     />
-    <UserCreateModal :show="showCreateModal" @close="showCreateModal = false" @success="loadUsers" />
-    <UserEditModal :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="loadUsers" />
+    <UserCreateModal v-if="showCreateModal" :show="showCreateModal" @close="showCreateModal = false" @success="handleUserMutationSuccess" />
+    <UserEditModal v-if="showEditModal" :show="showEditModal" :user="editingUser" @close="closeEditModal" @success="handleUserMutationSuccess" />
     <BulkEditUserModal
+      v-if="showBulkEditModal"
       :show="showBulkEditModal"
       :selected-ids="selectedIds"
       @close="showBulkEditModal = false"
       @success="handleBulkLimitsSuccess"
     />
     <UserPlatformQuotaModal
+      v-if="showPlatformQuotaModal"
       :show="showPlatformQuotaModal"
       :user="platformQuotaUser"
       @close="closePlatformQuotaModal"
-      @success="loadUsers"
+      @success="handleUserMutationSuccess"
     />
-    <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
-    <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
-    <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
-    <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
-    <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
+    <UserApiKeysModal v-if="showApiKeysModal" :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
+    <UserAllowedGroupsModal v-if="showAllowedGroupsModal" :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="handleUserMutationSuccess" />
+    <UserBalanceModal v-if="hasOpenedBalanceModal || showBalanceModal" :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleUserMutationSuccess" />
+    <UserBalanceHistoryModal v-if="showBalanceHistoryModal" :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
+    <GroupReplaceModal v-if="showGroupReplaceModal" :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="handleUserMutationSuccess" />
+    <UserAttributesConfigModal v-if="showAttributesModal" :show="showAttributesModal" @close="handleAttributesModalClose" />
     <UserReset2FAModal
+      v-if="showReset2FAModal"
       :show="showReset2FAModal"
       :user="reset2FAUser"
       @close="closeReset2FAModal"
@@ -484,6 +497,8 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -506,24 +521,78 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
-import UserAttributesConfigModal from '@/components/user/UserAttributesConfigModal.vue'
 import UserConcurrencyCell from '@/components/user/UserConcurrencyCell.vue'
 import PlatformUsageBreakdown from '@/components/user/PlatformUsageBreakdown.vue'
 import PlatformCostCell from '@/components/user/PlatformCostCell.vue'
 import UserPlatformQuotaCell from '@/components/user/UserPlatformQuotaCell.vue'
-import UserCreateModal from '@/components/admin/user/UserCreateModal.vue'
-import UserEditModal from '@/components/admin/user/UserEditModal.vue'
-import BulkEditUserModal from '@/components/admin/user/BulkEditUserModal.vue'
-import UserPlatformQuotaModal from '@/components/admin/user/UserPlatformQuotaModal.vue'
-import UserApiKeysModal from '@/components/admin/user/UserApiKeysModal.vue'
-import UserAllowedGroupsModal from '@/components/admin/user/UserAllowedGroupsModal.vue'
-import UserBalanceModal from '@/components/admin/user/UserBalanceModal.vue'
-import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
-import GroupReplaceModal from '@/components/admin/user/GroupReplaceModal.vue'
-import UserReset2FAModal from '@/components/admin/user/UserReset2FAModal.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const userAttributesConfigModal = defineAsyncModal(
+  () => import('@/components/user/UserAttributesConfigModal.vue'),
+  { name: 'UserAttributesConfigModal', width: 'wide' },
+)
+const UserAttributesConfigModal = userAttributesConfigModal.component
+const userCreateModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserCreateModal.vue'),
+  { name: 'UserCreateModal', titleKey: 'admin.users.createUser', width: 'normal' },
+)
+const UserCreateModal = userCreateModal.component
+const userEditModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserEditModal.vue'),
+  { name: 'UserEditModal', titleKey: 'admin.users.editUser', width: 'wide' },
+)
+const UserEditModal = userEditModal.component
+const bulkEditUserModal = defineAsyncModal(
+  () => import('@/components/admin/user/BulkEditUserModal.vue'),
+  { name: 'BulkEditUserModal', width: 'normal' },
+)
+const BulkEditUserModal = bulkEditUserModal.component
+const userPlatformQuotaModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserPlatformQuotaModal.vue'),
+  { name: 'UserPlatformQuotaModal', width: 'wide' },
+)
+const UserPlatformQuotaModal = userPlatformQuotaModal.component
+const userApiKeysModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserApiKeysModal.vue'),
+  { name: 'UserApiKeysModal', width: 'wide' },
+)
+const UserApiKeysModal = userApiKeysModal.component
+const userAllowedGroupsModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserAllowedGroupsModal.vue'),
+  { name: 'UserAllowedGroupsModal', width: 'wide' },
+)
+const UserAllowedGroupsModal = userAllowedGroupsModal.component
+const userBalanceModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserBalanceModal.vue'),
+  { name: 'UserBalanceModal', width: 'normal' },
+)
+const UserBalanceModal = userBalanceModal.component
+const userBalanceHistoryModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserBalanceHistoryModal.vue'),
+  { name: 'UserBalanceHistoryModal', width: 'wide' },
+)
+const UserBalanceHistoryModal = userBalanceHistoryModal.component
+const groupReplaceModal = defineAsyncModal(
+  () => import('@/components/admin/user/GroupReplaceModal.vue'),
+  { name: 'GroupReplaceModal', width: 'normal' },
+)
+const GroupReplaceModal = groupReplaceModal.component
+const userReset2FAModal = defineAsyncModal(
+  () => import('@/components/admin/user/UserReset2FAModal.vue'),
+  { name: 'UserReset2FAModal', width: 'normal' },
+)
+const UserReset2FAModal = userReset2FAModal.component
+const idleUsersModalsPrewarm = useIdleModalPrewarm([
+  userEditModal,
+  userCreateModal,
+  userBalanceModal,
+  userAllowedGroupsModal,
+])
+import { useRouter } from 'vue-router'
 import { useStepUp, isStepUpRequired, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 
+const router = useRouter()
 const appStore = useAppStore()
 // 删号属不可逆敏感操作：后端要求 step-up 二次验证，这里负责弹码并重试一次。
 const stepUp = useStepUp()
@@ -749,8 +818,36 @@ const columns = computed<Column[]>(() =>
   )
 )
 
+interface AdminUsersInitCache {
+  items: AdminUser[]
+  total: number
+  pages: number
+  pageSize: number
+  sortBy: string
+  sortOrder: 'asc' | 'desc'
+}
+
+const USERS_CACHE_KEY = 'admin:users:init'
+
+const hasSavedUserFiltersInStorage = (): boolean => {
+  try {
+    const raw = localStorage.getItem('user-filter-values')
+    if (!raw) return false
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (parsed.role || parsed.status || parsed.group) return true
+    if (typeof parsed.apiKeyGroup === 'number') return true
+    if (parsed.attributes && typeof parsed.attributes === 'object') {
+      return Object.values(parsed.attributes as Record<string, unknown>).some((value) => Boolean(value))
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 const users = ref<AdminUser[]>([])
 const loading = ref(false)
+const hasLoadedOnce = ref(false)
 const searchQuery = ref('')
 const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
@@ -771,6 +868,10 @@ const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' }
   }
 }
 const sortState = reactive(loadInitialSortState())
+const tableLoading = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => hasLoadedOnce.value || users.value.length > 0
+})
 
 // Groups data for the groups column and the existing "authorised group" filter (active only)
 const allGroups = ref<AdminGroup[]>([])
@@ -1241,6 +1342,7 @@ const reset2FAUser = ref<AdminUser | null>(null)
 
 // Balance (Deposit/Withdraw) modal state
 const showBalanceModal = ref(false)
+const hasOpenedBalanceModal = ref(false)
 const balanceUser = ref<AdminUser | null>(null)
 const balanceOperation = ref<'add' | 'subtract'>('add')
 
@@ -1281,16 +1383,31 @@ const reloadAttributeDefinitions = async () => {
 // Handle attributes modal close - reload definitions and users
 const handleAttributesModalClose = async () => {
   showAttributesModal.value = false
+  invalidateViewCache('admin:users')
   await reloadAttributeDefinitions()
   loadUsers()
 }
 
-const loadUsers = async () => {
+const isDefaultUsersQuery = (attrFilters: Record<number, string>) => (
+  pagination.page === 1 &&
+  !searchQuery.value &&
+  !filters.role &&
+  !filters.status &&
+  !filters.group &&
+  filters.apiKeyGroup == null &&
+  Object.keys(attrFilters).length === 0
+)
+
+const fetchUsers = async (silent = false) => {
   abortController?.abort()
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
-  loading.value = true
+  const cacheGen = getViewCacheGeneration()
+  const isSilent = silent === true && hasLoadedOnce.value
+  if (!isSilent) {
+    loading.value = true
+  }
   try {
     // Build attribute filters from active filters
     const attrFilters: Record<number, string> = {}
@@ -1300,9 +1417,14 @@ const loadUsers = async () => {
       }
     }
 
+    const wasDefaultQuery = isDefaultUsersQuery(attrFilters)
+    const reqPageSize = pagination.page_size
+    const reqSortBy = sortState.sort_by
+    const reqSortOrder = sortState.sort_order
+
     const response = await adminAPI.users.list(
       pagination.page,
-      pagination.page_size,
+      reqPageSize,
       {
         role: filters.role as any,
         status: filters.status as any,
@@ -1317,21 +1439,34 @@ const loadUsers = async () => {
         include_platform_quotas: hasVisiblePlatformQuotaColumn.value,
         // Hide-by-default column: skip the per-page MAX(usage_logs.created_at)
         // query unless the column is visible or the user is sorting by it.
-        include_last_used_at: !hiddenColumns.has('last_used_at') || sortState.sort_by === 'last_used_at',
-        sort_by: sortState.sort_by,
-        sort_order: sortState.sort_order
+        include_last_used_at: !hiddenColumns.has('last_used_at') || reqSortBy === 'last_used_at',
+        sort_by: reqSortBy,
+        sort_order: reqSortOrder
       },
       { signal }
     )
-    if (signal.aborted) {
+    if (signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
       return
     }
     users.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
+    hasLoadedOnce.value = true
+    if (wasDefaultQuery && isDefaultUsersQuery(attrFilters)) {
+      setViewCache<AdminUsersInitCache>(USERS_CACHE_KEY, {
+        items: response.items,
+        total: response.total,
+        pages: response.pages,
+        pageSize: reqPageSize,
+        sortBy: reqSortBy,
+        sortOrder: reqSortOrder
+      }, { generation: cacheGen })
+    }
     // 清空上一页二级数据，避免同 ID 更新或请求失败时短暂展示过期数字。
-    usageStats.value = {}
-    userAttributeValues.value = {}
+    if (!isSilent) {
+      usageStats.value = {}
+      userAttributeValues.value = {}
+    }
     // 配额随列表响应一起到达，不再逐行发请求。
     platformQuotaStats.value = collectInlinePlatformQuotas(response.items)
 
@@ -1349,8 +1484,10 @@ const loadUsers = async () => {
     if (errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
       return
     }
-    const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
-    appStore.showError(message)
+    if (!isSilent) {
+      const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
+      appStore.showError(message)
+    }
     console.error('Error loading users:', error)
   } finally {
     if (abortController === currentAbortController) {
@@ -1359,7 +1496,16 @@ const loadUsers = async () => {
   }
 }
 
+const loadUsers = () => fetchUsers(false)
+
+const handleUserMutationSuccess = () => {
+  invalidateViewCache('admin:users')
+  invalidateViewCache('admin:dashboard:init')
+  void loadUsers()
+}
+
 const handleBulkLimitsSuccess = async () => {
+  invalidateViewCache('admin:users')
   clearSelection()
   await loadUsers()
 }
@@ -1458,6 +1604,7 @@ const handleToggleStatus = async (user: AdminUser) => {
   try {
     // 启停账号属账号安全敏感操作：后端要求 step-up 二次验证，这里负责弹码并重试。
     await stepUp.run(() => adminAPI.users.toggleStatus(user.id, newStatus))
+    invalidateViewCache('admin:users')
     appStore.showSuccess(
       newStatus === 'active' ? t('admin.users.userEnabled') : t('admin.users.userDisabled')
     )
@@ -1521,6 +1668,7 @@ const closeReset2FAModal = () => {
 
 // 重置成功后刷新列表：2FA 状态变了，行上的数据要重新取。
 const handleReset2FASuccess = () => {
+  invalidateViewCache('admin:users')
   loadUsers()
 }
 
@@ -1534,6 +1682,8 @@ const confirmDelete = async () => {
   if (!user) return
   try {
     await stepUp.run(() => adminAPI.users.delete(user.id))
+    invalidateViewCache('admin:users')
+    invalidateViewCache('admin:dashboard:init')
     appStore.showSuccess(t('common.success'))
     showDeleteDialog.value = false
     deletingUser.value = null
@@ -1586,6 +1736,8 @@ const confirmBulkDelete = async () => {
   }
   removeSelectedIds(deletedIds)
   if (deletedIds.length > 0) {
+    invalidateViewCache('admin:users')
+    invalidateViewCache('admin:dashboard:init')
     appStore.showSuccess(t('admin.users.bulkDelete.success', { count: deletedIds.length }))
     pagination.page = 1
   }
@@ -1598,18 +1750,31 @@ const confirmBulkDelete = async () => {
 const handleDeposit = (user: AdminUser) => {
   balanceUser.value = user
   balanceOperation.value = 'add'
+  hasOpenedBalanceModal.value = true
   showBalanceModal.value = true
 }
 
 const handleWithdraw = (user: AdminUser) => {
   balanceUser.value = user
   balanceOperation.value = 'subtract'
+  hasOpenedBalanceModal.value = true
   showBalanceModal.value = true
 }
 
 const closeBalanceModal = () => {
   showBalanceModal.value = false
   balanceUser.value = null
+}
+
+const handleNavigateToUserUsage = (user: AdminUser) => {
+  if (!user?.id) return
+  void router?.push({ path: '/admin/usage', query: { user_id: String(user.id) } })
+}
+
+const handleNavigateToUserOrders = (user: AdminUser) => {
+  if (!user?.id) return
+  const search = (user.email || '').trim() || String(user.id)
+  void router?.push({ path: '/admin/orders', query: { search } })
 }
 
 const handleBalanceHistory = (user: AdminUser) => {
@@ -1636,21 +1801,39 @@ const handleWithdrawFromHistory = () => {
   }
 }
 
+const cachedInitialUsers = !hasSavedUserFiltersInStorage()
+  ? getViewCache<AdminUsersInitCache>(USERS_CACHE_KEY)
+  : undefined
+if (
+  cachedInitialUsers &&
+  cachedInitialUsers.pageSize === pagination.page_size &&
+  cachedInitialUsers.sortBy === sortState.sort_by &&
+  cachedInitialUsers.sortOrder === sortState.sort_order
+) {
+  users.value = cachedInitialUsers.items
+  pagination.total = cachedInitialUsers.total
+  pagination.pages = cachedInitialUsers.pages
+  platformQuotaStats.value = collectInlinePlatformQuotas(cachedInitialUsers.items)
+  hasLoadedOnce.value = true
+}
+
 onMounted(() => {
   loadSavedFilters()
   loadSavedColumns()
   // 属性定义与用户列表并行：首屏不再等一个次要请求。
   void ensureAttributeDefinitions()
-  loadUsers()
+  void fetchUsers(hasLoadedOnce.value)
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()
   }
   if (visibleFilters.has('apiKeyGroup')) {
     loadAllGroupsForApiKeyFilter()
   }
+  idleUsersModalsPrewarm.start()
 })
 
 onUnmounted(() => {
+  idleUsersModalsPrewarm.cancel()
   clearTimeout(searchTimeout)
   abortController?.abort()
 })

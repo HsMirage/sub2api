@@ -130,8 +130,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 				clientErr = c.Request.Context().Err()
 			}
 			if result != nil && result.dispatched {
-				return geminiClientGoneForwardResult(
-					"antigravity_usage.client_gone_estimated", account, body, originalModel, billingModel, claudeReq.Stream, startTime,
+				return geminiClientGoneForwardResultForProtocol(
+					"antigravity_usage.client_gone_estimated", account, body, originalModel, billingModel, claudeReq.Stream, startTime, incompleteProtocolAnthropic,
 				), clientErr
 			}
 			return nil, s.writeClaudeError(c, http.StatusBadGateway, "client_disconnected", "Client disconnected before upstream response")
@@ -222,8 +222,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 							clientErr = c.Request.Context().Err()
 						}
 						if retryResult != nil && retryResult.dispatched {
-							return geminiClientGoneForwardResult(
-								"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime,
+							return geminiClientGoneForwardResultForProtocol(
+								"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime, incompleteProtocolAnthropic,
 							), clientErr
 						}
 						return nil, clientErr
@@ -384,8 +384,8 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 									clientErr = c.Request.Context().Err()
 								}
 								if retryResult != nil && retryResult.dispatched {
-									return geminiClientGoneForwardResult(
-										"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime,
+									return geminiClientGoneForwardResultForProtocol(
+										"antigravity_usage.client_gone_estimated", account, body, originalModel, mappedModel, claudeReq.Stream, startTime, incompleteProtocolAnthropic,
 									), clientErr
 								}
 								return nil, clientErr
@@ -490,12 +490,14 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 	goneOutputTokens := 0
 	var estimatedInputTokens int
 	var hasEstimatedInputTokens bool
+	var requestedMaxOutputTokens int
 	hasFinalOutput := false
 	if claudeReq.Stream {
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic, billingModel, originalModel)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAnthropic)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -508,7 +510,11 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		if err != nil {
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
-			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+			hasObservedWork := antigravityStreamHasSettledWork(streamRes, err, 0)
+			if !isBalanceAbort && !hasObservedWork && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -529,6 +535,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 			logger.LegacyPrintf("service.antigravity_gateway", "%s status=stream_collect_error error=%v", prefix, err)
 			isBalanceAbort := isBalanceHoldTopUpError(err) || (streamRes != nil && streamRes.balanceAborted)
 			if !isBalanceAbort && (streamRes == nil || !streamRes.nonBillableUpstreamError) {
+				if !isClientContextEnded(ctx, c) {
+					return nil, normalizeNonClientCancelError(err)
+				}
 				return nil, err
 			}
 			balanceAborted = isBalanceAbort
@@ -553,7 +562,12 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsageWithEstimate(event, account, billingModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+		applyIncompleteGeminiUsageWithCapForProtocol(event, account, billingModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolAnthropic, originalModel)
+	} else if responseErr != nil && !nonBillableUpstreamError {
+		// Attached client hit an upstream read error/deadline after output was
+		// observed: preserve observed usage and metered output without charging
+		// client-disconnect input estimates.
+		preserveAntigravityMeteredOutput(usage, goneOutputTokens, body, requestedMaxOutputTokens, hasFinalOutput, account, billingModel, originalModel)
 	}
 
 	return &ForwardResult{

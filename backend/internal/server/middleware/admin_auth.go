@@ -47,6 +47,15 @@ func adminAuth(
 	cfg *config.Config,
 ) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		// Defense-in-depth: platform admin endpoints must never be reachable on active
+		// subsite custom domains (which arrive via Caddy edge bypassing main-site WAF).
+		if c != nil && c.Request != nil {
+			if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.ID > 0 {
+				abortNeutralNotFound(c)
+				return
+			}
+		}
+
 		// WebSocket upgrade requests cannot set Authorization headers in browsers.
 		// For admin WebSocket endpoints (e.g. Ops realtime), allow passing the JWT via
 		// Sec-WebSocket-Protocol (subprotocol list) using a prefixed token item:
@@ -127,11 +136,13 @@ func adminAuth(
 // setAdminAccountOwnerScope is called only after administrator authentication.
 // ID 1 always owns the full pool. The legacy owner scope cannot grant a
 // secondary administrator access past the observer boundary above.
+// It also installs the normalized service.ActorScope on the request context.
 func setAdminAccountOwnerScope(c *gin.Context, cfg *config.Config) {
 	subject, ok := GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		return
 	}
+	setAdminActorScope(c, subject.UserID)
 	if subject.UserID == PrimaryAdminUserID {
 		c.Request = c.Request.WithContext(service.WithAccountOwnerScope(c.Request.Context(), subject.UserID, PrimaryAdminUserID))
 		return
@@ -140,6 +151,27 @@ func setAdminAccountOwnerScope(c *gin.Context, cfg *config.Config) {
 		return
 	}
 	c.Request = c.Request.WithContext(service.WithAccountOwnerScope(c.Request.Context(), subject.UserID, cfg.Security.AccountPoolOwnerUserID))
+}
+
+func setAdminActorScope(c *gin.Context, userID int64) {
+	if c == nil || c.Request == nil || userID <= 0 {
+		return
+	}
+	authMethod := strings.TrimSpace(c.GetString("auth_method"))
+	var scope service.ActorScope
+	switch {
+	case authMethod == service.AuditAuthMethodScopedAdminAPIKey:
+		scope = service.ScopedAdminKeyActorScope(userID)
+	case userID == PrimaryAdminUserID:
+		scope = service.SuperAdminActorScope(userID)
+		if authMethod == service.AuditAuthMethodAdminAPIKey {
+			// Legacy machine API keys cannot execute interactive force refunds.
+			scope.Capabilities.AllowForceRefund = false
+		}
+	default:
+		scope = service.AccountOwnerActorScope(userID, nil)
+	}
+	c.Request = c.Request.WithContext(service.WithActorScope(c.Request.Context(), scope))
 }
 
 func isWebSocketUpgradeRequest(c *gin.Context) bool {

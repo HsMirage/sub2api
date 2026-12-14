@@ -321,8 +321,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
 
-	// 3b. POST /subsite-ticket rejects main-site user (403 SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN)
-	// and cross-subsite user (403 SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN)
+	// 3b. POST /subsite-ticket rejects main-site user and cross-subsite user with neutral INVALID_CREDENTIALS
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -331,7 +330,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 89})
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "INVALID_CREDENTIALS")
 
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
 	w = httptest.NewRecorder()
@@ -341,7 +340,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 90})
 	authHandler.IssueSubsiteOAuthTicket(c)
 	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN")
+	require.Contains(t, w.Body.String(), "INVALID_CREDENTIALS")
 
 	// 4. POST /subsite-ticket mints 30s opaque ticket for interactive JWT user belonging to subsite 1
 	body = bytes.NewBufferString(`{"subsite_domain":"sub-a.example.com","redirect":"/keys"}`)
@@ -359,7 +358,7 @@ func TestAuthHandler_SubsiteOAuthBrokerTicketAndExchange(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ticketEnvelope))
 	require.NotEmpty(t, ticketEnvelope.Data.Ticket)
 	require.Equal(t, "sub-a.example.com", ticketEnvelope.Data.SubsiteDomain)
-	require.Contains(t, ticketEnvelope.Data.CallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+	require.Contains(t, ticketEnvelope.Data.CallbackURL, "https://sub-a.example.com/auth/handoff-callback#")
 
 	// 5. POST /subsite-exchange without active SubsiteTenant context fails (401)
 	exBody := bytes.NewBufferString(`{"ticket":"` + ticketEnvelope.Data.Ticket + `"}`)
@@ -546,7 +545,7 @@ func TestAuthHandler_Login2FA_SubsiteHandoffAndDualFactorGate(t *testing.T) {
 	require.Empty(t, env.Data.RefreshToken, "subsite 2FA handoff MUST clear platform refresh_token")
 	require.Equal(t, "sub-a.example.com", env.Data.SubsiteDomain)
 	require.NotEmpty(t, env.Data.SubsiteTicket)
-	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/subsite-callback#")
+	require.Contains(t, env.Data.SubsiteCallbackURL, "https://sub-a.example.com/auth/handoff-callback#")
 	require.Equal(t, env.Data.SubsiteCallbackURL, env.Data.SubsiteHandoffURL)
 
 	// Ticket minted by Login2FA exchanges cleanly once on the target subsite domain
@@ -844,6 +843,16 @@ func (r *stubSelfApplySubsiteRepo) CreateAuditLog(_ context.Context, _ *service.
 	return nil
 }
 
+func (r *stubSelfApplySubsiteRepo) GetUserSubsiteID(_ context.Context, userID int64) (*int64, error) {
+	if r != nil && r.userRepo != nil {
+		if u, ok := r.userRepo.users[userID]; ok && u != nil && u.SubsiteID != nil {
+			cp := *u.SubsiteID
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -869,12 +878,13 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	h.SetConsoleService(consoleSvc)
 	settingH := NewSettingHandler(settingSvc, "2.4.7")
 
-	// 1. PublicSettings & SSR injection report subsite_self_apply_enabled=true on main site, false on subsite.
+	// 1. PublicSettings & SSR injection report subsite_enabled=true and subsite_self_apply_enabled=true on main site, omitted on subsite.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"subsite_enabled":true`)
 	require.Contains(t, w.Body.String(), `"subsite_self_apply_enabled":true`)
 
 	tenant := &service.SubsiteTenant{
@@ -886,13 +896,24 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"subsite_self_apply_enabled":false`)
+	require.NotContains(t, w.Body.String(), "subsite_enabled")
+	require.NotContains(t, w.Body.String(), "subsite_self_apply_enabled")
+	require.Contains(t, w.Body.String(), `"tenant_isolated":true`)
 
 	inj, err := settingSvc.GetPublicSettingsForInjection(service.WithSubsiteTenant(context.Background(), tenant))
 	require.NoError(t, err)
 	injPayload, ok := inj.(*service.PublicSettingsInjectionPayload)
 	require.True(t, ok)
-	require.False(t, injPayload.SubsiteSelfApplyEnabled)
+	require.Nil(t, injPayload.SubsiteEnabled)
+	require.Nil(t, injPayload.SubsiteSelfApplyEnabled)
+	require.True(t, injPayload.TenantIsolated)
+
+	mainInj, err := settingSvc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	mainInjPayload, ok := mainInj.(*service.PublicSettingsInjectionPayload)
+	require.True(t, ok)
+	require.NotNil(t, mainInjPayload.SubsiteEnabled)
+	require.True(t, *mainInjPayload.SubsiteEnabled)
 
 	// 2. uak_ personal API key is rejected (403) on both GET and POST.
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
@@ -910,7 +931,7 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 		require.Contains(t, w.Body.String(), "PERSONAL_API_KEY_FORBIDDEN")
 	}
 
-	// 3. Active subsite domain tenant is rejected (403 SUBSITE_MAIN_SITE_ONLY) on both GET and POST.
+	// 3. Active subsite domain tenant returns neutral 404 NOT_FOUND on both GET and POST.
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		w = httptest.NewRecorder()
 		c, _ = gin.CreateTestContext(w)
@@ -923,20 +944,21 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 		} else {
 			h.SubmitMyApplication(c)
 		}
-		require.Equal(t, http.StatusForbidden, w.Code)
-		require.Contains(t, w.Body.String(), "SUBSITE_MAIN_SITE_ONLY")
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+		require.NotContains(t, w.Body.String(), "SUBSITE")
 	}
 
-	// 4. Downstream subsite user (subsite_id != nil) sees blocked GET status and gets 403 on POST.
+	// 4. Downstream subsite user (subsite_id != nil) gets neutral 404 on both GET and POST (even on main host).
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/user/subsite-application", nil)
 	c.Set("auth_method", service.AuditAuthMethodJWT)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
 	h.GetMyApplication(c)
-	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"can_apply":false`)
-	require.Contains(t, w.Body.String(), `"block_reason":"subsite_downstream_user"`)
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+	require.NotContains(t, w.Body.String(), "SUBSITE")
 
 	w = httptest.NewRecorder()
 	c, _ = gin.CreateTestContext(w)
@@ -945,8 +967,9 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	c.Set("auth_method", service.AuditAuthMethodJWT)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
 	h.SubmitMyApplication(c)
-	require.Equal(t, http.StatusForbidden, w.Code)
-	require.Contains(t, w.Body.String(), "SUBSITE_DOWNSTREAM_USER_FORBIDDEN")
+	require.Equal(t, http.StatusNotFound, w.Code)
+	require.Contains(t, w.Body.String(), `"code":"NOT_FOUND"`)
+	require.NotContains(t, w.Body.String(), "SUBSITE")
 
 	// 5. Main-site JWT user GET & POST strips XSS, debits 188, and updates spendable_balance.
 	// First verify max_fee_amount guard rejects higher fee without debiting.
@@ -995,4 +1018,136 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	require.Contains(t, w.Body.String(), `"auto_approve":false`)
 	require.Contains(t, w.Body.String(), `"owns_subsite":false`)
 	require.Contains(t, w.Body.String(), `"block_reason":"pending_application"`)
+
+	// 7. When global subsite_enabled=false, main-site public settings report false, subsite host still omits it,
+	// main-site GET/POST subsite-application return 403 SUBSITE_DISABLED, and subsite host still returns neutral 404.
+	settingRepo.values[service.SettingKeySubsiteEnabled] = "false"
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	settingH.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"subsite_enabled":false`)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	c.Request = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+	settingH.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.NotContains(t, w.Body.String(), "subsite_enabled")
+
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(method, "/api/v1/user/subsite-application",
+			bytes.NewBufferString(`{"site_name":"关闭测试","apply_reason":"测试关闭开关"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("auth_method", service.AuditAuthMethodJWT)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 30})
+		if method == http.MethodGet {
+			h.GetMyApplication(c)
+		} else {
+			h.SubmitMyApplication(c)
+		}
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Contains(t, w.Body.String(), "SUBSITE_DISABLED")
+
+		// Subsite host must still receive neutral 404 rather than leaking SUBSITE_DISABLED.
+		w = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(w)
+		subReq := httptest.NewRequest(method, "/api/v1/user/subsite-application",
+			bytes.NewBufferString(`{"site_name":"关闭测试","apply_reason":"测试关闭开关"}`))
+		subReq.Header.Set("Content-Type", "application/json")
+		c.Request = subReq.WithContext(service.WithSubsiteTenant(subReq.Context(), tenant))
+		c.Set("auth_method", service.AuditAuthMethodJWT)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 20})
+		if method == http.MethodGet {
+			h.GetMyApplication(c)
+		} else {
+			h.SubmitMyApplication(c)
+		}
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.NotContains(t, w.Body.String(), "SUBSITE_DISABLED")
+	}
+}
+
+func TestSubsiteHandler_TLSAskDualKeyRotation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	verifiedAt := time.Now().UTC()
+	repo := &stubHandlerSubsiteRepo{
+		subsites: map[int64]*service.Subsite{
+			1: {ID: 1, OwnerUserID: 10, Status: service.SubsiteStatusActive, SiteName: "SubA"},
+		},
+		domains: map[string]*service.SubsiteDomain{
+			"sub-a.example.com": {ID: 1, SubsiteID: 1, Domain: "sub-a.example.com", Status: service.SubsiteDomainStatusDNSVerified, VerifyToken: "verify-tok", DNSVerifiedAt: &verifiedAt},
+		},
+	}
+
+	cases := []struct {
+		name      string
+		subCfg    config.SubsiteConfig
+		validKeys []string
+	}{
+		{
+			name: "primary and previous env fields",
+			subCfg: config.SubsiteConfig{
+				EdgeSecret:                 "tls-ask-secret-v2",
+				EdgeSecretPrevious:         "tls-ask-secret-v1",
+				TLSCertRatePerDomainPerDay: 5,
+				TLSCertGlobalPerMinute:     10,
+			},
+			validKeys: []string{"tls-ask-secret-v2", "tls-ask-secret-v1"},
+		},
+		{
+			name: "opaque secret with comma is not split",
+			subCfg: config.SubsiteConfig{
+				EdgeSecret:                 "tls-ask,with-comma",
+				EdgeSecretPrevious:         "tls-ask-prev",
+				TLSCertRatePerDomainPerDay: 5,
+				TLSCertGlobalPerMinute:     10,
+			},
+			validKeys: []string{"tls-ask,with-comma", "tls-ask-prev"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{Subsite: tc.subCfg}
+			subSvc := service.NewSubsiteService(repo, cfg, nil, nil, &stubHandlerTLSRateLimiter{allowed: true}, nil)
+			subSvc.SetDNSResolver(&stubHandlerDNS{txt: map[string][]string{"_kedaya-verify.sub-a.example.com": {"verify-tok"}}})
+			require.True(t, subSvc.EdgeSecretConfigured())
+
+			h := NewSubsiteHandler(subSvc, cfg)
+			r := gin.New()
+			r.GET("/internal/subsites/tls-ask", h.TLSAsk)
+
+			for _, key := range tc.validKeys {
+				req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+				req.RemoteAddr = "198.51.100.25:55555"
+				req.Header.Set(middleware2.SubsiteEdgeSecretHeader, key)
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				require.Equal(t, http.StatusOK, w.Code, "expected secret %q to pass", key)
+			}
+
+			// Mismatched secret denied (even on loopback)
+			req := httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+			req.RemoteAddr = "127.0.0.1:44444"
+			req.Header.Set(middleware2.SubsiteEdgeSecretHeader, "wrong-secret")
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+
+			// Duplicate secret headers denied
+			req = httptest.NewRequest(http.MethodGet, "/internal/subsites/tls-ask?domain=sub-a.example.com", nil)
+			req.RemoteAddr = "127.0.0.1:44444"
+			req.Header.Add(middleware2.SubsiteEdgeSecretHeader, tc.validKeys[0])
+			req.Header.Add(middleware2.SubsiteEdgeSecretHeader, tc.validKeys[1])
+			w = httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, http.StatusForbidden, w.Code)
+		})
+	}
 }

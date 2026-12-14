@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -452,14 +453,82 @@ type ChangePasswordRequest struct {
 	NewPassword     string `json:"new_password"`
 }
 
+// BalanceNotifyNoEmailCacheInvalidator clears a user's process-local negative
+// email-recipient cache entry in BalanceNotifyService when notification emails
+// are added, verified, toggled, or updated.
+type BalanceNotifyNoEmailCacheInvalidator interface {
+	InvalidateUserNoEmailCache(userID int64)
+}
+
+const userLastActiveTouchL1MaxEntries = 16384
+
 // UserService 用户服务
 type UserService struct {
-	userRepo             UserRepository
-	settingRepo          SettingRepository
-	authCacheInvalidator APIKeyAuthCacheInvalidator
-	billingCache         BillingCache
-	lastActiveTouchL1    sync.Map
-	lastActiveTouchSF    singleflight.Group
+	userRepo                UserRepository
+	settingRepo             SettingRepository
+	authCacheInvalidator    APIKeyAuthCacheInvalidator
+	billingCache            BillingCache
+	noEmailCacheInvalidator BalanceNotifyNoEmailCacheInvalidator
+	lastActiveTouchL1       sync.Map
+	lastActiveTouchL1Ops    atomic.Uint64
+	lastActiveTouchL1Mu     sync.Mutex
+	lastActiveTouchSF       singleflight.Group
+	asyncLastActiveTouch    gatewayAsyncWritePool
+}
+
+func (s *UserService) storeLastActiveTouchL1(userID int64, nextAllowedAt, now time.Time) {
+	s.lastActiveTouchL1.Store(userID, nextAllowedAt)
+	if s.lastActiveTouchL1Ops.Add(1)&1023 == 0 {
+		s.pruneLastActiveTouchL1(now)
+	}
+}
+
+func (s *UserService) pruneLastActiveTouchL1(now time.Time) {
+	if !s.lastActiveTouchL1Mu.TryLock() {
+		return
+	}
+	defer s.lastActiveTouchL1Mu.Unlock()
+	kept := 0
+	s.lastActiveTouchL1.Range(func(k, v any) bool {
+		exp, ok := v.(time.Time)
+		if !ok || !now.Before(exp) {
+			s.lastActiveTouchL1.Delete(k)
+			return true
+		}
+		kept++
+		if kept > userLastActiveTouchL1MaxEntries {
+			s.lastActiveTouchL1.Delete(k)
+		}
+		return true
+	})
+}
+
+// SetBalanceNotifyNoEmailCacheInvalidator attaches the negative email-recipient
+// cache invalidator so newly added, verified, or re-enabled notification emails
+// take effect immediately on this instance.
+func (s *UserService) SetBalanceNotifyNoEmailCacheInvalidator(inv BalanceNotifyNoEmailCacheInvalidator) {
+	if s == nil {
+		return
+	}
+	s.noEmailCacheInvalidator = inv
+}
+
+// EnableAsyncLastActiveTouch offloads best-effort users.last_active_at updates
+// onto a bounded worker pool so cross-region PostgreSQL RTTs do not stall
+// authenticated console API requests.
+func (s *UserService) EnableAsyncLastActiveTouch() {
+	if s == nil {
+		return
+	}
+	s.asyncLastActiveTouch.Enable(16, 2048)
+}
+
+// StopAsyncLastActiveTouch drains queued last_active_at updates on shutdown.
+func (s *UserService) StopAsyncLastActiveTouch(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncLastActiveTouch.Stop(ctx)
 }
 
 // NewUserService 创建用户服务实例
@@ -655,6 +724,9 @@ func (s *UserService) UpdateProfile(ctx context.Context, userID int64, req Updat
 		if s.authCacheInvalidator != nil && updated != nil && invalidateAuthCache {
 			s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 		}
+		if req.Email != nil && s.noEmailCacheInvalidator != nil {
+			s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
+		}
 		return updated, nil
 	}
 
@@ -664,6 +736,9 @@ func (s *UserService) UpdateProfile(ctx context.Context, userID int64, req Updat
 	}
 	if s.authCacheInvalidator != nil && invalidateAuthCache {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+	if req.Email != nil && s.noEmailCacheInvalidator != nil {
+		s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
 	}
 	return updated, nil
 }
@@ -982,7 +1057,7 @@ func (s *UserService) buildProviderIdentitySummary(provider string, user *User, 
 	summary.DisplayName = userAuthIdentityDisplayName(primary)
 	summary.AvatarURL = strings.TrimSpace(firstStringIdentityValue(primary.Metadata, "avatar_url", "suggested_avatar_url", "headimgurl"))
 	summary.SubjectHint = userAuthIdentitySubjectHint(primary)
-	summary.ProviderKey = strings.TrimSpace(primary.ProviderKey)
+	summary.ProviderKey = sanitizeProviderKeyForUser(primary.ProviderKey)
 	summary.VerifiedAt = primary.VerifiedAt
 	summary.CanUnbind = s.canUnbindProvider(provider, user, records)
 	if summary.CanUnbind {
@@ -993,6 +1068,36 @@ func (s *UserService) buildProviderIdentitySummary(provider string, user *User, 
 		summary.Note = "Bind another sign-in method before unbinding."
 	}
 	return summary
+}
+
+// sanitizeProviderKeyForUser removes internal ":subsite:<id>" tenant namespace
+// segments from OAuth provider keys (e.g. "github:subsite:77" -> "github",
+// "oidc:subsite:77:https://issuer" -> "oidc:https://issuer") so user identity
+// listings never expose subsite tenancy or internal subsite IDs.
+func sanitizeProviderKeyForUser(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	const marker = ":subsite:"
+	idx := strings.Index(trimmed, marker)
+	if idx < 0 {
+		return trimmed
+	}
+	rest := trimmed[idx+len(marker):]
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return trimmed
+	}
+	prefix := trimmed[:idx]
+	suffix := rest[end:]
+	if suffix == "" {
+		return prefix
+	}
+	if strings.HasPrefix(suffix, ":") {
+		return prefix + suffix
+	}
+	return prefix + ":" + suffix
 }
 
 func (s *UserService) canUnbindProvider(provider string, user *User, records []UserAuthIdentityRecord) bool {
@@ -1338,26 +1443,35 @@ func (s *UserService) TouchLastActiveForUser(ctx context.Context, user *User) {
 		}
 	}
 
-	_, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(user.ID, 10), func() (any, error) {
-		latest := time.Now()
-		if v, ok := s.lastActiveTouchL1.Load(user.ID); ok {
-			if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
+	userID := user.ID
+	var lastActiveCopy *time.Time
+	if user.LastActiveAt != nil {
+		t := *user.LastActiveAt
+		lastActiveCopy = &t
+	}
+	_ = s.asyncLastActiveTouch.DispatchOrSync(ctx, "touch_user_last_active", func(writeCtx context.Context) error {
+		_, err, _ := s.lastActiveTouchSF.Do(strconv.FormatInt(userID, 10), func() (any, error) {
+			latest := time.Now()
+			if v, ok := s.lastActiveTouchL1.Load(userID); ok {
+				if nextAllowedAt, ok := v.(time.Time); ok && latest.Before(nextAllowedAt) {
+					return nil, nil
+				}
+			}
+			if userLastActiveFresh(lastActiveCopy, latest) {
 				return nil, nil
 			}
-		}
-		if userLastActiveFresh(user.LastActiveAt, latest) {
+			if err := s.userRepo.UpdateUserLastActiveAt(writeCtx, userID, latest); err != nil {
+				s.storeLastActiveTouchL1(userID, latest.Add(userLastActiveFailBackoff), latest)
+				return nil, fmt.Errorf("touch user last active: %w", err)
+			}
+			s.storeLastActiveTouchL1(userID, latest.Add(userLastActiveMinTouch), latest)
 			return nil, nil
+		})
+		if err != nil {
+			slog.Warn("touch user last active failed", "user_id", userID, "error", err)
 		}
-		if err := s.userRepo.UpdateUserLastActiveAt(ctx, user.ID, latest); err != nil {
-			s.lastActiveTouchL1.Store(user.ID, latest.Add(userLastActiveFailBackoff))
-			return nil, fmt.Errorf("touch user last active: %w", err)
-		}
-		s.lastActiveTouchL1.Store(user.ID, latest.Add(userLastActiveMinTouch))
-		return nil, nil
+		return nil
 	})
-	if err != nil {
-		slog.Warn("touch user last active failed", "user_id", user.ID, "error", err)
-	}
 }
 
 func userLastActiveFresh(lastActiveAt *time.Time, now time.Time) bool {
@@ -1683,6 +1797,9 @@ func (s *UserService) ToggleNotifyEmail(ctx context.Context, userID int64, email
 func (s *UserService) invalidateNotifyEmailAuthCache(ctx context.Context, userID int64) {
 	if s.authCacheInvalidator != nil {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
+	}
+	if s.noEmailCacheInvalidator != nil {
+		s.noEmailCacheInvalidator.InvalidateUserNoEmailCache(userID)
 	}
 }
 

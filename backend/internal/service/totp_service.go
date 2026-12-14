@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -139,7 +140,7 @@ const (
 	totpLoginTTL    = 5 * time.Minute
 	totpAttemptsTTL = 15 * time.Minute
 	maxTotpAttempts = 5
-	totpIssuer      = "Sub2API"
+	totpIssuer      = "AI API Gateway"
 	// totpLoginReplayTTL 覆盖 TOTP 校验窗口（±1 个 30s 步长 = 90s）并留出余量：
 	// 窗口内同一个码第二次用于登录会被拒绝。
 	totpLoginReplayTTL = 5 * time.Minute
@@ -272,7 +273,13 @@ func (s *TotpService) revokePersonalAPIKeyQuietly(ctx context.Context, userID in
 	if s == nil || s.personalAPIKeyRevoker == nil || userID <= 0 {
 		return
 	}
-	if _, err := s.personalAPIKeyRevoker.Delete(ctx, userID); err != nil {
+	var err error
+	if revoker, ok := s.personalAPIKeyRevoker.(unconditionalPersonalAPIKeyRevoker); ok {
+		_, err = revoker.Revoke(ctx, userID)
+	} else {
+		_, err = s.personalAPIKeyRevoker.Delete(ctx, userID)
+	}
+	if err != nil {
 		logger.LegacyPrintf("service.totp",
 			"revoke personal api key after %s failed: user_id=%d err=%v", reason, userID, err)
 	}
@@ -886,6 +893,22 @@ func (s *TotpService) StepUpGrantRemaining(ctx context.Context, userID int64, se
 	return s.cache.StepUpGrantRemaining(ctx, userID, sessionKey, factor)
 }
 
+// RevokeStepUpGrantsForSessions 撤销该用户在指定会话族（以及遗留 u<uid> 键）下的全部因子 step-up 授权。
+// Passkey 删除等凭据安全状态变更后调用，防止旧会话继续使用未过期的 5 分钟 step-up 授权窗口。
+func (s *TotpService) RevokeStepUpGrantsForSessions(ctx context.Context, userID int64, sessionKeys []string) error {
+	if s == nil || userID <= 0 || s.cache == nil {
+		return nil
+	}
+	revoker, ok := any(s.cache).(StepUpGrantRevoker)
+	if !ok {
+		return nil
+	}
+	if _, err := revoker.RevokeStepUpGrantsForUser(ctx, userID, sessionKeys); err != nil {
+		return fmt.Errorf("revoke step-up grants: %w", err)
+	}
+	return nil
+}
+
 // CreateLoginSession creates a temporary login session for 2FA
 func (s *TotpService) CreateLoginSession(ctx context.Context, userID int64, email string) (string, error) {
 	return s.createLoginSession(ctx, userID, email, nil)
@@ -1158,8 +1181,12 @@ func (s *TotpService) GetVerificationMethod(ctx context.Context, userID int64, o
 
 // SendVerifyCode sends an email verification code for TOTP operations
 func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale ...string) error {
-	// Check if email verification is enabled
-	if !s.settingService.IsEmailVerifyEnabled(ctx) {
+	// Check if email verification is enabled (fail closed on policy read error)
+	emailVerifyEnabled, err := s.settingService.IsEmailVerifyEnabledChecked(ctx)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	if !emailVerifyEnabled {
 		return infraerrors.BadRequest("EMAIL_VERIFY_NOT_ENABLED", "email verification is not enabled")
 	}
 
@@ -1173,16 +1200,32 @@ func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale .
 	// subsite tenant for main-site users and platform admins.
 	var subsiteID int64
 	var siteName string
+	sendCtx := WithoutSubsiteTenant(ctx)
 	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 && !user.IsAdmin() {
 		if tenant := s.resolveActiveSubsiteTenant(ctx, user); tenant != nil && tenant.IsActive() {
 			subsiteID = tenant.ID
 			siteName = tenant.DisplayName()
+			sendCtx = WithSubsiteTenant(ctx, tenant)
 		}
 		if siteName == "" {
 			siteName = defaultSiteName
 		}
 	} else {
-		siteName = s.settingService.GetSiteName(WithoutSubsiteTenant(ctx))
+		siteName = s.settingService.GetSiteName(sendCtx)
+	}
+
+	if s.emailQueueService == nil {
+		return ErrServiceUnavailable
+	}
+	// Fail fast when email delivery is unconfigured or disabled for the resolved tenant
+	// instead of returning a misleading 200 OK while the async worker drops the send.
+	if s.emailService != nil && s.emailService.settingRepo != nil {
+		if _, cfgErr := s.emailService.GetSMTPConfig(sendCtx); cfgErr != nil {
+			if errors.Is(cfgErr, ErrEmailNotConfigured) {
+				return ErrEmailNotConfigured
+			}
+			return ErrServiceUnavailable
+		}
 	}
 
 	// Send verification code via queue with subsite SMTP/brand propagation

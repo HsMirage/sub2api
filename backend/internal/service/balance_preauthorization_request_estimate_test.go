@@ -216,3 +216,40 @@ func TestEstimateBalancePreauthorizationTokens_BlocksCrossProtocolFieldSmuggling
 		require.Equal(t, 8192, EstimateBalancePreauthorizationTokens(unrecognizedLarge).OutputTokens)
 	})
 }
+
+func TestEstimateBalancePreauthorizationTokensFoldsBase64Payloads(t *testing.T) {
+	// 4 MiB base64 payload simulating screenshots or encrypted reasoning blobs.
+	b64 := strings.Repeat("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVowMTIzNDU2Nzg5", 90000)
+
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "openai responses data url image and encrypted_content",
+			body: `{"model":"gpt-6.3-astra","stream":true,"input":[{"type":"reasoning","encrypted_content":"` + b64 + `"},{"role":"user","content":[{"type":"input_text","text":"describe this screenshot"},{"type":"input_image","image_url":"data:image/png;base64,` + b64 + `"}]}]}`,
+		},
+		{
+			name: "anthropic messages base64 image",
+			body: `{"model":"claude-sonnet-4","stream":true,"messages":[{"role":"user","content":[{"type":"text","text":"describe this"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + b64 + `"}}]}]}`,
+		},
+		{
+			name: "gemini inlineData base64 image",
+			body: `{"contents":[{"role":"user","parts":[{"text":"describe this"},{"inlineData":{"mimeType":"image/png","data":"` + b64 + `"}}]}]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := EstimateBalancePreauthorizationTokens([]byte(tt.body))
+			require.Equal(t, DefaultBalancePreauthorizationInputTokens, got.InputTokens,
+				"base64 payloads must be folded instead of counted as millions of text tokens")
+		})
+	}
+}
+
+func TestEstimateBalancePreauthorizationTokensClampsOversizedUnrecognizedBody(t *testing.T) {
+	body := []byte(`{"model":"custom","prompt":"` + strings.Repeat("x", maxIncompleteInputTokens+1024) + `"}`)
+	got := EstimateBalancePreauthorizationTokens(body)
+	require.Equal(t, defaultIncompleteInputCapFallback, got.InputTokens)
+}

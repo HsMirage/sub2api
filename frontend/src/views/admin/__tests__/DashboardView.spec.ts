@@ -3,12 +3,22 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 
 import type { DashboardStats } from '@/types'
+import { useAuthStore } from '@/stores/auth'
+import { useAdminSettingsStore } from '@/stores/adminSettings'
+import { useTicketNotificationStore } from '@/stores/ticketNotifications'
 import DashboardView from '../DashboardView.vue'
 
-const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking } = vi.hoisted(() => ({
+const { getSnapshotV2, getUserUsageTrend, getUserSpendingRanking, ticketsStats } = vi.hoisted(() => ({
   getSnapshotV2: vi.fn(),
   getUserUsageTrend: vi.fn(),
-  getUserSpendingRanking: vi.fn()
+  getUserSpendingRanking: vi.fn(),
+  ticketsStats: vi.fn()
+}))
+
+vi.mock('@/api/tickets', () => ({
+  ticketsAPI: () => ({
+    stats: ticketsStats
+  })
 }))
 
 vi.mock('@/api/admin', () => ({
@@ -44,10 +54,12 @@ vi.mock('@/composables/useBatchImageAccess', async () => {
 
 vi.mock('vue-i18n', async () => {
   const actual = await vi.importActual<typeof import('vue-i18n')>('vue-i18n')
+  const { ref } = await vi.importActual<typeof import('vue')>('vue')
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key
+      t: (key: string) => key,
+      locale: ref('zh')
     })
   }
 })
@@ -104,6 +116,8 @@ describe('admin DashboardView', () => {
     getSnapshotV2.mockReset()
     getUserUsageTrend.mockReset()
     getUserSpendingRanking.mockReset()
+    ticketsStats.mockReset()
+    ticketsStats.mockResolvedValue({ unread: 0, total: 0 })
 
     getSnapshotV2.mockResolvedValue({
       stats: createDashboardStats(),
@@ -237,6 +251,248 @@ describe('admin DashboardView', () => {
     ]) expect(text).toContain(value)
     const links = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
     expect(links).toContain('/admin/groups')
+    expect(links).toContain('/admin/users')
+    expect(links).toContain('/admin/accounts')
+    expect(links).toContain('/admin/ops-center')
+    expect(links).toContain('/admin/tickets')
+    expect(links).toContain('/admin/settings')
     wrapper.unmount()
+  })
+
+  it('surfaces account pool ratelimit/overload badges and gates quick actions by role, simple mode, payment and unread tickets', async () => {
+    const authStore = useAuthStore()
+    const adminSettingsStore = useAdminSettingsStore()
+    const ticketStore = useTicketNotificationStore()
+    authStore.user = { id: 1, role: 'admin' } as NonNullable<typeof authStore.user>
+    adminSettingsStore.setPaymentEnabledLocal(true)
+    ticketsStats.mockResolvedValue({ unread: 5, total: 12 })
+    await ticketStore.fetchSummary('admin', true)
+
+    getSnapshotV2.mockResolvedValue({
+      stats: {
+        ...createDashboardStats(),
+        total_accounts: 10,
+        normal_accounts: 7,
+        error_accounts: 1,
+        ratelimit_accounts: 1,
+        overload_accounts: 1
+      },
+      trend: [],
+      models: []
+    })
+
+    const mountView = () =>
+      mount(DashboardView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<div><slot /></div>' },
+            LoadingSpinner: true,
+            ModelDistributionChart: true,
+            TokenUsageTrend: true,
+            Line: true
+          }
+        }
+      })
+
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('1 opsCenter.rateLimited')
+      expect(wrapper.text()).toContain('1 opsCenter.overloaded')
+      expect(wrapper.text()).toContain('5')
+      const links = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(links).toEqual([
+        '/admin/users',
+        '/admin/accounts',
+        '/admin/groups',
+        '/admin/ops-center',
+        '/admin/orders',
+        '/admin/tickets',
+        '/admin/settings'
+      ])
+
+      // Simple mode hides user management & orders
+      authStore.setAuthFromResponse({
+        access_token: 'test-token',
+        token_type: 'Bearer',
+        user: { id: 1, role: 'admin', run_mode: 'simple' } as NonNullable<typeof authStore.user>
+      })
+      await flushPromises()
+      const simpleLinks = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(simpleLinks).not.toContain('/admin/users')
+      expect(simpleLinks).not.toContain('/admin/orders')
+      expect(simpleLinks).toContain('/admin/accounts')
+      expect(simpleLinks).toContain('/admin/settings')
+
+      // Admin observer sees usage only
+      authStore.setAuthFromResponse({
+        access_token: 'test-token',
+        token_type: 'Bearer',
+        user: { id: 2, role: 'admin', run_mode: 'standard' } as NonNullable<typeof authStore.user>
+      })
+      await flushPromises()
+      const observerLinks = wrapper.findAllComponents({ name: 'RouterLink' }).map((link) => link.props('to'))
+      expect(observerLinks).toEqual(['/admin/usage'])
+    } finally {
+      authStore.clearAuth()
+      wrapper.unmount()
+    }
+  })
+
+  it('updates above-the-fold range KPIs and chart loading feedback on date range selection, and passes refresh=true on manual refresh', async () => {
+    getSnapshotV2.mockImplementation((params) => {
+      if (params.include_stats) {
+        return Promise.resolve({
+          stats: {
+            ...createDashboardStats(),
+            today_requests: 12,
+            total_requests: 500,
+            today_tokens: 12000,
+            today_actual_cost: 0.5,
+            today_account_cost: 0.4,
+            today_cost: 0.6
+          }
+        })
+      }
+      if (params.start_date === '2026-12-06' && params.end_date === '2026-12-06') {
+        return Promise.resolve({
+          trend: [
+            {
+              date: '2026-12-06 08:00',
+              requests: 88,
+              input_tokens: 40000,
+              output_tokens: 10000,
+              cache_creation_tokens: 0,
+              cache_read_tokens: 5000,
+              total_tokens: 55000,
+              cost: 4.5,
+              actual_cost: 3.8
+            }
+          ],
+          models: [
+            {
+              model: 'claude-sonnet-4-5',
+              requests: 88,
+              input_tokens: 40000,
+              output_tokens: 10000,
+              cache_creation_tokens: 0,
+              cache_read_tokens: 5000,
+              total_tokens: 55000,
+              cost: 4.5,
+              actual_cost: 3.8,
+              account_cost: 3.2
+            }
+          ]
+        })
+      }
+      return Promise.resolve({ trend: [], models: [] })
+    })
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+
+    try {
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-dashboard-range-banner"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('12')
+
+      // Select Yesterday from DashboardToolbar
+      const toolbar = wrapper.getComponent({ name: 'DashboardToolbar' })
+      toolbar.vm.$emit('update:startDate', '2026-12-06')
+      toolbar.vm.$emit('update:endDate', '2026-12-06')
+      toolbar.vm.$emit('dateRangeChange', {
+        startDate: '2026-12-06',
+        endDate: '2026-12-06',
+        preset: 'yesterday'
+      })
+      await flushPromises()
+
+      expect(wrapper.get('[data-testid="admin-dashboard-range-banner"]').text()).toContain('2026-12-06')
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('88')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('55.00K')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$3.80')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$3.20')
+      expect(wrapper.get('[data-testid="admin-stat-tokens"]').text()).toContain('$4.50')
+
+      // Manual refresh passes refresh: true to all dashboard endpoints
+      getSnapshotV2.mockClear()
+      getUserUsageTrend.mockClear()
+      getUserSpendingRanking.mockClear()
+
+      toolbar.vm.$emit('refresh')
+      await flushPromises()
+
+      expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({ include_stats: true, refresh: true }))
+      expect(getSnapshotV2).toHaveBeenCalledWith(expect.objectContaining({
+        include_stats: false,
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+      expect(getUserUsageTrend).toHaveBeenCalledWith(expect.objectContaining({
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+      expect(getUserSpendingRanking).toHaveBeenCalledWith(expect.objectContaining({
+        start_date: '2026-12-06',
+        end_date: '2026-12-06',
+        refresh: true
+      }))
+
+      // Reset returns KPI tiles back to default Today stats
+      await wrapper.get('[data-testid="admin-dashboard-range-reset"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-dashboard-range-banner"]').exists()).toBe(false)
+      expect(wrapper.get('[data-testid="admin-stat-requests"]').text()).toContain('12')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps toolbar refreshing state active while user trend or spending ranking is still loading', async () => {
+    let resolveRanking!: (value: any) => void
+    getUserSpendingRanking.mockImplementationOnce(() => new Promise((resolve) => { resolveRanking = resolve }))
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+
+    try {
+      await flushPromises()
+      const toolbar = wrapper.getComponent({ name: 'DashboardToolbar' })
+      expect(toolbar.props('refreshing')).toBe(true)
+
+      resolveRanking({
+        ranking: [],
+        total_actual_cost: 0,
+        total_requests: 0,
+        total_tokens: 0,
+        start_date: '',
+        end_date: ''
+      })
+      await flushPromises()
+      expect(toolbar.props('refreshing')).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
   })
 })

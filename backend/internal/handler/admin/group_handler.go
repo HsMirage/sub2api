@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net/http"
@@ -18,10 +20,13 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/platform/liveattestation"
+	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+var groupUsageSummaryCache = newNamedSnapshotCache("group-usage-summary", 60*time.Second)
 
 // GroupHandler handles admin group management
 type GroupHandler struct {
@@ -202,6 +207,7 @@ type CreateGroupRequest struct {
 	Platform                  string                        `json:"platform" binding:"omitempty,oneof=anthropic openai gemini antigravity grok kimi zhipu deepseek minimax cline command_code typesafe composite"`
 	RateMultiplier            float64                       `json:"rate_multiplier"`
 	IsExclusive               bool                          `json:"is_exclusive"`
+	SubsiteOnly               bool                          `json:"subsite_only"`
 	SubscriptionType          string                        `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
 	DailyResetMode            string                        `json:"daily_reset_mode" binding:"omitempty,oneof=calendar anchored_24h"`
 	DailyLimitUSD             optionalLimitField            `json:"daily_limit_usd"`
@@ -292,6 +298,7 @@ type UpdateGroupRequest struct {
 	Platform                  string                         `json:"platform" binding:"omitempty,oneof=anthropic openai gemini antigravity grok kimi zhipu deepseek minimax cline command_code typesafe composite"`
 	RateMultiplier            *float64                       `json:"rate_multiplier"`
 	IsExclusive               *bool                          `json:"is_exclusive"`
+	SubsiteOnly               *bool                          `json:"subsite_only"`
 	Status                    string                         `json:"status" binding:"omitempty,oneof=active inactive"`
 	SubscriptionType          string                         `json:"subscription_type" binding:"omitempty,oneof=standard subscription"`
 	DailyResetMode            *string                        `json:"daily_reset_mode" binding:"omitempty,oneof=calendar anchored_24h"`
@@ -739,6 +746,7 @@ func (h *GroupHandler) Create(c *gin.Context) {
 		Platform:                        req.Platform,
 		RateMultiplier:                  req.RateMultiplier,
 		IsExclusive:                     req.IsExclusive,
+		SubsiteOnly:                     req.SubsiteOnly,
 		SubscriptionType:                req.SubscriptionType,
 		DailyResetMode:                  req.DailyResetMode,
 		DailyLimitUSD:                   req.DailyLimitUSD.ToServiceInput(),
@@ -906,6 +914,7 @@ func (h *GroupHandler) Update(c *gin.Context) {
 		Platform:                        req.Platform,
 		RateMultiplier:                  req.RateMultiplier,
 		IsExclusive:                     req.IsExclusive,
+		SubsiteOnly:                     req.SubsiteOnly,
 		Status:                          req.Status,
 		SubscriptionType:                req.SubscriptionType,
 		DailyResetMode:                  req.DailyResetMode,
@@ -1044,13 +1053,24 @@ func (h *GroupHandler) GetUsageSummary(c *gin.Context) {
 		return
 	}
 	todayStart := service.GroupUsageTodayStart(time.Now())
+	cacheKey := reportCacheVersion() + ":" + todayStart.UTC().Format(time.RFC3339)
 
-	results, err := h.dashboardService.GetGroupUsageSummary(c.Request.Context(), todayStart)
+	cached, hit, err := groupUsageSummaryCache.GetOrLoadContext(c.Request.Context(), cacheKey, func() (any, error) {
+		loadCtx, cancel := reportCacheLoadContext(c.Request.Context())
+		defer cancel()
+		return h.dashboardService.GetGroupUsageSummary(loadCtx, todayStart)
+	})
+	if err != nil {
+		response.Error(c, 500, "Failed to get group usage summary")
+		return
+	}
+	results, err := snapshotPayloadAs[[]usagestats.GroupUsageSummary](cached.Payload)
 	if err != nil {
 		response.Error(c, 500, "Failed to get group usage summary")
 		return
 	}
 
+	c.Header("X-Snapshot-Cache", cacheStatusValue(hit))
 	response.Success(c, results)
 }
 
@@ -1317,4 +1337,79 @@ func (h *GroupHandler) UpdateSortOrder(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "Sort order updated successfully"})
+}
+
+func (h *GroupHandler) autoPriorityContext(c *gin.Context) context.Context {
+	ctx := c.Request.Context()
+	if subject, ok := middleware2.GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+		ctx = service.EnsureAccountOwnerScope(ctx, subject.UserID)
+	}
+	return ctx
+}
+
+// PreviewAutoPriority previews deterministic 1..N account priorities for a
+// group ordered by effective account rate multiplier ascending (read-only).
+// GET /api/v1/admin/groups/:id/auto-priority/preview
+func (h *GroupHandler) PreviewAutoPriority(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	svc, ok := h.adminService.(service.GroupAutoPriorityAdminService)
+	if !ok || svc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	result, err := svc.PreviewGroupAutoPriorityByRate(h.autoPriorityContext(c), groupID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
+}
+
+// AutoConfigurePriority applies deterministic 1..N priorities to all accounts
+// bound to a group ordered by effective account rate multiplier ascending.
+// Supports optional JSON body {"dry_run": true} to preview without mutating.
+// POST /api/v1/admin/groups/:id/auto-priority
+func (h *GroupHandler) AutoConfigurePriority(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	groupID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	var req struct {
+		DryRun bool `json:"dry_run"`
+	}
+	if c.Request != nil && c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			response.BadRequest(c, "Invalid request: "+bindErr.Error())
+			return
+		}
+	}
+	svc, ok := h.adminService.(service.GroupAutoPriorityAdminService)
+	if !ok || svc == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	ctx := h.autoPriorityContext(c)
+	var result *service.GroupAutoPriorityResult
+	if req.DryRun {
+		middleware2.SkipAudit(c)
+		result, err = svc.PreviewGroupAutoPriorityByRate(ctx, groupID)
+	} else {
+		result, err = svc.AutoConfigureGroupPriorityByRate(ctx, groupID)
+	}
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }

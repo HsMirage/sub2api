@@ -11,6 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
@@ -459,10 +460,17 @@ func TestUsageStatsCacheBatchAPIKeysCanonicalDefaultsAndRangeIsolation(t *testin
 	require.InDelta(t, 1.25, refreshed[7].TotalActualCost, 1e-9)
 	require.InDelta(t, 0.5, refreshed[7].TodayActualCost, 1e-9)
 
-	expectSplit(9, 1.5, 0.5, 0.5)
+	// Per-ID MGET/MSET: querying subset [9] reuses key 9's cached closed+live entries with zero DB queries.
 	other, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{9}, time.Time{}, time.Time{})
 	require.NoError(t, err)
-	require.InDelta(t, 2.0, other[9].TotalActualCost, 1e-9)
+	require.InDelta(t, 0.0, other[9].TotalActualCost, 1e-9)
+
+	// Querying [9, 10] hits cache for 9 and queries DB ONLY for missed key 10.
+	expectSplit(10, 1.5, 0.5, 0.5)
+	mixed, err := repo.GetBatchAPIKeyUsageStats(ctx, []int64{9, 10}, time.Time{}, time.Time{})
+	require.NoError(t, err)
+	require.InDelta(t, 0.0, mixed[9].TotalActualCost, 1e-9)
+	require.InDelta(t, 2.0, mixed[10].TotalActualCost, 1e-9)
 
 	// Explicit range ending mid-today keeps TodayActualCost independent of endTime.
 	explicitStart := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
@@ -485,28 +493,173 @@ func TestUsageStatsCacheBatchAPIKeysCanonicalDefaultsAndRangeIsolation(t *testin
 }
 
 func TestUsageStatsCacheAPIKeyDashboardSeparatesKeys(t *testing.T) {
+	useRollupTestTimezone(t, "UTC")
 	cache, _ := newUsageStatsTestCache(t)
 	db, mock := newSQLMock(t)
 	repo := newUsageLogRepositoryWithSQL(nil, db)
 	repo.statsCache = cache
+
+	now := time.Date(2026, 12, 5, 10, 25, 0, 0, time.UTC)
+	repo.clock = func() time.Time { return now }
+	today := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+	windowStart := dashboardSubjectWindowStart(now, today) // Nov 5 10:25 UTC
+	firstFullDay := time.Date(2026, 11, 6, 0, 0, 0, 0, time.UTC)
+
+	partCols := []string{"r", "in", "out", "cc", "cr", "cost", "actual", "dur", "dur_n"}
 	for _, id := range []int64{7, 9} {
-		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2`).
-			WithArgs(id, sqlmock.AnyArg(), sqlmock.AnyArg()).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"total_requests", "total_input_tokens", "total_output_tokens", "total_cache_creation_tokens", "total_cache_read_tokens",
-				"total_cost", "total_actual_cost", "avg_duration_ms",
-				"today_requests", "today_input_tokens", "today_output_tokens", "today_cache_creation_tokens", "today_cache_read_tokens",
-				"today_cost", "today_actual_cost",
-			}).AddRow(id, 10, 20, 0, 0, 0.5, 0.4, 8.0, 1, 4, 6, 0, 0, 0.2, 0.2))
+		// Head [Nov 5 10:25, Nov 6 00:00)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(id, instant(windowStart), instant(firstFullDay)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(int64(1), 2, 3, 0, 0, 0.1, 0.08, int64(8), int64(1)))
+		// Closed [Nov 6 00:00, Dec 5 00:00)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2 AND created_at < \$3`).
+			WithArgs(id, instant(firstFullDay), instant(today)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(id-2, 4, 11, 0, 0, 0.2, 0.12, (id-2)*8, id-2))
+		// Today [Dec 5 00:00, open)
+		mock.ExpectQuery(`FROM usage_logs\s+WHERE api_key_id = \$1 AND created_at >= \$2$`).
+			WithArgs(id, instant(today)).
+			WillReturnRows(sqlmock.NewRows(partCols).AddRow(int64(1), 4, 6, 0, 0, 0.2, 0.2, int64(8), int64(1)))
+		// 5m RPM/TPM
 		mock.ExpectQuery(`FROM usage_logs\s+WHERE created_at >= \$1 AND api_key_id = \$2`).
 			WithArgs(sqlmock.AnyArg(), id).
 			WillReturnRows(sqlmock.NewRows([]string{"request_count", "token_count"}).AddRow(10, 100))
+
 		stats, err := repo.GetAPIKeyDashboardStats(context.Background(), id)
 		require.NoError(t, err)
 		require.Equal(t, id, stats.TotalRequests)
+		require.EqualValues(t, 1, stats.TodayRequests)
+		require.InDelta(t, 0.4, stats.TotalActualCost, 1e-9)
+		require.InDelta(t, 0.2, stats.TodayActualCost, 1e-9)
+		require.InDelta(t, 8.0, stats.AverageDurationMs, 1e-9)
 	}
+	// Repeated read for key 7 hits Redis for all 3 split parts with zero DB queries.
 	stats, err := repo.GetAPIKeyDashboardStats(context.Background(), 7)
 	require.NoError(t, err)
 	require.EqualValues(t, 7, stats.TotalRequests)
+	require.EqualValues(t, 1, stats.TodayRequests)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageStatsCacheBypassReloadsUpdatesCacheAndCoalesces(t *testing.T) {
+	cache, _ := newUsageStatsTestCache(t)
+	key := usageStatsCacheKey{Query: "usage_trend_usage_filters", Start: "2026-12-06T00:00:00Z", End: "2026-12-07T00:00:00Z"}
+
+	var calls atomic.Int32
+	var version atomic.Int32
+	version.Store(1)
+
+	// 1. Cold load populates L2 Redis cache with version 1.
+	first, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return int(version.Load()), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, first)
+	require.EqualValues(t, 1, calls.Load())
+
+	// 2. Normal read hits L2 Redis cache even after underlying value changes.
+	version.Store(2)
+	cached, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return int(version.Load()), nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, cached)
+	require.EqualValues(t, 1, calls.Load())
+
+	// 3. Concurrent bypass calls skip Redis, coalesce via refresh singleflight, and write version 2 back to Redis.
+	const callers = 6
+	start := make(chan struct{})
+	results := make(chan int, callers)
+	errCh := make(chan error, callers)
+	var wg sync.WaitGroup
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			<-start
+			v, loadErr := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), key, func(context.Context) (int, error) {
+				calls.Add(1)
+				time.Sleep(25 * time.Millisecond)
+				return int(version.Load()), nil
+			})
+			results <- v
+			errCh <- loadErr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	close(errCh)
+
+	for loadErr := range errCh {
+		require.NoError(t, loadErr)
+	}
+	for v := range results {
+		require.Equal(t, 2, v)
+	}
+	require.EqualValues(t, 2, calls.Load(), "concurrent bypass refreshes must coalesce via singleflight")
+
+	// 4. Subsequent normal read gets the freshly written version 2 from L2 Redis cache.
+	after, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		calls.Add(1)
+		return 999, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, after)
+	require.EqualValues(t, 2, calls.Load())
+
+	// 5. Bypass also skips remembered failure backoff and clears it on success.
+	failKey := usageStatsCacheKey{Query: "usage_trend_usage_filters", Extra: "fail"}
+	boom := errors.New("transient timeout")
+	_, err = loadUsageStatsCached(cache, context.Background(), failKey, func(context.Context) (int, error) {
+		return 0, boom
+	})
+	require.ErrorIs(t, err, boom)
+	_, err = loadUsageStatsCached(cache, context.Background(), failKey, func(context.Context) (int, error) {
+		return 77, nil
+	})
+	require.ErrorIs(t, err, boom, "normal call should still see remembered failure backoff")
+
+	recovered, err := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), failKey, func(context.Context) (int, error) {
+		return 77, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 77, recovered)
+}
+
+func TestUsageStatsCacheStaleNormalMissDoesNotOverwriteConcurrentBypassRefresh(t *testing.T) {
+	cache, _ := newUsageStatsTestCache(t)
+	key := usageStatsCacheKey{Query: "usage_trend_usage_filters", Extra: "race-gen"}
+
+	normalStarted := make(chan struct{})
+	releaseNormal := make(chan struct{})
+	normalDone := make(chan error, 1)
+
+	go func() {
+		_, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+			close(normalStarted)
+			<-releaseNormal
+			return 1, nil
+		})
+		normalDone <- err
+	}()
+
+	<-normalStarted
+
+	fresh, err := loadUsageStatsCached(cache, usagestats.WithUsageStatsCacheBypass(context.Background()), key, func(context.Context) (int, error) {
+		return 2, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, fresh)
+
+	close(releaseNormal)
+	require.NoError(t, <-normalDone)
+
+	// Redis must keep version 2 rather than being overwritten by stale version 1.
+	got, err := loadUsageStatsCached(cache, context.Background(), key, func(context.Context) (int, error) {
+		return 999, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, got)
 }

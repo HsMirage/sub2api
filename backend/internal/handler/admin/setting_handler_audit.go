@@ -2,6 +2,7 @@ package admin
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -23,6 +24,48 @@ func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.Sys
 	subject, _ := middleware.GetAuthSubjectFromContext(c)
 	role, _ := middleware.GetUserRoleFromContext(c)
 	slog.Info("settings updated",
+		"audit", true,
+		"user_id", subject.UserID,
+		"role", role,
+		"changed", changed,
+	)
+}
+
+func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *service.InvoiceConfig, req UpdateSettingsRequest) {
+	if before == nil || after == nil {
+		return
+	}
+	changed := make([]string, 0, 8)
+	if before.Enabled != after.Enabled {
+		changed = append(changed, "invoice_enabled")
+	}
+	if before.APIBaseURL != after.APIBaseURL {
+		changed = append(changed, "invoice_api_base_url")
+	}
+	if (req.InvoiceAPIKey != nil && strings.TrimSpace(*req.InvoiceAPIKey) != "") || (req.InvoiceClearAPIKey != nil && *req.InvoiceClearAPIKey) || before.APIKeyConfigured != after.APIKeyConfigured {
+		changed = append(changed, "invoice_api_key")
+	}
+	if before.FeeSurchargePercent != after.FeeSurchargePercent {
+		changed = append(changed, "invoice_fee_surcharge_percent")
+	}
+	if before.CNYToBalanceRate != after.CNYToBalanceRate {
+		changed = append(changed, "invoice_cny_to_balance_rate")
+	}
+	if before.DefaultItem != after.DefaultItem {
+		changed = append(changed, "invoice_default_item")
+	}
+	if before.MinAmountCNY != after.MinAmountCNY {
+		changed = append(changed, "invoice_min_amount_cny")
+	}
+	if (req.InvoiceWebhookSecret != nil && strings.TrimSpace(*req.InvoiceWebhookSecret) != "") || before.WebhookSecretConfigured != after.WebhookSecretConfigured {
+		changed = append(changed, "invoice_webhook_secret")
+	}
+	if len(changed) == 0 {
+		return
+	}
+	subject, _ := middleware.GetAuthSubjectFromContext(c)
+	role, _ := middleware.GetUserRoleFromContext(c)
+	slog.Info("invoice settings updated",
 		"audit", true,
 		"user_id", subject.UserID,
 		"role", role,
@@ -600,9 +643,6 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.ChannelMonitorEnabled != after.ChannelMonitorEnabled {
 		changed = append(changed, "channel_monitor_enabled")
 	}
-	if before.ChannelMonitorDefaultIntervalSeconds != after.ChannelMonitorDefaultIntervalSeconds {
-		changed = append(changed, "channel_monitor_default_interval_seconds")
-	}
 	if before.AvailableChannelsEnabled != after.AvailableChannelsEnabled {
 		changed = append(changed, "available_channels_enabled")
 	}
@@ -620,6 +660,39 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.TeamsEnabled != after.TeamsEnabled {
 		changed = append(changed, "teams_enabled")
+	}
+	if before.SubsiteEnabled != after.SubsiteEnabled {
+		changed = append(changed, "subsite_enabled")
+	}
+	if before.AIToolsEnabled != after.AIToolsEnabled {
+		changed = append(changed, "ai_tools_enabled")
+	}
+	if before.PersonalAPIKeyEnabled != after.PersonalAPIKeyEnabled {
+		changed = append(changed, "personal_api_key_enabled")
+	}
+	if before.APIKeyCreateVerificationEnabled != after.APIKeyCreateVerificationEnabled {
+		changed = append(changed, "api_key_create_verification_enabled")
+	}
+	if before.BarkNotifyEnabled != after.BarkNotifyEnabled {
+		changed = append(changed, "bark_notify_enabled")
+	}
+	if before.FeishuNotifyEnabled != after.FeishuNotifyEnabled {
+		changed = append(changed, "feishu_notify_enabled")
+	}
+	if before.WeComNotifyEnabled != after.WeComNotifyEnabled {
+		changed = append(changed, "wecom_notify_enabled")
+	}
+	if before.ZeroOutputClientCancelDefaultPolicy != after.ZeroOutputClientCancelDefaultPolicy {
+		changed = append(changed, service.SettingKeyZeroOutputClientCancelDefaultPolicy)
+	}
+	if before.ZeroOutputCancelGuardEnabled != after.ZeroOutputCancelGuardEnabled {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardEnabled)
+	}
+	if before.ZeroOutputCancelGuardHourlyThreshold != after.ZeroOutputCancelGuardHourlyThreshold {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardHourlyThreshold)
+	}
+	if before.ZeroOutputCancelGuardRatioThreshold != after.ZeroOutputCancelGuardRatioThreshold {
+		changed = append(changed, service.SettingKeyZeroOutputCancelGuardRatioThreshold)
 	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
@@ -793,6 +866,8 @@ func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
 	for i := range a {
 		if a[i].ID != b[i].ID ||
 			a[i].Name != b[i].Name ||
+			service.NormalizeEmailRelayProvider(a[i].Provider) != service.NormalizeEmailRelayProvider(b[i].Provider) ||
+			a[i].AccountID != b[i].AccountID ||
 			a[i].Enabled != b[i].Enabled ||
 			a[i].Priority != b[i].Priority ||
 			a[i].Weight != b[i].Weight ||

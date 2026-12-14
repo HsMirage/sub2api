@@ -1,8 +1,10 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,6 +12,8 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	gocache "github.com/patrickmn/go-cache"
 	"github.com/redis/go-redis/v9"
@@ -163,6 +167,15 @@ type usageLogRepository struct {
 	connectionQueueDrops connectionDropCounter // trace queue full
 	connectionWriteDrops connectionDropCounter // trace oversize, bad value or database failure
 
+	zeroOutputDiagOnce       sync.Once
+	zeroOutputDiagStarted    atomic.Bool
+	zeroOutputDiagQueue      chan service.UsageZeroOutputDiagnostic
+	zeroOutputDiagDone       chan struct{}
+	zeroOutputDiagStop       sync.Once
+	zeroOutputDiagExited     chan struct{}
+	zeroOutputDiagQueueDrops connectionDropCounter
+	zeroOutputDiagWriteDrops connectionDropCounter
+
 	createBatchOnce      sync.Once
 	createBatchCh        chan usageLogCreateRequest
 	bestEffortBatchOnce  sync.Once
@@ -176,6 +189,8 @@ type usageLogRepository struct {
 	statsCache *usageStatsCache
 	// clock tells keyWindowSplit what day it is. Nil means time.Now; only tests set it.
 	clock func() time.Time
+	// lateInvalidationTimeout overrides lateUsageRollupInvalidationTimeout in tests.
+	lateInvalidationTimeout time.Duration
 }
 
 // NewUsageLogRepository builds the usage log repository. rdb and cfg feed the
@@ -184,6 +199,11 @@ type usageLogRepository struct {
 func NewUsageLogRepository(client *dbent.Client, sqlDB *sql.DB, rdb *redis.Client, cfg *config.Config) service.UsageLogRepository {
 	repo := newUsageLogRepositoryWithSQL(client, sqlDB)
 	repo.statsCache = newUsageStatsCache(rdb, cfg)
+	if client != nil && sqlDB != nil {
+		// Start diagnostic retention loop on production startup so 3-day pruning
+		// runs reliably even in low-write or read-heavy instances.
+		repo.startConnectionWriter()
+	}
 	return repo
 }
 
@@ -276,4 +296,183 @@ func buildRequestTypeFilterConditionWithAlias(startArgIndex int, requestType int
 	default:
 		return fmt.Sprintf("%srequest_type = $%d", prefix, startArgIndex), []any{requestTypeArg}
 	}
+}
+
+const (
+	lateUsageRollupInvalidationThreshold = 2 * time.Minute
+	lateUsageRollupInvalidationTimeout   = 3 * time.Second
+)
+
+func (r *usageLogRepository) isLateMinuteUsageTimestamp(now, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	return now.Sub(createdAt) > lateUsageRollupInvalidationThreshold
+}
+
+func (r *usageLogRepository) isClosedHourUsageTimestamp(currentHourStart, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	return createdAt.UTC().Before(currentHourStart)
+}
+
+func (r *usageLogRepository) isLateUsageTimestamp(now, createdAt time.Time) bool {
+	if createdAt.IsZero() {
+		return false
+	}
+	// Rows older than 2m invalidate 1m ops metrics; any row timestamped in an
+	// already-closed local hour must also invalidate hourly dimension coverage
+	// even if it committed less than 2m after created_at (e.g., 09:59:55
+	// committed at 10:00:30 after the 09:00 rollup already finished at 10:00:10).
+	return r.isLateMinuteUsageTimestamp(now, createdAt) || r.isClosedHourUsageTimestamp(floorLocalHour(now), createdAt)
+}
+
+func (r *usageLogRepository) invalidateLateUsageRollups(ctx context.Context, createdAt time.Time) {
+	if r == nil || r.db == nil || createdAt.IsZero() {
+		return
+	}
+	r.invalidateLateUsageRollupsBatch(ctx, r.db, []time.Time{createdAt})
+}
+
+// scheduleLateUsageInvalidationAfterTx defers late-row rollup invalidation until
+// after the enclosing ent.Tx commits, executing on r.db so missing rollup tables
+// (42P01) can never abort a billing transaction and concurrent aggregators always
+// see the committed late row when rebuilding. Checking timestamps inside OnCommit
+// also catches transactions that started just before an hour boundary and
+// committed after the hour closed.
+func (r *usageLogRepository) scheduleLateUsageInvalidationAfterTx(tx *dbent.Tx, createdAt time.Time) {
+	if r == nil || r.db == nil || tx == nil || createdAt.IsZero() {
+		return
+	}
+	ts := createdAt
+	tx.OnCommit(func(next dbent.Committer) dbent.Committer {
+		return dbent.CommitFunc(func(commitCtx context.Context, committedTx *dbent.Tx) error {
+			if err := next.Commit(commitCtx, committedTx); err != nil {
+				return err
+			}
+			r.invalidateLateUsageRollupsBatch(commitCtx, r.db, []time.Time{ts})
+			return nil
+		})
+	})
+}
+
+func (r *usageLogRepository) invalidateLateUsageRollupsBatch(ctx context.Context, db *sql.DB, timestamps []time.Time) {
+	if r == nil || db == nil || len(timestamps) == 0 {
+		return
+	}
+	now := r.dashboardNow().UTC()
+	currentHourStart := floorLocalHour(now)
+
+	var (
+		minuteSeen    map[time.Time]struct{}
+		minuteBuckets []time.Time
+		hourSeen      map[time.Time]struct{}
+		hourList      []time.Time
+	)
+	for _, ts := range timestamps {
+		if ts.IsZero() {
+			continue
+		}
+		tsUTC := ts.UTC()
+		isLateMinute := r.isLateMinuteUsageTimestamp(now, tsUTC)
+		isClosedHour := r.isClosedHourUsageTimestamp(currentHourStart, tsUTC)
+		if !isLateMinute && !isClosedHour {
+			continue
+		}
+		if isLateMinute {
+			minBucket := utcFloorToMinute(tsUTC)
+			if minuteSeen == nil {
+				minuteSeen = make(map[time.Time]struct{}, 2)
+			}
+			if _, ok := minuteSeen[minBucket]; !ok {
+				minuteSeen[minBucket] = struct{}{}
+				minuteBuckets = append(minuteBuckets, minBucket)
+			}
+		}
+		if isClosedHour {
+			hourBucket := floorLocalHour(tsUTC)
+			if hourSeen == nil {
+				hourSeen = make(map[time.Time]struct{}, 2)
+			}
+			if _, ok := hourSeen[hourBucket]; !ok {
+				hourSeen[hourBucket] = struct{}{}
+				hourList = append(hourList, tsUTC)
+			}
+		}
+	}
+	if len(minuteBuckets) == 0 && len(hourList) == 0 {
+		return
+	}
+
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	invTimeout := r.lateInvalidationTimeout
+	if invTimeout <= 0 {
+		invTimeout = lateUsageRollupInvalidationTimeout
+	}
+
+	if len(minuteBuckets) > 0 {
+		sort.Slice(minuteBuckets, func(i, j int) bool {
+			return minuteBuckets[i].Before(minuteBuckets[j])
+		})
+		opsCtx, cancelOps := context.WithTimeout(baseCtx, invTimeout)
+		err := invalidateOpsTraffic1mBuckets(opsCtx, db, minuteBuckets)
+		cancelOps()
+		if err != nil {
+			logger.LegacyPrintf("repository.usage_log", "late usage ops_traffic_metrics_1m invalidation failed: count=%d first=%s err=%v", len(minuteBuckets), minuteBuckets[0].Format(time.RFC3339), err)
+		}
+	}
+
+	if len(hourList) > 0 {
+		tzName := timezone.Name()
+		for _, tsUTC := range hourList {
+			// 1. Immediately invalidate the affected closed hour's read coverage so no
+			// reader serves stale rollup totals before the 1m dirty healer runs.
+			// Hole-tolerant readers patch only this single missing hour from raw
+			// usage_logs instead of discarding the entire multi-day rollup window.
+			covCtx, cancelCov := context.WithTimeout(baseCtx, invTimeout)
+			_, covErr := db.ExecContext(covCtx, `
+				DELETE FROM usage_dashboard_hourly_dimension_coverage
+				WHERE bucket_start = date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2
+			`, tsUTC, tzName)
+			cancelCov()
+			if covErr != nil && !isMissingRelationError(covErr) {
+				logger.LegacyPrintf("repository.usage_log", "late usage dimension coverage invalidation failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, covErr)
+			}
+
+			// 2. Independently enqueue the closed hour in usage_dashboard_hourly_dirty_buckets
+			// so the 1m dirty healer rebuilds it even when it falls outside the 3h self-heal window.
+			dirtyCtx, cancelDirty := context.WithTimeout(baseCtx, invTimeout)
+			_, dirtyErr := db.ExecContext(dirtyCtx, `
+				INSERT INTO usage_dashboard_hourly_dirty_buckets (bucket_start, dirty_at, reason)
+				VALUES (date_trunc('hour', $1::timestamptz AT TIME ZONE $2) AT TIME ZONE $2, clock_timestamp(), 'late_usage_log')
+				ON CONFLICT (bucket_start)
+				DO UPDATE SET
+					dirty_at = GREATEST(usage_dashboard_hourly_dirty_buckets.dirty_at, EXCLUDED.dirty_at),
+					reason = EXCLUDED.reason
+			`, tsUTC, tzName)
+			cancelDirty()
+			if dirtyErr != nil && !isMissingRelationError(dirtyErr) {
+				logger.LegacyPrintf("repository.usage_log", "late usage dirty bucket mark failed: ts=%s tz=%s err=%v", tsUTC.Format(time.RFC3339), tzName, dirtyErr)
+			}
+		}
+	}
+}
+
+func invalidateOpsTraffic1mBuckets(ctx context.Context, db *sql.DB, buckets []time.Time) error {
+	if db == nil || len(buckets) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := invalidateOpsTraffic1mBucketsInTx(ctx, tx, buckets); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

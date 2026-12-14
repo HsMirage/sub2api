@@ -13,11 +13,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// upstreamBillingRatesResponse is deliberately smaller than the regular
+// UpstreamBillingRatesResponse is deliberately smaller than the regular
 // account-list response. The frontend uses the returned ID order to detect a
 // page boundary/order change and only applies snapshots when the page is
 // otherwise stable.
-type upstreamBillingRatesResponse struct {
+type UpstreamBillingRatesResponse struct {
 	Items    []service.UpstreamBillingRateSnapshotItem `json:"items"`
 	Total    int64                                     `json:"total"`
 	Page     int                                       `json:"page"`
@@ -61,8 +61,16 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 		}
 	}
 
+	listCtx := c.Request.Context()
+	if upstreamHost := service.NormalizeAccountUpstreamHostFilter(c.Query("upstream_host")); upstreamHost != "" {
+		listCtx = service.WithAccountListUpstreamHost(listCtx, upstreamHost)
+	}
+	if parseBoolQueryWithDefault(c.Query("has_upstream_balance"), false) {
+		listCtx = service.WithAccountListHasUpstreamBalance(listCtx, true)
+	}
+
 	accounts, total, err := h.adminService.ListAccounts(
-		c.Request.Context(), page, pageSize, platform, accountType, status,
+		listCtx, page, pageSize, platform, accountType, status,
 		search, groupID, privacyMode, sortBy, sortOrder,
 	)
 	if err != nil {
@@ -70,14 +78,14 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 		return
 	}
 
-	payload := upstreamBillingRatesResponse{
+	payload := UpstreamBillingRatesResponse{
 		Items:    service.BuildUpstreamBillingRateSnapshotItems(accounts),
 		Total:    total,
 		Page:     page,
 		PageSize: pageSize,
 	}
 	c.Header("Cache-Control", "private, no-cache")
-	etag := buildUpstreamBillingRatesETag(payload)
+	etag := BuildUpstreamBillingRatesETag(payload)
 	if etag != "" {
 		c.Header("ETag", etag)
 		if ifNoneMatchMatched(c.GetHeader("If-None-Match"), etag) {
@@ -89,7 +97,8 @@ func (h *AccountHandler) GetUpstreamBillingRates(c *gin.Context) {
 	response.Success(c, payload)
 }
 
-func buildUpstreamBillingRatesETag(payload upstreamBillingRatesResponse) string {
+// BuildUpstreamBillingRatesETag computes the deterministic ETag for a rates response.
+func BuildUpstreamBillingRatesETag(payload UpstreamBillingRatesResponse) string {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return ""

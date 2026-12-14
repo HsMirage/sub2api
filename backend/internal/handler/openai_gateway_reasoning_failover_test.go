@@ -1,11 +1,15 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -228,8 +232,28 @@ func TestDeriveOpenAIForwardAttemptBody_FirstAttemptWithoutOwnerEvidencePreserve
 // failure (which would raise the account error rate and feed the sticky-escape
 // loop), while ordinary forward failures still are.
 func TestOpenAIForwardFailureCountsAsAccountFailure(t *testing.T) {
-	require.False(t, openAIForwardFailureCountsAsAccountFailure(
+	gin.SetMode(gin.TestMode)
+	liveCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	liveCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	canceledCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
 		fmt.Errorf("wrapped: %w", service.ErrOpenAIInvalidEncryptedContent)))
-	require.True(t, openAIForwardFailureCountsAsAccountFailure(errors.New("upstream error: 500")))
-	require.False(t, openAIForwardFailureCountsAsAccountFailure(nil))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
+		fmt.Errorf("wrapped: %w", service.ErrKimiMediaValidation)))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(canceledCtx, context.Canceled))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(canceledCtx,
+		fmt.Errorf("wrapped: %w", context.Canceled)))
+	require.True(t, openAIForwardFailureCountsAsAccountFailure(liveCtx, context.Canceled),
+		"non-client context.Canceled while client is alive must count as account failure")
+	require.True(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
+		fmt.Errorf("wrapped: %w", service.ErrUpstreamContextCanceled)))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx, service.ErrDeepSeekContentExistsRisk))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
+		fmt.Errorf("wrapped: %w", service.ErrDeepSeekContentExistsRisk)))
+	require.True(t, openAIForwardFailureCountsAsAccountFailure(liveCtx, errors.New("upstream error: 500")))
+	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx, nil))
 }

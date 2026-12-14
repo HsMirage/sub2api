@@ -116,9 +116,9 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			if attemptTrace.dispatched() {
-				return geminiClientGoneForwardResult(
-					"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, start,
+			if geminiClientCancelDispatched(ctx, c, err, attemptTrace) {
+				return geminiClientGoneForwardResultForProtocol(
+					"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, stream, start, incompleteProtocolGemini,
 				), clientErr
 			}
 			return nil, clientErr
@@ -148,11 +148,15 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 		defer stopClosing()
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
+		var requestedMaxOutputTokens int
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolGemini)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolGemini, mappedModel, originalModel)
 				hasEstimatedInputTokens = true
+			} else if len(chatBody) > 0 {
+				requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(chatBody, incompleteProtocolForEndpoint(endpoint))
 			}
 			body = nil
 			chatBody = nil
@@ -172,7 +176,7 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if !result.ClientDisconnect {
 				event = "gemini_usage.balance_abort_estimated"
 			}
-			applyIncompleteGeminiUsageWithEstimate(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, hasFinalOutput)
+			applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, &result.Usage, outputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 		}
 		return result, err
 	}
@@ -185,9 +189,16 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			return geminiClientGoneForwardResult(
-				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start,
-			), clientErr
+			res := geminiClientGoneForwardResultForProtocol(
+				"gemini_usage.client_gone_estimated", account, body, originalModel, mappedModel, false, start, incompleteProtocolGemini,
+			)
+			if res != nil && resp != nil {
+				// Preserve upstream headers so usage_logs.upstream_request_id is
+				// populated without overwriting res.RequestID (which can carry
+				// billing dedup semantics).
+				res.UpstreamHeaders = resp.Header
+			}
+			return res, clientErr
 		}
 		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Invalid Gemini upstream response")
 	}
@@ -203,6 +214,8 @@ func (s *GeminiMessagesCompatService) forwardGeminiNativeViaOpenAICompat(
 	if status, explicitError := geminiBridgeFailureStatus(raw, "", gjson.ParseBytes(raw), false); status != 0 {
 		defer GuardUpstreamFinancialError(c, status, raw)()
 		result.NonBillableUpstreamError = explicitError && geminiBridgeNonBillableFailure(raw)
+		result.PolicyRefusalBilled = !geminiBridgeNonBillableFailure(raw)
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		return result, s.writeGoogleError(c, status, sanitizeUpstreamErrorMessage(extractGeminiBridgeErrorMessage(raw)))
 	}
 	usageMetadata := geminiBridgeUsageMetadata(usage, geminiBridgeUsageObject(raw))
@@ -352,7 +365,16 @@ func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, 
 			if inline := firstExistingGJSON(part, "inlineData", "inline_data"); inline.IsObject() {
 				mimeType := strings.TrimSpace(firstNonEmptyGJSONString(inline, "mimeType", "mime_type"))
 				data := strings.TrimSpace(inline.Get("data").String())
-				if mimeType != "" && data != "" {
+				if parsedMime, parsedData, ok := parseBase64DataURI(data); ok {
+					if mimeType == "" {
+						mimeType = parsedMime
+					}
+					data = parsedData
+				}
+				if data != "" {
+					if mimeType == "" {
+						mimeType = detectBase64ImageMIMEType(data, "image/png")
+					}
 					dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, data)
 					if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
 						orderedParts = append(orderedParts, map[string]any{
@@ -375,14 +397,37 @@ func geminiNativeRequestToChatCompletionsWithOptions(model string, body []byte, 
 				fileURI := strings.TrimSpace(firstNonEmptyGJSONString(fileData, "fileUri", "file_uri"))
 				lowerURI := strings.ToLower(fileURI)
 				if fileURI != "" {
-					if strings.HasPrefix(strings.ToLower(mimeType), "image/") &&
-						(strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") || strings.HasPrefix(lowerURI, "data:")) {
-						orderedParts = append(orderedParts, map[string]any{
-							"type":      "image_url",
-							"image_url": map[string]any{"url": fileURI},
-						})
+					if parsedMime, parsedData, ok := parseBase64DataURI(fileURI); ok {
+						if mimeType == "" {
+							mimeType = parsedMime
+						}
+						dataURI := fmt.Sprintf("data:%s;base64,%s", mimeType, parsedData)
+						if strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+							orderedParts = append(orderedParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": dataURI},
+							})
+						} else {
+							orderedParts = append(orderedParts, map[string]any{
+								"type": "file",
+								"file": map[string]any{"file_data": dataURI},
+							})
+						}
 						hasMedia = true
 						continue
+					}
+					if strings.HasPrefix(lowerURI, "https://") || strings.HasPrefix(lowerURI, "http://") {
+						if mimeType == "" {
+							mimeType = inferImageMIMETypeFromURL(fileURI)
+						}
+						if mimeType == "" || strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+							orderedParts = append(orderedParts, map[string]any{
+								"type":      "image_url",
+								"image_url": map[string]any{"url": fileURI},
+							})
+							hasMedia = true
+							continue
+						}
 					}
 					return nil, fmt.Errorf("unsupported Gemini fileData reference (mimeType=%q) on OpenAI-compatible upstream; use inlineData or a native Gemini upstream", mimeType)
 				}
@@ -1033,14 +1078,21 @@ func extractGeminiPartsFromChatMessage(msg gjson.Result, finish string) []map[st
 				if t := item.Get("text").String(); t != "" {
 					parts = append(parts, map[string]any{"text": t})
 				}
-			case "image_url":
-				if mime, b64, ok := parseBase64DataURI(item.Get("image_url.url").String()); ok {
-					parts = append(parts, map[string]any{
-						"inlineData": map[string]any{
-							"mimeType": mime,
-							"data":     b64,
-						},
-					})
+			case "image_url", "input_image":
+				if rawURL := extractOpenAIChatImageRef(item); rawURL != "" {
+					if part := geminiPartFromImageRef(rawURL); part != nil {
+						parts = append(parts, part)
+					}
+				}
+			}
+		}
+	}
+
+	if msgImages := msg.Get("images"); msgImages.IsArray() {
+		for _, item := range msgImages.Array() {
+			if rawURL := extractOpenAIChatImageRef(item); rawURL != "" {
+				if part := geminiPartFromImageRef(rawURL); part != nil {
+					parts = append(parts, part)
 				}
 			}
 		}
@@ -1086,12 +1138,66 @@ func extractGeminiPartsFromChatMessage(msg gjson.Result, finish string) []map[st
 	return parts
 }
 
+func extractOpenAIChatImageRef(item gjson.Result) string {
+	if !item.Exists() || item.Type == gjson.Null {
+		return ""
+	}
+	if item.Type == gjson.String {
+		return strings.TrimSpace(item.String())
+	}
+	if !item.IsObject() {
+		return ""
+	}
+	if imgURL := item.Get("image_url"); imgURL.Exists() && imgURL.Type != gjson.Null {
+		switch {
+		case imgURL.Type == gjson.String:
+			if v := strings.TrimSpace(imgURL.String()); v != "" {
+				return v
+			}
+		case imgURL.IsObject():
+			if v := strings.TrimSpace(imgURL.Get("url").String()); v != "" {
+				return v
+			}
+		}
+	}
+	if urlVal := item.Get("url"); urlVal.Type == gjson.String {
+		return strings.TrimSpace(urlVal.String())
+	}
+	return ""
+}
+
+func geminiPartFromImageRef(rawURL string) map[string]any {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil
+	}
+	if mime, b64, ok := parseBase64DataURI(rawURL); ok {
+		return map[string]any{
+			"inlineData": map[string]any{
+				"mimeType": mime,
+				"data":     b64,
+			},
+		}
+	}
+	lower := strings.ToLower(rawURL)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://") {
+		fd := map[string]any{"fileUri": rawURL}
+		if inferred := inferImageMIMETypeFromURL(rawURL); inferred != "" {
+			fd["mimeType"] = inferred
+		}
+		return map[string]any{"fileData": fd}
+	}
+	return nil
+}
+
 func parseBase64DataURI(raw string) (mimeType string, data string, ok bool) {
-	if !strings.HasPrefix(raw, "data:") {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:") || !strings.EqualFold(trimmed[:len("data:")], "data:") {
 		return "", "", false
 	}
-	rest := strings.TrimPrefix(raw, "data:")
-	semi := strings.Index(rest, ";base64,")
+	rest := trimmed[len("data:"):]
+	lowerRest := strings.ToLower(rest)
+	semi := strings.Index(lowerRest, ";base64,")
 	if semi <= 0 {
 		return "", "", false
 	}
@@ -1439,6 +1545,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			result.FirstTokenMs = &ms
 		}
 	}
+	var framer geminiNativeSSEFramer
 	write := func(data []byte) error {
 		if result.ClientDisconnect {
 			return io.ErrClosedPipe
@@ -1448,7 +1555,8 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			return err
 		}
 		MarkResponseCommitted(c)
-		if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+		framer.ObserveTerminal(data, false)
+		if _, err := c.Writer.Write(framer.FrameDataTerminated(data)); err != nil {
 			result.ClientDisconnect = true
 			return err
 		}
@@ -1464,8 +1572,11 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			result.ClientDisconnect = true
 			return err
 		}
+		if framer.SuppressKeepalive() {
+			return nil
+		}
 		MarkResponseCommitted(c)
-		if _, err := fmt.Fprint(c.Writer, ":\n\n"); err != nil {
+		if _, err := c.Writer.Write(geminiNativeSSEKeepaliveBytes); err != nil {
 			result.ClientDisconnect = true
 			return err
 		}
@@ -1503,6 +1614,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 		}
 		if status, explicitError := geminiBridgeFailureStatus(parsed.data, failureEventType, parsed.root, true); status != 0 {
 			policyFailure = policyFailure || !geminiBridgeNonBillableFailure(parsed.data)
+			result.PolicyRefusalBilled = policyFailure
 			result.NonBillableUpstreamError = !policyFailure && (result.NonBillableUpstreamError || explicitError)
 			streamStatus = status
 			financialFailure = financialFailure || IsUpstreamFinancialError(status, parsed.data)
@@ -1707,6 +1819,7 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 			streamErr = nil
 			financialFailure = false
 			policyFailure = false
+			result.PolicyRefusalBilled = false
 			result.NonBillableUpstreamError = false
 		}
 	}
@@ -1733,6 +1846,13 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 		}
 		go func() {
 			defer close(events)
+			// Must run before close(events): LIFO; a send on a closed channel would panic.
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					logSSEReaderPanic("service.gemini_messages_compat", "Gemini OpenAI compat", recovered)
+					_ = sendEvent(scanEvent{err: errGatewaySSEPanic})
+				}
+			}()
 			for scanner.Scan() {
 				if !sendEvent(scanEvent{line: scanner.Text()}) {
 					return
@@ -1781,6 +1901,17 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 	if streamErr == nil {
 		streamErr = scanErr
 	}
+	if errors.Is(streamErr, errGatewaySSEPanic) {
+		result.PolicyRefusalBilled = policyFailure
+		result.IncompleteStream = !result.NonBillableUpstreamError
+		if !result.ClientDisconnect {
+			payload, _ := json.Marshal(map[string]any{"error": map[string]any{
+				"code": streamStatus, "status": googleapi.HTTPStatusToGoogleStatus(streamStatus), "message": streamMessage,
+			}, "usageMetadata": metadata})
+			_ = write(payload)
+		}
+		return result, meter.tokens(), hasFinalOutput, errGatewaySSEPanic
+	}
 	if ctx.Err() != nil {
 		result.ClientDisconnect = true
 		streamErr = ctx.Err()
@@ -1792,6 +1923,8 @@ func (s *GeminiMessagesCompatService) pipeOpenAIStreamAsGemini(
 		streamErr = errors.New("gemini upstream stream omitted usage")
 	}
 	if streamErr != nil {
+		result.PolicyRefusalBilled = policyFailure
+		result.IncompleteStream = !result.NonBillableUpstreamError
 		if financialFailure {
 			WriteUpstreamFinancialError(c, http.StatusPaymentRequired, nil)
 			return result, meter.tokens(), hasFinalOutput, streamErr

@@ -259,7 +259,14 @@ export default {
         status: 'Status',
         message: 'Message',
         requestId: 'Request ID',
+        clientRequestId: 'Client Request ID',
         upstreamRequestId: 'Upstream ID',
+        copy: 'Copy',
+        copied: 'Copied',
+        clickToCopy: 'Click to copy full ID',
+        idCopied: 'ID copied',
+        requestIdCopied: 'Request ID copied',
+        upstreamRequestIdCopied: 'Upstream ID copied',
         ip: 'IP',
         latency: 'Request Duration',
         action: 'Action',
@@ -306,6 +313,8 @@ export default {
         },
         total: 'Total:',
         searchPlaceholder: 'Search request_id / client_request_id / message',
+        clientRequestIdPlaceholder: 'Client Request ID',
+        upstreamRequestIdPlaceholder: 'Upstream Request ID'
       },
       // Error Detail Modal
       errorDetail: {
@@ -334,7 +343,8 @@ export default {
         upstreamEvent: {
           account: 'Account',
           status: 'Status',
-          requestId: 'Request ID'
+          requestId: 'Request ID',
+          upstreamRequestId: 'Upstream ID'
         },
         responsePreview: {
           expand: 'Response (click to expand)',
@@ -342,10 +352,14 @@ export default {
         },
         loading: 'Loading…',
         requestId: 'Request ID',
+        upstreamRequestId: 'Upstream ID',
         time: 'Time',
         phase: 'Phase',
         status: 'Status',
         upstreamStatus: 'Upstream Status',
+        durationMs: 'Duration',
+        providerErrorCode: 'Provider Error Code',
+        networkErrorType: 'Network Error Type',
         message: 'Message',
         rootCause: 'Root Cause',
         diagnosticPayloads: 'Diagnostic Payloads',
@@ -527,6 +541,7 @@ export default {
           errorRate: 'Error Rate (%)',
           upstreamErrorRate: 'Upstream Error Rate (%)',
           gateway5xx: 'Gateway-owned 5xx count',
+          gateway5xxRate: 'Gateway-owned 5xx rate (%)',
           upstream5xx: 'Upstream-pass-through 5xx count',
           upstream5xxSpikeRatio: 'Upstream 5xx spike ratio',
           p95: 'P95 Latency (ms)',
@@ -559,6 +574,7 @@ export default {
           errorRate: 'Percentage of failed requests in the window (0-100).',
           upstreamErrorRate: 'Percentage of upstream failures in the window (0-100).',
           gateway5xx: 'Count of status_code>=500 with error_source!=upstream_http in the window: 5xx produced by the gateway/platform. Upstream pass-through 5xx are excluded. Source: ops_error_logs; nginx/CDN-level 502s that never reach the app are not included.',
+          gateway5xxRate: 'Percentage of SLA request samples resulting in gateway-owned 5xx (0-100). Reuses the 1-minute rollup gateway_5xx_count column, excludes upstream pass-through 5xx and client 4xx noise, and skips windows with fewer than 50 total samples to prevent low-traffic false alarms.',
           upstream5xx: 'Count of status_code>=500 with error_source=upstream_http in the window: 5xx returned and passed through by the upstream. A channel-health signal, not an emergency gateway fault by default.',
           upstream5xxSpikeRatio: 'Current 5-minute upstream-pass-through 5xx count divided by the median of the previous 30 minutes (median 0 is smoothed to 1). For upstream-jitter observation.',
           p95: 'P95 request latency within the window (ms).',

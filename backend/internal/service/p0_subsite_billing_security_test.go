@@ -24,7 +24,7 @@ import (
 
 func buildSyntheticPNGHeader(width, height uint32, trailing []byte) []byte {
 	var buf bytes.Buffer
-	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	_, _ = buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
 	ihdr := make([]byte, 13)
 	binary.BigEndian.PutUint32(ihdr[0:4], width)
 	binary.BigEndian.PutUint32(ihdr[4:8], height)
@@ -33,19 +33,19 @@ func buildSyntheticPNGHeader(width, height uint32, trailing []byte) []byte {
 	writePNGChunk := func(chunkType string, data []byte) {
 		var lenBuf [4]byte
 		binary.BigEndian.PutUint32(lenBuf[:], uint32(len(data)))
-		buf.Write(lenBuf[:])
-		buf.WriteString(chunkType)
-		buf.Write(data)
+		_, _ = buf.Write(lenBuf[:])
+		_, _ = buf.WriteString(chunkType)
+		_, _ = buf.Write(data)
 		crc := crc32.NewIEEE()
 		_, _ = crc.Write([]byte(chunkType))
 		_, _ = crc.Write(data)
 		var crcBuf [4]byte
 		binary.BigEndian.PutUint32(crcBuf[:], crc.Sum32())
-		buf.Write(crcBuf[:])
+		_, _ = buf.Write(crcBuf[:])
 	}
 	writePNGChunk("IHDR", ihdr)
 	if len(trailing) > 0 {
-		buf.Write(trailing)
+		_, _ = buf.Write(trailing)
 	}
 	return buf.Bytes()
 }
@@ -455,7 +455,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 	t.Run("zero collected amount skips spread commission completely while preserving usage rollups", func(t *testing.T) {
 		repo, subSvc := newFixture()
 		collected := 0.0
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			User:                 &User{ID: 101, SubsiteID: &subID},
 			UserID:               101,
 			GroupID:              &gid,
@@ -469,7 +469,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			AppliedEffectiveRate: 100.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Empty(t, repo.credits, "zero collected balance must yield zero owner commission")
 		require.Len(t, repo.hourlyDeltas, 1, "zero collection must preserve hourly request/token rollup")
 		require.Len(t, repo.dailyDeltas, 1, "zero collection must preserve daily request/token rollup")
@@ -479,7 +479,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 
 		// Sub-1e-8 positive collected value that truncates to 0 must also preserve rollups with zero commission.
 		tiny := 1e-10
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			User:                 &User{ID: 101, SubsiteID: &subID},
 			UserID:               101,
 			GroupID:              &gid,
@@ -493,7 +493,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			AppliedEffectiveRate: 100.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Empty(t, repo.credits)
 		require.Len(t, repo.hourlyDeltas, 2)
 		require.Equal(t, int64(123), repo.hourlyDeltas[1].Tokens)
@@ -503,7 +503,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 		repo, subSvc := newFixture()
 		// Attacker deposits $1, sets 10000x markup on $1 real API call ($10000 billed, $1 floor).
 		collected := 1.0
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			User:                 &User{ID: 101, SubsiteID: &subID},
 			UserID:               101,
 			GroupID:              &gid,
@@ -516,7 +516,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			AppliedEffectiveRate: 10000.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Empty(t, repo.credits, "platform recovers floor cost first; zero surplus means zero commission")
 	})
 
@@ -524,7 +524,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 		repo, subSvc := newFixture()
 		// Floor=$1, Billed=$10 (10x), Collected=$4 -> Platform=$1, Spread=$3 (not $9).
 		collected := 4.0
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			User:                 &User{ID: 101, SubsiteID: &subID},
 			UserID:               101,
 			GroupID:              &gid,
@@ -537,7 +537,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			AppliedEffectiveRate: 10.0,
 			AppliedFloorRate:     1.0,
 			SpreadEligible:       true,
-		})
+		}))
 		require.Len(t, repo.credits, 1)
 		require.True(t, repo.credits[0].BilledAmount.Equal(decimal.NewFromInt(4)))
 		require.True(t, repo.credits[0].PlatformCost.Equal(decimal.NewFromInt(1)))
@@ -547,7 +547,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 	t.Run("self-operated balance_only partial overdraft scales 96% commission to collected amount", func(t *testing.T) {
 		repo, subSvc := newFixture()
 		collected := 5.0
-		subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+		require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 			User:                    &User{ID: 101, SubsiteID: &subID},
 			UserID:                  101,
 			Group:                   &Group{ID: gid, SubsiteID: &subID},
@@ -559,7 +559,7 @@ func TestP0_5_OverdraftCommissionCap(t *testing.T) {
 			CollectedAmountUSD:      &collected,
 			SelfOperated:            true,
 			SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
-		})
+		}))
 		require.Len(t, repo.credits, 1)
 		require.True(t, repo.credits[0].BilledAmount.Equal(decimal.NewFromInt(5)))
 		require.True(t, repo.credits[0].PlatformCost.Equal(decimal.RequireFromString("0.2")))

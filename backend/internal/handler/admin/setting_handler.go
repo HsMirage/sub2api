@@ -58,6 +58,7 @@ type SettingHandler struct {
 	opsService               *service.OpsService
 	paymentConfigService     *service.PaymentConfigService
 	paymentService           *service.PaymentService
+	invoiceService           *service.InvoiceService
 	userAttributeService     *service.UserAttributeService
 	notificationEmailService *service.NotificationEmailService
 	totpService              *service.TotpService
@@ -81,6 +82,11 @@ func NewSettingHandler(settingService *service.SettingService, emailService *ser
 // the constructor signature used by existing unit tests.
 func (h *SettingHandler) SetNotificationEmailService(notificationEmailService *service.NotificationEmailService) {
 	h.notificationEmailService = notificationEmailService
+}
+
+// SetInvoiceService attaches the invoice service without changing the constructor signature.
+func (h *SettingHandler) SetInvoiceService(invoiceService *service.InvoiceService) {
+	h.invoiceService = invoiceService
 }
 
 // SetAliyunCaptchaService attaches the Aliyun captcha credential validator without
@@ -135,6 +141,22 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 	}
 	if paymentCfg == nil {
 		paymentCfg = &service.PaymentConfig{}
+	}
+	var invoiceCfg *service.InvoiceConfig
+	if h.invoiceService != nil {
+		var invErr error
+		invoiceCfg, invErr = h.invoiceService.GetConfig(c.Request.Context())
+		if invErr != nil {
+			response.ErrorFrom(c, invErr)
+			return
+		}
+	}
+	if invoiceCfg == nil {
+		invoiceCfg = &service.InvoiceConfig{
+			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         service.DefaultInvoiceItem,
+			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
@@ -390,13 +412,19 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             paymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               paymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   paymentCfg.AlipayMobilePrecreateDeepLink,
+		InvoiceEnabled:                                         invoiceCfg.Enabled,
+		InvoiceAPIBaseURL:                                      invoiceCfg.APIBaseURL,
+		InvoiceAPIKeyConfigured:                                invoiceCfg.APIKeyConfigured,
+		InvoiceFeeSurchargePercent:                             invoiceCfg.FeeSurchargePercent,
+		InvoiceCNYToBalanceRate:                                invoiceCfg.CNYToBalanceRate,
+		InvoiceDefaultItem:                                     invoiceCfg.DefaultItem,
+		InvoiceMinAmountCNY:                                    invoiceCfg.MinAmountCNY,
+		InvoiceWebhookURL:                                      invoiceCfg.WebhookURL,
+		InvoiceWebhookSecretConfigured:                         invoiceCfg.WebhookSecretConfigured,
 
-		ChannelMonitorEnabled:                settings.ChannelMonitorEnabled,
-		ChannelMonitorMode:                   settings.ChannelMonitorMode,
-		ChannelMonitorDefaultIntervalSeconds: settings.ChannelMonitorDefaultIntervalSeconds,
-		ChannelMonitorHideThroughput:         settings.ChannelMonitorHideThroughput,
-		ChannelMonitorShowQuota:              settings.ChannelMonitorShowQuota,
-		ChannelMonitorHideUserRanking:        settings.ChannelMonitorHideUserRanking,
+		ChannelMonitorEnabled:         settings.ChannelMonitorEnabled,
+		ChannelMonitorHideThroughput:  settings.ChannelMonitorHideThroughput,
+		ChannelMonitorHideUserRanking: settings.ChannelMonitorHideUserRanking,
 
 		GrokDefaultTextModel:           settings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: settings.GrokCrossClientModelMapEnabled,
@@ -404,16 +432,28 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
 
-		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
-		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,
-		PluginManagementEnabled: settings.PluginManagementEnabled,
-		ModelPlazaDescription:   settings.ModelPlazaDescription,
+		ModelPlazaEnabled:     settings.ModelPlazaEnabled,
+		ModelPlazaRequireAuth: settings.ModelPlazaRequireAuth,
+		ModelPlazaDescription: settings.ModelPlazaDescription,
 
 		AffiliateEnabled: settings.AffiliateEnabled,
 
-		AccountSchedulingThresholds: settings.AccountSchedulingThresholds,
-		AllowUserViewErrorRequests:  settings.AllowUserViewErrorRequests,
-		TeamsEnabled:                settings.TeamsEnabled,
+		AccountSchedulingThresholds:     settings.AccountSchedulingThresholds,
+		AllowUserViewErrorRequests:      settings.AllowUserViewErrorRequests,
+		UsageUserRankingEnabled:         settings.UsageUserRankingEnabled,
+		TeamsEnabled:                    settings.TeamsEnabled,
+		SubsiteEnabled:                  settings.SubsiteEnabled,
+		AIToolsEnabled:                  settings.AIToolsEnabled,
+		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
+		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
+		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:              settings.WeComNotifyEnabled,
+
+		ZeroOutputClientCancelDefaultPolicy:  settings.ZeroOutputClientCancelDefaultPolicy,
+		ZeroOutputCancelGuardEnabled:         settings.ZeroOutputCancelGuardEnabled,
+		ZeroOutputCancelGuardHourlyThreshold: settings.ZeroOutputCancelGuardHourlyThreshold,
+		ZeroOutputCancelGuardRatioThreshold:  settings.ZeroOutputCancelGuardRatioThreshold,
 	}
 
 	// OpenAI fast policy (stored under a dedicated setting key)
@@ -473,6 +513,8 @@ func smtpRelaysToDTO(items []service.SMTPRelayConfig) []dto.SMTPRelayConfig {
 		result = append(result, dto.SMTPRelayConfig{
 			ID:                 item.ID,
 			Name:               item.Name,
+			Provider:           service.NormalizeEmailRelayProvider(item.Provider),
+			AccountID:          item.AccountID,
 			Enabled:            item.Enabled,
 			Priority:           item.Priority,
 			Weight:             item.Weight,
@@ -500,6 +542,8 @@ func (h *SettingHandler) smtpRelayStatusesToDTO(c *gin.Context) []dto.SMTPRelayS
 		item := dto.SMTPRelayStatus{
 			ID:                  st.ID,
 			Name:                st.Name,
+			Provider:            service.NormalizeEmailRelayProvider(st.Provider),
+			AccountID:           st.AccountID,
 			Host:                st.Host,
 			Port:                st.Port,
 			Priority:            st.Priority,

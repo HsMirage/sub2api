@@ -36,8 +36,56 @@ func (s *SettingService) IsRegistrationEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// IsEmailVerifyEnabled 检查是否开启邮件验证
+// IsEmailVerifyEnabledChecked 检查是否开启邮件验证并返回底层读取错误，
+// 便于注册等安全关键路径在存储读取失败时 fail-closed 拒绝绕过。
+// 分站域默认关闭注册邮箱验证（不继承主站开关），仅当分站在自身安全配置中显式开启且未禁用发信时生效。
+func (s *SettingService) IsEmailVerifyEnabledChecked(ctx context.Context) (bool, error) {
+	if s == nil {
+		return false, nil
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		if s.subsiteSecurityReader == nil {
+			return false, nil
+		}
+		sec, err := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
+		if err != nil {
+			return false, err
+		}
+		if sec == nil {
+			return false, nil
+		}
+		return sec.EmailVerifyEnabled && !sec.SMTPDisabled, nil
+	}
+	if s.settingRepo == nil {
+		return false, nil
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return value == "true", nil
+}
+
+// IsEmailVerifyEnabled 检查是否开启邮件验证。
+// 当分站安全配置读取出错时 fail-closed（返回 true），避免瞬时故障静默跳过已开启的注册邮箱验证。
 func (s *SettingService) IsEmailVerifyEnabled(ctx context.Context) bool {
+	if s == nil {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		enabled, err := s.IsEmailVerifyEnabledChecked(ctx)
+		if err != nil {
+			slog.Warn("failed to read subsite email verification policy; failing closed", "subsite_id", tenant.ID, "error", err)
+			return true
+		}
+		return enabled
+	}
+	if s.settingRepo == nil {
+		return false
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyEmailVerifyEnabled)
 	if err != nil {
 		return false
@@ -100,22 +148,63 @@ func (s *SettingService) IsAffiliateEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
-func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+// isOptOutFeatureEnabled reads a boolean setting that defaults to defaultVal when unset
+// and fails closed with ErrServiceUnavailable on transient storage errors.
+func (s *SettingService) isOptOutFeatureEnabled(ctx context.Context, key string, defaultVal bool) (bool, error) {
 	if s == nil || s.settingRepo == nil {
-		return TeamsEnabledDefault, nil
+		return defaultVal, nil
 	}
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyTeamsEnabled)
+	value, err := s.settingRepo.GetValue(ctx, key)
 	if err != nil {
 		if errors.Is(err, ErrSettingNotFound) {
-			return TeamsEnabledDefault, nil
+			return defaultVal, nil
 		}
 		return false, ErrServiceUnavailable.WithCause(err)
 	}
 	if strings.TrimSpace(value) == "" {
-		return TeamsEnabledDefault, nil
+		return defaultVal, nil
 	}
 	return !isFalseSettingValue(value), nil
+}
+
+// IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
+func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyTeamsEnabled, TeamsEnabledDefault)
+}
+
+// IsSubsiteEnabled reports whether the Subsite feature is enabled (defaults to true).
+func (s *SettingService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeySubsiteEnabled, SubsiteEnabledDefault)
+}
+
+// IsAIToolsEnabled reports whether the AI Tools feature is enabled (defaults to true).
+func (s *SettingService) IsAIToolsEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyAIToolsEnabled, AIToolsEnabledDefault)
+}
+
+// IsPersonalAPIKeyEnabled reports whether user personal API keys (uak_) are enabled (defaults to true).
+func (s *SettingService) IsPersonalAPIKeyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyPersonalAPIKeyEnabled, PersonalAPIKeyEnabledDefault)
+}
+
+// IsAPIKeyCreateVerificationEnabled reports whether create/rotate API key identity verification is enabled (defaults to true).
+func (s *SettingService) IsAPIKeyCreateVerificationEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyAPIKeyCreateVerificationEnabled, APIKeyCreateVerificationEnabledDefault)
+}
+
+// IsBarkNotifyEnabled reports whether user-facing Bark push notifications are enabled (defaults to true).
+func (s *SettingService) IsBarkNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyBarkNotifyEnabled, BarkNotifyEnabledDefault)
+}
+
+// IsFeishuNotifyEnabled reports whether user-facing Feishu bot notifications are enabled (defaults to true).
+func (s *SettingService) IsFeishuNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyFeishuNotifyEnabled, FeishuNotifyEnabledDefault)
+}
+
+// IsWeComNotifyEnabled reports whether user-facing WeCom bot notifications are enabled (defaults to true).
+func (s *SettingService) IsWeComNotifyEnabled(ctx context.Context) (bool, error) {
+	return s.isOptOutFeatureEnabled(ctx, SettingKeyWeComNotifyEnabled, WeComNotifyEnabledDefault)
 }
 
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
@@ -191,10 +280,38 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 	return cap
 }
 
-// IsPasswordResetEnabled 检查是否启用密码重置功能
-// 要求：必须同时开启邮件验证
+// IsPasswordResetEnabled 检查是否启用密码重置功能。
+// 主站要求同时开启邮件验证与密码重置；分站默认关闭注册邮箱验证，只要分站未禁用发信且安全配置可读，
+// 当平台已开启密码重置且主站或分站任一开启邮件验证能力时，分站用户仍可找回密码。
 func (s *SettingService) IsPasswordResetEnabled(ctx context.Context) bool {
-	// Password reset requires email verification to be enabled
+	if s == nil || s.settingRepo == nil {
+		return false
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		subsiteVerifyEnabled := false
+		if s.subsiteSecurityReader != nil {
+			sec, err := s.subsiteSecurityReader.GetPublicSecurity(ctx, tenant.ID)
+			if err != nil {
+				slog.Warn("failed to read subsite security policy for password reset; failing closed", "subsite_id", tenant.ID, "error", err)
+				return false
+			}
+			if sec != nil {
+				if sec.SMTPDisabled {
+					return false
+				}
+				subsiteVerifyEnabled = sec.EmailVerifyEnabled
+			}
+		}
+		if !subsiteVerifyEnabled && !s.IsEmailVerifyEnabled(WithoutSubsiteTenant(ctx)) {
+			return false
+		}
+		value, err := s.settingRepo.GetValue(ctx, SettingKeyPasswordResetEnabled)
+		if err != nil {
+			return false
+		}
+		return value == "true"
+	}
+	// Password reset requires email verification to be enabled on the main site
 	if !s.IsEmailVerifyEnabled(ctx) {
 		return false
 	}
@@ -250,9 +367,12 @@ func (s *SettingService) LoginShapeDisguiseEnabled(ctx context.Context) bool {
 	return value == "true"
 }
 
-// PasskeyEnabled reports the effective runtime switch. WebAuthn deployment
+// PasskeyEnabled reports the effective global runtime switch. WebAuthn deployment
 // configuration remains the security boundary; the database setting can only
 // disable a valid configured relying party, never replace or weaken it.
+// Per-request/subsite usability checks belong in PasskeyUsableForRequest so
+// LoginRequiredFactors never downgrades platform admins or main-site users on
+// untrusted subsite domains.
 func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 	if !s.passkeyConfigured() {
 		return false, nil
@@ -273,8 +393,13 @@ func (s *SettingService) PasskeyEnabled(ctx context.Context) (bool, error) {
 // PasskeyUsableForRequest reports whether Passkeys are enabled globally AND usable
 // for the current request environment (active subsite domain, request Host, and
 // Origin header against configured WebAuthn RPID / RPOrigins).
+// Active subsite domains never expose WebAuthn Passkeys because RPID / RPDisplayName
+// are bound to the main deployment and would leak main-site identity.
 // Storage read errors are returned so security gates can fail closed.
 func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, origin string) (bool, error) {
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return false, nil
+	}
 	enabled, err := s.PasskeyEnabled(ctx)
 	if err != nil {
 		return false, err
@@ -286,12 +411,6 @@ func (s *SettingService) PasskeyUsableForRequest(ctx context.Context, host, orig
 	rpID = strings.ToLower(strings.TrimSpace(rpID))
 	if rpID == "" {
 		return false, nil
-	}
-	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
-		domain, domainPort := parseWebAuthnHostCandidate(tenant.Domain)
-		if domain == "" || !isWebAuthnHostAllowed(domain, domainPort, rpID, rpOrigins, domainPort != "") {
-			return false, nil
-		}
 	}
 	if trimmedOrigin := strings.TrimSpace(origin); trimmedOrigin != "" {
 		if !isWebAuthnOriginAllowed(trimmedOrigin, rpID, rpOrigins) {
@@ -587,11 +706,11 @@ func (s *SettingService) GetSiteName(ctx context.Context) string {
 		if domain := strings.TrimSpace(tenant.Domain); domain != "" {
 			return domain
 		}
-		return "Sub2API"
+		return defaultSiteName
 	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeySiteName)
 	if err != nil || value == "" {
-		return "Sub2API"
+		return defaultSiteName
 	}
 	return value
 }

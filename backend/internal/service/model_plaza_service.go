@@ -5,9 +5,19 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	defaultModelPlazaCacheTTL    = 30 * time.Second
+	defaultModelPlazaLoadTimeout = 15 * time.Second
 )
 
 // PlazaOfficialPricing 模型广场展示用的参考价（USD per token），与计费同源：
@@ -21,6 +31,8 @@ type PlazaOfficialPricing struct {
 	CacheWrite1hPrice  *float64 // 1h 缓存写入，仅计费会区分 5m/1h 时给出
 	CacheWrite12hPrice *float64 // OpenAI 12h 缓存写入，未配置时为空（沿用通用写入价）
 	CacheReadPrice     *float64
+	// PerRequestPrice 非 token 模型的同单位官方参考价（如 DeepSeek 工具端点官方单价）。
+	PerRequestPrice *float64
 	// Intervals 长上下文阶梯（多档时给出）。目录价不受分组开关影响；
 	// 配置价（分组价卡/渠道改价）取计费阶梯表，与实付逐档对应。
 	Intervals []PricingInterval
@@ -78,6 +90,7 @@ type PlazaGroup struct {
 	SubsiteID                 *int64
 	IsSelfOperated            bool
 	SelfOperatedFundingMode   *string
+	SubsiteOnly               bool
 	Models                    []PlazaModel
 }
 
@@ -94,6 +107,14 @@ type ModelPlazaService struct {
 	listedModels   plazaListedModelCatalog
 	// metadata 与 /v1/models 共用同一份懒加载目录（models.dev 6h 缓存）。
 	metadata *ModelMetadataCatalog
+
+	cacheMu           sync.RWMutex
+	cacheSF           singleflight.Group
+	cachedGroups      []PlazaGroup
+	cacheExpiresAt    time.Time
+	cacheTTL          time.Duration
+	invalidateVersion atomic.Uint64
+	now               func() time.Time
 }
 
 // NewModelPlazaService 创建模型广场服务。
@@ -110,6 +131,160 @@ func NewModelPlazaService(
 		pricingService: pricingService,
 		billingService: billingService,
 		resolver:       resolver,
+		cacheTTL:       defaultModelPlazaCacheTTL,
+	}
+}
+
+func (s *ModelPlazaService) clock() time.Time {
+	if s != nil && s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+func (s *ModelPlazaService) effectiveCacheTTL() time.Duration {
+	if s == nil {
+		return 0
+	}
+	if s.cacheTTL < 0 {
+		return 0
+	}
+	if s.cacheTTL == 0 {
+		return defaultModelPlazaCacheTTL
+	}
+	return s.cacheTTL
+}
+
+// CacheVersion returns a monotonically increasing counter bumped whenever
+// InvalidateCache is called, allowing downstream serialized snapshot caches to
+// detect invalidations lock-free.
+func (s *ModelPlazaService) CacheVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.invalidateVersion.Load()
+}
+
+// CacheEnabled reports whether process-local plaza caching is active.
+func (s *ModelPlazaService) CacheEnabled() bool {
+	return s.effectiveCacheTTL() > 0
+}
+
+// SubsitePlazaCacheVersions returns the in-process cache invalidation
+// generations of the attached SubsiteService (0, 0 when unset).
+func (s *APIKeyService) SubsitePlazaCacheVersions() (pricingGen uint64, tenantGen uint64) {
+	if s == nil || s.subsiteService == nil {
+		return 0, 0
+	}
+	return s.subsiteService.PlazaCacheVersions()
+}
+
+// CheckSubsiteAnonymousPlazaHealth probes the subsite pricing snapshot (and
+// distributable-groups cache when checkDistGroups is true) for an active
+// subsite tenant so callers can detect transient DB errors where
+// OverlaySubsiteGroupForTenant fails closed to an empty group list and must
+// not be cached.
+// Returns (pricingOK, distGroupsOK); both are true when no active subsite repo
+// lookup applies.
+func (s *APIKeyService) CheckSubsiteAnonymousPlazaHealth(
+	ctx context.Context,
+	tenant *SubsiteTenant,
+	checkDistGroups bool,
+) (pricingOK bool, distGroupsOK bool) {
+	if s == nil || s.subsiteService == nil || s.subsiteService.repo == nil || tenant == nil || !tenant.IsActive() {
+		return true, true
+	}
+	snap, err := s.subsiteService.loadPricingSnapshot(ctx, tenant.ID)
+	if err != nil || snap == nil || !snap.found || snap.subsite == nil {
+		return false, false
+	}
+	if !checkDistGroups || snap.subsite.Status == SubsiteStatusClosed {
+		return true, true
+	}
+	if _, distErr := s.subsiteService.loadDistributableGroupsMap(ctx); distErr != nil {
+		return true, false
+	}
+	return true, true
+}
+
+// InvalidateCache clears the cached plaza group catalog.
+func (s *ModelPlazaService) InvalidateCache() {
+	if s == nil {
+		return
+	}
+	s.cacheMu.Lock()
+	s.invalidateVersion.Add(1)
+	s.cachedGroups = nil
+	s.cacheExpiresAt = time.Time{}
+	s.cacheMu.Unlock()
+}
+
+func (s *ModelPlazaService) getCachedGroupsReadOnly(now time.Time) ([]PlazaGroup, bool) {
+	s.cacheMu.RLock()
+	defer s.cacheMu.RUnlock()
+	if s.cachedGroups == nil || !now.Before(s.cacheExpiresAt) {
+		return nil, false
+	}
+	return s.cachedGroups, true
+}
+
+func (s *ModelPlazaService) setCachedGroupsIfVersion(groups []PlazaGroup, now time.Time, ttl time.Duration, version uint64) {
+	if ttl <= 0 {
+		return
+	}
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.invalidateVersion.Load() != version {
+		return
+	}
+	s.cachedGroups = groups
+	s.cacheExpiresAt = now.Add(ttl)
+}
+
+// ListGroupsReadOnly returns an immutable read-only snapshot of active Model Plaza
+// groups without deep-cloning the full group/model tree on every cache hit.
+// Callers MUST NOT mutate the returned slice, elements, or nested pointers/slices.
+func (s *ModelPlazaService) ListGroupsReadOnly(ctx context.Context) ([]PlazaGroup, error) {
+	if s == nil || s.channelRepo == nil || s.groupRepo == nil {
+		return nil, fmt.Errorf("model plaza repositories unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ttl := s.effectiveCacheTTL()
+	if ttl <= 0 {
+		return s.listGroupsUncached(ctx)
+	}
+	if cached, ok := s.getCachedGroupsReadOnly(s.clock()); ok {
+		return cached, nil
+	}
+	flightVersion := s.invalidateVersion.Load()
+	flightKey := "list_groups:" + strconv.FormatUint(flightVersion, 10)
+	ch := s.cacheSF.DoChan(flightKey, func() (any, error) {
+		if cached, ok := s.getCachedGroupsReadOnly(s.clock()); ok {
+			return cached, nil
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), defaultModelPlazaLoadTimeout)
+		defer cancel()
+		loaded, err := s.listGroupsUncached(loadCtx)
+		if err != nil {
+			return nil, err
+		}
+		s.setCachedGroupsIfVersion(loaded, s.clock(), ttl, flightVersion)
+		return loaded, nil
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		groups, ok := res.Val.([]PlazaGroup)
+		if !ok {
+			return nil, fmt.Errorf("model plaza cache: unexpected payload type")
+		}
+		return groups, nil
 	}
 }
 
@@ -127,9 +302,114 @@ func NewModelPlazaService(
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error) {
-	if s == nil || s.channelRepo == nil || s.groupRepo == nil {
-		return nil, fmt.Errorf("model plaza repositories unavailable")
+	groups, err := s.ListGroupsReadOnly(ctx)
+	if err != nil {
+		return nil, err
 	}
+	if !s.CacheEnabled() {
+		return groups, nil
+	}
+	return clonePlazaGroups(groups), nil
+}
+
+func clonePlazaGroups(in []PlazaGroup) []PlazaGroup {
+	if in == nil {
+		return nil
+	}
+	out := make([]PlazaGroup, len(in))
+	for i := range in {
+		g := in[i]
+		g.SubsiteID = cloneInt64Ptr(g.SubsiteID)
+		if g.SelfOperatedFundingMode != nil {
+			mode := *g.SelfOperatedFundingMode
+			g.SelfOperatedFundingMode = &mode
+		}
+		if g.Models != nil {
+			models := make([]PlazaModel, len(g.Models))
+			for j := range g.Models {
+				models[j] = clonePlazaModel(g.Models[j])
+			}
+			g.Models = models
+		}
+		out[i] = g
+	}
+	return out
+}
+
+func clonePlazaModel(in PlazaModel) PlazaModel {
+	out := in
+	if in.Pricing != nil {
+		cp := in.Pricing.Clone()
+		out.Pricing = &cp
+	}
+	if in.OfficialPricing != nil {
+		op := *in.OfficialPricing
+		op.InputPrice = cloneFloat64Ptr(op.InputPrice)
+		op.OutputPrice = cloneFloat64Ptr(op.OutputPrice)
+		op.CacheWritePrice = cloneFloat64Ptr(op.CacheWritePrice)
+		op.CacheWrite1hPrice = cloneFloat64Ptr(op.CacheWrite1hPrice)
+		op.CacheWrite12hPrice = cloneFloat64Ptr(op.CacheWrite12hPrice)
+		op.CacheReadPrice = cloneFloat64Ptr(op.CacheReadPrice)
+		op.PerRequestPrice = cloneFloat64Ptr(op.PerRequestPrice)
+		if in.OfficialPricing.Intervals != nil {
+			intervals := make([]PricingInterval, len(in.OfficialPricing.Intervals))
+			for i := range in.OfficialPricing.Intervals {
+				intervals[i] = clonePricingInterval(in.OfficialPricing.Intervals[i])
+			}
+			op.Intervals = intervals
+		}
+		out.OfficialPricing = &op
+	}
+	if in.TimePricing != nil {
+		tp := *in.TimePricing
+		if in.TimePricing.Periods != nil {
+			periods := make([]TimePricingPeriod, len(in.TimePricing.Periods))
+			copy(periods, in.TimePricing.Periods)
+			tp.Periods = periods
+		}
+		out.TimePricing = &tp
+	}
+	if in.Metadata != nil {
+		out.Metadata = cloneModelMetadata(in.Metadata)
+	}
+	return out
+}
+
+func cloneModelMetadata(in *ModelMetadata) *ModelMetadata {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.InputModalities != nil {
+		cp.InputModalities = append([]string(nil), in.InputModalities...)
+	}
+	if in.OutputModalities != nil {
+		cp.OutputModalities = append([]string(nil), in.OutputModalities...)
+	}
+	if in.Capabilities != nil {
+		capCopy := *in.Capabilities
+		cp.Capabilities = &capCopy
+	}
+	if in.Pricing != nil {
+		pCopy := *in.Pricing
+		cp.Pricing = &pCopy
+	}
+	if in.RequestPricing != nil {
+		rpCopy := *in.RequestPricing
+		cp.RequestPricing = &rpCopy
+	}
+	if in.ReferencePricing != nil {
+		refCopy := *in.ReferencePricing
+		cp.ReferencePricing = &refCopy
+	}
+	if in.OpenWeights != nil {
+		ow := *in.OpenWeights
+		cp.OpenWeights = &ow
+	}
+	return &cp
+}
+
+func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGroup, error) {
 	var (
 		channels []Channel
 		groups   []Group
@@ -186,6 +466,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			SubsiteID:                 g.SubsiteID,
 			IsSelfOperated:            g.SubsiteID != nil && *g.SubsiteID > 0,
 			SelfOperatedFundingMode:   g.SelfOperatedFundingMode,
+			SubsiteOnly:               g.SubsiteOnly,
 		}
 		groupEnt[g.ID] = g
 		order = append(order, g.ID)
@@ -194,6 +475,29 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	type modelKey struct {
 		platform string
 		name     string
+	}
+	type closedCacheKey struct {
+		groupID  int64
+		platform string
+	}
+	type closedCacheEntry struct {
+		models []string
+		closed bool
+	}
+	closedCatalog, _ := s.listedModels.(plazaClosedModelCatalog)
+	closedMemo := make(map[closedCacheKey]closedCacheEntry)
+	lookupClosedAccountModels := func(groupID int64, platform string) ([]string, bool) {
+		if closedCatalog == nil || groupID <= 0 || platform == "" {
+			return nil, false
+		}
+		ck := closedCacheKey{groupID: groupID, platform: platform}
+		if entry, ok := closedMemo[ck]; ok {
+			return entry.models, entry.closed
+		}
+		gid := groupID
+		models, closed := closedCatalog.GetClosedAvailableModels(ctx, &gid, platform)
+		closedMemo[ck] = closedCacheEntry{models: models, closed: closed}
+		return models, closed
 	}
 	// modelIdx[groupID][platform+modelName] = index into byGroup[groupID].Models
 	modelIdx := make(map[int64]map[modelKey]int, len(groups))
@@ -204,13 +508,17 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		}
 		ch.normalizeBillingModelSource()
 		supported := ch.SupportedModels()
-		fillGlobalPricingFallback(s.pricingService, supported)
+		fillChannelGlobalPricingFallback(ch, s.pricingService, supported)
 
 		for _, gid := range ch.GroupIDs {
 			pg, ok := byGroup[gid]
 			if !ok {
 				continue
 			}
+			if !sameChannelSubsiteScope(ch.SubsiteID, pg.SubsiteID) {
+				continue
+			}
+			g := groupEnt[gid]
 			idx := modelIdx[gid]
 			if idx == nil {
 				idx = make(map[modelKey]int, len(supported))
@@ -223,6 +531,16 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 						continue
 					}
 				} else if m.Platform != pg.Platform {
+					continue
+				}
+				if m.Platform == PlatformDeepseek && IsDeepSeekToolAlias(m.Name) {
+					continue
+				}
+				if g != nil && g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(m.Name) {
+					continue
+				}
+				if closedModels, isClosed := lookupClosedAccountModels(gid, m.Platform); isClosed &&
+					!channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, closedModels) {
 					continue
 				}
 				key := modelKey{platform: m.Platform, name: m.Name}
@@ -249,11 +567,19 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 	for _, gid := range order {
 		pg := byGroup[gid]
 		s.appendAccountListedModels(ctx, pg, groupEnt[gid])
+		g := groupEnt[gid]
+		if len(pg.Models) == 0 {
+			if g == nil || g.Platform != PlatformDeepseek {
+				continue
+			}
+			if _, isClosed := lookupClosedAccountModels(gid, PlatformDeepseek); !isClosed {
+				continue
+			}
+		}
+		appendDeepSeekToolPlazaModels(pg, g)
 		if len(pg.Models) == 0 {
 			continue
 		}
-		g := groupEnt[gid]
-		appendDeepSeekToolPlazaModels(pg, g)
 		sort.SliceStable(pg.Models, func(i, j int) bool {
 			if pg.Models[i].Name != pg.Models[j].Name {
 				return pg.Models[i].Name < pg.Models[j].Name
@@ -273,6 +599,10 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 			}
 			sched := s.fillDisplayPricing(ctx, &pg.Models[j], g)
 			if isDeepSeekTool {
+				pg.Models[j].OfficialPricing = deepSeekToolOfficialPricing(pg.Models[j].Name)
+			} else if pg.Models[j].Pricing != nil && isNonTokenBillingMode(pg.Models[j].Pricing.BillingMode) {
+				// Non-token models (per_request / image / video) must not display
+				// per-million-token catalog prices in the official reference column.
 				pg.Models[j].OfficialPricing = nil
 			} else {
 				official := s.lookupOfficialPricing(ctx, pg.Models[j].Name, officialMemo)
@@ -290,6 +620,17 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func deepSeekToolOfficialPricing(modelName string) *PlazaOfficialPricing {
+	unitPrice, ok := DeepSeekToolOfficialUnitPrice(modelName)
+	if !ok {
+		return nil
+	}
+	p := unitPrice
+	return &PlazaOfficialPricing{
+		PerRequestPrice: &p,
+	}
 }
 
 // resolvePlazaMetadata resolves descriptive metadata through the shared

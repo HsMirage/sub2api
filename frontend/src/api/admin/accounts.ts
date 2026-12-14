@@ -27,10 +27,14 @@ import type {
   UpstreamBillingProbeResult,
   UpstreamBillingProbeSettings,
   UpstreamBillingRatesResponse,
+  ModelWhitelistAutoSyncSettings,
+  ModelWhitelistAutoSyncStatusResponse,
+  ModelWhitelistAutoSyncRunResult,
   OllamaCloudUsageSettings,
   OllamaCloudUsageState,
   GrokMediaEligibilityMode,
-  GrokMediaEligibilityState
+  GrokMediaEligibilityState,
+  AccountZeroOutputProfile
 } from '@/types'
 
 /**
@@ -50,6 +54,8 @@ export async function list(
     group?: string
     search?: string
     privacy_mode?: string
+    upstream_host?: string
+    has_upstream_balance?: boolean
     lite?: string
     include_scheduler_score?: string
     sort_by?: string
@@ -93,6 +99,8 @@ export async function getUpstreamBillingRatesWithEtag(
     group?: string
     search?: string
     privacy_mode?: string
+    upstream_host?: string
+    has_upstream_balance?: boolean
     sort_by?: string
     sort_order?: 'asc' | 'desc'
   },
@@ -127,6 +135,8 @@ export async function listWithEtag(
     group?: string
     search?: string
     privacy_mode?: string
+    upstream_host?: string
+    has_upstream_balance?: boolean
     lite?: string
     include_scheduler_score?: string
     sort_by?: string
@@ -682,6 +692,9 @@ export interface SyncUpstreamPreviewParams {
   api_key: string
   api_protocol?: string
   api_base_urls?: Record<string, string>
+  account_mode?: string
+  anthropic_apikey_auth_scheme?: string
+  proxy_id?: number | null
   model_mapping?: Record<string, string>
 }
 
@@ -692,6 +705,54 @@ export interface SyncUpstreamPreviewParams {
  */
 export async function syncUpstreamModelsPreview(params: SyncUpstreamPreviewParams): Promise<SyncUpstreamModelsResult> {
   const { data } = await apiClient.post<SyncUpstreamModelsResult>('/admin/accounts/models/sync-upstream-preview', params)
+  return data
+}
+
+export interface UpstreamRequestIdHeaderCandidate {
+  header: string
+  source: 'known' | 'heuristic' | string
+}
+
+export interface DetectUpstreamRequestIdHeaderResult {
+  detected_header: string
+  candidates: UpstreamRequestIdHeaderCandidate[]
+  status_code: number
+  found: boolean
+}
+
+export interface DetectUpstreamRequestIdHeaderPreviewParams {
+  platform: string
+  type: string
+  base_url?: string
+  account_id?: string
+  api_key?: string
+  api_protocol?: string
+  api_base_urls?: Record<string, string>
+  account_mode?: string
+  anthropic_apikey_auth_scheme?: string
+  proxy_id?: number | null
+}
+
+/**
+ * Auto-detect upstream request ID header name from a saved account's live upstream response headers.
+ */
+export async function detectUpstreamRequestIdHeader(id: number): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    `/admin/accounts/${id}/upstream-request-id-header/detect`
+  )
+  return data
+}
+
+/**
+ * Auto-detect upstream request ID header name using unsaved form credentials (create/edit preview).
+ */
+export async function detectUpstreamRequestIdHeaderPreview(
+  params: DetectUpstreamRequestIdHeaderPreviewParams
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    '/admin/accounts/upstream-request-id-header/detect-preview',
+    params
+  )
   return data
 }
 
@@ -1067,6 +1128,47 @@ export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<U
   return data.results
 }
 
+export async function getModelWhitelistAutoSyncSettings(): Promise<ModelWhitelistAutoSyncSettings> {
+  const { data } = await apiClient.get<ModelWhitelistAutoSyncSettings>(
+    '/admin/accounts/model-whitelist-auto-sync/settings',
+    SILENT_STEP_UP
+  )
+  return data
+}
+
+export async function updateModelWhitelistAutoSyncSettings(
+  settings: ModelWhitelistAutoSyncSettings
+): Promise<ModelWhitelistAutoSyncSettings> {
+  const { data } = await apiClient.put<ModelWhitelistAutoSyncSettings>(
+    '/admin/accounts/model-whitelist-auto-sync/settings',
+    settings
+  )
+  return data
+}
+
+export async function getModelWhitelistAutoSync(id: number): Promise<ModelWhitelistAutoSyncStatusResponse> {
+  const { data } = await apiClient.get<ModelWhitelistAutoSyncStatusResponse>(
+    `/admin/accounts/${id}/model-whitelist-auto-sync`,
+    SILENT_STEP_UP
+  )
+  return data
+}
+
+export async function runModelWhitelistAutoSync(id: number): Promise<ModelWhitelistAutoSyncRunResult> {
+  const { data } = await apiClient.post<ModelWhitelistAutoSyncRunResult>(
+    `/admin/accounts/${id}/model-whitelist-auto-sync/run`
+  )
+  return data
+}
+
+export async function runModelWhitelistAutoSyncBatch(accountIds: number[]): Promise<ModelWhitelistAutoSyncRunResult[]> {
+  const { data } = await apiClient.post<{ results: ModelWhitelistAutoSyncRunResult[] }>(
+    '/admin/accounts/model-whitelist-auto-sync/run',
+    { account_ids: accountIds }
+  )
+  return data.results
+}
+
 export async function getOllamaCloudUsageSettings(): Promise<OllamaCloudUsageSettings> {
   const { data } = await apiClient.get<OllamaCloudUsageSettings>('/admin/accounts/ollama-cloud-usage/settings', SILENT_STEP_UP)
   return data
@@ -1111,6 +1213,23 @@ export async function refreshOllamaCloudUsage(id: number): Promise<OllamaCloudUs
   return data
 }
 
+/**
+ * Fetch reusable zero-output diagnostic profile and onboarding recommendation for an account.
+ */
+export async function getZeroOutputProfile(
+  id: number,
+  hours: number = 24
+): Promise<AccountZeroOutputProfile> {
+  const { data } = await apiClient.get<AccountZeroOutputProfile>(
+    `/admin/accounts/${id}/zero-output-profile`,
+    {
+      ...SILENT_STEP_UP,
+      params: { hours }
+    }
+  )
+  return data
+}
+
 export const accountsAPI = {
   list,
   listWithEtag,
@@ -1143,6 +1262,8 @@ export const accountsAPI = {
   getAvailableModels,
   syncUpstreamModels,
   syncUpstreamModelsPreview,
+  detectUpstreamRequestIdHeader,
+  detectUpstreamRequestIdHeaderPreview,
   generateAuthUrl,
   exchangeCode,
   refreshOpenAIToken,
@@ -1169,13 +1290,19 @@ export const accountsAPI = {
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
   probeUpstreamBillingBatch,
+  getModelWhitelistAutoSyncSettings,
+  updateModelWhitelistAutoSyncSettings,
+  getModelWhitelistAutoSync,
+  runModelWhitelistAutoSync,
+  runModelWhitelistAutoSyncBatch,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getOllamaCloudUsage,
   saveOllamaCloudUsageSession,
   deleteOllamaCloudUsageSession,
   setOllamaCloudUsageAutoRefresh,
-  refreshOllamaCloudUsage
+  refreshOllamaCloudUsage,
+  getZeroOutputProfile
 }
 
 export default accountsAPI

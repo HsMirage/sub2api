@@ -274,3 +274,64 @@ describe('ProfilePasskeyCard 删除 Passkey', () => {
     expect(list).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('ProfilePasskeyCard 重命名 Passkey', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    isSupported.mockReturnValue(true)
+    totpStatus.mockResolvedValue({ enabled: false, feature_enabled: true })
+  })
+
+  it('renames a passkey via BaseDialog instead of window.prompt', async () => {
+    const promptSpy = vi.spyOn(window, 'prompt')
+    rename.mockResolvedValue(undefined)
+    const wrapper = await mountCard([{ ...savedCredential }])
+
+    await buttonByText(wrapper, 'common.edit')!.trigger('click')
+    expect(promptSpy).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('profile.passkey.renamePrompt')
+
+    await wrapper.find('#passkey-rename-input').setValue('MacBook Touch ID')
+    await wrapper.find('#passkey-rename-form').trigger('submit')
+    await flushPromises()
+
+    expect(rename).toHaveBeenCalledWith(savedCredential.id, 'MacBook Touch ID')
+    expect(showSuccess).toHaveBeenCalledWith('profile.passkey.renamed')
+    expect(wrapper.text()).toContain('MacBook Touch ID')
+  })
+
+  it('keeps the rename dialog open when the API rejects', async () => {
+    rename.mockRejectedValueOnce({ status: 400, message: 'rename failed' })
+    const wrapper = await mountCard([{ ...savedCredential }])
+
+    await buttonByText(wrapper, 'common.edit')!.trigger('click')
+    await wrapper.find('#passkey-rename-input').setValue('Desk Key')
+    await wrapper.find('#passkey-rename-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).toHaveBeenCalledWith('rename failed')
+    expect(wrapper.find('#passkey-rename-form').exists()).toBe(true)
+  })
+
+  it('hides new Passkey registration when requireTotpBeforeAdd is true without TOTP, and allows it once TOTP is enabled', async () => {
+    isSupported.mockReturnValue(true)
+    list.mockResolvedValue([{ ...savedCredential }])
+    totpStatus.mockResolvedValueOnce({ enabled: false, feature_enabled: true })
+
+    const lockedWrapper = mount(ProfilePasskeyCard, {
+      props: { enabled: true, requireTotpBeforeAdd: true, totpRefreshKey: 0 },
+      global: { stubs: { teleport: true } },
+    })
+    await flushPromises()
+    expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(false)
+    // Existing credentials remain visible for management/deletion.
+    expect(lockedWrapper.text()).toContain('ios')
+
+    // Completing TOTP setup on the same page bumps totpRefreshKey and unlocks Passkey creation live.
+    totpStatus.mockResolvedValueOnce({ enabled: true, feature_enabled: true })
+    await lockedWrapper.setProps({ totpRefreshKey: 1 })
+    await flushPromises()
+    expect(lockedWrapper.find('[data-test="passkey-add"]').exists()).toBe(true)
+    lockedWrapper.unmount()
+  })
+})

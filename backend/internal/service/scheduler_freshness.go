@@ -103,6 +103,46 @@ type schedulerSnapshotOnlyContextKey struct{}
 // same snapshot-only contract as account selection.
 type schedulerSnapshotServiceContextKey struct{}
 
+// schedulerHydratedCacheContextKey stores a lightweight per-request hydrated
+// account map so snapshot-only requests (which do not install a durable
+// schedulerFreshnessRequest) still reuse an account fetched during sticky
+// validation when hydrateSelectedAccount runs milliseconds later.
+type schedulerHydratedCacheContextKey struct{}
+
+type schedulerHydratedCache struct {
+	mu       sync.Mutex
+	accounts map[int64]Account
+}
+
+func withSchedulerHydratedCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, ok := ctx.Value(schedulerHydratedCacheContextKey{}).(*schedulerHydratedCache); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, schedulerHydratedCacheContextKey{}, &schedulerHydratedCache{
+		accounts: make(map[int64]Account, 2),
+	})
+}
+
+func resetSchedulerHydratedCache(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, schedulerHydratedCacheContextKey{}, &schedulerHydratedCache{
+		accounts: make(map[int64]Account, 2),
+	})
+}
+
+func schedulerHydratedCacheFromContext(ctx context.Context) *schedulerHydratedCache {
+	if ctx == nil {
+		return nil
+	}
+	cache, _ := ctx.Value(schedulerHydratedCacheContextKey{}).(*schedulerHydratedCache)
+	return cache
+}
+
 // schedulerFreshnessFallbackContextKey opts a request into the durable
 // freshness projection.  It is intentionally private; production callers
 // should use the explicit recovery helpers below rather than enabling this on
@@ -197,6 +237,7 @@ func withSchedulerRequestMode(ctx context.Context, accountRepo AccountRepository
 		return ctx
 	}
 	ctx = withSchedulerSnapshotService(ctx, snapshot)
+	ctx = withSchedulerHydratedCache(ctx)
 	if group, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(group) {
 		snapshot.seedCachedGroup(group)
 	}
@@ -309,29 +350,81 @@ func (r *schedulerFreshnessRequest) enabled() bool {
 // commonly validates a sticky account before the final result is built; the
 // final hydration step must not read the same snapshot entry again.
 func schedulerHydratedAccount(ctx context.Context, accountID int64) (*Account, bool) {
-	state := schedulerFreshnessFromContext(ctx)
-	if state == nil || !state.enabled() || accountID <= 0 {
+	return lookupSchedulerHydratedAccount(ctx, accountID, false)
+}
+
+func schedulerHydratedAccountReadOnly(ctx context.Context, accountID int64) (*Account, bool) {
+	return lookupSchedulerHydratedAccount(ctx, accountID, true)
+}
+
+func lookupSchedulerHydratedAccount(ctx context.Context, accountID int64, readOnly bool) (*Account, bool) {
+	if accountID <= 0 {
 		return nil, false
 	}
-	state.mu.Lock()
-	account, ok := state.hydrated[accountID]
-	state.mu.Unlock()
-	if !ok {
-		return nil, false
+	materialize := func(account *Account) *Account {
+		if readOnly {
+			cp := *account
+			return &cp
+		}
+		clone := cloneSnapshotAccount(account)
+		return &clone
 	}
-	clone := cloneSnapshotAccount(&account)
-	return &clone, true
+	if state := schedulerFreshnessFromContext(ctx); state != nil && state.enabled() {
+		state.mu.Lock()
+		account, ok := state.hydrated[accountID]
+		state.mu.Unlock()
+		if ok {
+			return materialize(&account), true
+		}
+	}
+	if cache := schedulerHydratedCacheFromContext(ctx); cache != nil {
+		cache.mu.Lock()
+		account, ok := cache.accounts[accountID]
+		cache.mu.Unlock()
+		if ok {
+			return materialize(&account), true
+		}
+	}
+	return nil, false
 }
 
 func rememberSchedulerHydratedAccount(ctx context.Context, account *Account) {
-	state := schedulerFreshnessFromContext(ctx)
-	if state == nil || !state.enabled() || account == nil || account.ID <= 0 {
+	storeSchedulerHydratedAccount(ctx, account, false)
+}
+
+// rememberSchedulerHydratedAccountReadOnly caches an immutable read-only
+// snapshot view within the request without deep-cloning its JSON maps; final
+// selection hydration still returns an isolated clone via schedulerHydratedAccount.
+func rememberSchedulerHydratedAccountReadOnly(ctx context.Context, account *Account) {
+	storeSchedulerHydratedAccount(ctx, account, true)
+}
+
+func storeSchedulerHydratedAccount(ctx context.Context, account *Account, readOnly bool) {
+	if account == nil || account.ID <= 0 {
 		return
 	}
-	clone := cloneSnapshotAccount(account)
-	state.mu.Lock()
-	state.hydrated[account.ID] = clone
-	state.mu.Unlock()
+	materialize := func() Account {
+		if readOnly {
+			return *account
+		}
+		return cloneSnapshotAccount(account)
+	}
+	if state := schedulerFreshnessFromContext(ctx); state != nil && state.enabled() {
+		stored := materialize()
+		state.mu.Lock()
+		state.hydrated[account.ID] = stored
+		state.mu.Unlock()
+		return
+	}
+	if cache := schedulerHydratedCacheFromContext(ctx); cache != nil {
+		stored := materialize()
+		cache.mu.Lock()
+		if cache.accounts == nil {
+			cache.accounts = make(map[int64]Account, 2)
+		}
+		cache.accounts[account.ID] = stored
+		cache.mu.Unlock()
+	}
 }
 
 // withSchedulerFreshnessAccounts extends an existing request projection (or

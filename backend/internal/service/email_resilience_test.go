@@ -125,13 +125,13 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			return
 		}
 		upper := strings.ToUpper(strings.TrimSpace(line))
-		authResp, mailResp, rcptResp, dataResp, closeOnData, dataDelay, onRcpt, onData := s.responses()
+		authResp, mailResp, _, dataResp, closeOnData, dataDelay, onRcpt, onData := s.responses()
 		if mailResp == "" {
 			mailResp = "250 ok"
 		}
 		switch {
 		case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
-			if !(writeLine("250-test.smtp") && writeLine("250-AUTH PLAIN LOGIN") && writeLine("250 8BITMIME")) {
+			if !writeLine("250-test.smtp") || !writeLine("250-AUTH PLAIN LOGIN") || !writeLine("250 8BITMIME") {
 				return
 			}
 		case strings.HasPrefix(upper, "AUTH"):
@@ -146,7 +146,7 @@ func (s *programmableSMTPServer) handle(conn net.Conn) {
 			if onRcpt != nil {
 				onRcpt()
 			}
-			_, _, rcptResp, _, _, _, _, _ = s.responses()
+			_, _, rcptResp, _, _, _, _, _ := s.responses()
 			if !writeLine(rcptResp) {
 				return
 			}
@@ -422,6 +422,37 @@ func TestSMTPRelayPool_WeightedRoundRobinSamePriorityTier(t *testing.T) {
 	}
 	require.Equal(t, int64(2), srvA.sent.Load())
 	require.Equal(t, int64(4), srvB.sent.Load())
+}
+
+func TestSMTPRelayPool_SmoothWeightedRoundRobinInterleavesTraffic(t *testing.T) {
+	t.Run("equal weights > 1 strictly alternate instead of bursting", func(t *testing.T) {
+		pool := newSMTPRelayPool()
+		tier := []SMTPRelayConfig{
+			{ID: "a", Host: "a.example.test", Port: 587, Weight: 3},
+			{ID: "b", Host: "b.example.test", Port: 587, Weight: 3},
+		}
+		got := make([]string, 0, 6)
+		for i := 0; i < 6; i++ {
+			ordered := pool.orderTier(10, false, tier, SMTPDispatchStrategyWeightedRoundRobin)
+			got = append(got, ordered[0].ID)
+		}
+		require.Equal(t, []string{"a", "b", "a", "b", "a", "b"}, got)
+	})
+
+	t.Run("5:1:1 smooth weighted sequence spreads picks without bursting 5 in a row", func(t *testing.T) {
+		pool := newSMTPRelayPool()
+		tier := []SMTPRelayConfig{
+			{ID: "a", Host: "a.example.test", Port: 587, Weight: 5},
+			{ID: "b", Host: "b.example.test", Port: 587, Weight: 1},
+			{ID: "c", Host: "c.example.test", Port: 587, Weight: 1},
+		}
+		got := make([]string, 0, 7)
+		for i := 0; i < 7; i++ {
+			ordered := pool.orderTier(10, false, tier, SMTPDispatchStrategyWeightedRoundRobin)
+			got = append(got, ordered[0].ID)
+		}
+		require.Equal(t, []string{"a", "a", "b", "a", "c", "a", "a"}, got)
+	})
 }
 
 func TestSMTPRelayPool_PerRelayRateLimitAndTransactionalSoftCapBypass(t *testing.T) {

@@ -69,6 +69,12 @@ const (
 	FieldRpmLimit = "rpm_limit"
 	// FieldSubsiteID holds the string denoting the subsite_id field in the database.
 	FieldSubsiteID = "subsite_id"
+	// FieldSubsiteBoundAt holds the string denoting the subsite_bound_at field in the database.
+	FieldSubsiteBoundAt = "subsite_bound_at"
+	// FieldSubsitePreMigrationBalance holds the string denoting the subsite_pre_migration_balance field in the database.
+	FieldSubsitePreMigrationBalance = "subsite_pre_migration_balance"
+	// FieldBalanceDisabled holds the string denoting the balance_disabled field in the database.
+	FieldBalanceDisabled = "balance_disabled"
 	// EdgeAPIKeys holds the string denoting the api_keys edge name in mutations.
 	EdgeAPIKeys = "api_keys"
 	// EdgeRedeemCodes holds the string denoting the redeem_codes edge name in mutations.
@@ -227,6 +233,9 @@ var Columns = []string{
 	FieldTotalRecharged,
 	FieldRpmLimit,
 	FieldSubsiteID,
+	FieldSubsiteBoundAt,
+	FieldSubsitePreMigrationBalance,
+	FieldBalanceDisabled,
 }
 
 var (
@@ -303,6 +312,10 @@ var (
 	DefaultTotalRecharged float64
 	// DefaultRpmLimit holds the default value on creation for the "rpm_limit" field.
 	DefaultRpmLimit int
+	// DefaultSubsitePreMigrationBalance holds the default value on creation for the "subsite_pre_migration_balance" field.
+	DefaultSubsitePreMigrationBalance float64
+	// DefaultBalanceDisabled holds the default value on creation for the "balance_disabled" field.
+	DefaultBalanceDisabled bool
 )
 
 // OrderOption defines the ordering options for the User queries.
@@ -446,6 +459,21 @@ func ByRpmLimit(opts ...sql.OrderTermOption) OrderOption {
 // BySubsiteID orders the results by the subsite_id field.
 func BySubsiteID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldSubsiteID, opts...).ToFunc()
+}
+
+// BySubsiteBoundAt orders the results by the subsite_bound_at field.
+func BySubsiteBoundAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteBoundAt, opts...).ToFunc()
+}
+
+// BySubsitePreMigrationBalance orders the results by the subsite_pre_migration_balance field.
+func BySubsitePreMigrationBalance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsitePreMigrationBalance, opts...).ToFunc()
+}
+
+// ByBalanceDisabled orders the results by the balance_disabled field.
+func ByBalanceDisabled(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBalanceDisabled, opts...).ToFunc()
 }
 
 // ByAPIKeysCount orders the results by api_keys count.

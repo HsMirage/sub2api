@@ -60,6 +60,7 @@ type adminSubsiteItemDTO struct {
 	FooterText              string                  `json:"footer_text,omitempty"`
 	ModelPlazaDescription   string                  `json:"model_plaza_description,omitempty"`
 	RebateMode              string                  `json:"rebate_mode"`
+	MainSiteAffPolicy       string                  `json:"main_site_aff_policy"`
 	MaxMarkupRatio          float64                 `json:"max_markup_ratio"`
 	CommissionFreezeDays    int                     `json:"commission_freeze_days"`
 	DailyTransferLimit      float64                 `json:"daily_transfer_limit"`
@@ -69,7 +70,9 @@ type adminSubsiteItemDTO struct {
 	DownstreamUsersCount    int64                   `json:"downstream_users_count"`
 	AvailableCommission     float64                 `json:"available_commission"`
 	FrozenCommission        float64                 `json:"frozen_commission"`
+	PendingWithdrawal       float64                 `json:"pending_withdrawal"`
 	TotalEarned             float64                 `json:"total_earned"`
+	TotalWithdrawn          float64                 `json:"total_withdrawn"`
 	DebtBalance             float64                 `json:"debt_balance"`
 	CreatedAt               time.Time               `json:"created_at"`
 	UpdatedAt               time.Time               `json:"updated_at"`
@@ -85,6 +88,7 @@ type adminSubsiteConfigDTO struct {
 	AutoApprove          bool    `json:"auto_approve"`
 	MinTotalRecharged    float64 `json:"min_total_recharged"`
 	BalanceFee           float64 `json:"balance_fee"`
+	MinWithdrawalAmount  float64 `json:"min_withdrawal_amount"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -200,6 +204,7 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		FooterText:              v.Subsite.FooterText,
 		ModelPlazaDescription:   v.Subsite.ModelPlazaDescription,
 		RebateMode:              v.Subsite.RebateMode,
+		MainSiteAffPolicy:       v.Subsite.EffectiveMainSiteAffPolicy(),
 		MaxMarkupRatio:          v.Subsite.MaxMarkupRatio,
 		CommissionFreezeDays:    v.Subsite.CommissionFreezeDays,
 		DailyTransferLimit:      v.Subsite.DailyTransferLimit,
@@ -209,7 +214,9 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		DownstreamUsersCount:    v.DownstreamUsersCount,
 		AvailableCommission:     v.Wallet.AvailableCommission,
 		FrozenCommission:        v.Wallet.FrozenCommission,
+		PendingWithdrawal:       v.Wallet.PendingWithdrawal,
 		TotalEarned:             v.Wallet.TotalEarned,
+		TotalWithdrawn:          v.Wallet.TotalWithdrawn,
 		DebtBalance:             v.Wallet.DebtBalance,
 		CreatedAt:               v.Subsite.CreatedAt,
 		UpdatedAt:               v.Subsite.UpdatedAt,
@@ -297,6 +304,7 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		AutoApprove:          selfApplyCfg.AutoApprove,
 		MinTotalRecharged:    selfApplyCfg.MinTotalRecharged,
 		BalanceFee:           selfApplyCfg.BalanceFee,
+		MinWithdrawalAmount:  selfApplyCfg.MinWithdrawalAmount,
 	})
 }
 
@@ -307,27 +315,31 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		CnameTarget       *string  `json:"cname_target"`
-		SelfApplyEnabled  *bool    `json:"self_apply_enabled"`
-		AutoApprove       *bool    `json:"auto_approve"`
-		MinTotalRecharged *float64 `json:"min_total_recharged"`
-		BalanceFee        *float64 `json:"balance_fee"`
+		CnameTarget         *string  `json:"cname_target"`
+		SelfApplyEnabled    *bool    `json:"self_apply_enabled"`
+		AutoApprove         *bool    `json:"auto_approve"`
+		MinTotalRecharged   *float64 `json:"min_total_recharged"`
+		BalanceFee          *float64 `json:"balance_fee"`
+		MinWithdrawalAmount *float64 `json:"min_withdrawal_amount"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
-	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil && req.MinTotalRecharged == nil && req.BalanceFee == nil {
+	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil &&
+		req.MinTotalRecharged == nil && req.BalanceFee == nil && req.MinWithdrawalAmount == nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
 	}
 	selfApplyUpdate := service.SubsiteSelfApplyConfigUpdate{
-		SelfApplyEnabled:  req.SelfApplyEnabled,
-		AutoApprove:       req.AutoApprove,
-		MinTotalRecharged: req.MinTotalRecharged,
-		BalanceFee:        req.BalanceFee,
+		SelfApplyEnabled:    req.SelfApplyEnabled,
+		AutoApprove:         req.AutoApprove,
+		MinTotalRecharged:   req.MinTotalRecharged,
+		BalanceFee:          req.BalanceFee,
+		MinWithdrawalAmount: req.MinWithdrawalAmount,
 	}
-	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.AutoApprove != nil || req.MinTotalRecharged != nil || req.BalanceFee != nil
+	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.AutoApprove != nil ||
+		req.MinTotalRecharged != nil || req.BalanceFee != nil || req.MinWithdrawalAmount != nil
 	if hasSelfApplyUpdate {
 		if err := service.ValidateSelfApplyConfigUpdate(selfApplyUpdate); err != nil {
 			response.ErrorFrom(c, err)
@@ -354,6 +366,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		AutoApprove:          updated.SelfApplyConfig.AutoApprove,
 		MinTotalRecharged:    updated.SelfApplyConfig.MinTotalRecharged,
 		BalanceFee:           updated.SelfApplyConfig.BalanceFee,
+		MinWithdrawalAmount:  updated.SelfApplyConfig.MinWithdrawalAmount,
 	})
 }
 
@@ -417,6 +430,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		SiteName             string   `json:"site_name" binding:"required"`
 		InitialDomain        string   `json:"initial_domain"`
 		RebateMode           string   `json:"rebate_mode"`
+		MainSiteAffPolicy    string   `json:"main_site_aff_policy"`
 		MaxMarkupRatio       float64  `json:"max_markup_ratio"`
 		CommissionFreezeDays *int     `json:"commission_freeze_days"`
 		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
@@ -432,6 +446,7 @@ func (h *SubsiteHandler) Create(c *gin.Context) {
 		SiteName:             req.SiteName,
 		InitialDomain:        req.InitialDomain,
 		RebateMode:           req.RebateMode,
+		MainSiteAffPolicy:    req.MainSiteAffPolicy,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
 		DailyTransferLimit:   req.DailyTransferLimit,
@@ -582,6 +597,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	var req struct {
 		SiteName             *string  `json:"site_name"`
 		RebateMode           *string  `json:"rebate_mode"`
+		MainSiteAffPolicy    *string  `json:"main_site_aff_policy"`
 		MaxMarkupRatio       *float64 `json:"max_markup_ratio"`
 		CommissionFreezeDays *int     `json:"commission_freeze_days"`
 		DailyTransferLimit   *float64 `json:"daily_transfer_limit"`
@@ -595,6 +611,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	updated, err := h.consoleSvc.SubsiteService().AdminUpdateSubsiteConfig(c.Request.Context(), id, service.SubsiteAdminConfigUpdateInput{
 		SiteName:             req.SiteName,
 		RebateMode:           req.RebateMode,
+		MainSiteAffPolicy:    req.MainSiteAffPolicy,
 		MaxMarkupRatio:       req.MaxMarkupRatio,
 		CommissionFreezeDays: req.CommissionFreezeDays,
 		DailyTransferLimit:   req.DailyTransferLimit,
@@ -606,6 +623,7 @@ func (h *SubsiteHandler) UpdatePolicy(c *gin.Context) {
 	}
 	auditDetail := map[string]any{
 		"rebate_mode":            req.RebateMode,
+		"main_site_aff_policy":   req.MainSiteAffPolicy,
 		"max_markup_ratio":       req.MaxMarkupRatio,
 		"commission_freeze_days": req.CommissionFreezeDays,
 		"daily_transfer_limit":   req.DailyTransferLimit,

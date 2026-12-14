@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -71,10 +72,221 @@ func isTransactionalEmailContext(ctx context.Context) bool {
 	return v
 }
 
-// SMTPRelayConfig describes one backup SMTP relay stored in settings[smtp_relays].
+type cloudflareEligibleEmailContextKey struct{}
+
+// WithCloudflareEligibleEmail marks a context as eligible to route through
+// platform Cloudflare Email Sending relays. Platform Cloudflare relays are
+// strictly dedicated to registration verification codes and password reset
+// emails so daily/monthly Cloudflare quota is reserved for core auth flows.
+func WithCloudflareEligibleEmail(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, cloudflareEligibleEmailContextKey{}, true)
+}
+
+func isCloudflareEligibleEmailContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(cloudflareEligibleEmailContextKey{}).(bool)
+	return v
+}
+
+// IsCloudflareEligibleEmailEvent reports whether an email notification event
+// may use platform Cloudflare Email Sending relays (registration verification
+// code and password reset only).
+func IsCloudflareEligibleEmailEvent(event string) bool {
+	switch strings.ToLower(strings.TrimSpace(event)) {
+	case NotificationEmailEventAuthVerifyCode, NotificationEmailEventAuthPasswordReset:
+		return true
+	default:
+		return false
+	}
+}
+
+type deprioritizedRelayIDsContextKey struct{}
+
+// WithDeprioritizedRelayIDs marks relay IDs that were already used for an earlier
+// delivery attempt of the same verification code or password reset request.
+// On resends, the platform relay pool prefers untried healthy relays first and
+// keeps previously-tried relays as ordered fallbacks (oldest-tried first) so a
+// silent downstream bounce/spam-drop on one provider does not trap retries on
+// the exact same relay.
+func WithDeprioritizedRelayIDs(ctx context.Context, relayIDs []string) context.Context {
+	if len(relayIDs) == 0 {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleaned := make([]string, 0, len(relayIDs))
+	for _, id := range relayIDs {
+		if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, deprioritizedRelayIDsContextKey{}, cleaned)
+}
+
+func deprioritizedRelayIDsFromContext(ctx context.Context) []string {
+	if ctx == nil {
+		return nil
+	}
+	ids, _ := ctx.Value(deprioritizedRelayIDsContextKey{}).([]string)
+	return ids
+}
+
+type deliveredRelayRecorderContextKey struct{}
+
+// WithDeliveredRelayRecorder attaches a sink that receives the platform relay ID
+// which accepted the email, allowing verification-code/reset resend flows to
+// rotate to a different relay on subsequent user retries.
+func WithDeliveredRelayRecorder(ctx context.Context, dst *string) context.Context {
+	if dst == nil {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, deliveredRelayRecorderContextKey{}, dst)
+}
+
+func recordDeliveredRelay(ctx context.Context, relayID string) {
+	if ctx == nil || strings.TrimSpace(relayID) == "" {
+		return
+	}
+	if dst, ok := ctx.Value(deliveredRelayRecorderContextKey{}).(*string); ok && dst != nil {
+		*dst = strings.TrimSpace(relayID)
+	}
+}
+
+func emailRecipientDomain(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if at := strings.LastIndexByte(trimmed, '@'); at >= 0 && at < len(trimmed)-1 {
+		return strings.ToLower(strings.Trim(trimmed[at+1:], "> \t"))
+	}
+	return ""
+}
+
+// buildTriedRelayRank maps normalized relay ID -> recency index in triedIDs.
+// Lower rank means tried earlier (preferred fallback); -1 means untried.
+func buildTriedRelayRank(triedIDs []string) map[string]int {
+	if len(triedIDs) == 0 {
+		return nil
+	}
+	ranks := make(map[string]int, len(triedIDs))
+	for idx, id := range triedIDs {
+		if norm := strings.ToLower(strings.TrimSpace(id)); norm != "" {
+			ranks[norm] = idx
+		}
+	}
+	return ranks
+}
+
+func relayTriedRank(relay SMTPRelayConfig, ranks map[string]int) int {
+	if len(ranks) == 0 {
+		return -1
+	}
+	if rank, ok := ranks[strings.ToLower(strings.TrimSpace(relay.ID))]; ok {
+		return rank
+	}
+	return -1
+}
+
+// relaySenderDomain returns the normalized lowercase domain portion of the
+// relay's effective From address (falling back to primary SMTP From when empty).
+func relaySenderDomain(relay SMTPRelayConfig, primary *SMTPConfig) string {
+	return emailRecipientDomain(relay.effectiveFrom(primary))
+}
+
+// buildTriedSenderDomains collects normalized sender domains for all relays in
+// relays that appear in triedRanks so resends can prefer an untried sender
+// domain (escaping domain-level ISP rate limits like Gmail 421 4.7.28).
+func buildTriedSenderDomains(relays []SMTPRelayConfig, primary *SMTPConfig, ranks map[string]int) map[string]struct{} {
+	if len(ranks) == 0 {
+		return nil
+	}
+	var domains map[string]struct{}
+	for _, r := range relays {
+		if relayTriedRank(r, ranks) < 0 {
+			continue
+		}
+		if dom := relaySenderDomain(r, primary); dom != "" {
+			if domains == nil {
+				domains = make(map[string]struct{}, len(ranks))
+			}
+			domains[dom] = struct{}{}
+		}
+	}
+	return domains
+}
+
+func isRelayOnFreshSenderDomain(relay SMTPRelayConfig, primary *SMTPConfig, triedDomains map[string]struct{}) bool {
+	if len(triedDomains) == 0 {
+		return false
+	}
+	dom := relaySenderDomain(relay, primary)
+	if dom == "" {
+		return false
+	}
+	_, alreadyTried := triedDomains[dom]
+	return !alreadyTried
+}
+
+// reorderRelaysForResend moves untried relays ahead of previously-tried relays.
+// Among untried relays, relays on a fresh sender domain (one not yet tried for
+// this code/reset flow) come before relays sharing an already-tried sender
+// domain, and for Cloudflare-eligible auth emails untried fresh-domain
+// Cloudflare relays are preferred ahead of untried fresh-domain SMTP relays.
+// Previously-tried relays stay ordered oldest-tried first as fallback.
+func reorderRelaysForResend(relays []SMTPRelayConfig, primary *SMTPConfig, ranks map[string]int, cloudflareEligible bool) ([]SMTPRelayConfig, map[string]struct{}) {
+	if len(relays) <= 1 || len(ranks) == 0 {
+		return relays, nil
+	}
+	triedDomains := buildTriedSenderDomains(relays, primary, ranks)
+	untriedFreshCF := make([]SMTPRelayConfig, 0, len(relays))
+	untriedFreshOther := make([]SMTPRelayConfig, 0, len(relays))
+	untriedSameDomain := make([]SMTPRelayConfig, 0, len(relays))
+	tried := make([]SMTPRelayConfig, 0, len(relays))
+	for _, r := range relays {
+		if relayTriedRank(r, ranks) >= 0 {
+			tried = append(tried, r)
+			continue
+		}
+		if isRelayOnFreshSenderDomain(r, primary, triedDomains) {
+			if cloudflareEligible && NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+				untriedFreshCF = append(untriedFreshCF, r)
+			} else {
+				untriedFreshOther = append(untriedFreshOther, r)
+			}
+		} else {
+			untriedSameDomain = append(untriedSameDomain, r)
+		}
+	}
+	if len(tried) == 0 {
+		return relays, nil
+	}
+	sort.SliceStable(tried, func(i, j int) bool {
+		return relayTriedRank(tried[i], ranks) < relayTriedRank(tried[j], ranks)
+	})
+	out := make([]SMTPRelayConfig, 0, len(relays))
+	out = append(out, untriedFreshCF...)
+	out = append(out, untriedFreshOther...)
+	out = append(out, untriedSameDomain...)
+	out = append(out, tried...)
+	return out, triedDomains
+}
+
+// SMTPRelayConfig describes one backup email relay stored in settings[smtp_relays].
 type SMTPRelayConfig struct {
 	ID                      string `json:"id"`
 	Name                    string `json:"name"`
+	Provider                string `json:"provider,omitempty"`
+	AccountID               string `json:"account_id,omitempty"`
 	Enabled                 bool   `json:"enabled"`
 	Priority                int    `json:"priority"`
 	Weight                  int    `json:"weight"`
@@ -91,10 +303,12 @@ type SMTPRelayConfig struct {
 	MaxPerHour              int    `json:"max_per_hour"`
 }
 
-// SMTPRelayStatus describes live runtime health and throughput stats for an SMTP relay.
+// SMTPRelayStatus describes live runtime health and throughput stats for an email relay.
 type SMTPRelayStatus struct {
 	ID                  string     `json:"id"`
 	Name                string     `json:"name"`
+	Provider            string     `json:"provider"`
+	AccountID           string     `json:"account_id,omitempty"`
 	Host                string     `json:"host"`
 	Port                int        `json:"port"`
 	Priority            int        `json:"priority"`
@@ -147,6 +361,22 @@ func SameSMTPOrigin(hostA string, portA int, hostB string, portB int) bool {
 	return a == b && portA == portB
 }
 
+// SameSMTPRelayOrigin compares two relay origins to enforce credential-origin binding
+// across both SMTP (host, port) and Cloudflare Email Service (account_id).
+func SameSMTPRelayOrigin(a, b SMTPRelayConfig) bool {
+	provA := NormalizeEmailRelayProvider(a.Provider)
+	provB := NormalizeEmailRelayProvider(b.Provider)
+	if provA != provB {
+		return false
+	}
+	if provA == EmailRelayProviderCloudflare {
+		accA := strings.TrimSpace(a.AccountID)
+		accB := strings.TrimSpace(b.AccountID)
+		return accA != "" && accB != "" && strings.EqualFold(accA, accB)
+	}
+	return SameSMTPOrigin(a.Host, a.Port, b.Host, b.Port)
+}
+
 // GenerateSMTPRelayID generates a short random identifier for a newly added relay.
 func GenerateSMTPRelayID() string {
 	b := make([]byte, 6)
@@ -159,6 +389,8 @@ func GenerateSMTPRelayID() string {
 func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRelayConfig {
 	item.ID = strings.TrimSpace(item.ID)
 	item.Name = strings.TrimSpace(item.Name)
+	item.Provider = NormalizeEmailRelayProvider(item.Provider)
+	item.AccountID = strings.TrimSpace(item.AccountID)
 	item.Host = strings.TrimSpace(item.Host)
 	item.Username = strings.TrimSpace(item.Username)
 	item.Password = strings.TrimSpace(item.Password)
@@ -176,10 +408,18 @@ func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRel
 	} else if item.Weight > maxSMTPRelayWeight {
 		item.Weight = maxSMTPRelayWeight
 	}
-	if item.Port <= 0 {
-		item.Port = 587
-	} else if item.Port > 65535 {
-		item.Port = 65535
+	if item.Provider == EmailRelayProviderCloudflare {
+		item.Host = cloudflareEmailAPIHost
+		item.Port = 443
+		item.Username = ""
+		item.UseTLS = true
+	} else {
+		item.AccountID = ""
+		if item.Port <= 0 {
+			item.Port = 587
+		} else if item.Port > 65535 {
+			item.Port = 65535
+		}
 	}
 	if item.MaxPerMinute < 0 {
 		item.MaxPerMinute = 0
@@ -198,6 +438,8 @@ func normalizeSMTPRelayItem(item SMTPRelayConfig, priorityExplicit bool) SMTPRel
 type rawSMTPRelayJSON struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	Provider     string `json:"provider,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
 	Enabled      bool   `json:"enabled"`
 	Priority     *int   `json:"priority"`
 	Weight       int    `json:"weight"`
@@ -309,6 +551,8 @@ func parseSMTPRelays(raw string, mode smtpRelayParseMode) ([]SMTPRelayConfig, ma
 		item := normalizeSMTPRelayItem(SMTPRelayConfig{
 			ID:           id,
 			Name:         r.Name,
+			Provider:     r.Provider,
+			AccountID:    r.AccountID,
 			Enabled:      r.Enabled,
 			Priority:     priority,
 			Weight:       r.Weight,
@@ -396,7 +640,56 @@ func (r SMTPRelayConfig) effectiveMaxPerHour() int {
 	return defaultSMTPRelayMaxPerHour
 }
 
+func (r SMTPRelayConfig) effectiveFrom(primary *SMTPConfig) string {
+	if from := strings.TrimSpace(r.From); from != "" {
+		return from
+	}
+	if primary != nil {
+		return strings.TrimSpace(primary.From)
+	}
+	return ""
+}
+
+func (r SMTPRelayConfig) isConfigured(primary *SMTPConfig) bool {
+	if NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+		return IsValidCloudflareAccountID(r.AccountID) &&
+			strings.TrimSpace(r.Password) != "" &&
+			r.effectiveFrom(primary) != ""
+	}
+	return strings.TrimSpace(r.Host) != ""
+}
+
+func (r SMTPRelayConfig) configFingerprint(primary *SMTPConfig) string {
+	passHash := sha256.Sum256([]byte(strings.TrimSpace(r.Password)))
+	provider := NormalizeEmailRelayProvider(r.Provider)
+	from := strings.ToLower(r.effectiveFrom(primary))
+	if provider == EmailRelayProviderCloudflare {
+		return fmt.Sprintf("cf|%t|%s|%s|%x",
+			r.Enabled,
+			strings.ToLower(strings.TrimSpace(r.AccountID)),
+			from,
+			passHash[:8],
+		)
+	}
+	port := r.Port
+	if port <= 0 {
+		port = 587
+	}
+	return fmt.Sprintf("smtp|%t|%s:%d|%s|%s|%t|%x",
+		r.Enabled,
+		strings.ToLower(strings.TrimSpace(r.Host)),
+		port,
+		strings.TrimSpace(r.Username),
+		from,
+		r.UseTLS,
+		passHash[:8],
+	)
+}
+
 func (r SMTPRelayConfig) runtimeKey() string {
+	if NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+		return strings.ToLower(strings.TrimSpace(r.ID)) + "|cloudflare:" + strings.ToLower(strings.TrimSpace(r.AccountID))
+	}
 	port := r.Port
 	if port <= 0 {
 		port = 587
@@ -405,19 +698,30 @@ func (r SMTPRelayConfig) runtimeKey() string {
 }
 
 func (r SMTPRelayConfig) toSMTPConfig(primary *SMTPConfig) *SMTPConfig {
-	from := strings.TrimSpace(r.From)
+	from := r.effectiveFrom(primary)
 	fromName := strings.TrimSpace(r.FromName)
-	if from == "" && primary != nil {
-		from = primary.From
-	}
 	if fromName == "" && primary != nil {
 		fromName = primary.FromName
+	}
+	provider := NormalizeEmailRelayProvider(r.Provider)
+	if provider == EmailRelayProviderCloudflare {
+		return &SMTPConfig{
+			Provider:  EmailRelayProviderCloudflare,
+			AccountID: strings.TrimSpace(r.AccountID),
+			Host:      cloudflareEmailAPIHost,
+			Port:      443,
+			Password:  strings.TrimSpace(r.Password),
+			From:      from,
+			FromName:  fromName,
+			UseTLS:    true,
+		}
 	}
 	port := r.Port
 	if port <= 0 {
 		port = 587
 	}
 	return &SMTPConfig{
+		Provider: EmailRelayProviderSMTP,
 		Host:     strings.TrimSpace(r.Host),
 		Port:     port,
 		Username: strings.TrimSpace(r.Username),
@@ -437,6 +741,7 @@ type smtpPoolSnapshot struct {
 }
 
 type smtpRelayRuntimeState struct {
+	configFingerprint   string
 	consecutiveFailures int
 	cooldownUntil       time.Time
 	lastErrorClass      string
@@ -445,17 +750,22 @@ type smtpRelayRuntimeState struct {
 	failedTimestamps    []time.Time
 }
 
+type wrrTierKey struct {
+	priority   int
+	cloudflare bool
+}
+
 type smtpRelayPool struct {
 	mu         sync.Mutex
 	states     map[string]*smtpRelayRuntimeState
-	wrrCursors map[int]uint64
+	wrrWeights map[wrrTierKey]map[string]int
 	now        func() time.Time
 }
 
 func newSMTPRelayPool() *smtpRelayPool {
 	return &smtpRelayPool{
 		states:     make(map[string]*smtpRelayRuntimeState),
-		wrrCursors: make(map[int]uint64),
+		wrrWeights: make(map[wrrTierKey]map[string]int),
 		now:        time.Now,
 	}
 }
@@ -508,62 +818,112 @@ func countTimestampsSince(ts []time.Time, cutoff time.Time) int {
 	return count
 }
 
-func (p *smtpRelayPool) orderTier(priority int, tier []SMTPRelayConfig, strategy string) []SMTPRelayConfig {
+func (p *smtpRelayPool) orderTier(priority int, tierIsCF bool, tier []SMTPRelayConfig, strategy string) []SMTPRelayConfig {
 	out := make([]SMTPRelayConfig, len(tier))
 	copy(out, tier)
 	if len(out) <= 1 || strategy != SMTPDispatchStrategyWeightedRoundRobin {
 		return out
 	}
 	totalWeight := 0
-	for _, r := range out {
+	weights := make([]int, len(out))
+	keys := make([]string, len(out))
+	for i, r := range out {
 		w := r.Weight
 		if w <= 0 {
 			w = 1
 		}
+		weights[i] = w
+		keys[i] = r.runtimeKey()
 		totalWeight += w
 	}
 	if totalWeight <= 0 {
 		return out
 	}
 
+	// Nginx-style smooth weighted round-robin: advance each relay's current weight
+	// by its configured weight, pick the highest current weight as primary, subtract
+	// totalWeight from the winner, and order remaining failover candidates by
+	// descending current weight so traffic interleaves smoothly instead of bursting.
+	tierKey := wrrTierKey{priority: priority, cloudflare: tierIsCF}
 	p.mu.Lock()
-	if p.wrrCursors == nil {
-		p.wrrCursors = make(map[int]uint64)
+	if p.wrrWeights == nil {
+		p.wrrWeights = make(map[wrrTierKey]map[string]int)
 	}
-	cursor := p.wrrCursors[priority]
-	p.wrrCursors[priority] = cursor + 1
+	cwMap := p.wrrWeights[tierKey]
+	if cwMap == nil {
+		cwMap = make(map[string]int, len(out))
+		p.wrrWeights[tierKey] = cwMap
+	}
+	bestIdx := 0
+	bestCW := 0
+	for i, key := range keys {
+		cw := cwMap[key] + weights[i]
+		cwMap[key] = cw
+		if i == 0 || cw > bestCW {
+			bestIdx = i
+			bestCW = cw
+		}
+	}
+	cwMap[keys[bestIdx]] -= totalWeight
+
+	snapshotCW := make([]int, len(out))
+	for i, key := range keys {
+		snapshotCW[i] = cwMap[key]
+	}
+	if len(cwMap) > len(out) {
+		active := make(map[string]struct{}, len(keys))
+		for _, key := range keys {
+			active[key] = struct{}{}
+		}
+		for key := range cwMap {
+			if _, ok := active[key]; !ok {
+				delete(cwMap, key)
+			}
+		}
+	}
 	p.mu.Unlock()
 
-	slot := int(cursor % uint64(totalWeight))
-	startIdx := 0
-	acc := 0
-	for i, r := range out {
-		w := r.Weight
-		if w <= 0 {
-			w = 1
-		}
-		acc += w
-		if slot < acc {
-			startIdx = i
-			break
-		}
+	orderIdx := make([]int, len(out))
+	for i := range out {
+		orderIdx[i] = i
 	}
-	if startIdx == 0 {
-		return out
+	sort.SliceStable(orderIdx, func(a, b int) bool {
+		ia, ib := orderIdx[a], orderIdx[b]
+		if ia == bestIdx {
+			return true
+		}
+		if ib == bestIdx {
+			return false
+		}
+		return snapshotCW[ia] > snapshotCW[ib]
+	})
+	ordered := make([]SMTPRelayConfig, len(out))
+	for pos, idx := range orderIdx {
+		ordered[pos] = out[idx]
 	}
-	rotated := make([]SMTPRelayConfig, 0, len(out))
-	rotated = append(rotated, out[startIdx:]...)
-	rotated = append(rotated, out[:startIdx]...)
-	return rotated
+	return ordered
+}
+
+func syncRelayConfigLocked(st *smtpRelayRuntimeState, fp string) {
+	if fp == "" {
+		return
+	}
+	if st.configFingerprint != "" && st.configFingerprint != fp {
+		st.consecutiveFailures = 0
+		st.cooldownUntil = time.Time{}
+		st.lastErrorClass = ""
+	}
+	st.configFingerprint = fp
 }
 
 // tryAcquireSlot atomically checks relay cooldown and per-minute/per-hour caps
 // (including currently in-flight sends) and reserves one slot when admitted.
 // When bypassSoftCap is true, soft minute/hour caps are ignored (still respects cooldown).
-func (p *smtpRelayPool) tryAcquireSlot(relay SMTPRelayConfig, now time.Time, bypassSoftCap bool) (acquired bool, inCooldown bool, rateLimited bool, hourlyLoad int) {
+func (p *smtpRelayPool) tryAcquireSlot(relay SMTPRelayConfig, primary *SMTPConfig, now time.Time, bypassSoftCap bool) (acquired bool, inCooldown bool, rateLimited bool, hourlyLoad int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.stateLocked(relay.runtimeKey())
+	syncRelayConfigLocked(st, relay.configFingerprint(primary))
 	hourCutoff := now.Add(-time.Hour)
 	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
 	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
@@ -624,10 +984,11 @@ func (p *smtpRelayPool) recordFailure(relay SMTPRelayConfig, errClass string, in
 	return cooldown
 }
 
-func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, now time.Time) SMTPRelayStatus {
+func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, primary *SMTPConfig, now time.Time) SMTPRelayStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	st := p.stateLocked(relay.runtimeKey())
+	syncRelayConfigLocked(st, relay.configFingerprint(primary))
 	hourCutoff := now.Add(-time.Hour)
 	st.sentTimestamps = pruneTimestampsOlderThan(st.sentTimestamps, hourCutoff)
 	st.failedTimestamps = pruneTimestampsOlderThan(st.failedTimestamps, hourCutoff)
@@ -636,12 +997,14 @@ func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, now time.Time) SMTPRela
 	status := SMTPRelayStatus{
 		ID:                  relay.ID,
 		Name:                relay.Name,
+		Provider:            NormalizeEmailRelayProvider(relay.Provider),
+		AccountID:           relay.AccountID,
 		Host:                relay.Host,
 		Port:                relay.Port,
 		Priority:            relay.Priority,
 		Weight:              relay.Weight,
 		Enabled:             relay.Enabled,
-		Healthy:             relay.Enabled && strings.TrimSpace(relay.Host) != "" && !inCooldown,
+		Healthy:             relay.Enabled && relay.isConfigured(primary) && !inCooldown,
 		ConsecutiveFailures: st.consecutiveFailures,
 		LastErrorClass:      st.lastErrorClass,
 		SentLastMinute:      countTimestampsSince(st.sentTimestamps, now.Add(-time.Minute)),
@@ -656,11 +1019,17 @@ func (p *smtpRelayPool) statusFor(relay SMTPRelayConfig, now time.Time) SMTPRela
 }
 
 func smtpCooldownForFailure(consecutiveFailures int, initialCooldown time.Duration) time.Duration {
+	if consecutiveFailures <= 1 && initialCooldown > 0 {
+		return initialCooldown
+	}
 	startIdx := 0
 	for i, step := range smtpRelayCooldownLadder {
 		if step >= initialCooldown {
 			startIdx = i
 			break
+		}
+		if i == len(smtpRelayCooldownLadder)-1 {
+			startIdx = i
 		}
 	}
 	idx := startIdx + consecutiveFailures - 1
@@ -670,7 +1039,11 @@ func smtpCooldownForFailure(consecutiveFailures int, initialCooldown time.Durati
 	if idx >= len(smtpRelayCooldownLadder) {
 		idx = len(smtpRelayCooldownLadder) - 1
 	}
-	return smtpRelayCooldownLadder[idx]
+	cooldown := smtpRelayCooldownLadder[idx]
+	if initialCooldown > cooldown {
+		return initialCooldown
+	}
+	return cooldown
 }
 
 // stripAngleBracketAddresses removes echoed SMTP addresses like "<rate@example.com>"
@@ -709,6 +1082,10 @@ func classifySMTPError(err error, recipients ...string) (class string, recipient
 	}
 	if isSMTPSecurityRejection(err) {
 		return "policy_blocked", false, 10 * time.Minute
+	}
+	var cfErr *cloudflareEmailAPIError
+	if errors.As(err, &cfErr) && cfErr != nil {
+		return classifyCloudflareEmailAPIError(cfErr)
 	}
 
 	msg := strings.ToLower(err.Error())
@@ -943,6 +1320,7 @@ func buildEffectiveSMTPRelays(snap *smtpPoolSnapshot, includeDisabled bool) []SM
 		relays = append(relays, SMTPRelayConfig{
 			ID:                 SMTPPrimaryRelayID,
 			Name:               "Primary SMTP",
+			Provider:           EmailRelayProviderSMTP,
 			Enabled:            true,
 			Priority:           0,
 			Weight:             defaultSMTPRelayWeight,
@@ -960,7 +1338,7 @@ func buildEffectiveSMTPRelays(snap *smtpPoolSnapshot, includeDisabled bool) []SM
 	}
 	seen := map[string]struct{}{SMTPPrimaryRelayID: {}}
 	for _, r := range snap.relays {
-		if !includeDisabled && (!r.Enabled || strings.TrimSpace(r.Host) == "") {
+		if !includeDisabled && (!r.Enabled || !r.isConfigured(snap.primary)) {
 			continue
 		}
 		idKey := strings.ToLower(strings.TrimSpace(r.ID))
@@ -994,7 +1372,7 @@ func (s *EmailService) GetSMTPRelayStatuses(ctx context.Context) []SMTPRelayStat
 	all := buildEffectiveSMTPRelays(snap, true)
 	statuses := make([]SMTPRelayStatus, 0, len(all))
 	for _, r := range all {
-		statuses = append(statuses, pool.statusFor(r, now))
+		statuses = append(statuses, pool.statusFor(r, snap.primary, now))
 	}
 	return statuses
 }
@@ -1005,6 +1383,31 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 		return err
 	}
 	effective := buildEffectiveSMTPRelays(snap, false)
+	cloudflareEligible := isCloudflareEligibleEmailContext(ctx)
+	if !cloudflareEligible && len(effective) > 0 {
+		filtered := make([]SMTPRelayConfig, 0, len(effective))
+		for _, r := range effective {
+			if NormalizeEmailRelayProvider(r.Provider) == EmailRelayProviderCloudflare {
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+		effective = filtered
+	} else if cloudflareEligible && len(effective) > 1 {
+		// When an auth email (registration verify code / password reset) shares a
+		// priority tier between Cloudflare Email Sending and standard SMTP (for
+		// example, both at priority 0 because Primary SMTP is fixed at priority 0),
+		// prefer Cloudflare relays first within that priority tier and fail over to
+		// standard SMTP relays if Cloudflare is throttled or unavailable.
+		sort.SliceStable(effective, func(i, j int) bool {
+			if effective[i].Priority != effective[j].Priority {
+				return effective[i].Priority < effective[j].Priority
+			}
+			iCF := NormalizeEmailRelayProvider(effective[i].Provider) == EmailRelayProviderCloudflare
+			jCF := NormalizeEmailRelayProvider(effective[j].Provider) == EmailRelayProviderCloudflare
+			return iCF && !jCF
+		})
+	}
 	if len(effective) == 0 {
 		if len(snap.relayErrors) > 0 {
 			ids := make([]string, 0, len(snap.relayErrors))
@@ -1026,18 +1429,24 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 		return err
 	}
 	envelopeTo := recipientAddress.Address
+	recipientDomain := emailRecipientDomain(envelopeTo)
+
+	triedRanks := buildTriedRelayRank(deprioritizedRelayIDsFromContext(ctx))
+	effective, triedDomains := reorderRelaysForResend(effective, snap.primary, triedRanks, cloudflareEligible)
 
 	pool := s.ensureRelayPool()
 	transactional := isTransactionalEmailContext(ctx)
 
 	type softCappedCandidate struct {
-		relay      SMTPRelayConfig
-		hourlySent int
+		relay       SMTPRelayConfig
+		hourlySent  int
+		triedRank   int
+		freshDomain bool
 	}
 	var softCapped []softCappedCandidate
 	var lastErr error
 
-	// Group effective relays (already sorted by priority ASC) into tiers.
+	// Group effective relays into tiers (preserving untried-fresh-domain -> untried-same-domain -> tried ordering on resends).
 	for i := 0; i < len(effective); {
 		if ctx != nil && ctx.Err() != nil {
 			if lastErr != nil {
@@ -1046,11 +1455,24 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			return ctx.Err()
 		}
 		priority := effective[i].Priority
+		tierIsCF := NormalizeEmailRelayProvider(effective[i].Provider) == EmailRelayProviderCloudflare
+		tierTriedRank := relayTriedRank(effective[i], triedRanks)
+		tierFreshDomain := tierTriedRank < 0 && isRelayOnFreshSenderDomain(effective[i], snap.primary, triedDomains)
 		j := i + 1
-		for j < len(effective) && effective[j].Priority == priority {
-			j++
+		if tierTriedRank < 0 {
+			for j < len(effective) && effective[j].Priority == priority &&
+				relayTriedRank(effective[j], triedRanks) < 0 &&
+				isRelayOnFreshSenderDomain(effective[j], snap.primary, triedDomains) == tierFreshDomain &&
+				(!cloudflareEligible || (NormalizeEmailRelayProvider(effective[j].Provider) == EmailRelayProviderCloudflare) == tierIsCF) {
+				j++
+			}
 		}
-		orderedTier := pool.orderTier(priority, effective[i:j], snap.strategy)
+		var orderedTier []SMTPRelayConfig
+		if tierTriedRank < 0 {
+			orderedTier = pool.orderTier(priority, tierIsCF, effective[i:j], snap.strategy)
+		} else {
+			orderedTier = effective[i:j]
+		}
 		for _, relay := range orderedTier {
 			if ctx != nil && ctx.Err() != nil {
 				if lastErr != nil {
@@ -1058,12 +1480,18 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				}
 				return ctx.Err()
 			}
-			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, pool.currentTime(), false)
+			acquired, inCooldown, rateLimited, hourlyLoad := pool.tryAcquireSlot(relay, snap.primary, pool.currentTime(), false)
 			if inCooldown {
 				continue
 			}
 			if rateLimited || !acquired {
-				softCapped = append(softCapped, softCappedCandidate{relay: relay, hourlySent: hourlyLoad})
+				rTriedRank := relayTriedRank(relay, triedRanks)
+				softCapped = append(softCapped, softCappedCandidate{
+					relay:       relay,
+					hourlySent:  hourlyLoad,
+					triedRank:   rTriedRank,
+					freshDomain: rTriedRank < 0 && isRelayOnFreshSenderDomain(relay, snap.primary, triedDomains),
+				})
 				continue
 			}
 
@@ -1071,6 +1499,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(relay, pool.currentTime())
+				recordDeliveredRelay(ctx, relay.ID)
 				return nil
 			}
 			// Never penalize relays or fail over when caller context was canceled/expired.
@@ -1082,10 +1511,12 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			// may already have accepted and queued the message (prevents duplicate delivery).
 			if isAmbiguousSMTPSubmissionError(sendErr) {
 				pool.releaseSlot(relay)
-				slog.Warn("smtp relay ambiguous submission result; skipping failover to avoid duplicate delivery",
+				slog.Error("smtp relay ambiguous submission result; skipping failover to avoid duplicate delivery",
 					"relay_id", relay.ID,
+					"provider", NormalizeEmailRelayProvider(relay.Provider),
 					"relay_host", relay.Host,
 					"relay_port", relay.Port,
+					"recipient_domain", recipientDomain,
 					"recipient_hash", notificationEmailHash(to),
 					"error", sendErr,
 				)
@@ -1097,12 +1528,14 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				return sendErr
 			}
 			cooldown := pool.recordFailure(relay, errClass, initialCooldown, pool.currentTime())
-			slog.Warn("smtp relay send failed, failing over",
+			slog.Error("smtp relay send failed, failing over",
 				"relay_id", relay.ID,
+				"provider", NormalizeEmailRelayProvider(relay.Provider),
 				"relay_host", relay.Host,
 				"relay_port", relay.Port,
 				"error_class", errClass,
 				"cooldown_seconds", int(cooldown.Seconds()),
+				"recipient_domain", recipientDomain,
 				"recipient_hash", notificationEmailHash(to),
 				"error", sendErr,
 			)
@@ -1115,6 +1548,24 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 	// may bypass soft per-minute/per-hour caps when all healthy relays are at soft cap.
 	if transactional && len(softCapped) > 0 {
 		sort.SliceStable(softCapped, func(i, j int) bool {
+			iTried := softCapped[i].triedRank >= 0
+			jTried := softCapped[j].triedRank >= 0
+			if iTried != jTried {
+				return !iTried
+			}
+			if !iTried && softCapped[i].freshDomain != softCapped[j].freshDomain {
+				return softCapped[i].freshDomain
+			}
+			if !iTried && cloudflareEligible {
+				iCF := NormalizeEmailRelayProvider(softCapped[i].relay.Provider) == EmailRelayProviderCloudflare
+				jCF := NormalizeEmailRelayProvider(softCapped[j].relay.Provider) == EmailRelayProviderCloudflare
+				if softCapped[i].freshDomain && iCF != jCF {
+					return iCF
+				}
+			}
+			if iTried && softCapped[i].triedRank != softCapped[j].triedRank {
+				return softCapped[i].triedRank < softCapped[j].triedRank
+			}
 			if softCapped[i].relay.Priority != softCapped[j].relay.Priority {
 				return softCapped[i].relay.Priority < softCapped[j].relay.Priority
 			}
@@ -1127,7 +1578,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				}
 				return ctx.Err()
 			}
-			acquired, _, _, _ := pool.tryAcquireSlot(cand.relay, pool.currentTime(), true)
+			acquired, _, _, _ := pool.tryAcquireSlot(cand.relay, snap.primary, pool.currentTime(), true)
 			if !acquired {
 				continue
 			}
@@ -1135,6 +1586,7 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			sendErr := s.SendEmailWithConfigContext(ctx, relayCfg, to, subject, body)
 			if sendErr == nil {
 				pool.recordSuccess(cand.relay, pool.currentTime())
+				recordDeliveredRelay(ctx, cand.relay.ID)
 				return nil
 			}
 			if ctx != nil && ctx.Err() != nil {
@@ -1143,10 +1595,12 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 			}
 			if isAmbiguousSMTPSubmissionError(sendErr) {
 				pool.releaseSlot(cand.relay)
-				slog.Warn("smtp transactional ambiguous submission result; skipping failover",
+				slog.Error("smtp transactional ambiguous submission result; skipping failover",
 					"relay_id", cand.relay.ID,
+					"provider", NormalizeEmailRelayProvider(cand.relay.Provider),
 					"relay_host", cand.relay.Host,
 					"relay_port", cand.relay.Port,
+					"recipient_domain", recipientDomain,
 					"recipient_hash", notificationEmailHash(to),
 					"error", sendErr,
 				)
@@ -1158,12 +1612,14 @@ func (s *EmailService) sendViaPlatformPool(ctx context.Context, to, subject, bod
 				return sendErr
 			}
 			cooldown := pool.recordFailure(cand.relay, errClass, initialCooldown, pool.currentTime())
-			slog.Warn("smtp transactional soft-cap bypass send failed",
+			slog.Error("smtp transactional soft-cap bypass send failed",
 				"relay_id", cand.relay.ID,
+				"provider", NormalizeEmailRelayProvider(cand.relay.Provider),
 				"relay_host", cand.relay.Host,
 				"relay_port", cand.relay.Port,
 				"error_class", errClass,
 				"cooldown_seconds", int(cooldown.Seconds()),
+				"recipient_domain", recipientDomain,
 				"recipient_hash", notificationEmailHash(to),
 				"error", sendErr,
 			)

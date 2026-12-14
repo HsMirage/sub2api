@@ -56,18 +56,20 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	clientStream := ccReq.Stream
 	includeUsage := ccReq.StreamOptions != nil && ccReq.StreamOptions.IncludeUsage
 
-	// 2. Convert CC → Responses → Anthropic (chained conversion)
+	// 2. Model mapping（OpenAI 网关统一入口的映射语义，提前解析以便默认 max_tokens 按目标模型生效）
+	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
+	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+
+	// 3. Convert CC → Responses → Anthropic (chained conversion)
 	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &apicompat.ChatCompletionsToResponsesOptions{
 		PreserveReasoningContent: account.Platform == PlatformDeepseek,
+		PreserveSafetyCheck:      account.Platform == PlatformDeepseek,
+		TargetModel:              upstreamModel,
 	})
 	if err != nil {
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", "Failed to convert request")
 		return nil, fmt.Errorf("convert chat completions to anthropic: %w", err)
 	}
-
-	// 3. Model mapping（OpenAI 网关统一入口的映射语义）
-	billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
-	upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
 	anthropicReq.Model = upstreamModel
 
 	// 4. Force upstream streaming（客户端原始终决定响应格式；
@@ -95,6 +97,12 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	// reasoning.effort 落成 enabled+budget_tokens，出站前按模型名修正。
 	// 改写开关默认关闭：关闭时不碰 thinking，原样透传。
 	anthropicBody = s.settingService.RewriteAnthropicThinkingForModel(ctx, anthropicBody, upstreamModel)
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, anthropicBody, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointChatCompletions, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		anthropicBody = inlinedBody
+	}
 
 	apiKey := strings.TrimSpace(account.GetOpenAIProtocolAPIKey())
 	if apiKey == "" {
@@ -127,8 +135,8 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 			if errors.Is(err, errOpenAIRequestNotSent) {
 				return nil, clientErr
 			}
-			return newClientGoneOpenAIForwardResult(
-				c, account, anthropicBody, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime,
+			return newClientGoneOpenAIForwardResultForProtocol(
+				c, account, anthropicBody, originalModel, billingModel, upstreamModel, reasoningEffort, clientStream, startTime, incompleteProtocolAnthropic,
 			), clientErr
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
@@ -146,14 +154,31 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 		if clientErr := openAIClientErr(clientCtx); clientErr != nil {
 			return nil, clientErr
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel); foErr != nil {
+		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
 			return nil, foErr
+		}
+		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
+			defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
+			redactedBody := s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
+			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, anthropicBody, redactedBody, deepSeekSafetyRequestMeta{
+				RequestBody:      anthropicBody,
+				OriginalModel:    originalModel,
+				BillingModel:     billingModel,
+				UpstreamModel:    upstreamModel,
+				UpstreamEndpoint: "/v1/messages",
+				Stream:           clientStream,
+				HasStream:        true,
+				StartTime:        startTime,
+				ReasoningEffort:  reasoningEffort,
+			}, func(c *gin.Context, clientMsg string) {
+				writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
+			})
 		}
 		writeChatCompletionsError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
-	stashCompatUpstreamRequestBody(c, account, anthropicBody)
+	stashCompatUpstreamRequestBodyForProtocol(c, account, anthropicBody, incompleteProtocolAnthropic)
 	if clientStream {
 		ctx, releaseNativeCC := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			body = nil
@@ -206,7 +231,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	defer pump.stop()
 
 	logReadErr := func(err error) {
-		if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, io.EOF) && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai cc via native anthropic buffered: read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -285,9 +310,20 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
 				mergeAnthropicUsage(&usage, *event.Usage)
+				if finalResp != nil {
+					finalResp.Usage.Merge(*event.Usage)
+				}
 			}
-			if event.Delta != nil && event.Delta.StopReason != "" && finalResp != nil {
-				finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+			if event.Delta != nil {
+				usage.noteStopReason(event.Delta.StopReason)
+				if finalResp != nil {
+					if event.Delta.StopReason != "" {
+						finalResp.StopReason = apicompat.AnthropicStopReasonPtr(event.Delta.StopReason)
+					}
+					if event.Delta.StopDetails != nil {
+						finalResp.StopDetails = event.Delta.StopDetails
+					}
+				}
 			}
 		}
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
@@ -337,6 +373,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		}
 	}
 
+	clientGone := isGinClientStreamDisconnect(c, false, watch.Gone())
 	result := &OpenAIForwardResult{
 		RequestID: requestID, UpstreamHeaders: resp.Header,
 		Usage: claudeUsageToOpenAIUsage(&usage), SearchCount: usage.WebSearchRequests,
@@ -344,7 +381,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		Model:                    originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
 		UpstreamEndpoint: "/v1/messages", ReasoningEffort: reasoningEffort,
 		Stream: false, Duration: time.Since(startTime),
-		ClientDisconnect: watch.Gone(),
+		ClientDisconnect: clientGone,
 	}
 	if outcome.failed {
 		message := sanitizeUpstreamErrorMessage(extractOpenAISSEErrorMessage(outcome.source))
@@ -352,7 +389,11 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		MarkResponseCommitted(c)
 		return result, fmt.Errorf("upstream response failed: %s", message)
 	}
-	if watch.Gone() && !sawMessageStop {
+	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
+		applyAnthropicNativeIncompleteUsage(c, result, &tally, "cc_native_anthropic_buffered", originalModel, requestID, clientGone, errOpenAISSEPanic)
+		return result, errOpenAISSEPanic
+	}
+	if clientGone && !sawMessageStop {
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
 			replaceUpTo = result.Usage.OutputTokens
@@ -373,7 +414,9 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
 
+	outputTokensDetails := finalResp.Usage.OutputTokensDetails
 	finalResp.Usage = claudeUsageToAnthropicUsage(usage)
+	finalResp.Usage.OutputTokensDetails = outputTokensDetails
 
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
 	ccResp := apicompat.ResponsesToChatCompletionsWithOptions(responsesResp, originalModel, len(requireReasoningContent) > 0 && requireReasoningContent[0])
@@ -461,12 +504,21 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	attachSSEScannerBuffer(scanner, nil, maxLineSize)
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		nonBillable := outcome.failed || (resp != nil && resp.StatusCode >= http.StatusBadRequest)
+		openUsage := claudeUsageToOpenAIUsage(&usage)
+		if !nonBillable {
+			deliveredOut := 0
+			if openUsage.OutputTokens == 0 && openUsage.ImageOutputTokens == 0 {
+				deliveredOut = tally.EstimateTokens()
+			}
+			fillCompatDeliveredOutputAndZeroInput(c, &openUsage, deliveredOut, nil, upstreamModel, billingModel, originalModel)
+		}
 		return &OpenAIForwardResult{
 			RequestID:                requestID,
 			UpstreamHeaders:          resp.Header,
-			Usage:                    claudeUsageToOpenAIUsage(&usage),
+			Usage:                    openUsage,
 			SearchCount:              usage.WebSearchRequests,
-			NonBillableUpstreamError: outcome.failed,
+			NonBillableUpstreamError: nonBillable,
 			Model:                    originalModel,
 			BillingModel:             billingModel,
 			UpstreamModel:            upstreamModel,
@@ -476,6 +528,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 			Duration:                 time.Since(startTime),
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected || watch.Gone(),
+			IncompleteStream:         !sawMessageStop && !nonBillable,
 		}
 	}
 
@@ -484,7 +537,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	defer pump.stop()
 
 	logReadErr := func(err error) {
-		if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, io.EOF) && !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn("openai cc via native anthropic stream: read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -534,7 +587,8 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	processAnthropicEvent := func(event *apicompat.AnthropicStreamEvent) bool {
-		if firstChunk {
+		if firstChunk && event.Type == "content_block_delta" && event.Delta != nil &&
+			(event.Delta.Text != "" || event.Delta.Thinking != "" || event.Delta.PartialJSON != "" || event.Delta.Content != "") {
 			firstChunk = false
 			ms := int(time.Since(startTime).Milliseconds())
 			firstTokenMs = &ms
@@ -546,8 +600,13 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 			}
 			sawMessageStop = true
 		}
-		if event.Type == "message_delta" && event.Usage != nil {
-			mergeAnthropicUsage(&usage, *event.Usage)
+		if event.Type == "message_delta" {
+			if event.Usage != nil {
+				mergeAnthropicUsage(&usage, *event.Usage)
+			}
+			if event.Delta != nil {
+				usage.noteStopReason(event.Delta.StopReason)
+			}
 		}
 		if event.Type == "message_start" && event.Message != nil {
 			mergeAnthropicUsage(&usage, event.Message.Usage)
@@ -638,7 +697,12 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	if outcome.failed {
 		return resultWithUsage(), writeCompatUpstreamStreamError(c, "chat", originalModel, outcome.source)
 	}
-	if gone := clientDisconnected || watch.Gone(); gone && !sawMessageStop {
+	if errors.Is(readErr, errOpenAISSEPanic) && !sawMessageStop {
+		res := resultWithUsage()
+		applyAnthropicNativeIncompleteUsage(c, res, &tally, "cc_native_anthropic_stream", originalModel, requestID, clientDisconnected || watch.Gone(), errOpenAISSEPanic)
+		return res, errOpenAISSEPanic
+	}
+	if gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone()); gone && !sawMessageStop {
 		res := resultWithUsage()
 		replaceUpTo := 0
 		if !tally.sawFinalOutput {
@@ -670,8 +734,15 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 	}
 
 	if !clientDisconnected {
-		fmt.Fprint(c.Writer, "data: [DONE]\n\n") //nolint:errcheck
-		c.Writer.Flush()
+		sealingDone := !watch.TerminalDelivered() && watch.BeginTerminalDelivery(clientDisconnected)
+		if _, err := fmt.Fprint(c.Writer, "data: [DONE]\n\n"); err != nil {
+			clientDisconnected = true
+			if sealingDone {
+				watch.AbortTerminalDelivery()
+			}
+		} else {
+			c.Writer.Flush()
+		}
 	}
 
 	return resultWithUsage(), nil

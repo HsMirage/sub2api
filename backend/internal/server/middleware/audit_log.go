@@ -125,6 +125,11 @@ func SkipAudit(c *gin.Context) {
 	c.Set(auditCtxKeySkip, true)
 }
 
+// IsAuditSkipped reports whether SkipAudit has been marked on the request context.
+func IsAuditSkipped(c *gin.Context) bool {
+	return c != nil && c.GetBool(auditCtxKeySkip)
+}
+
 // MarkAuditAlways 让一次「成功的 token 刷新」也落审计：刷新成功是高频常规操作，默认只记失败；
 // 但刷新时发生了指纹重绑（rebind）这种值得事后追溯的事件，handler 调这个函数把它留下。
 func MarkAuditAlways(c *gin.Context) {
@@ -241,7 +246,6 @@ func truncateAuditExtraString(value string, limit int) string {
 
 // auditSensitiveReads 需要审计的敏感 GET 读取（method+FullPath → 动作名）。
 var auditSensitiveReads = map[string]string{
-	"GET /api/v1/admin/request-captures/small/:record":                        "admin.small_request_retention.content.read",
 	"GET /api/v1/admin/request-captures/:task/requests/:record/content/:part": "admin.request_capture.content.read",
 	"GET /api/v1/admin/request-captures/:task/export":                         "admin.request_capture.export",
 	"GET /api/v1/admin/request-captures/:task/requests/:record/export":        "admin.request_capture.export",
@@ -258,6 +262,7 @@ var auditSensitiveReads = map[string]string{
 	"GET /api/v1/admin/groups/:id/api-keys":                                   "admin.groups.api_keys.read",
 	"GET /api/v1/admin/backups/s3-config":                                     "admin.backups.s3_config.read",
 	"GET /api/v1/admin/data-management/s3/config":                             "admin.data_management.s3_config.read",
+	"GET /api/v1/admin/usage/:id/zero-output-diagnostic":                      "admin.usage.read_zero_output_diagnostic",
 	// 查看 API Key 的浏览器端封存密文是一条敏感读：它把（加密后的）凭据交回前端，
 	// 必须留痕，用户事后也能在审计里看到自己何时被读取过。
 	"GET /api/v1/user/api-keys/:id/secret-seal": service.AuditActionAPIKeySecretFetch,
@@ -267,6 +272,8 @@ var auditSensitiveReads = map[string]string{
 var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/crypto/scan/run":                         "admin.crypto.scan.run",
 	"POST /api/v1/admin/crypto/deposits/confirm":                 "admin.crypto.deposit.manual_confirm",
+	"POST /api/v1/admin/crypto/shared-orders/:id/confirm":        "admin.crypto.shared_order.manual_confirm",
+	"POST /api/v1/admin/crypto/shared-orders/:id/cancel":         "admin.crypto.shared_order.cancel",
 	"PUT /api/v1/admin/crypto/config":                            "admin.crypto.config.update",
 	"POST /api/v1/admin/crypto/addresses/:id/status":             "admin.crypto.address.status.update",
 	"POST /api/v1/admin/crypto/addresses/:id/rotate":             "admin.crypto.address.rotate",
@@ -276,6 +283,7 @@ var auditActionOverrides = map[string]string{
 	"POST /api/v1/admin/crypto/wallet/initialize":                "admin.crypto.wallet.initialize",
 	"POST /api/v1/admin/crypto/wallet/hot-mnemonic":              "admin.crypto.wallet.hot_mnemonic.import",
 	"POST /api/v1/admin/crypto/wallet/export-mnemonics":          "admin.crypto.wallet.mnemonics.export",
+	"POST /api/v1/admin/crypto/pool/top-up":                      "admin.crypto.pool.top_up",
 	"POST /api/v1/admin/crypto/security/setup":                   "admin.crypto.security.setup",
 	"POST /api/v1/admin/crypto/security/enable":                  "admin.crypto.security.enable",
 	"POST /api/v1/admin/crypto/security/verify":                  "admin.crypto.security.verify",
@@ -501,7 +509,6 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"PUT /api/v1/admin/account-ops/config":                       {},
 	"PUT /api/v1/admin/account-ops/notification-settings":        {},
 	"PUT /api/v1/admin/account-ops/webhooks/:id":                 {},
-	"POST /api/v1/admin/system/mihomo":                           {},
 	"PUT /api/v1/admin/crypto/config":                            {},
 	"POST /api/v1/admin/crypto/rpc/test":                         {},
 	"POST /api/v1/admin/crypto/rpc/auto-pick":                    {},
@@ -512,8 +519,9 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"POST /api/v1/admin/crypto/security/setup":                   {},
 	"POST /api/v1/admin/crypto/security/enable":                  {},
 	"POST /api/v1/admin/crypto/security/verify":                  {},
-	// Device keys are push credentials; omit the entire update body.
+	// Device keys and personal webhook URLs/secrets are push credentials; omit the entire update body.
 	"PUT /api/v1/user/bark":                                     {},
+	"PUT /api/v1/user/notify-channels/:channel":                 {},
 	"POST /api/v1/user/totp/disable":                            {},
 	"POST /api/v1/tickets":                                      {},
 	"POST /api/v1/tickets/:id/replies":                          {},
@@ -561,6 +569,7 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	// 分站控制台敏感/凭证与工单接口：绝不将密码重置细节、卡密批次或工单正文落入平台审计请求体。
 	"POST /api/v1/subsite-admin/users/:id/reset-password": {},
 	"POST /api/v1/subsite-admin/redeem-codes":             {},
+	"POST /api/v1/subsite-admin/redeem-codes/lookup":      {},
 	"POST /api/v1/subsite-admin/tickets":                  {},
 	"POST /api/v1/subsite-admin/tickets/attachments":      {},
 	"POST /api/v1/subsite-admin/tickets/:id/reply":        {},

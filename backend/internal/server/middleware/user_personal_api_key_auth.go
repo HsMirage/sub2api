@@ -233,8 +233,16 @@ func authenticatePersonalAPIKey(
 			AbortWithError(c, http.StatusUnauthorized, "INVALID_PERSONAL_API_KEY", "Invalid personal API key")
 			return
 		}
+		if errors.Is(err, service.ErrUserPersonalAPIKeyDisabled) {
+			AbortWithError(c, http.StatusForbidden, "PERSONAL_API_KEY_DISABLED", "Personal API key feature is disabled")
+			return
+		}
 		if errors.Is(err, service.ErrUserPersonalAPIKeyUnavailable) {
 			AbortWithError(c, http.StatusServiceUnavailable, "PERSONAL_API_KEY_UNAVAILABLE", "Personal API key service is unavailable")
+			return
+		}
+		if errors.Is(err, service.ErrServiceUnavailable) {
+			AbortWithError(c, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Personal API key service is temporarily unavailable")
 			return
 		}
 		AbortWithError(c, http.StatusInternalServerError, "INTERNAL_ERROR", "Failed to verify personal API key")
@@ -259,9 +267,15 @@ func authenticatePersonalAPIKey(
 		return
 	}
 
+	var subsiteIDCopy *int64
+	if user.SubsiteID != nil && *user.SubsiteID > 0 {
+		id := *user.SubsiteID
+		subsiteIDCopy = &id
+	}
 	c.Set(string(ContextKeyUser), AuthSubject{
 		UserID:      user.ID,
 		Concurrency: user.Concurrency,
+		SubsiteID:   subsiteIDCopy,
 	})
 	c.Set(string(ContextKeyUserRole), user.Role)
 	c.Set(ContextKeyAuthEmail, user.Email)
@@ -428,6 +442,7 @@ func matchPersonalAPIKeyForbiddenPath(target string) bool {
 		"/api/v1/user/2fa",
 		"/api/v1/user/notify-email",
 		"/api/v1/user/bark",
+		"/api/v1/user/notify-channels",
 		"/api/v1/user/security",
 		"/api/v1/user/aff/transfer",
 		"/api/v1/auth/revoke-all-sessions",

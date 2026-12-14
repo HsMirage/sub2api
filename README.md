@@ -4,7 +4,7 @@
 
 # Sub2API
 
-[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8.svg)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](https://go.dev/)
 [![Nuxt UI](https://img.shields.io/badge/Nuxt_UI-4-00DC82.svg)](https://ui.nuxt.com/)
 [![Vue](https://img.shields.io/badge/Vue-3.5+-4FC08D.svg)](https://vuejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15+-336791.svg)](https://www.postgresql.org/)
@@ -13,7 +13,7 @@
 
 **Self-hosted AI API gateway for Claude Code, Codex, Gemini CLI, Grok, and DeepSeek.**
 
-This repository is [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api), a maintained fork of [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api).
+This repository is [HsMirage/sub2api](https://github.com/HsMirage/sub2api), a maintained fork of [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api).
 
 [English](README.md) | [中文](README_CN.md) | [Dev Guide](DEV_GUIDE.md) | [Glossary](GLOSSARY.md)
 
@@ -53,7 +53,7 @@ Balance charges are settled per request by default. The optional durable merge s
 
 | Layer | Tech |
 |-------|------|
-| Backend | Go 1.26.11, Gin, Ent |
+| Backend | Go 1.27.5, Gin, Ent |
 | Frontend | Vue 3, @nuxt/ui 4, Vite SPA, TailwindCSS, pnpm |
 | UI packaging | Complete SPA embedded in the Go binary (`-tags=embed`) |
 | Database | PostgreSQL 15+ |
@@ -78,10 +78,10 @@ sub2api/
 
 ## Build from source
 
-Prerequisites: Go 1.26+, Node.js 24.15+ (CI uses 24.22), pnpm 9, PostgreSQL, Redis.
+Prerequisites: Go 1.27+, Node.js 24.15+ (CI uses 24.22), pnpm 9, PostgreSQL, Redis.
 
 ```bash
-git clone https://github.com/kiss-kedaya/sub2api.git
+git clone https://github.com/HsMirage/sub2api.git
 cd sub2api
 pnpm --dir frontend install --frozen-lockfile
 ```
@@ -136,7 +136,7 @@ When a reverse proxy serves a disk-based UI, deploy the complete matching static
 Linux install from a release:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/install.sh | sudo bash
 sudo systemctl enable --now sub2api
 ```
 
@@ -144,7 +144,7 @@ Docker:
 
 ```bash
 mkdir -p sub2api-deploy && cd sub2api-deploy
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/docker-deploy.sh | bash
 docker compose up -d
 ```
 

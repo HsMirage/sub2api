@@ -48,6 +48,7 @@ const (
 // Channel 渠道实体
 type Channel struct {
 	ID                 int64
+	SubsiteID          *int64
 	Name               string
 	Description        string
 	Status             string
@@ -68,6 +69,11 @@ type Channel struct {
 	// 账号统计定价
 	ApplyPricingToAccountStats bool                      // 是否应用渠道模型定价到账号统计
 	AccountStatsPricingRules   []AccountStatsPricingRule // 自定义账号统计定价规则（按 SortOrder 排序，先命中为准）
+
+	// 国产模型默认定价配置（仅 opt-in 启用，存量渠道默认全部 false/nil）
+	DomesticDefaultPricingEnabled bool     // 未显式配置定价时，对国产模型回落官方人民币定价目录
+	DomesticCNYExchangeRate       *float64 // 渠道级人民币汇率（每 1 余额单位对应的人民币元数，nil 走默认 7.14）
+	DomesticOfficialPeakEnabled   bool     // 未显式配置分时规则时，对国产模型自动应用官方峰谷倍率
 }
 
 // AccountStatsPricingRule 账号统计定价规则
@@ -87,28 +93,31 @@ type AccountStatsPricingRule struct {
 
 // ChannelModelPricing 渠道模型定价条目
 type ChannelModelPricing struct {
-	ID                           int64               `json:"id,omitempty"`
-	ChannelID                    int64               `json:"channel_id,omitempty"`
-	Platform                     string              `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
-	Models                       []string            `json:"models"`
-	BillingMode                  BillingMode         `json:"billing_mode"`
-	InputPrice                   *float64            `json:"input_price"`
-	OutputPrice                  *float64            `json:"output_price"`
-	CacheWritePrice              *float64            `json:"cache_write_price"`
-	CacheWrite1hPrice            *float64            `json:"cache_write_1h_price"`
-	CacheWrite12hPrice           *float64            `json:"cache_write_12h_price"`
-	CacheReadPrice               *float64            `json:"cache_read_price"`
-	FastMultiplier               *float64            `json:"fast_multiplier"`
-	FlexMultiplier               *float64            `json:"flex_multiplier"`
-	UltrafastMultiplier          *float64            `json:"ultrafast_multiplier"` // Ultrafast 档位倍率；nil 沿用模型自有值
-	MaxReasoningEffortMultiplier *float64            `json:"max_reasoning_effort_multiplier"`
-	ImageInputPrice              *float64            `json:"image_input_price"`
-	ImageOutputPrice             *float64            `json:"image_output_price"`
-	PerRequestPrice              *float64            `json:"per_request_price"`
-	Intervals                    []PricingInterval   `json:"intervals"`
-	TimePricing                  *ChannelTimePricing `json:"time_pricing,omitempty"`
-	CreatedAt                    time.Time           `json:"created_at,omitempty"`
-	UpdatedAt                    time.Time           `json:"updated_at,omitempty"`
+	ID                           int64                `json:"id,omitempty"`
+	ChannelID                    int64                `json:"channel_id,omitempty"`
+	Platform                     string               `json:"platform"` // 所属平台（anthropic/openai/gemini/...）
+	Models                       []string             `json:"models"`
+	BillingMode                  BillingMode          `json:"billing_mode"`
+	PricingCurrency              string               `json:"pricing_currency,omitempty"`  // "USD" (默认) 或 "CNY"
+	CNYExchangeRate              *float64             `json:"cny_exchange_rate,omitempty"` // CNY 条目可选独立汇率
+	InputPrice                   *float64             `json:"input_price"`
+	OutputPrice                  *float64             `json:"output_price"`
+	CacheWritePrice              *float64             `json:"cache_write_price"`
+	CacheWrite1hPrice            *float64             `json:"cache_write_1h_price"`
+	CacheWrite12hPrice           *float64             `json:"cache_write_12h_price"`
+	CacheReadPrice               *float64             `json:"cache_read_price"`
+	FastMultiplier               *float64             `json:"fast_multiplier"`
+	FlexMultiplier               *float64             `json:"flex_multiplier"`
+	UltrafastMultiplier          *float64             `json:"ultrafast_multiplier"` // Ultrafast 档位倍率；nil 沿用模型自有值
+	MaxReasoningEffortMultiplier *float64             `json:"max_reasoning_effort_multiplier"`
+	ImageInputPrice              *float64             `json:"image_input_price"`
+	ImageOutputPrice             *float64             `json:"image_output_price"`
+	PerRequestPrice              *float64             `json:"per_request_price"`
+	Intervals                    []PricingInterval    `json:"intervals"`
+	TimePricing                  *ChannelTimePricing  `json:"time_pricing,omitempty"`
+	VideoPricing                 *ChannelVideoPricing `json:"video_pricing,omitempty"`
+	CreatedAt                    time.Time            `json:"created_at,omitempty"`
+	UpdatedAt                    time.Time            `json:"updated_at,omitempty"`
 }
 
 // ChannelTimePricing 渠道模型定价的分时倍率配置。
@@ -168,11 +177,11 @@ func (c *Channel) normalizeBillingModelSource() {
 // GetModelPricing 根据模型名查找渠道定价，未找到返回 nil。
 // 精确匹配，大小写不敏感。返回值拷贝，不污染缓存。
 func (c *Channel) GetModelPricing(model string) *ChannelModelPricing {
-	modelLower := strings.ToLower(model)
+	modelLower := strings.ToLower(NormalizeModelNameDashes(model))
 
 	for i := range c.ModelPricing {
 		for _, m := range c.ModelPricing[i].Models {
-			if strings.ToLower(m) == modelLower {
+			if strings.ToLower(NormalizeModelNameDashes(m)) == modelLower {
 				cp := c.ModelPricing[i].Clone()
 				return &cp
 			}
@@ -238,16 +247,21 @@ func (p ChannelModelPricing) Clone() ChannelModelPricing {
 			cp.TimePricing.Periods = append([]ChannelTimePricingPeriod(nil), p.TimePricing.Periods...)
 		}
 	}
+	cp.CNYExchangeRate = clonePricingFloat64(p.CNYExchangeRate)
 	cp.InputPrice = clonePricingFloat64(p.InputPrice)
 	cp.OutputPrice = clonePricingFloat64(p.OutputPrice)
 	cp.CacheWritePrice = clonePricingFloat64(p.CacheWritePrice)
+	cp.CacheWrite1hPrice = clonePricingFloat64(p.CacheWrite1hPrice)
 	cp.CacheWrite12hPrice = clonePricingFloat64(p.CacheWrite12hPrice)
 	cp.CacheReadPrice = clonePricingFloat64(p.CacheReadPrice)
 	cp.FastMultiplier = clonePricingFloat64(p.FastMultiplier)
 	cp.FlexMultiplier = clonePricingFloat64(p.FlexMultiplier)
+	cp.UltrafastMultiplier = clonePricingFloat64(p.UltrafastMultiplier)
+	cp.MaxReasoningEffortMultiplier = clonePricingFloat64(p.MaxReasoningEffortMultiplier)
 	cp.ImageInputPrice = clonePricingFloat64(p.ImageInputPrice)
 	cp.ImageOutputPrice = clonePricingFloat64(p.ImageOutputPrice)
 	cp.PerRequestPrice = clonePricingFloat64(p.PerRequestPrice)
+	cp.VideoPricing = p.VideoPricing.Clone()
 	return cp
 }
 
@@ -288,6 +302,11 @@ func (c *Channel) Clone() *Channel {
 		return nil
 	}
 	cp := *c
+	cp.DomesticCNYExchangeRate = clonePricingFloat64(c.DomesticCNYExchangeRate)
+	if c.SubsiteID != nil {
+		sid := *c.SubsiteID
+		cp.SubsiteID = &sid
+	}
 	if c.GroupIDs != nil {
 		cp.GroupIDs = make([]int64, len(c.GroupIDs))
 		copy(cp.GroupIDs, c.GroupIDs)
@@ -362,6 +381,11 @@ func (c *Channel) IsBedrockCCCompatEnabled(platform string) bool {
 // regular users see the final upstream response model in their usage records.
 const featureKeyExposeResponseModel = "expose_response_model"
 
+// featureKeyAutoSyncGroupModelsPricing is the opt-in Channel.FeaturesConfig key
+// that enables automatic pure-append pricing sync when active accounts in bound
+// groups discover new models. Defaults to false.
+const featureKeyAutoSyncGroupModelsPricing = "auto_sync_group_models_pricing"
+
 // IsResponseModelExposed 返回该渠道是否允许普通用户在使用记录中看到实际响应模型。
 // 默认关闭；仅暴露请求模型与最终响应模型，不暴露中间映射链。
 func (c *Channel) IsResponseModelExposed() bool {
@@ -370,6 +394,85 @@ func (c *Channel) IsResponseModelExposed() bool {
 	}
 	enabled, ok := c.FeaturesConfig[featureKeyExposeResponseModel].(bool)
 	return ok && enabled
+}
+
+// IsAutoSyncGroupModelsPricingEnabled reports whether new models discovered on
+// active accounts in bound groups should be automatically appended to channel
+// pricing. Defaults to false (opt-in).
+func (c *Channel) IsAutoSyncGroupModelsPricingEnabled() bool {
+	if c == nil || c.FeaturesConfig == nil {
+		return false
+	}
+	enabled, ok := c.FeaturesConfig[featureKeyAutoSyncGroupModelsPricing].(bool)
+	return ok && enabled
+}
+
+// SanitizeSubsiteFeaturesConfig projects ONLY the single subsite-permitted key
+// (auto_sync_group_models_pricing) for subsite channel reads and creation.
+// Main-site privileged keys (web_search_emulation, bedrock_cc_compat,
+// expose_response_model, etc.) are strictly stripped.
+func SanitizeSubsiteFeaturesConfig(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	enabled, ok := src[featureKeyAutoSyncGroupModelsPricing].(bool)
+	if !ok || !enabled {
+		return nil
+	}
+	return map[string]any{
+		featureKeyAutoSyncGroupModelsPricing: true,
+	}
+}
+
+// ExtractSubsiteFeaturesConfigPatch extracts a single-key whitelist patch from
+// an incoming subsite update payload, preserving explicit false so a subsite
+// owner can disable auto_sync_group_models_pricing while dropping all other keys.
+func ExtractSubsiteFeaturesConfigPatch(raw map[string]any) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	enabled, ok := raw[featureKeyAutoSyncGroupModelsPricing].(bool)
+	if !ok {
+		return map[string]any{}
+	}
+	return map[string]any{
+		featureKeyAutoSyncGroupModelsPricing: enabled,
+	}
+}
+
+// mergeSubsiteFeaturesConfig merges ONLY the whitelisted subsite key
+// (auto_sync_group_models_pricing) into existing features_config, guaranteeing
+// a subsite mutation can never write, overwrite, or erase main-site keys.
+func mergeSubsiteFeaturesConfig(existing, incoming map[string]any) map[string]any {
+	var out map[string]any
+	if len(existing) > 0 {
+		out = deepCopyFeaturesConfig(existing)
+	}
+	if incoming == nil {
+		return out
+	}
+	raw, exists := incoming[featureKeyAutoSyncGroupModelsPricing]
+	if !exists {
+		return out
+	}
+	enabled, ok := raw.(bool)
+	if !ok {
+		return out
+	}
+	if enabled {
+		if out == nil {
+			out = make(map[string]any, 1)
+		}
+		out[featureKeyAutoSyncGroupModelsPricing] = true
+		return out
+	}
+	if out != nil {
+		delete(out, featureKeyAutoSyncGroupModelsPricing)
+		if len(out) == 0 {
+			return nil
+		}
+	}
+	return out
 }
 
 // deepCopyFeaturesConfig creates a deep copy of FeaturesConfig to prevent cache pollution.
@@ -658,7 +761,7 @@ func (c *Channel) SupportedModels() []SupportedModel {
 		result = append(result, SupportedModel{
 			Name:     displayName,
 			Platform: platform,
-			Pricing:  pricing,
+			Pricing:  ConvertChannelPricingToBalanceUnits(pricing, c.DomesticCNYExchangeRate),
 		})
 	}
 

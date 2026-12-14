@@ -107,20 +107,23 @@ func newProducedProgress(text string) *anthropicStreamProgress {
 }
 
 func fillIncompleteAnthropicUsage(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte) (filledOutput, filledInput int) {
-	return fillIncompleteAnthropicUsageWithEstimate(usage, progress, requestBody, 0, false)
+	filledOutput, _, _, filledInput = fillIncompleteAnthropicUsageWithCap(usage, progress, requestBody, 0, false, 0)
+	return filledOutput, filledInput
 }
 
 func estimateIncompleteAnthropicUsage(usage *ClaudeUsage, progress *anthropicStreamProgress, requestBody []byte, clientDisconnect bool) (outputTokens, inputTokens int) {
-	return estimateIncompleteAnthropicUsageWithEstimate(usage, progress, requestBody, 0, false, clientDisconnect)
+	outputTokens, _, _, inputTokens = estimateIncompleteAnthropicUsageWithCap(usage, progress, requestBody, 0, false, 0, clientDisconnect)
+	return outputTokens, inputTokens
 }
 
 func applyIncompleteAnthropicStreamUsage(account *Account, result *streamingResult, requestBody []byte, model, requestID string, streamErr error) (outputTokens, inputTokens int) {
-	return applyIncompleteAnthropicStreamUsageWithEstimate(account, result, requestBody, 0, false, model, requestID, streamErr)
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, incompleteProtocolAnthropic), resolveModelMaxOutputTokens(nil, account, model))
+	return applyIncompleteAnthropicStreamUsageWithCap(account, result, requestBody, 0, false, outputCap, model, requestID, streamErr)
 }
 
 func TestFillIncompleteAnthropicUsage(t *testing.T) {
 	body := []byte(anthropicIncompleteRequestBody)
-	wantSplit := splitAnthropicIncompleteInput(estimateRequestInputTokens(body))
+	wantSplit := splitAnthropicIncompleteInput(estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic))
 	require.Greater(t, wantSplit.Total, 0)
 	produced := "a streamed answer of some length"
 
@@ -453,16 +456,24 @@ func TestAnthropicUpstreamCall_DepartedClient(t *testing.T) {
 	require.False(t, call.departedClient(wrapped), "the client is still there")
 	cancel()
 	require.True(t, call.departedClient(wrapped))
-	require.True(t, call.departedClient(context.DeadlineExceeded))
+	require.False(t, call.departedClient(context.DeadlineExceeded), "upstream deadline racing with client cancel stays a fault")
 	require.False(t, call.departedClient(nil))
 	require.False(t, call.departedClient(errors.New("connection reset")), "a real transport fault stays a fault")
 	require.False(t, call.departedClient(&UpstreamFailoverError{StatusCode: http.StatusBadGateway}))
 	require.False(t, call.departedClient(fmt.Errorf("x: %w", &UpstreamFailoverError{StatusCode: http.StatusBadGateway})))
+
+	deadlineCtx, deadlineCancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer deadlineCancel()
+	<-deadlineCtx.Done()
+	deadlineCall := newAnthropicUpstreamCall(deadlineCtx, newAnthropicCallTestContext(deadlineCtx), false)
+	defer deadlineCall.close()
+	require.True(t, deadlineCall.departedClient(context.DeadlineExceeded), "genuine client deadline remains billable")
+	require.False(t, deadlineCall.departedClient(errors.New("connection reset")))
 }
 
 func TestAnthropicClientGoneResult(t *testing.T) {
 	body := []byte(anthropicIncompleteRequestBody)
-	split := splitAnthropicIncompleteInput(estimateRequestInputTokens(body))
+	split := splitAnthropicIncompleteInput(estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic))
 	require.Greater(t, split.Total, 0)
 
 	t.Run("a request without a response", func(t *testing.T) {

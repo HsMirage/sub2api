@@ -11,6 +11,14 @@ type plazaListedModelCatalog interface {
 	GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string
 }
 
+// plazaClosedModelCatalog is optionally implemented by a listed-model catalog
+// that can distinguish a closed explicit account whitelist (all schedulable
+// accounts on the platform have explicit non-empty model_mapping and none is
+// passthrough) from an open/unknown catalog.
+type plazaClosedModelCatalog interface {
+	GetClosedAvailableModels(ctx context.Context, groupID *int64, platform string) ([]string, bool)
+}
+
 // SetListedModelCatalog attaches the account model list used by /v1/models.
 // Models present there are shown even when the channel has no custom price.
 func (s *ModelPlazaService) SetListedModelCatalog(catalog plazaListedModelCatalog) {
@@ -29,7 +37,8 @@ func (s *ModelPlazaService) SetModelMetadataCatalog(catalog *ModelMetadataCatalo
 	s.metadata = catalog
 }
 
-// ProvideModelPlazaService 创建模型广场，并接上 /v1/models 同一份账号模型列表。
+// ProvideModelPlazaService 创建模型广场，并接上 /v1/models 同一份账号模型列表，
+// 同时接入渠道/分组/分站缓存失效钩子以实现本机与多实例即时失效。
 // 渠道里已经有的模型不在这里覆盖；没渠道价的稍后用官方目录价展示。
 func ProvideModelPlazaService(
 	channelRepo ChannelRepository,
@@ -38,13 +47,33 @@ func ProvideModelPlazaService(
 	billingService *BillingService,
 	resolver *ModelPricingResolver,
 	gateway *GatewayService,
+	channelService *ChannelService,
+	adminService AdminService,
+	subsiteService *SubsiteService,
 ) *ModelPlazaService {
 	svc := NewModelPlazaService(channelRepo, groupRepo, pricingService, billingService, resolver)
-	svc.SetListedModelCatalog(gateway)
 	if gateway != nil {
+		svc.SetListedModelCatalog(gateway)
 		// Same catalogue as /v1/models: lazily created and fed by the shared
 		// models.dev snapshot, so the plaza never starts a second registry fetch.
 		svc.SetModelMetadataCatalog(gateway.ModelMetadataCatalog())
+	}
+	if channelService != nil {
+		channelService.OnCacheInvalidate(svc.InvalidateCache)
+	}
+	if subsiteService != nil {
+		subsiteService.OnInvalidate(svc.InvalidateCache)
+	}
+	if setter, ok := adminService.(interface {
+		SetModelPlazaCacheInvalidator(func())
+	}); ok {
+		setter.SetModelPlazaCacheInvalidator(func() {
+			if channelService != nil {
+				channelService.NotifyCacheInvalidated()
+				return
+			}
+			svc.InvalidateCache()
+		})
 	}
 	return svc
 }
@@ -73,6 +102,9 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 			if name == "" || strings.Contains(name, "*") {
 				continue
 			}
+			if platform == PlatformDeepseek && IsDeepSeekToolAlias(name) {
+				continue
+			}
 			if g.ModelAllowlistEnabled() && !g.ModelAllowlist.Allows(name) {
 				continue
 			}
@@ -91,4 +123,57 @@ func (s *ModelPlazaService) appendAccountListedModels(ctx context.Context, pg *P
 
 func plazaModelKey(platform, name string) string {
 	return strings.ToLower(platform) + "\x00" + strings.ToLower(name)
+}
+
+func channelModelAllowedByClosedAccounts(ch *Channel, platform, modelName string, closedModels []string) bool {
+	if modelsAdmitRequestedModel(closedModels, modelName) {
+		return true
+	}
+	if target := channelMappedTargetForPlaza(ch, platform, modelName); target != "" && !strings.EqualFold(target, modelName) {
+		if modelsAdmitRequestedModel(closedModels, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func channelMappedTargetForPlaza(ch *Channel, platform, modelName string) string {
+	if ch == nil || len(ch.ModelMapping) == 0 {
+		return ""
+	}
+	mapping := ch.ModelMapping[platform]
+	if len(mapping) == 0 {
+		return ""
+	}
+	if target := strings.TrimSpace(mapping[modelName]); target != "" {
+		return target
+	}
+	for src, target := range mapping {
+		if strings.EqualFold(strings.TrimSpace(src), modelName) {
+			return strings.TrimSpace(target)
+		}
+	}
+	modelLower := strings.ToLower(strings.TrimSpace(modelName))
+	bestPrefixLen := -1
+	bestSrc := ""
+	bestTarget := ""
+	for src, target := range mapping {
+		trimmedSrc := strings.TrimSpace(src)
+		prefix, isWild := splitWildcardSuffix(trimmedSrc)
+		if !isWild {
+			continue
+		}
+		trimmedTarget := strings.TrimSpace(target)
+		if trimmedTarget == "" {
+			continue
+		}
+		if strings.HasPrefix(modelLower, strings.ToLower(prefix)) {
+			if len(prefix) > bestPrefixLen || (len(prefix) == bestPrefixLen && (bestSrc == "" || trimmedSrc < bestSrc)) {
+				bestPrefixLen = len(prefix)
+				bestSrc = trimmedSrc
+				bestTarget = trimmedTarget
+			}
+		}
+	}
+	return bestTarget
 }

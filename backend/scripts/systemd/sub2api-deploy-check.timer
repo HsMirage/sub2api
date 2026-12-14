@@ -1,6 +1,6 @@
 [Unit]
 Description=Run the Sub2API deploy consistency check every 5 minutes
-Documentation=https://github.com/kiss-kedaya/sub2api
+Documentation=https://github.com/HsMirage/sub2api
 
 [Timer]
 OnBootSec=3min

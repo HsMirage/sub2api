@@ -1,3 +1,5 @@
+import { authBindingsCoreMessages, authTotpMessages, errorMessages } from './authProfile'
+
 export default {
   dashboard: {
     title: '仪表盘',
@@ -94,7 +96,25 @@ export default {
     viewUsage: '查看使用记录',
     checkDetailedLogs: '查看详细的使用日志',
     redeemCode: '兑换码',
-    addBalanceWithCode: '使用兑换码充值'
+    addBalanceWithCode: '使用兑换码充值',
+    adminWorkbench: {
+      quickHint: '高频管理与运维入口',
+      accountPoolHealthy: '全部正常',
+      accountPoolHealthRate: '可用率 {rate}%',
+      usersTitle: '用户管理',
+      accountsTitle: '账号池',
+      accountsErrorsBadge: '{count} 异常',
+      groupsTitle: '分组与定价',
+      opsCenterTitle: '运营中心',
+      opsCenterDesc: '巡检待处理告警与运维工作区',
+      ordersTitle: '订单管理',
+      ordersDesc: '查看充值订单与退款审核',
+      ticketsTitle: '待处理工单',
+      ticketsDesc: '处理用户咨询与售后工单',
+      settingsTitle: '系统设置',
+      usageTitle: '使用统计',
+      usageDesc: '查看全局请求与用量明细'
+    }
   },
 
   // Groups (shared)
@@ -461,7 +481,8 @@ export default {
       gemini: {
         description:
           '将以下环境变量添加到您的终端配置文件或直接在终端中运行，以配置 Gemini CLI 访问。',
-        modelComment: '如果你有 Gemini 3 权限可以填：gemini-3-pro-preview',
+        modelLabel: 'Gemini 模型',
+        modelComment: '可替换为当前密钥可用模型（上方下拉选择或查看模型广场）',
         note: '这些环境变量将在当前终端会话中生效。如需永久配置，请将其添加到 ~/.bashrc、~/.zshrc 或相应的配置文件中。'
       },
       grok: {
@@ -480,40 +501,42 @@ export default {
         claudeNote:
           '二选一：终端环境变量仅当前会话；~/.claude/settings.json 可持久化。请勿把含 API Key 的文件提交到仓库。',
         codexNote:
-          '导出 SUB2API_API_KEY，将 config.toml 保存到 ~/.codex（可用 mkdir -p ~/.codex）。优先 env_key，勿提交密钥。',
+          '导出 {envKey}，将 config.toml 保存到 ~/.codex（可用 mkdir -p ~/.codex）。优先 env_key，勿提交密钥。',
         codexNoteWindows:
-          '设置 $env:SUB2API_API_KEY，将 config.toml 保存到 %USERPROFILE%\\.codex。优先 env_key，勿提交密钥。'
+          '设置 $env:{envKey}，将 config.toml 保存到 %USERPROFILE%\\.codex。优先 env_key，勿提交密钥。'
       },
       deepseek: {
         description: '通过当前 DeepSeek 分组配置 Claude Code、Codex 或 OpenCode。',
         codexDescription: '使用 API Key 配置 Codex，并通过当前 DeepSeek 分组发送请求。',
         codexConfigTomlHint: '保存 config.toml 后重启 Codex，客户端会加载远程目录。使用本地文件模式时，还需下载目录并保存到配置中的路径。',
-        codexNote: '启动 Codex 前先导出 SUB2API_API_KEY。下载的目录只包含模型元数据，不包含 API Key。'
+        codexNote: '启动 Codex 前先导出 {envKey}。下载的目录只包含模型元数据，不包含 API Key。'
       },
       minimax: {
         description: '通过当前 MiniMax 分组配置 Claude Code、Codex 或 OpenCode。',
         codexDescription: '使用 API Key 配置 Codex，并通过当前 MiniMax 分组发送请求。',
         codexConfigTomlHint: '保存 config.toml 后重启 Codex，客户端会加载远程目录。使用本地文件模式时，还需下载目录并保存到配置中的路径。',
-        codexNote: '启动 Codex 前先导出 SUB2API_API_KEY。下载的目录只包含模型元数据，不包含 API Key。'
+        codexNote: '启动 Codex 前先导出 {envKey}。下载的目录只包含模型元数据，不包含 API Key。'
       },
       composite: {
         description: '通过当前 Composite 路由分组配置受支持的客户端。',
         codexDescription: '使用 API Key 和当前 Composite 分组的完整模型目录配置 Codex。',
         codexConfigTomlHint: '保存 config.toml 后重启 Codex，客户端会加载远程目录。使用本地文件模式时，还需下载目录并保存到配置中的路径。',
-        codexNote: '启动 Codex 前先导出 SUB2API_API_KEY；分组会根据目录中选中的模型路由请求。'
+        codexNote: '启动 Codex 前先导出 {envKey}；分组会根据目录中选中的模型路由请求。'
       },
       routedCodex: {
         description: '使用当前路由分组的完整模型目录配置 Codex。',
         configTomlHint: '保存 config.toml 后重启 Codex，客户端会加载远程目录。使用本地文件模式时，还需下载目录并保存到配置中的路径。',
-        note: '启动 Codex 前先导出 SUB2API_API_KEY。下载的目录只包含模型元数据，不包含 API Key。'
+        note: '启动 Codex 前先导出 {envKey}。下载的目录只包含模型元数据，不包含 API Key。'
       },
       codexModelCatalog: {
         mode: '目录来源',
-        remote: '远程目录（Codex 0.156.0+）',
-        local: '本地文件（旧版客户端）',
+        remote: '远程目录（自动刷新）',
+        local: '本地文件',
         oversized: '完整目录超过远程加载的 1 MiB 限制，已改为本地文件。请下载目录并保存到配置中的路径。',
         title: 'Codex 模型目录',
-        description: 'Codex 会使用配置中的认证信息加载并刷新远程目录。使用本地文件模式时，请在下方获取目录并保存到配置中的路径。',
+        description: '远程目录由支持此功能的 Codex 客户端自动刷新。模型列表取决于当前 API 密钥所属的分组。使用本地文件时，请下载目录并保存到配置中的路径。',
+        clientVersion: '网关生效的 Codex 版本',
+        viewModels: '查看目录中的模型',
         fetch: '获取目录',
         retry: '重试',
         download: '下载目录',
@@ -712,6 +735,30 @@ export default {
     exportWaiting: '导出已限流，等待继续…',
     exportRateLimited: '导出仍被限流，请缩短日期范围或稍后重试。',
     exportRecordsChanged: '导出期间使用记录发生变化，请重试或选择已结束的日期范围。',
+    exportTasks: {
+      title: '导出任务',
+      menuLabel: '导出任务',
+      asyncNotice: '导出任务在服务端后台异步生成，刷新或离开页面不会中断；生成的文件保留 24 小时。',
+      submittedHint: '导出任务已提交，后台生成中，刷新页面不受影响',
+      completedReady: '导出完成（共 {count} 条），已开始下载',
+      completedTruncated: '导出完成（已截断至上限 {count} 条），已开始下载',
+      emptyTitle: '暂无导出任务',
+      emptyHint: '点击「导出 Excel」或「导出 CSV」后，任务将在此显示进度并支持随时下载。',
+      rowsLabel: '已处理 {count} 条',
+      expiresAt: '有效期至 {time}',
+      truncatedBadge: '已达单次上限',
+      download: '下载',
+      downloadFailed: '下载导出文件失败，请重试',
+      cancelFailed: '取消导出任务失败，请重试',
+      status: {
+        pending: '排队中',
+        running: '生成中',
+        completed: '已完成',
+        failed: '失败',
+        canceled: '已取消',
+        expired: '已过期'
+      }
+    },
     statsBusy: '统计繁忙，稍后自动重试',
     statsBusyGaveUp: '统计仍然繁忙，当前显示的是上一次的数据，请稍后点击刷新',
     model: '模型',
@@ -756,7 +803,7 @@ export default {
     latencyFirstToken: '首字',
     latencyDuration: '总耗时',
     outputRate: '输出速率',
-    outputRateHint: '平均每秒输出 Token 数',
+    outputRateHint: '首字后每秒输出 Token 数（输出 Token / (总耗时 - 首字)）',
     time: '时间',
     ws: 'WS',
     stream: '流式',
@@ -767,6 +814,7 @@ export default {
     compactionOnly: '仅原生压缩',
     cyber: '安全策略',
     claudeRefusal: 'Claude违规拒答',
+    upstreamZeroOutput: '上游零输出',
     live: 'Live',
     unknown: '未知',
     in: '输入',
@@ -774,6 +822,12 @@ export default {
     cacheHit: '缓存命中',
     cacheCreate: '缓存创建',
     cacheHitRate: '缓存命中率',
+    cacheHitRateBadge: '缓存 {rate}%',
+    legendInput: '输入',
+    legendOutput: '输出',
+    legendCacheCreation: '缓存创建',
+    legendCacheRead: '缓存读取',
+    legendCacheHitRate: '缓存命中率',
     inputTokenPrice: '输入单价',
     outputTokenPrice: '输出单价',
     perMillionTokens: '/ 1M Token',
@@ -841,16 +895,35 @@ export default {
       detailCoordinates: '坐标',
     },
     tabs: { usage: '用量明细', errors: '错误请求', ranking: '用户排行' },
+    ranking: {
+      subtitle: '按当前时间范围与筛选统计的脱敏用量排行（已隐藏他人完整账号信息）',
+      selfBadge: '我',
+      selfRankSummary: '当前我的排名：第 {rank} 名',
+      userCount: '共 {count} 位上榜',
+      empty: '当前时间范围内暂无排行数据',
+      columns: {
+        user: '用户（脱敏）',
+        requests: '请求数',
+        inputTokens: '输入 Token',
+        outputTokens: '输出 Token',
+        cacheTokens: '缓存 Token',
+        totalTokens: '总 Token',
+        cost: '实付费用'
+      }
+    },
     errors: {
       time: '时间', model: '模型', endpoint: '端点', status: '状态码',
       category: '分类', platform: '平台', message: '错误信息',
       keyName: 'Key 名称', keyDeleted: '已删除', allKeys: '全部 Key',
       modelPlaceholder: '搜索模型', allCategories: '全部分类', allStatuses: '全部状态码',
       empty: '暂无错误请求', failedToLoad: '加载错误请求失败',
+      status499Badge: '499 · 用户主动断开或用户网络问题',
+      status499Label: '用户主动断开或用户网络问题',
       categories: {
         auth: '认证失败', rate_limit: '限流', quota: '余额/订阅',
         invalid_request: '参数错误', service_unavailable: '服务暂时不可用',
         upstream: '上游错误', internal: '平台错误', other: '其他', cyber: '安全策略',
+        client_disconnected: '用户主动断开',
       },
       detail: {
         title: '错误请求详情',
@@ -930,8 +1003,8 @@ export default {
     qualityHistoryEmpty: '暂无已完成判定的检测',
     qualityHistoryLoading: '加载历次结果…',
     qualityHistoryFailed: '历次结果加载失败',
-    qualityChanshui: "掺水",
-    qualityPelican: "鹈鹕",
+    qualityDeepAudit: '深度质检',
+    qualityVisualCheck: '视觉质检',
     qualityAuditTotal: "本次总分",
     qualityAuditCandidate: "候选模型",
     qualityAuditTestedModel: '检测模型',
@@ -1067,6 +1140,10 @@ export default {
       noModels: '该分组暂未配置模型',
       noPricing: '未配置定价',
       peakNote: '高峰时段 {window} 计费倍率 ×{multiplier}',
+      independentRateItemImage: '生图 ×{multiplier}',
+      independentRateItemVideo: '视频 ×{multiplier}',
+      independentRateItemTool: '工具 ×{multiplier}',
+      independentRateNote: '独立计费倍率：{items}（按固定倍率计费，不随分组或个人倍率变动）',
       longContextDisabledNote: '该分组未启用长上下文阶梯计费，超阈值请求仍按基础档计费，官方阶梯仅供参考'
     },
     table: {
@@ -1104,6 +1181,12 @@ export default {
       perImage: '按图片计费',
       perVideo: '按秒计费',
       perTool: '工具计费',
+      billingLabel: '账单标识',
+      toolSearch: '网页搜索',
+      toolFetch: '网页抓取',
+      toolOcr: '文档识别 OCR',
+      toolTts: '语音合成 TTS',
+      toolAsr: '语音识别 ASR',
       contextLabel: '上下文',
       contextHint: '模型单次请求可容纳的上下文长度（tokens）',
       maxOutputLabel: '输出',
@@ -1241,11 +1324,11 @@ export default {
     concurrentRequests: '并发请求',
     newBalance: '新余额',
     newConcurrency: '新并发数',
-    subsiteBonusBalance: '赠金余额',
-    subsiteBonusAdded: '赠金到账',
-    newSubsiteBonusBalance: '最新赠金余额',
-    codeRuleSubsiteBonus: '赠金码仅可用于标记「仅使用赠金」的分组，不可提现、不可划转、不可购买订阅',
-    subsiteBonusIsolationBanner: '说明：赠金余额仅可用于标记为「仅使用赠金」的分组，不可划转、不可提现、不可用于购买订阅套餐。',
+    bonusBalance: '赠金余额',
+    bonusAdded: '赠金到账',
+    newBonusBalance: '最新赠金余额',
+    codeRuleBonus: '赠金码仅可用于标记「仅使用赠金」的分组，不可提现、不可划转、不可购买订阅',
+    bonusIsolationBanner: '说明：赠金余额仅可用于标记为「仅使用赠金」的分组，不可划转、不可提现、不可用于购买订阅套餐。',
     aboutCodes: '关于兑换码',
     codeRule1: '每个兑换码只能使用一次',
     codeRule2: '兑换码可以增加余额、并发数或试用权限',
@@ -1259,6 +1342,8 @@ export default {
     balanceAddedAdmin: '余额充值（管理员）',
     balanceDeductedAdmin: '余额扣除（管理员）',
     balanceRevokedCrypto: '余额扣回（链上充值回滚）',
+    invoiceFeeDeducted: '发票服务费扣除',
+    invoiceFeeRefunded: '发票服务费退回',
     // 负余额是「临时入账被链上回滚 + 已消费」的结果，必须说清楚，避免用户以为系统乱扣。
     negativeBalanceTitle: '当前余额为负',
     negativeBalanceNotice: '此前有一笔链上充值被临时入账，随后因交易未被最终确认而自动回滚；你已经使用的部分会记成负余额，下次充值到账时会优先抵扣。',
@@ -1281,6 +1366,7 @@ export default {
     subscriptionRefreshFailed: '兑换成功，但订阅状态刷新失败。',
     pleaseEnterCode: '请输入兑换码',
     errors: {
+      REDEEM_CODE_SITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。',
       REDEEM_CODE_SUBSITE_MISMATCH: '该兑换码不支持在当前站点或账号使用，请确认兑换码来源后重试。'
     }
   },
@@ -1348,7 +1434,7 @@ export default {
       setupStep1: '使用认证器应用扫描下方二维码',
       setupStep2: '输入应用显示的 6 位验证码',
       manualEntry: '无法扫码？手动输入密钥：',
-      enterCode: '输入 6 位验证码',
+      ...authTotpMessages,
       verify: '验证',
       setupFailed: '获取设置信息失败',
       verifyFailed: '验证码错误，请重试',
@@ -1365,11 +1451,6 @@ export default {
       serverAuthorizationCode: '服务器一次性授权码',
       useServerAuthorization: '无法使用认证器？使用服务器授权码',
       disableServerAuthorizationHint: '仅在忘记或无法使用 2FA 时使用。请在服务器生成本账号的一次性授权码，10 分钟内有效且只能使用一次；管理员密码、邮箱验证码或之前的授权不能代替本次验证。',
-      loginTitle: '双因素认证',
-      loginHint: '请输入您认证器应用显示的 6 位验证码',
-      loginFailed: '验证失败，请重试',
-      loginInvalidCredentials: '邮箱、密码或动态码不正确，请重试；没有开启二次验证的账号，请点「上一步」重新输入密码。',
-      loginRateLimited: '尝试次数过多，请 {seconds} 秒后再试',
       // New translations for email verification
       verifyEmailFirst: '请先验证您的邮箱',
       verifyPasswordFirst: '请先验证您的身份',
@@ -1471,6 +1552,40 @@ export default {
       testSent: '测试推送已发送，请查看手机',
       testFailed: '测试推送失败，请检查 Key 是否正确',
     },
+    webhookChannels: {
+      loadFailed: '机器人通知配置读取失败，刷新成功后才能修改。',
+      configured: '已配置',
+      notConfigured: '未配置',
+      webhookUrl: 'Webhook 地址',
+      keepUrlHint: '已保存的 Webhook 地址不会回显。留空保存仅更新通知开关或签名密钥；填写新地址才会替换，清除请点击「清除」。',
+      signingSecret: '签名密钥（可选）',
+      signingSecretPlaceholder: '若飞书机器人开启了签名校验，请填写签名密钥',
+      keepSecretPlaceholder: '已配置，留空保持不变',
+      signingSecretHint: '可选，用于飞书自定义机器人 HMAC-SHA256 签名校验；加密存储且保存后不回显。更换 Webhook 地址且未填写新密钥时会自动清空旧密钥。',
+      clearSecret: '清除已保存的签名密钥',
+      enabled: '启用通知',
+      save: '保存',
+      clear: '清除',
+      test: '发送测试通知',
+      testing: '发送中...',
+      saveBeforeTest: '修改配置后请先保存，再发送测试通知',
+      saved: '通知渠道配置已保存',
+      cleared: '通知渠道配置已清除',
+      testSent: '测试通知已发送，请查看群聊消息',
+      testFailed: '测试通知发送失败，请检查 Webhook 地址和签名密钥',
+      feishu: {
+        title: '飞书机器人通知',
+        description: '通过飞书 / Lark 自定义群机器人接收余额不足、充值到账及分组订阅提醒',
+        urlPlaceholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/xxxxxxxx',
+        urlHint: '仅支持官方 HTTPS 地址（open.feishu.cn 或 open.larksuite.com），加密存储且保存后不再回显明文。',
+      },
+      wecom: {
+        title: '企业微信机器人通知',
+        description: '通过企业微信群机器人接收余额不足、充值到账及分组订阅提醒',
+        urlPlaceholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxxxxxx',
+        urlHint: '仅支持官方 HTTPS 地址（qyapi.weixin.qq.com），加密存储且保存后不再回显明文。',
+      },
+    },
     // 「创建 API Key 时需要验证身份」开关（个人资料 → 安全区）。
     keyVerification: {
       title: '创建 API Key 的身份验证',
@@ -1492,40 +1607,49 @@ export default {
     // 用户个人接口密钥（Personal API Key，免 AT/RT 直调用户端接口）。
     personalApiKey: {
       title: '个人接口密钥',
-      description: '用于服务器或上游渠道管理直接调用本站用户接口（默认只读查询余额/分组/用量/API Key 列表，可按需开启 API Key 管理写权限），无需浏览器 AT/RT，不受网络指纹限制。',
+      description: '免浏览器会话直调个人接口，支持 AI Agent 与脚本自动查状态并配置接入。',
       badgeActive: '已创建',
       badgeInactive: '未创建',
       scopeBadgeReadOnly: '仅只读',
-      scopeBadgeReadWrite: '含 API Key 管理',
-      scopeLabel: '当前权限范围',
-      scopeReadOnlyDesc: '仅允许只读查询（账户余额、分组倍率、用量统计与 API Key 列表）；如需通过脚本创建、编辑、轮换或删除 API Key，可点击右侧验证后开启。',
-      scopeReadWriteDesc: '已允许调用本人 /api/v1/keys 写接口（创建、编辑、轮换、拉黑机房 IP、删除）；密码、2FA、封存密文、提现、支付、工单、团队与分站管理始终禁止。',
-      enableWriteAction: '开启 API Key 管理',
+      scopeBadgeReadWrite: '含 Key 写权限',
+      scopeLabel: '权限范围',
+      scopeReadOnlyDesc: '仅限只读查询（余额、分组、状态与 Key 列表）',
+      scopeReadWriteDesc: '可读写本人 /api/v1/keys（安全、账单与工单接口始终禁止）',
+      enableWriteAction: '开启 Key 写权限',
       disableWriteAction: '收回为仅只读',
       writeOptionLabel: '允许管理推理 API Key（/api/v1/keys 写权限）',
-      writeOptionHint: '默认不勾选（仅只读）。勾选后允许使用此密钥自动创建、修改、轮换与删除你的推理 API Key。',
-      writeRiskNotice: '开启写权限后，若该密钥泄露，攻击者可创建新的推理 API Key 并消耗你的账户余额。请仅在受信任服务器或上游渠道管理场景开启；密码、2FA、封存密文、提现、支付、工单、团队与分站管理始终禁止。',
+      writeOptionHint: '默认关闭（仅只读）。勾选后允许自动创建、编辑、轮换或删除本人推理 API Key。',
+      writeRiskNotice: '开启后若密钥泄露，攻击者可创建推理 Key 消耗余额；仅建议在受信任脚本或 Agent 场景开启。密码、2FA、封存密文、支付、工单与团队接口始终禁止。',
       loadFailed: '读取个人接口密钥状态失败，请刷新重试。',
       emptyTitle: '尚未创建个人接口密钥',
-      emptyHint: '创建后可在远程服务器中直接通过 Authorization: Bearer 或 X-API-Key 调用用户端接口，无需同步浏览器会话或刷新 RT。',
+      emptyHint: '通过 Authorization: Bearer 或 X-API-Key 直调个人接口，无需同步浏览器会话。',
+      chipOnce: '仅一次明文显示',
+      chipScope: '默认只读 · 可按需开 Key 写权限',
+      chipRateLimit: '读 {read} 次/分',
+      agentPillLabel: '让 Agent 一键接入',
+      agentPillCopied: '已复制 Agent 提示词',
+      agentPillTooltip: '一键复制给编程 Agent 的接入指令，自动查实时状态并配置工具',
+      factorsLoading: '正在加载身份验证方式…',
+      factorsLoadFailed: '加载身份验证方式失败',
+      factorsRetry: '重试',
       bulletOnce: '仅在创建或重置时显示一次明文，服务端只存 SHA-256 哈希。',
       bulletHeaders: '支持 Authorization: Bearer <key> 或 X-API-Key: <key> 请求头。',
-      bulletScope: '默认仅开放只读查询；创建或后续可经身份验证按需开启 /api/v1/keys 写权限，高危安全与资金/工单接口始终禁止。',
-      bulletRateLimit: '独立限流保护：读取 {read} 次/分钟，写入 {write} 次/分钟（开启写权限后适用）。',
+      bulletScope: '默认仅开放只读查询；可经身份验证按需开启 /api/v1/keys 写权限。',
+      bulletRateLimit: '独立限流：读 {read} 次/分，写 {write} 次/分。',
       createAction: '创建个人接口密钥',
       regenerateAction: '重置密钥',
       deleteAction: '删除密钥',
       keyPrefixLabel: '密钥标识',
-      rateLimitLabel: '独立限流',
-      rateLimitValue: '读 {read} 次/分 · 写 {write} 次/分',
-      rateLimitReadOnlyValue: '仅只读 · {read} 次/分',
-      createdAtLabel: '创建时间',
+      rateLimitLabel: '限流',
+      rateLimitValue: '读 {read}/分 · 写 {write}/分',
+      rateLimitReadOnlyValue: '读 {read}/分',
+      createdAtLabel: '创建于',
       lastUsedLabel: '最近使用',
       lastUsedNever: '尚未使用',
-      lastUsedWithIp: '{time}（IP: {ip}）',
-      securityNote: '此密钥不绑定网络指纹，浏览器退出或重登不影响服务器调用，但修改/重置密码、撤销会话或重置 2FA 时会同步吊销；请勿泄露或提交到公开仓库，如怀疑泄露请立即重置或删除。',
-      examplesToggleShow: '查看服务器接入示例',
-      examplesToggleHide: '收起接入示例',
+      lastUsedWithIp: '{time}（{ip}）',
+      securityNote: '不绑定浏览器指纹；改密、撤销会话或重置 2FA 会自动吊销，怀疑泄露请立即重置。',
+      examplesToggleShow: 'API 接入示例',
+      examplesToggleHide: '收起示例',
       examplesTitle: '快速接入示例',
       examplesHint: '支持 Bearer Token 与 X-API-Key 两种请求头，可直接接入上游渠道管理或自动化脚本。',
       headerModeBearer: 'Bearer 请求头',
@@ -1593,9 +1717,8 @@ export default {
       title: '登录方式绑定',
       description: '查看当前绑定状态，并将更多第三方登录方式关联到这个账号。',
       bindAction: '绑定 {providerName}',
-      bindSuccess: '账号绑定成功',
+      ...authBindingsCoreMessages,
       bindFailed: '发起第三方账号绑定失败，请稍后重试',
-      subsiteBindUnsupported: '当前站点暂不支持直接发起该第三方账号绑定，请使用邮箱绑定或联系站点管理员。',
       emailPlaceholder: '输入邮箱地址',
       codePlaceholder: '输入验证码',
       passwordPlaceholder: '设置登录密码',
@@ -1664,16 +1787,7 @@ export default {
   },
 
   // Errors
-  errors: {
-    somethingWentWrong: '出错了',
-    pageNotFound: '页面未找到',
-    unauthorized: '未授权',
-    forbidden: '禁止访问',
-    serverError: '服务器错误',
-    networkError: '网络错误',
-    timeout: '请求超时',
-    tryAgain: '请重试'
-  },
+  errors: errorMessages,
 
   // Dates
   dates: {

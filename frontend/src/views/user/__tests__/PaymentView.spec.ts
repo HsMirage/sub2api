@@ -26,7 +26,7 @@ const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
 const updatePaymentConfig = vi.hoisted(() => vi.fn())
-const authState = vi.hoisted(() => ({ isAdmin: false }))
+const authState = vi.hoisted(() => ({ isAdmin: false, isSubsiteUser: false }))
 const bridgeInvoke = vi.hoisted(() => vi.fn())
 const translate = vi.hoisted(() => vi.fn((key: string) => key))
 
@@ -62,6 +62,9 @@ vi.mock('@/stores/auth', () => ({
     refreshUser,
     get isAdmin() {
       return authState.isAdmin
+    },
+    get isSubsiteUser() {
+      return authState.isSubsiteUser
     },
   }),
 }))
@@ -435,7 +438,11 @@ describe('PaymentView recharge center visibility', () => {
       methods: { epusdt: { ...method, currency: 'CNY' } }, ...overrides,
     }))
     const wrapper = shallowMount(PaymentView, { global: { stubs: {
-      AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false,
+      AppLayout: { template: '<div><slot /></div>' },
+      UButton: { template: '<button type="button"><slot /></button>' },
+      Button: { template: '<button type="button"><slot /></button>' },
+      Teleport: true,
+      Transition: false,
     } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -647,17 +654,11 @@ describe('PaymentView recharge center visibility', () => {
     expectSafeOpenLinks(wrapper)
   })
 
-  it('keeps the two USDT registration links visible without opening checkout', async () => {
+  it('never renders hardcoded personal exchange referral links even when epusdt is enabled', async () => {
     const wrapper = await mountEntry()
-    const links = wrapper.findAll('.signal-exchange-link')
-    expect(links.map(link => link.attributes('href'))).toEqual([
-      'https://www.mitnpkwxvfr.net/join/4274122',
-      'https://www.bsmkweb.cc/register?ref=TXUH99P0',
-    ])
-    for (const link of links) {
-      expect(link.attributes('target')).toBe('_blank')
-      expect(link.attributes('rel')).toContain('noopener')
-    }
+    expect(wrapper.findAll('.signal-exchange-link')).toHaveLength(0)
+    expect(wrapper.html()).not.toContain('mitnpkwxvfr')
+    expect(wrapper.html()).not.toContain('bsmkweb')
     expect(createOrder).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -667,6 +668,52 @@ describe('PaymentView recharge center visibility', () => {
     expect(wrapper.text()).toContain('payment.notAvailable')
     expect(wrapper.find('iframe').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('resolves non-legacy user custom recharge menus and switches between multiple channels', async () => {
+    const wrapper = await mountCenter()
+    const vm = wrapper.vm as unknown as {
+      appStore: {
+        cachedPublicSettings: {
+          custom_menu_items: Array<{
+            id: string
+            label: string
+            url: string
+            visibility: 'user' | 'admin'
+            sort_order: number
+          }>
+        }
+      }
+    }
+    vm.appStore.cachedPublicSettings.custom_menu_items = [
+      {
+        id: 'shop-primary',
+        label: '充值中心（100以上免手续费）',
+        url: 'https://shop-a.example.test/checkout',
+        visibility: 'user',
+        sort_order: 0,
+      },
+      {
+        id: 'shop-backup',
+        label: '支付宝和微信充值入口',
+        url: 'https://shop-b.example.test/checkout',
+        visibility: 'user',
+        sort_order: 1,
+      },
+    ]
+    await flushPromises()
+
+    expect(wrapper.get('iframe').attributes('src')).toContain('https://shop-a.example.test/checkout')
+    const buttons = wrapper.findAll('.recharge-center-channel-btn')
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].attributes('aria-pressed')).toBe('true')
+    expect(buttons[1].attributes('aria-pressed')).toBe('false')
+
+    await buttons[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('src')).toContain('https://shop-b.example.test/checkout')
+    expect(wrapper.get('.recharge-center-toolbar a').attributes('href')).toContain('https://shop-b.example.test/checkout')
+    expect(buttons[1].attributes('aria-pressed')).toBe('true')
   })
 })
 
@@ -696,7 +743,11 @@ describe('PaymentView administrator tab layout', () => {
       ...overrides,
     }))
     const wrapper = shallowMount(PaymentView, { global: { stubs: {
-      AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false,
+      AppLayout: { template: '<div><slot /></div>' },
+      UButton: { template: '<button type="button"><slot /></button>' },
+      Button: { template: '<button type="button"><slot /></button>' },
+      Teleport: true,
+      Transition: false,
     } } })
     wrappers.push(wrapper)
     await flushPromises()
@@ -1374,5 +1425,150 @@ describe('PaymentView key rotation gate', () => {
 
     expect(wrapper.find('key-rotation-gate-notice-stub').exists()).toBe(true)
     expect(wrapper.text()).not.toContain('payment.createOrder')
+  })
+
+  it('renders unified RechargeMethodNav on select phase so users can switch to USDT or redeem code', async () => {
+    vi.useRealTimers()
+    routeState.path = '/purchase'
+    routeState.query = {}
+    getCheckoutInfo.mockReset().mockResolvedValue(checkoutInfoFixture())
+
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    const nav = wrapper.find('recharge-method-nav-stub')
+    expect(nav.exists()).toBe(true)
+    expect(nav.attributes('active')).toBe('payment')
+    expect(nav.attributes('redeemenabled')).toBe('true')
+  })
+
+  it('keeps header/method nav visible on cold load, delays skeleton 180ms, and hydrates warm revisits at 0ms', async () => {
+    vi.useFakeTimers()
+    let coldWrapper: ReturnType<typeof shallowMount> | null = null
+    let warmWrapper: ReturnType<typeof shallowMount> | null = null
+    try {
+      routeState.path = '/purchase'
+      routeState.query = {}
+      let resolveCold!: (value: ReturnType<typeof checkoutInfoFixture>) => void
+      getCheckoutInfo.mockReset().mockImplementationOnce(
+        () => new Promise(resolve => { resolveCold = resolve }),
+      )
+
+      const stubs = {
+        AppLayout: { template: '<div><slot /></div>' },
+        UButton: { template: '<button type="button"><slot /></button>' },
+        Button: { template: '<button type="button"><slot /></button>' },
+        BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+        Teleport: true,
+        Transition: false,
+      }
+
+      coldWrapper = shallowMount(PaymentView, { global: { stubs } })
+      // Chrome stays visible immediately; skeleton must not flash before 180ms.
+      expect(coldWrapper.find('user-page-header-stub').exists()).toBe(true)
+      expect(coldWrapper.find('recharge-method-nav-stub').exists()).toBe(true)
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(180)
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(true)
+
+      resolveCold(checkoutInfoFixture())
+      await flushPromises()
+      expect(coldWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+      coldWrapper.unmount()
+      coldWrapper = null
+
+      // Warm revisit: hydrates synchronously from viewCache with zero skeleton even while refresh stays pending.
+      getCheckoutInfo.mockReset().mockImplementationOnce(() => new Promise(() => {}))
+      warmWrapper = shallowMount(PaymentView, { global: { stubs } })
+      expect(warmWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+      expect(warmWrapper.text()).toContain('payment.createOrder')
+      await vi.advanceTimersByTimeAsync(500)
+      expect(warmWrapper.find('[data-testid="payment-skeleton"]').exists()).toBe(false)
+    } finally {
+      coldWrapper?.unmount()
+      warmWrapper?.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('hides main-site recharge center iframe and blocks subscription deep-link for subsite users on main host, while passing explicit return_url', async () => {
+    authState.isSubsiteUser = true
+    try {
+      routeState.path = '/purchase'
+      routeState.query = { tab: 'subscription' }
+      getCheckoutInfo.mockReset().mockResolvedValue(
+        checkoutInfoFixture({
+          recharge_center_enabled: true,
+          payment_default_tab: 'rechargeCenter',
+          plans: [
+            {
+              id: 7,
+              name: 'Main Plan',
+              price: 99,
+              group_id: 1,
+              group_platform: 'anthropic',
+              validity_days: 30,
+              rate_multiplier: 1,
+            } as SubscriptionPlan,
+          ],
+        }),
+      )
+      createOrder.mockReset().mockResolvedValue({
+        order_id: 501,
+        amount: 20,
+        pay_amount: 20,
+        fee_rate: 0,
+        qr_code: 'https://pay.example.test/qr/501',
+        expires_at: '2099-01-01T00:10:00.000Z',
+      })
+
+      const wrapper = shallowMount(PaymentView, {
+        global: {
+          stubs: {
+            AppLayout: { template: '<div><slot /></div>' },
+            UButton: { template: '<button type="button" @click="$emit(\'click\')"><slot /></button>' },
+            Button: { template: '<button type="button" @click="$emit(\'click\')"><slot /></button>' },
+            BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+            Teleport: true,
+            Transition: false,
+          },
+        },
+      })
+      await flushPromises()
+
+      // Main-site recharge center iframe and subscription plan cards must NEVER render for subsite users.
+      expect(wrapper.find('iframe').exists()).toBe(false)
+      expect(wrapper.find('#payment-view-panel-rechargeCenter').exists()).toBe(false)
+      expect(wrapper.findAllComponents(SubscriptionPlanCard)).toHaveLength(0)
+      expect(wrapper.find('#payment-view-panel-recharge').exists()).toBe(true)
+
+      // Submitting balance top-up passes explicit current-origin /payment/result return_url.
+      const vm = wrapper.vm as unknown as { amount: number | null; handleSubmitRecharge: () => Promise<void> }
+      vm.amount = 20
+      await vm.handleSubmitRecharge()
+      await flushPromises()
+
+      expect(createOrder).toHaveBeenCalledTimes(1)
+      expect(createOrder.mock.calls[0]?.[0]).toMatchObject({
+        order_type: 'balance',
+        return_url: `${window.location.origin}/payment/result`,
+      })
+      wrapper.unmount()
+    } finally {
+      authState.isSubsiteUser = false
+    }
   })
 })

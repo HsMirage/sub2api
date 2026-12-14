@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -63,11 +64,11 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// Read request body
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
 	if err != nil {
-		if maxErr, ok := extractMaxBytesError(err); ok {
-			h.responsesErrorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", buildBodyTooLargeMessage(maxErr.Limit))
+		if handleRequestBodyReadError(c, reqLog, err) {
 			return
 		}
-		h.responsesErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to read request body")
+		status, message := requestBodyReadFailure(reqLog, c.Request, err)
+		h.responsesErrorResponse(c, status, "invalid_request_error", message)
 		return
 	}
 
@@ -120,13 +121,27 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	// 里的任何工具声明（含 Codex 被动 image_gen namespace）而关闭。生图意图
 	// 仅用于能力路由与图片计费；独立图片/视频端点才在利润门范围之外。
 	requestCtx, pricingAt := service.WithGatewayTokenRequestPricing(requestCtx)
-	if service.IsImageGenerationIntentForPlatform("/v1/responses", reqModel, body, openAICompatibleRequestPlatform(c.Request.Context(), apiKey)) {
+	// 使用 IsExplicitImageGenerationIntent 排除 Codex 被动 image_gen namespace 声明，
+	// 防止禁了生图的分组中普通 Codex 请求误被过滤导致 503（与 OpenAIGatewayHandler.Responses 对齐）。
+	imageIntent := service.IsExplicitImageGenerationIntent(c, "/v1/responses", reqModel, body)
+	if imageIntent {
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(requestCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		requestCtx = service.WithAPIKeyQueueRequestPermissions(requestCtx, permissions)
 	}
 	c.Request = c.Request.WithContext(requestCtx)
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, apiKey.GroupID, reqModel)
+	if !imageIntent && channelMapping.Mapped && service.IsExplicitImageGenerationIntent(nil, "/v1/responses", channelMapping.MappedModel, nil) {
+		imageIntent = true
+		requestCtx = service.WithOpenAIImageGenerationIntent(c.Request.Context())
+		permissions := service.APIKeyQueueRequestPermissionsFromContext(requestCtx)
+		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
+		requestCtx = service.WithAPIKeyQueueRequestPermissions(requestCtx, permissions)
+		c.Request = c.Request.WithContext(requestCtx)
+	}
 
 	if apiKey.Group != nil && apiKey.Group.ClaudeCodeOnly && len(apiKey.CandidateGroupIDs()) <= 1 {
 		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error",
@@ -136,6 +151,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	if decision := h.checkSecurityAudit(c, reqLog, apiKey, subject, service.ContentModerationProtocolOpenAIResponses, reqModel, body); decision != nil && !decision.AllowNextStage {
 		h.responsesSecurityAuditError(c, decision)
+		return
+	}
+	if imageIntent && len(apiKey.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(apiKey.Group) {
+		h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 		return
 	}
 
@@ -148,13 +167,18 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 
-	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted)
+	// 非流式：客户端断开后继续等上游跑完并计费，期间保持并发名额（见 prepareNonStreamDisconnectDrain）
+	slotCtx, nonStreamDrain, cleanupNonStreamDrain := h.prepareNonStreamDisconnectDrain(c, reqLog, reqStream)
+	defer cleanupNonStreamDrain()
+	requestCtx = c.Request.Context() // 后续转发沿用 requestCtx，需带上续跑策略
+
+	userReleaseFunc, err := h.acquireUserSlotForRequest(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, nonStreamDrain)
 	if err != nil {
 		reqLog.Warn("gateway.responses.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}
-	userReleaseFunc = wrapReleaseOnDone(c.Request.Context(), userReleaseFunc)
+	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -266,6 +290,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if requestCtx.Err() != nil {
 			return
 		}
+		routingStart := time.Now()
 		selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(requestCtx, apiKey, sessionHash, reqModel, fs.FailedAccountIDs, "", int64(0), effectiveAPIKeyPlatform(c, apiKey))
 		if err == nil && routedKey != nil {
 			changed := keyRouteGroupChanged(apiKey, routedKey)
@@ -283,6 +308,12 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			if changed {
 				preauthorizationBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			}
+		}
+		if err == nil && (imageIntent || (channelMapping.Mapped && service.IsExplicitImageGenerationIntent(nil, "/v1/responses", channelMapping.MappedModel, nil))) &&
+			!service.GroupAllowsImageGeneration(apiKey.Group) {
+			releaseRejectedKeyRouteSelection(selection)
+			h.responsesErrorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
+			return
 		}
 		if err == nil && (selection == nil || selection.Account == nil) {
 			err = service.ErrNoAvailableAccounts
@@ -336,6 +367,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		accountReleaseFunc := selection.ReleaseFunc
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
+				selection.ReleaseRouteProbe()
 				if fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 					return
@@ -353,8 +385,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				&streamStarted,
 			)
 			if err != nil {
+				selection.ReleaseRouteProbe()
 				reqLog.Warn("gateway.responses.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-				if !failoverClientGone(c) && !errors.Is(err, context.Canceled) && fs.LastFailoverErr != nil {
+				if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, err) && fs.LastFailoverErr != nil {
 					h.handleResponsesFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
 					return
 				}
@@ -368,6 +401,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		admissionCtx := service.ContextWithSelectionProfitGate(requestCtx, selection)
 		latest, vetoed, reason := h.gatewayService.GatewayProfitControlVetoLatest(admissionCtx, account)
 		if vetoed {
+			selection.ReleaseRouteProbe()
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
@@ -390,15 +424,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 				reqLog.Warn("gateway.responses.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		}
-		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
 		// 5. Forward request
+		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
+		forwardStart := time.Now()
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		service.ClearOpsUpstreamStatusCode(c)
 		forwardBody = preauthorizationBody
 		var result *service.ForwardResult
 		setActualUpstreamEndpoint(c, "")
 		if account.IsGeminiOpenAIProtocol() {
 			if h.openAIGatewayService == nil {
+				selection.ReleaseRouteProbe()
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "OpenAI gateway is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -410,6 +448,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			result = openAIForwardResultAsGateway(oaResult)
 		} else if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
+				selection.ReleaseRouteProbe()
 				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
@@ -421,14 +460,26 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		} else {
 			result, err = h.gatewayService.ForwardAsResponses(requestCtx, c, account, forwardBody, parsedReq)
 		}
+		nonStreamDrain.noteForward(account, result, err)
 
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
+		}
+		forwardDurationMs := time.Since(forwardStart).Milliseconds()
+		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
+		responseLatencyMs := forwardDurationMs
+		if upstreamLatencyMs > 0 && forwardDurationMs > upstreamLatencyMs {
+			responseLatencyMs = forwardDurationMs - upstreamLatencyMs
+		}
+		service.SetOpsLatencyMs(c, service.OpsResponseLatencyMsKey, responseLatencyMs)
+		if result != nil && result.FirstTokenMs != nil {
+			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 		}
 		submitForwardUsage := func(partial *service.ForwardResult) {
 			if partial == nil {
 				return
 			}
+			logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, partial)
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
 			requestPayloadHash := precomputedRequestPayloadHash
@@ -442,6 +493,9 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			partial.DetachRequestStrings()
+			if partial.Usage.OutputTokens > 0 {
+				zerooutputdiag.DiscardBuffers(c.Request.Context())
+			}
 			h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 				if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 					Result:             partial,
@@ -541,6 +595,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		// 6. Record usage
+		h.gatewayService.SettleRouteGroupForwardResult(requestCtx, c, apiKey, reqModel, result)
 		submitForwardUsage(result)
 		return
 	}
@@ -619,6 +674,13 @@ func (h *GatewayHandler) handleResponsesFailoverExhausted(c *gin.Context, lastEr
 	} else if lastErr != nil && service.IsOpenAISilentRefusalErrorBody(lastErr.ResponseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		status, code, message = http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage()
+	} else if lastErr != nil && service.IsUpstreamCorruptedGzipRequestBody400(statusCode, lastErr.ResponseBody) {
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
+		msg := strings.TrimSpace(lastErr.ClientMessage)
+		if msg == "" {
+			msg = service.UpstreamCorruptedGzipClientMessage
+		}
+		status, code, message = http.StatusBadGateway, "upstream_error", msg
 	} else if lastErr != nil {
 		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(lastErr.ResponseBody), "")
 		status, code, message = wrapUpstreamClientError(c, statusCode, lastErr.ResponseBody)

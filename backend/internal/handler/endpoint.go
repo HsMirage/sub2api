@@ -92,7 +92,7 @@ func NormalizeInboundEndpoint(path string) string {
 		return EndpointAlphaSearch
 	case strings.Contains(path, EndpointChatCompletions):
 		return EndpointChatCompletions
-	case strings.Contains(path, EndpointMessages):
+	case strings.Contains(path, EndpointMessages) || isAnthropicMessagesAliasPath(path):
 		return EndpointMessages
 	case strings.Contains(path, EndpointSystemOne):
 		return EndpointSystemOne
@@ -121,6 +121,14 @@ func NormalizeInboundEndpoint(path string) string {
 	default:
 		return path
 	}
+}
+
+func isAnthropicMessagesAliasPath(path string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(path), "/")
+	if trimmed == "" {
+		return false
+	}
+	return isBareOrSubpathOf(trimmed, "/anthropic/messages")
 }
 
 func isResponsesInputTokensAliasPath(path string) bool {
@@ -384,6 +392,7 @@ func openAIForwardResultAsGateway(result *service.OpenAIForwardResult) *service.
 			CacheReadInputTokens:     result.Usage.CacheReadInputTokens,
 			ImageOutputTokens:        result.Usage.ImageOutputTokens,
 			CacheReadEstimated:       result.Usage.CacheReadEstimated,
+			Refusal:                  result.Usage.Refusal,
 		},
 		Model:                         result.Model,
 		UpstreamModel:                 result.UpstreamModel,
@@ -395,6 +404,8 @@ func openAIForwardResultAsGateway(result *service.OpenAIForwardResult) *service.
 		Duration:                      result.Duration,
 		FirstTokenMs:                  result.FirstTokenMs,
 		ClientDisconnect:              result.ClientDisconnect,
+		IncompleteStream:              result.IncompleteStream,
+		PolicyRefusalBilled:           result.PolicyRefusalBilled,
 		ReasoningEffort:               result.ReasoningEffort,
 		RequestedReasoningEffort:      result.RequestedReasoningEffort,
 		ServiceTier:                   result.ServiceTier,

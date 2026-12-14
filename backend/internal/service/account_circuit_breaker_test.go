@@ -45,14 +45,28 @@ func (c *circuitClock) Advance(d time.Duration) {
 	c.mu.Unlock()
 }
 
+type circuitLogEntry struct {
+	level string
+	msg   string
+}
+
 type circuitLogRecorder struct {
-	mu     sync.Mutex
-	events []string
+	mu      sync.Mutex
+	events  []string
+	entries []circuitLogEntry
+}
+
+func (r *circuitLogRecorder) Info(msg string, _ ...zap.Field) {
+	r.mu.Lock()
+	r.events = append(r.events, msg)
+	r.entries = append(r.entries, circuitLogEntry{level: "INFO", msg: msg})
+	r.mu.Unlock()
 }
 
 func (r *circuitLogRecorder) Error(msg string, _ ...zap.Field) {
 	r.mu.Lock()
 	r.events = append(r.events, msg)
+	r.entries = append(r.entries, circuitLogEntry{level: "ERROR", msg: msg})
 	r.mu.Unlock()
 }
 
@@ -62,6 +76,18 @@ func (r *circuitLogRecorder) count(event string) int {
 	n := 0
 	for _, e := range r.events {
 		if e == event {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *circuitLogRecorder) countAtLevel(level, event string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := 0
+	for _, e := range r.entries {
+		if e.level == level && e.msg == event {
 			n++
 		}
 	}
@@ -237,6 +263,10 @@ func TestCircuitWindowConcurrentAdds(t *testing.T) {
 // ---- 触发阈值：严格大于 + 最小样本 --------------------------------------------
 
 // seed 直接往当前桶里写样本（不触发评估），用来构造精确的边界状态。
+func (b *AccountCircuitBreaker) stateFor(id int64) *accountCircuitState {
+	return b.stateForAt(id, uint64(b.now().UnixNano()/b.bucketNanos))
+}
+
 func (h *circuitHarness) seed(id int64, platform string, total, failed int) {
 	st := h.b.stateFor(id)
 	ctx := circuitCtxFor(id, platform, fmt.Sprintf("acct-%d", id))
@@ -356,12 +386,14 @@ func TestCircuitBreakerRecoveryAndFreshWindow(t *testing.T) {
 	h.feed(1, "anthropic", 502, 1)
 	require.Equal(t, 1, h.store.tripCount(), "stale pre-trip samples must not re-trip the account immediately")
 	require.Equal(t, 1, h.logs.count("account_circuit_breaker.recovered"))
+	require.Equal(t, 1, h.logs.countAtLevel("INFO", "account_circuit_breaker.recovered"))
+	require.Equal(t, 0, h.logs.countAtLevel("ERROR", "account_circuit_breaker.recovered"))
 	h.feed(1, "anthropic", 502, 18) // 累计 19 个新样本
 	require.Equal(t, 1, h.store.tripCount())
 	h.feed(1, "anthropic", 502, 1) // 第 20 个新样本，且仍 100% 失败
 	require.Equal(t, 2, h.store.tripCount(), "re-trips once a fresh window of failing attempts accumulates")
-	// 再次熔断的冷却时间仍是 60 秒（默认不做指数退避）
-	require.Equal(t, 60*time.Second, h.store.trips[1].Cooldown)
+	// 再次熔断的冷却时间按默认指数退避翻倍为 120 秒
+	require.Equal(t, 120*time.Second, h.store.trips[1].Cooldown)
 }
 
 func TestCircuitBreakerRecoveredAccountThatSucceedsStaysClosed(t *testing.T) {
@@ -405,9 +437,11 @@ func TestCircuitBreakerWindowSlides(t *testing.T) {
 	})
 }
 
-func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
+func TestCircuitBreakerBackoff(t *testing.T) {
 	t.Run("disabled: always the base cooldown", func(t *testing.T) {
-		h := newCircuitHarness(t, nil)
+		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.BackoffEnabled = false
+		})
 		for i := 0; i < 4; i++ {
 			h.feed(1, "anthropic", 502, 20)
 			h.clock.Advance(61 * time.Second)
@@ -417,7 +451,29 @@ func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
 			require.Equal(t, 60*time.Second, trip.Cooldown)
 		}
 	})
-	t.Run("enabled: doubles on consecutive trips, capped, resets after a quiet window", func(t *testing.T) {
+	t.Run("default_enabled: doubles on consecutive trips up to 15m cap, resets after quiet window", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		var got []time.Duration
+		for i := 0; i < 6; i++ {
+			h.feed(1, "anthropic", 502, 20)
+			got = append(got, h.store.trips[len(h.store.trips)-1].Cooldown)
+			h.clock.Advance(got[len(got)-1] + time.Second)
+		}
+		require.Equal(t, []time.Duration{
+			60 * time.Second,
+			120 * time.Second,
+			240 * time.Second,
+			480 * time.Second,
+			900 * time.Second,
+			900 * time.Second,
+		}, got)
+
+		// 安静一个完整窗口之后再熔断：回到基础冷却
+		h.clock.Advance(10 * time.Minute)
+		h.feed(1, "anthropic", 502, 20)
+		require.Equal(t, 60*time.Second, h.store.trips[len(h.store.trips)-1].Cooldown)
+	})
+	t.Run("enabled_custom_cap: respects custom max cooldown and caps shift at 2^4", func(t *testing.T) {
 		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
 			s.BackoffEnabled = true
 			s.MaxCooldown = 300 * time.Second
@@ -430,10 +486,26 @@ func TestCircuitBreakerBackoffIsOptIn(t *testing.T) {
 		}
 		require.Equal(t, []time.Duration{60 * time.Second, 120 * time.Second, 240 * time.Second, 300 * time.Second, 300 * time.Second}, got)
 
-		// 安静一个完整窗口之后再熔断：回到基础冷却
-		h.clock.Advance(10 * time.Minute)
-		h.feed(1, "anthropic", 502, 20)
-		require.Equal(t, 60*time.Second, h.store.trips[len(h.store.trips)-1].Cooldown)
+		// Even with a very large MaxCooldown, shift is capped at 2^4 (16x base).
+		hCap := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.BackoffEnabled = true
+			s.Cooldown = 60 * time.Second
+			s.MaxCooldown = time.Hour
+		})
+		var gotCap []time.Duration
+		for i := 0; i < 6; i++ {
+			hCap.feed(1, "anthropic", 502, 20)
+			gotCap = append(gotCap, hCap.store.trips[len(hCap.store.trips)-1].Cooldown)
+			hCap.clock.Advance(gotCap[len(gotCap)-1] + time.Second)
+		}
+		require.Equal(t, []time.Duration{
+			60 * time.Second,
+			120 * time.Second,
+			240 * time.Second,
+			480 * time.Second,
+			960 * time.Second,
+			960 * time.Second,
+		}, gotCap)
 	})
 }
 
@@ -825,7 +897,10 @@ func TestCircuitBreakerSweepKeepsStatesThatAreStillInUse(t *testing.T) {
 // ---- 日志限频 -----------------------------------------------------------------
 
 func TestCircuitBreakerLogsAreRateLimitedPerAccount(t *testing.T) {
-	h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) { s.Cooldown = 5 * time.Second })
+	h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+		s.Cooldown = 5 * time.Second
+		s.BackoffEnabled = false
+	})
 	for i := 0; i < 6; i++ { // 6 次熔断/恢复，总共不到 1 分钟
 		h.feed(1, "anthropic", 502, 20)
 		h.clock.Advance(6 * time.Second)
@@ -973,7 +1048,8 @@ func TestAccountCircuitBreakerSettingsFromConfig(t *testing.T) {
 		require.Equal(t, 0.95, d.ErrorRate)
 		require.Equal(t, 20, d.MinRequests)
 		require.Equal(t, 60*time.Second, d.Cooldown)
-		require.False(t, d.BackoffEnabled)
+		require.True(t, d.BackoffEnabled)
+		require.Equal(t, 900*time.Second, d.MaxCooldown)
 		require.Equal(t, 3, d.ValveMinAccounts)
 		require.Equal(t, 100, d.FastTripMinRequests)
 	})
@@ -1046,6 +1122,113 @@ func TestFormatCircuitWindow(t *testing.T) {
 	require.Equal(t, "1m", formatCircuitWindow(time.Minute))
 	require.Equal(t, "90s", formatCircuitWindow(90*time.Second))
 	require.Equal(t, "1.5s", formatCircuitWindow(1500*time.Millisecond))
+}
+
+func TestAccountCircuitBreakerSweepGuardsUnderflowZeroAndOpenState(t *testing.T) {
+	t.Run("lastEpoch ahead of curEpoch does not uint64-underflow and evict active state", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		nowN := h.clock.Now().UnixNano()
+		curEpoch := uint64(nowN / h.b.bucketNanos)
+
+		st := h.b.stateForAt(101, curEpoch)
+		// Simulate a concurrent writer advancing to bucket E+1 while sweep runs at E.
+		st.lastEpoch.Store(curEpoch + 1)
+
+		h.b.sweep(nowN)
+
+		got, ok := h.b.states.Load(int64(101))
+		require.True(t, ok, "state with lastEpoch == curEpoch+1 must never be deleted by underflow")
+		require.Same(t, st, got)
+	})
+
+	t.Run("lastEpoch zero does not evict freshly created state", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		nowN := h.clock.Now().UnixNano()
+
+		st := &accountCircuitState{id: 102}
+		h.b.states.Store(int64(102), st)
+
+		h.b.sweep(nowN)
+
+		got, ok := h.b.states.Load(int64(102))
+		require.True(t, ok, "state with lastEpoch == 0 must not be evicted")
+		require.Same(t, st, got)
+	})
+
+	t.Run("stateFor initializes lastEpoch before storing in map", func(t *testing.T) {
+		h := newCircuitHarness(t, nil)
+		curEpoch := uint64(h.clock.Now().UnixNano() / h.b.bucketNanos)
+		st := h.b.stateFor(103)
+		require.Equal(t, curEpoch, st.lastEpoch.Load())
+	})
+
+	t.Run("concurrent record and sweep across 30s bucket boundary preserve active state", func(t *testing.T) {
+		h := newCircuitHarness(t, func(s *AccountCircuitBreakerSettings) {
+			s.MinRequests = 1_000_000
+			s.FastTripMinRequests = 0
+		})
+		ctx := circuitCtxFor(200, "anthropic", "race-acct")
+		// Seed initial state in bucket E.
+		h.b.ObserveUpstreamAttempt(ctx, 200, 502, nil)
+		baseNow := h.clock.Now()
+
+		var wg sync.WaitGroup
+		stop := make(chan struct{})
+
+		// Goroutine 1: continuously sweeps at bucket E while clock crosses into E+1.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					h.b.sweep(baseNow.UnixNano())
+				}
+			}
+		}()
+
+		// Goroutine 2: advances clock across 30s bucket boundary and records active failures.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.clock.Advance(30 * time.Second)
+			for range 200 {
+				h.b.ObserveUpstreamAttempt(ctx, 200, 502, nil)
+			}
+		}()
+
+		// Goroutine 3: concurrent readers checking IsOpen and Snapshot.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				_ = h.b.IsOpen(200)
+			}
+		}()
+
+		// Wait briefly for writers/readers, then stop sweeper.
+		// Coordinate cleanly via separate channel.
+		doneWriters := make(chan struct{})
+		go func() {
+			// Let writers finish by waiting on a dedicated group instead.
+			close(doneWriters)
+		}()
+		<-doneWriters
+		// Wait until all 200 observations have been recorded, then stop sweeper.
+		require.Eventually(t, func() bool {
+			return h.b.stats.observed.Load() >= 201
+		}, 5*time.Second, time.Millisecond)
+		close(stop)
+		wg.Wait()
+
+		got, ok := h.b.states.Load(int64(200))
+		require.True(t, ok, "active account state must survive concurrent cross-bucket sweep")
+		st, ok := got.(*accountCircuitState)
+		require.True(t, ok)
+		require.GreaterOrEqual(t, st.lastEpoch.Load(), uint64(baseNow.Add(30*time.Second).UnixNano()/h.b.bucketNanos))
+	})
 }
 
 // ---- 基准 ---------------------------------------------------------------------

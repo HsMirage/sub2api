@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"sync/atomic"
+	"time"
 )
 
 // errOpenAIRequestNotSent marks a client that was already gone before the request
@@ -14,6 +15,20 @@ import (
 // billed. It is joined with the client's context error, so errors.Is(err,
 // context.Canceled) still holds.
 var errOpenAIRequestNotSent = errors.New("openai upstream request not sent: client already gone")
+
+// isOpenAIClientCancelError reports whether err reflects cancellation from
+// clientCtx rather than an upstream timeout or transport fault (e.g.
+// ResponseHeaderTimeout, errOpenAIUpstreamWaitLimit, dial/read i/o timeout,
+// EOF, or connection reset) that raced with client cancellation.
+func isOpenAIClientCancelError(clientCtx context.Context, err error) bool {
+	if err == nil || clientCtx == nil || clientCtx.Err() == nil {
+		return false
+	}
+	if errors.Is(err, errOpenAIUpstreamWaitLimit) {
+		return false
+	}
+	return isClientContextErrorMatch(clientCtx, nil, err)
+}
 
 // openAIClientErr returns ctx.Err() safely when ctx may be nil (e.g. unit tests
 // invoking gateway methods without an attached gin HTTP request).
@@ -44,7 +59,11 @@ func (s *OpenAIGatewayService) doOpenAIUpstreamWithHeaderCancel(clientCtx contex
 // Codex-specific token, ticket or cookie injection on their requests.
 func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context.Context, request *http.Request, send func(*http.Request) (*http.Response, error)) (*http.Response, error) {
 	if clientCtx == nil || clientCtx.Done() == nil {
+		upstreamStart := time.Now()
 		resp, err := send(request)
+		if ginCtx := OpsGinContextFrom(request.Context()); ginCtx != nil {
+			SetOpsLatencyMs(ginCtx, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+		}
 		releaseUpstreamRequestPayload(request, resp)
 		return resp, err
 	}
@@ -71,7 +90,11 @@ func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context
 		cancelUpstream()
 	})
 	upstreamReq := request.WithContext(upstreamCtx)
+	upstreamStart := time.Now()
 	resp, err := send(upstreamReq)
+	if ginCtx := OpsGinContextFrom(request.Context()); ginCtx != nil {
+		SetOpsLatencyMs(ginCtx, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
+	}
 	releaseUpstreamRequestPayload(upstreamReq, resp)
 	releaseUpstreamRequestPayload(request, resp)
 	if !stopWatch() {
@@ -85,9 +108,10 @@ func (s *OpenAIGatewayService) doOpenAIRequestWithHeaderCancel(clientCtx context
 			_ = resp.Body.Close()
 		}
 		// On a real net/http.Transport (GetConn fired), if cancellation interrupted
-		// DNS/TCP/TLS dial before the request finished writing onto the wire, do not
-		// bill the client for an undelivered request.
-		if clientCtx.Err() != nil && sawTransport.Load() && !wroteRequest.Load() {
+		// DNS/TCP/TLS dial before the request finished writing onto the wire, or if
+		// the upstream itself failed/timed out rather than being canceled by the
+		// client, do not bill the client as departed-after-dispatch.
+		if clientCtx.Err() != nil && ((sawTransport.Load() && !wroteRequest.Load()) || !isOpenAIClientCancelError(clientCtx, err)) {
 			return nil, errors.Join(err, errOpenAIRequestNotSent)
 		}
 		return nil, err

@@ -249,6 +249,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					user.FieldLastActiveAt,
 					user.FieldRpmLimit,
 					user.FieldSubsiteID,
+					user.FieldBalanceDisabled,
 				)
 				q.WithAllowedGroups(func(gq *dbent.GroupQuery) {
 					gq.Select(group.FieldID)
@@ -332,6 +333,7 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 					group.FieldProfitMinMargin,
 					group.FieldProfitSafetyBuffer,
 					group.FieldSubsiteDistributable,
+					group.FieldSubsiteOnly,
 					group.FieldSubsiteMinRateMultiplier,
 					group.FieldSubsiteID,
 					group.FieldSelfOperatedFundingMode,
@@ -1498,6 +1500,9 @@ func userEntityToService(u *dbent.User) *service.User {
 		TotalRecharged:                    u.TotalRecharged,
 		RPMLimit:                          u.RpmLimit,
 		SubsiteID:                         u.SubsiteID,
+		SubsiteBoundAt:                    u.SubsiteBoundAt,
+		SubsitePreMigrationBalance:        u.SubsitePreMigrationBalance,
+		BalanceDisabled:                   u.BalanceDisabled,
 		CreatedAt:                         u.CreatedAt,
 		UpdatedAt:                         u.UpdatedAt,
 		DeletedAt:                         u.DeletedAt,
@@ -1604,6 +1609,7 @@ func groupEntityToService(g *dbent.Group) *service.Group {
 		ProfitMinMargin:                 g.ProfitMinMargin,
 		ProfitSafetyBuffer:              g.ProfitSafetyBuffer,
 		SubsiteDistributable:            g.SubsiteDistributable,
+		SubsiteOnly:                     g.SubsiteOnly,
 		SubsiteMinRateMultiplier:        g.SubsiteMinRateMultiplier,
 		SubsiteID:                       g.SubsiteID,
 		SelfOperatedFundingMode:         g.SelfOperatedFundingMode,

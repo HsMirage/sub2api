@@ -24,6 +24,12 @@ type ResponsesToChatOptions struct {
 	// PreserveThinkingSwitch translates Responses none into the DeepSeek Chat
 	// thinking toggle rather than an unsupported reasoning_effort=none.
 	PreserveThinkingSwitch bool
+	// PreserveSafetyCheck forwards top-level safety_check (e.g. DeepSeek Safety API).
+	// Leave false for strict OpenAI-compatible accounts that reject unknown keys.
+	PreserveSafetyCheck bool
+	// PreservePromptCacheOptions forwards Kimi-compatible prompt_cache_options
+	// (or derives it from top-level cache_control.ttl) onto Chat Completions.
+	PreservePromptCacheOptions bool
 	// ReasoningContentByID looks up the cached reasoning text for a reasoning
 	// item id. Codex histories may carry reasoning items with no plaintext
 	// summary (empty summary + opaque encrypted_content, e.g. after remote
@@ -106,6 +112,15 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 	}
 	if req.Text != nil {
 		out.ResponseFormat = responsesTextFormatToChatResponseFormat(req.Text.Format)
+	}
+	if opts != nil && opts.PreserveSafetyCheck {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
+	}
+	if opts != nil && opts.PreservePromptCacheOptions {
+		out.PromptCacheOptions = cloneRawPromptCacheOptions(req.PromptCacheOptions)
+		if len(out.PromptCacheOptions) == 0 && req.CacheControl != nil {
+			out.PromptCacheOptions = implicitPromptCacheOptionsJSON(req.CacheControl.TTL)
+		}
 	}
 
 	return out, nil
@@ -634,7 +649,7 @@ func buildChatMessagesFromItems(messages []ChatMessage, rawItems []json.RawMessa
 			pendingReasoning = ""
 			lastTurnReasoning = ""
 			continue
-		case "input_image":
+		case "input_image", "input_video", "video_url":
 			content, err := chatContentFromSingleResponsesPart(itemType, item)
 			if err != nil {
 				return nil, nil, err
@@ -1112,6 +1127,27 @@ func responsesContentPartsToChatContent(rawParts []json.RawMessage, role string)
 				Type:     "image_url",
 				ImageURL: &ChatImageURL{URL: imageURL},
 			})
+		case "input_video", "video_url":
+			videoURL := rawString(part["video_url"])
+			if videoURL == "" {
+				videoURL = rawNestedString(part["video_url"], "url")
+			}
+			if videoURL == "" {
+				continue
+			}
+			hasNonText = true
+			chatParts = append(chatParts, ChatContentPart{
+				Type:     "video_url",
+				VideoURL: &ChatVideoURL{URL: videoURL},
+			})
+		case "input_audio", "audio_url":
+			if chatAudio := responsesAudioPartToChat(part); chatAudio != nil {
+				hasNonText = true
+				chatParts = append(chatParts, ChatContentPart{
+					Type:       "input_audio",
+					InputAudio: chatAudio,
+				})
+			}
 		}
 	}
 
@@ -1141,9 +1177,140 @@ func chatContentFromSingleResponsesPart(partType string, part map[string]json.Ra
 			Type:     "image_url",
 			ImageURL: &ChatImageURL{URL: imageURL},
 		}})
+	case "input_video", "video_url":
+		videoURL := rawString(part["video_url"])
+		if videoURL == "" {
+			videoURL = rawNestedString(part["video_url"], "url")
+		}
+		if videoURL == "" {
+			return json.Marshal("")
+		}
+		return json.Marshal([]ChatContentPart{{
+			Type:     "video_url",
+			VideoURL: &ChatVideoURL{URL: videoURL},
+		}})
+	case "input_audio", "audio_url":
+		chatAudio := responsesAudioPartToChat(part)
+		if chatAudio == nil {
+			return json.Marshal("")
+		}
+		return json.Marshal([]ChatContentPart{{
+			Type:       "input_audio",
+			InputAudio: chatAudio,
+		}})
 	default:
 		return json.Marshal(rawString(part["text"]))
 	}
+}
+
+func responsesAudioPartToChat(part map[string]json.RawMessage) *ChatInputAudio {
+	audioURL := rawString(part["audio_url"])
+	if audioURL == "" {
+		audioURL = rawNestedString(part["audio_url"], "url")
+	}
+	if data, format, ok := ParseAudioDataURI(audioURL); ok {
+		return &ChatInputAudio{Data: data, Format: format}
+	}
+	if rawInputAudio, exists := part["input_audio"]; exists && len(rawInputAudio) > 0 {
+		var audio ChatInputAudio
+		if err := json.Unmarshal(rawInputAudio, &audio); err == nil && strings.TrimSpace(audio.Data) != "" {
+			if data, format, ok := ParseAudioDataURI(audio.Data); ok {
+				return &ChatInputAudio{Data: data, Format: format}
+			}
+			if strings.TrimSpace(audio.Format) == "" {
+				audio.Format = "wav"
+			}
+			return &audio
+		}
+	}
+	return nil
+}
+
+func audioFormatToMIME(format string) string {
+	f := strings.ToLower(strings.TrimSpace(format))
+	switch f {
+	case "", "wav", "wave":
+		return "audio/wav"
+	case "mp3", "mpeg":
+		return "audio/mpeg"
+	case "ogg":
+		return "audio/ogg"
+	case "flac":
+		return "audio/flac"
+	case "m4a", "mp4":
+		return "audio/mp4"
+	case "webm":
+		return "audio/webm"
+	case "aac":
+		return "audio/aac"
+	case "opus":
+		return "audio/opus"
+	case "pcm", "pcm16":
+		return "audio/pcm"
+	default:
+		if strings.HasPrefix(f, "audio/") {
+			return f
+		}
+		return "audio/" + f
+	}
+}
+
+func audioMIMEToFormat(mime string) string {
+	m := strings.ToLower(strings.TrimSpace(mime))
+	if semi := strings.IndexByte(m, ';'); semi >= 0 {
+		m = strings.TrimSpace(m[:semi])
+	}
+	switch m {
+	case "audio/mpeg", "audio/mp3":
+		return "mp3"
+	case "audio/wav", "audio/x-wav", "audio/wave":
+		return "wav"
+	case "audio/ogg":
+		return "ogg"
+	case "audio/flac", "audio/x-flac":
+		return "flac"
+	case "audio/mp4", "audio/m4a", "audio/x-m4a":
+		return "m4a"
+	case "audio/webm":
+		return "webm"
+	case "audio/aac":
+		return "aac"
+	case "audio/opus":
+		return "opus"
+	default:
+		if sub, ok := strings.CutPrefix(m, "audio/"); ok && sub != "" {
+			return sub
+		}
+		return "wav"
+	}
+}
+
+// ParseAudioDataURI parses a base64 audio data URI ("data:audio/<mime>;base64,<data>")
+// into raw base64 payload and canonical Chat Completions audio format.
+func ParseAudioDataURI(raw string) (data, format string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:audio/;base64,") {
+		return "", "", false
+	}
+	if !strings.EqualFold(trimmed[:5], "data:") {
+		return "", "", false
+	}
+	rest := trimmed[5:]
+	comma := strings.IndexByte(rest, ',')
+	if comma <= 0 {
+		return "", "", false
+	}
+	meta := rest[:comma]
+	payload := strings.TrimSpace(rest[comma+1:])
+	if payload == "" {
+		return "", "", false
+	}
+	lowerMeta := strings.ToLower(meta)
+	if !strings.HasPrefix(lowerMeta, "audio/") || !strings.HasSuffix(lowerMeta, ";base64") {
+		return "", "", false
+	}
+	mime := strings.TrimSuffix(lowerMeta, ";base64")
+	return payload, audioMIMEToFormat(mime), true
 }
 
 // customToolInputSchema 是 custom/freeform 工具降级为 function 工具时的参数 schema。
@@ -1450,16 +1617,45 @@ func ChatCompletionsResponseToResponsesWithLocalShell(resp *ChatCompletionsRespo
 		out.Model = resp.Model
 	}
 
+	isContentFilter := false
 	if len(resp.Choices) > 0 {
 		choice := resp.Choices[0]
 		out.Output = chatMessageToResponsesOutput(choice.Message, customTools, functionTools, toolSearch, namespaceTools, localShellTools)
-		if choice.FinishReason == "length" {
+		switch choice.FinishReason {
+		case "length":
 			out.Status = "incomplete"
 			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+		case "content_filter":
+			isContentFilter = true
+			out.Status = "incomplete"
+			out.IncompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
+			preserved := make([]ResponsesOutput, 0, len(out.Output))
+			for _, item := range out.Output {
+				if item.Type == "message" || item.Type == "reasoning" {
+					continue
+				}
+				preserved = append(preserved, item)
+			}
+			if choice.Message.Refusal != "" {
+				preserved = append(preserved, ResponsesOutput{
+					Type:   "message",
+					ID:     generateItemID(),
+					Role:   "assistant",
+					Status: "completed",
+					Content: []ResponsesContentPart{{
+						Type:    "refusal",
+						Refusal: choice.Message.Refusal,
+					}},
+				})
+			}
+			out.Output = preserved
 		}
 	}
-	if len(out.Output) == 0 {
+	if !isContentFilter && len(out.Output) == 0 {
 		out.Output = []ResponsesOutput{emptyResponsesMessageOutput()}
+	}
+	if out.Output == nil {
+		out.Output = []ResponsesOutput{}
 	}
 	if resp.Usage != nil {
 		out.Usage = ChatUsageToResponsesUsage(resp.Usage)
@@ -1709,12 +1905,14 @@ func ChatUsageToResponsesUsage(usage *ChatUsage) *ResponsesUsage {
 		}
 	}
 	if details := usage.CompletionTokensDetails; details != nil && (details.ReasoningTokens != 0 ||
-		details.AudioTokens != 0 || details.AcceptedPredictionTokens != 0 || details.RejectedPredictionTokens != 0) {
+		details.AudioTokens != 0 || details.AcceptedPredictionTokens != 0 || details.RejectedPredictionTokens != 0 ||
+		details.SafetyTokens != 0) {
 		out.OutputTokensDetails = &ResponsesOutputTokensDetails{
 			ReasoningTokens:          details.ReasoningTokens,
 			AudioTokens:              details.AudioTokens,
 			AcceptedPredictionTokens: details.AcceptedPredictionTokens,
 			RejectedPredictionTokens: details.RejectedPredictionTokens,
+			SafetyTokens:             details.SafetyTokens,
 		}
 	}
 	return out
@@ -1750,8 +1948,10 @@ type ChatCompletionsToResponsesStreamState struct {
 	MessageIndex  int
 	TextPartOpen  bool
 
-	Text      strings.Builder
-	Reasoning strings.Builder
+	Text          strings.Builder
+	Refusal       strings.Builder
+	RefusalItemID string
+	Reasoning     strings.Builder
 
 	// Tool-call lifecycle, keyed by the upstream tool_call index.
 	ToolCalls       map[int]*ChatToolCall
@@ -1982,6 +2182,9 @@ func ChatCompletionsChunkToResponsesEvents(
 				}
 			}
 		}
+		if choice.Delta.Refusal != nil && *choice.Delta.Refusal != "" {
+			_, _ = state.Refusal.WriteString(*choice.Delta.Refusal)
+		}
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
 			state.FinishReason = *choice.FinishReason
 		}
@@ -2004,9 +2207,11 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	events = append(events, callEvents...)
 
 	// Close a reasoning item that never transitioned to content (reasoning-only
-	// or empty completion).
+	// or empty completion). Never synthesize fallback text on content_filter refusal.
 	events = append(events, closeChatReasoningItem(state)...)
-	events = append(events, synthesizeChatReasoningFallbackMessage(state)...)
+	if state.FinishReason != "content_filter" {
+		events = append(events, synthesizeChatReasoningFallbackMessage(state)...)
+	}
 
 	if state.MessageItemID != "" {
 		if state.TextPartOpen {
@@ -2041,16 +2246,73 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	// Mirrors cc-switch's finalize_tools.
 	events = append(events, closeChatToolItems(state)...)
 
-	// 终止事件名必须与 response.status 一致：被 max_tokens 截断的流以
+	// 终止事件名必须与 response.status 一致：被 max_tokens 或 content_filter 截断/拒答的流以
 	// response.incomplete 收尾（与 Anthropic→Responses 转换器及原生上游一致），
-	// 否则只看事件类型的客户端会把截断当作正常完成。
+	// 否则只看事件类型的客户端会把截断或拒答当作正常完成。
 	eventType := "response.completed"
 	status := "completed"
 	var incompleteDetails *ResponsesIncompleteDetails
-	if state.FinishReason == "length" {
+	switch state.FinishReason {
+	case "length":
 		eventType = "response.incomplete"
 		status = "incomplete"
 		incompleteDetails = &ResponsesIncompleteDetails{Reason: "max_output_tokens"}
+	case "content_filter":
+		eventType = "response.incomplete"
+		status = "incomplete"
+		incompleteDetails = &ResponsesIncompleteDetails{Reason: "content_filter"}
+		if refusal := state.Refusal.String(); refusal != "" {
+			itemID := generateItemID()
+			state.RefusalItemID = itemID
+			outIdx := state.allocOutputIndex()
+			part := ResponsesContentPart{Type: "refusal", Refusal: refusal}
+			item := ResponsesOutput{
+				Type:    "message",
+				ID:      itemID,
+				Role:    "assistant",
+				Content: []ResponsesContentPart{part},
+				Status:  "completed",
+			}
+			events = append(events,
+				chatToResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+					OutputIndex: outIdx,
+					Item: &ResponsesOutput{
+						Type:   "message",
+						ID:     itemID,
+						Role:   "assistant",
+						Status: "in_progress",
+					},
+				}),
+				chatToResponsesEvent(state, "response.content_part.added", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Part:         &ResponsesContentPart{Type: "refusal", Refusal: ""},
+				}),
+				chatToResponsesEvent(state, "response.refusal.delta", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Delta:        refusal,
+				}),
+				chatToResponsesEvent(state, "response.refusal.done", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Refusal:      refusal,
+				}),
+				chatToResponsesEvent(state, "response.content_part.done", &ResponsesStreamEvent{
+					OutputIndex:  outIdx,
+					ContentIndex: 0,
+					ItemID:       itemID,
+					Part:         &part,
+				}),
+				chatToResponsesEvent(state, "response.output_item.done", &ResponsesStreamEvent{
+					OutputIndex: outIdx,
+					Item:        &item,
+				}),
+			)
+		}
 	}
 
 	state.CompletedSent = true
@@ -2434,32 +2696,34 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 }
 
 func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
-	var outputs []ResponsesOutput
-	if state.Reasoning.Len() > 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "reasoning",
-			ID:   generateItemID(),
-			Content: []ResponsesContentPart{{
-				Type: "reasoning_text",
-				Text: state.Reasoning.String(),
-			}},
-			Summary: []ResponsesSummary{{
-				Type: "summary_text",
-				Text: state.Reasoning.String(),
-			}},
-		})
-	}
-	if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
-		outputs = append(outputs, ResponsesOutput{
-			Type: "message",
-			ID:   nonEmpty(state.MessageItemID, generateItemID()),
-			Role: "assistant",
-			Content: []ResponsesContentPart{{
-				Type: "output_text",
-				Text: state.Text.String(),
-			}},
-			Status: "completed",
-		})
+	outputs := []ResponsesOutput{}
+	if state.FinishReason != "content_filter" {
+		if state.Reasoning.Len() > 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "reasoning",
+				ID:   generateItemID(),
+				Content: []ResponsesContentPart{{
+					Type: "reasoning_text",
+					Text: state.Reasoning.String(),
+				}},
+				Summary: []ResponsesSummary{{
+					Type: "summary_text",
+					Text: state.Reasoning.String(),
+				}},
+			})
+		}
+		if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "message",
+				ID:   nonEmpty(state.MessageItemID, generateItemID()),
+				Role: "assistant",
+				Content: []ResponsesContentPart{{
+					Type: "output_text",
+					Text: state.Text.String(),
+				}},
+				Status: "completed",
+			})
+		}
 	}
 	for i := 0; i < len(state.ToolCalls); i++ {
 		toolCall, ok := state.ToolCalls[i]
@@ -2519,6 +2783,22 @@ func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutp
 			Arguments: arguments,
 			Status:    "completed",
 		})
+	}
+	// Preserve streamed item order: FinalizeChatCompletionsToResponsesStream
+	// allocates the refusal item's output_index after all streamed tool calls.
+	if state.FinishReason == "content_filter" {
+		if refusal := state.Refusal.String(); refusal != "" {
+			outputs = append(outputs, ResponsesOutput{
+				Type: "message",
+				ID:   nonEmpty(state.RefusalItemID, generateItemID()),
+				Role: "assistant",
+				Content: []ResponsesContentPart{{
+					Type:    "refusal",
+					Refusal: refusal,
+				}},
+				Status: "completed",
+			})
+		}
 	}
 	return outputs
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -48,6 +49,68 @@ func TestAPIKeyAuthRejectsOversizedCredentialsBeforeLookup(t *testing.T) {
 		require.Equal(t, http.StatusUnauthorized, w.Code)
 	}
 	require.Zero(t, calls.Load())
+}
+
+func TestAPIKeyAuthLookupFailureWhenClientGoneReturns499(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+		want   int
+	}{
+		{name: "client gone", cancel: true, want: pkghttputil.StatusClientClosedRequest},
+		{name: "server failure", cancel: false, want: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cancel context.CancelFunc
+			repo := &stubApiKeyRepo{getByKey: func(lookupCtx context.Context, _ string) (*service.APIKey, error) {
+				if tc.cancel {
+					cancel()
+					return nil, lookupCtx.Err()
+				}
+				return nil, errors.New("db unavailable")
+			}}
+			svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+
+			for _, mw := range []gin.HandlerFunc{
+				gin.HandlerFunc(NewAPIKeyAuthMiddleware(svc, nil, cfg)),
+				APIKeyAuthWithSubscriptionGoogle(svc, nil, cfg),
+			} {
+				var ctx context.Context
+				ctx, cancel = context.WithCancel(context.Background())
+				r := gin.New()
+				r.Use(mw)
+				r.GET("/t", func(c *gin.Context) { c.Status(http.StatusOK) })
+				w := httptest.NewRecorder()
+				req := httptest.NewRequest(http.MethodGet, "/t", nil).WithContext(ctx)
+				req.Header.Set("x-api-key", "test-key-auth-lookup")
+				req.Header.Set("x-goog-api-key", "test-key-auth-lookup")
+				r.ServeHTTP(w, req)
+				require.Equal(t, tc.want, w.Code)
+				cancel()
+			}
+		})
+	}
+}
+
+func TestAPIKeyAuthRejectsNonUTF8KeyAsInvalid(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &stubApiKeyRepo{getByKey: func(context.Context, string) (*service.APIKey, error) {
+		return nil, errors.New("invalid byte sequence for encoding UTF8")
+	}}
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	svc := service.NewAPIKeyService(repo, nil, nil, nil, nil, nil, cfg)
+
+	r := gin.New()
+	r.Use(gin.HandlerFunc(NewAPIKeyAuthMiddleware(svc, nil, cfg)))
+	r.GET("/t", func(c *gin.Context) { c.Status(http.StatusOK) })
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/t", nil)
+	req.Header.Set("x-api-key", "bad-\xff\xfe")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusUnauthorized, w.Code)
 }
 
 func TestSimpleModeBypassesQuotaCheck(t *testing.T) {
@@ -336,7 +399,7 @@ func TestAPIKeyAuthSetsGroupContext(t *testing.T) {
 		}
 		upstreamHeaders := http.Header{}
 		account.ApplyHeaderOverrides(c.Request.Context(), upstreamHeaders)
-		if got := upstreamHeaders["x-identity"]; len(got) != 1 || got[0] != "7/100/101" {
+		if got := map[string][]string(upstreamHeaders)["x-identity"]; len(got) != 1 || got[0] != "7/100/101" {
 			c.JSON(http.StatusInternalServerError, gin.H{"ok": false, "identity": got})
 			return
 		}
@@ -1739,8 +1802,15 @@ func newAuthTestRouter(apiKeyService *service.APIKeyService, subscriptionService
 	router.POST("/v1/responses", ok)
 	router.POST("/v1/messages", ok)
 	router.GET("/v1/usage", ok)
+	router.GET("/models", ok)
+	router.GET("/models/:model", ok)
 	router.GET("/v1/models", ok)
+	router.GET("/v1/models/:model", ok)
+	router.GET("/openai/v1/models", ok)
 	router.GET("/v1beta/models", ok)
+	router.GET("/backend-api/codex/models", ok)
+	router.GET("/antigravity/models", ok)
+	router.GET("/antigravity/v1/models", ok)
 	router.GET("/v1/sub2api/billing", ok)
 	router.GET("/v1/sub2api/key", ok)
 	router.GET("/v1/sub2api/groups", ok)
@@ -1768,7 +1838,17 @@ func TestAPIKeyAuthAllowsModelDiscoveryWithZeroBalance(t *testing.T) {
 	cfg := &config.Config{RunMode: config.RunModeStandard}
 	apiKeyService := service.NewAPIKeyService(apiKeyRepo, nil, nil, nil, nil, nil, cfg)
 	router := newAuthTestRouter(apiKeyService, nil, cfg)
-	for _, path := range []string{"/v1/models", "/v1beta/models"} {
+	for _, path := range []string{
+		"/models",
+		"/models/gpt-5",
+		"/v1/models",
+		"/v1/models/gpt-5",
+		"/openai/v1/models",
+		"/v1beta/models",
+		"/backend-api/codex/models",
+		"/antigravity/models",
+		"/antigravity/v1/models",
+	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("x-api-key", apiKey.Key)

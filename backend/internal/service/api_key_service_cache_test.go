@@ -13,7 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
-	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis/v9" //nolint:depguard // Return redis.Nil from authCacheStub to match production Redis cache miss semantics.
 	"github.com/stretchr/testify/require"
 )
 
@@ -615,6 +615,18 @@ func TestAPIKeyService_GetByKeyAllowsMaximumLength(t *testing.T) {
 	_, err := svc.GetByKey(context.Background(), key)
 	require.ErrorIs(t, err, ErrAPIKeyNotFound)
 	require.Equal(t, int32(1), repoCalls.Load())
+}
+
+func TestAPIKeyService_GetByKeyRejectsNonUTF8BeforeLookup(t *testing.T) {
+	repo := &authRepoStub{getByKeyForAuth: func(context.Context, string) (*APIKey, error) {
+		t.Fatal("non-UTF-8 credential reached repository")
+		return nil, nil
+	}}
+	svc := NewAPIKeyService(repo, nil, nil, nil, nil, nil, &config.Config{})
+	_, err := svc.GetByKey(context.Background(), "bad-\xff\xfe")
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
+	_, err = svc.GetByKeyUncached(context.Background(), "bad-\xff\xfe")
+	require.ErrorIs(t, err, ErrAPIKeyNotFound)
 }
 
 func TestAPIKeyService_AuthLookupBulkheadRejectsExcessMisses(t *testing.T) {

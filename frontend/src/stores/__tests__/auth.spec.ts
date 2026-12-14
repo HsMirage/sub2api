@@ -1,6 +1,23 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
+import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
+import { useTeamsStore } from '@/stores/teams'
+import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
+import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
+
+let runtimeCookieSession = false
+
+vi.mock('@runtime/context', () => ({
+  getAppRuntimeContext: () => (runtimeCookieSession ? { cookieSession: true } : undefined),
+}))
+
+const mockGetDashboardStats = vi.fn()
+vi.mock('@/api/usage', () => ({
+  usageAPI: {
+    getDashboardStats: (...args: any[]) => mockGetDashboardStats(...args),
+  },
+}))
 
 // Mock authAPI
 const mockLogin = vi.fn()
@@ -12,7 +29,7 @@ const mockRegister = vi.fn()
 const mockRefreshToken = vi.fn()
 const mockRevokeAllSessions = vi.fn()
 
-vi.mock('@/api', () => ({
+vi.mock('@/api/auth', () => ({
   authAPI: {
     login: (...args: any[]) => mockLogin(...args),
     login2FA: (...args: any[]) => mockLogin2FA(...args),
@@ -67,11 +84,14 @@ describe('administrator observer access', () => {
 
 describe('useAuthStore', () => {
   beforeEach(() => {
+    runtimeCookieSession = false
     setActivePinia(createPinia())
+    resetTodaySpendCache()
     localStorage.clear()
     vi.useFakeTimers()
     vi.clearAllMocks()
     mockRevokeAllSessions.mockReset()
+    mockGetDashboardStats.mockReset()
   })
 
   afterEach(() => {
@@ -878,6 +898,34 @@ describe('useAuthStore', () => {
         await preCommitForced
         expect(store.user?.balance).toBe(25)
       })
+
+      it('tracks userSyncSeq and lastUserSyncWalletChanged only on real server refreshes', async () => {
+        const store = await signIn()
+        const initialSeq = store.userSyncSeq
+
+        mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: fakeUser.balance } })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 1)
+        expect(store.lastUserSyncWalletChanged).toBe(false)
+
+        // Inside 5s reuse window: no server request -> userSyncSeq must not advance.
+        await store.refreshUser()
+        expect(store.userSyncSeq).toBe(initialSeq + 1)
+
+        // Wallet balance changes -> advances userSyncSeq and flags wallet change.
+        mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: fakeUser.balance - 0.14 } })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 2)
+        expect(store.lastUserSyncWalletChanged).toBe(true)
+
+        // Subsite bonus balance change also sets lastUserSyncWalletChanged.
+        mockGetCurrentUser.mockResolvedValueOnce({
+          data: { ...fakeUser, balance: fakeUser.balance - 0.14, bonus_balance: 8.5 },
+        })
+        await store.refreshUser({ force: true })
+        expect(store.userSyncSeq).toBe(initialSeq + 3)
+        expect(store.lastUserSyncWalletChanged).toBe(true)
+      })
     })
   })
 
@@ -900,6 +948,379 @@ describe('useAuthStore', () => {
     it('默认为 standard 模式', () => {
       const store = useAuthStore()
       expect(store.isSimpleMode).toBe(false)
+    })
+  })
+
+  describe('cross-session ephemeral key & today spend isolation (SEC-6)', () => {
+    async function seedPreviousAccountCaches() {
+      const ephemeral = useEphemeralKeyStore()
+      ephemeral.remember(101, 'test-key-must-not-leak')
+      ephemeral.setPastedPlaintext('test-key-must-not-leak')
+      ephemeral.suppressAutoFill(true)
+
+      mockGetDashboardStats.mockResolvedValueOnce({ today_actual_cost: 42.5 })
+      const spend = useTodaySpendSummary()
+      await spend.refreshTodaySpend(1, true)
+      expect(spend.todayCost.value).toBe(42.5)
+      expect(spend.todayCostUserId.value).toBe(1)
+      return { ephemeral, spend }
+    }
+
+    it('clears ephemeral keys and today spend cache on setAuthFromResponse (token mode)', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const store = useAuthStore()
+
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 2, username: 'account-two' },
+      })
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(ephemeral.autoFillSuppressed).toBe(false)
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache before cookieSession early return in setAuthFromResponse', async () => {
+      runtimeCookieSession = true
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const store = useAuthStore()
+
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        access_token: '',
+        user: { ...fakeUser, id: 2, username: 'cookie-two' },
+      })
+
+      expect(store.cookieSession).toBe(true)
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache on setToken', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 2 } })
+      const store = useAuthStore()
+
+      await store.setToken('oauth-new-token')
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears ephemeral keys and today spend cache on adoptCookieSession', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 2 } })
+      const store = useAuthStore()
+
+      await store.adoptCookieSession()
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('clears today spend cache on clearAuth / logout', async () => {
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+      const store = useAuthStore()
+      store.token = 'tok'
+      store.user = { ...fakeUser }
+
+      await store.logout()
+
+      expect(ephemeral.recall(101)).toBeUndefined()
+      expect(spend.todayCost.value).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+    })
+
+    it('adoptCookieSession within 5s of User A refreshUser fetches fresh /auth/me and returns User B', async () => {
+      const userB = { ...fakeUser, id: 2, username: 'user-b', email: 'b@example.com' }
+      mockGetCurrentUser
+        .mockResolvedValueOnce({ data: { ...fakeUser, id: 1, username: 'user-a' } })
+        .mockResolvedValueOnce({ data: userB })
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+
+      const store = useAuthStore()
+      store.token = 'tok-a'
+      store.user = { ...fakeUser, id: 1, username: 'user-a' }
+
+      const first = await store.refreshUser()
+      expect(first.id).toBe(1)
+
+      // Advance only 1s (< AUTH_REFRESH_MIN_INTERVAL 5s): adoptCookieSession must still fetch User B.
+      await vi.advanceTimersByTimeAsync(1_000)
+      const adopted = await store.adoptCookieSession()
+
+      expect(adopted.id).toBe(2)
+      expect(store.user?.id).toBe(2)
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+    })
+
+    it('setToken and adoptCookieSession bypass and invalidate an in-flight User A refreshUser', async () => {
+      const userA = { ...fakeUser, id: 1, username: 'user-a' }
+      const userB = { ...fakeUser, id: 2, username: 'user-b' }
+      const userC = { ...fakeUser, id: 3, username: 'user-c' }
+
+      let resolveA!: (value: unknown) => void
+      let resolveB!: (value: unknown) => void
+      let resolveA2!: (value: unknown) => void
+      let resolveC!: (value: unknown) => void
+
+      mockGetCurrentUser
+        .mockReturnValueOnce(new Promise((resolve) => { resolveA = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveB = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveA2 = resolve }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveC = resolve }))
+
+      const store = useAuthStore()
+      store.token = 'tok-a'
+      store.user = userA
+
+      // Start User A's in-flight refresh, then swap session via setToken('tok-b').
+      const inflightA = store.refreshUser()
+      const setTokenPromise = store.setToken('tok-b')
+
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(2)
+      resolveB({ data: userB })
+      const resolvedB = await setTokenPromise
+      expect(resolvedB.id).toBe(2)
+      expect(store.user?.id).toBe(2)
+
+      // Late User A response must NOT overwrite User B.
+      resolveA({ data: userA })
+      await inflightA
+      expect(store.user?.id).toBe(2)
+
+      // Now test adoptCookieSession() while User B's refresh is in flight.
+      const inflightB = store.refreshUser({ force: true })
+      mockGetBffAuthSession.mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+      const adoptPromise = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(mockGetCurrentUser).toHaveBeenCalledTimes(4)
+      resolveC({ data: userC })
+      const resolvedC = await adoptPromise
+      expect(resolvedC.id).toBe(3)
+      expect(store.user?.id).toBe(3)
+
+      resolveA2({ data: userB })
+      await inflightB
+      expect(store.user?.id).toBe(3)
+    })
+
+    it('overlapping setToken and adoptCookieSession failures do not clear a newer adopted session', async () => {
+      const userB = { ...fakeUser, id: 2, username: 'user-b' }
+      const userD = { ...fakeUser, id: 4, username: 'user-d' }
+
+      let rejectFirstSetToken!: (err: Error) => void
+      let resolveSecondSetToken!: (val: unknown) => void
+      let rejectFirstAdopt!: (err: Error) => void
+      let resolveSecondAdopt!: (val: unknown) => void
+
+      mockGetCurrentUser
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectFirstSetToken = reject }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveSecondSetToken = resolve }))
+        .mockReturnValueOnce(new Promise((_, reject) => { rejectFirstAdopt = reject }))
+        .mockReturnValueOnce(new Promise((resolve) => { resolveSecondAdopt = resolve }))
+
+      const store = useAuthStore()
+      const firstSet = store.setToken('tok-stale')
+      const secondSet = store.setToken('tok-fresh')
+
+      resolveSecondSetToken({ data: userB })
+      await expect(secondSet).resolves.toMatchObject({ id: 2 })
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('tok-fresh')
+
+      rejectFirstSetToken(new Error('stale token failed'))
+      await expect(firstSet).rejects.toThrow('stale token failed')
+      // Newer session must stay authenticated
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('tok-fresh')
+      expect(store.isAuthenticated).toBe(true)
+
+      mockGetBffAuthSession
+        .mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+        .mockResolvedValueOnce({ data: { authenticated: true, session_managed: true } })
+
+      const firstAdopt = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+      const secondAdopt = store.adoptCookieSession()
+      await vi.advanceTimersByTimeAsync(0)
+
+      resolveSecondAdopt({ data: userD })
+      await expect(secondAdopt).resolves.toMatchObject({ id: 4 })
+      expect(store.user?.id).toBe(4)
+
+      rejectFirstAdopt(new Error('stale cookie failed'))
+      await expect(firstAdopt).rejects.toThrow('stale cookie failed')
+      expect(store.user?.id).toBe(4)
+      expect(store.cookieSession).toBe(true)
+      expect(store.isAuthenticated).toBe(true)
+    })
+
+    it('syncs viewCache scope across login, refresh, role change, user switch, and clears on logout/clearAuth', async () => {
+      clearViewCache()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      setViewCache('user:purchase:init', { plans: ['pro'] })
+      expect(getViewCache('user:purchase:init')).toEqual({ plans: ['pro'] })
+
+      // Same user & role refresh preserves warm viewCache entries.
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, balance: 150 } })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:purchase:init')).toEqual({ plans: ['pro'] })
+
+      // Role change during refresh immediately wipes viewCache.
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, role: 'admin' } })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:purchase:init')).toBeUndefined()
+
+      // Logout clears viewCache immediately.
+      setViewCache('admin:dashboard:init', { active: 12 })
+      expect(getViewCache('admin:dashboard:init')).toEqual({ active: 12 })
+      await store.logout()
+      expect(getViewCache('admin:dashboard:init')).toBeUndefined()
+
+      // Switching directly to another user via setAuthFromResponse wipes prior cache.
+      setViewCache('user:keys:init', ['stale'])
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 99, username: 'other' },
+      })
+      expect(getViewCache('user:keys:init')).toBeUndefined()
+
+      // clearAuth wipes viewCache immediately.
+      setViewCache('user:keys:init', ['active'])
+      store.clearAuth()
+      expect(getViewCache('user:keys:init')).toBeUndefined()
+    })
+
+    it('clears loaded teamsStore and persisted active team id on logout, clearAuth, and session switches', async () => {
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      const teamsStore = useTeamsStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      const seedTeams = () => {
+        teamsStore.myTeams = [{ id: 42, name: 'Account A Secret Team' } as never]
+        teamsStore.pendingInvites = [{ id: 7, status: 'pending' } as never]
+        teamsStore.loaded = true
+        teamsStore.setActiveTeamId(42)
+      }
+
+      // 1. Logout clears teamsStore and persisted active team id.
+      seedTeams()
+      expect(localStorage.getItem('app.active_team_id')).toBe('42')
+      await store.logout()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.pendingInvites).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+      expect(localStorage.getItem('app.active_team_id')).toBeNull()
+
+      // 2. Direct session switch via setAuthFromResponse wipes prior teams state.
+      seedTeams()
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 88, username: 'account-b' },
+      })
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+
+      // 3. setToken wipes prior teams state before loading the next user.
+      seedTeams()
+      mockGetCurrentUser.mockResolvedValueOnce({ data: { ...fakeUser, id: 89 } })
+      await store.setToken('oauth-account-c')
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+
+      // 4. clearAuth wipes teams state immediately.
+      seedTeams()
+      store.clearAuth()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+    })
+
+    it('invalidates viewCache and teamsStore synchronously when an online user flips tenant isolation or profile_revision', async () => {
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      const store = useAuthStore()
+      const teamsStore = useTeamsStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      setViewCache('user:purchase:checkout', { from: 'main-site' })
+      teamsStore.myTeams = [{ id: 11, name: 'Main Team' } as never]
+      teamsStore.loaded = true
+      teamsStore.setActiveTeamId(11)
+
+      // Online migration: same user.id/role/origin, tenant_isolated flips false -> true
+      mockGetCurrentUser.mockResolvedValueOnce({
+        data: {
+          ...fakeUser,
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: false,
+            usage_user_ranking_enabled: false,
+            tenant_active: true,
+            profile_revision: 'rev-1',
+          },
+        },
+      })
+      await store.refreshUser({ force: true })
+
+      expect(getViewCache('user:purchase:checkout')).toBeUndefined()
+      expect(teamsStore.myTeams).toEqual([])
+      expect(teamsStore.loaded).toBe(false)
+      expect(teamsStore.activeTeamId).toBeNull()
+
+      // Subsequent profile_revision change invalidates SWR cache again.
+      setViewCache('user:dashboard:stats', { rev: 1 })
+      mockGetCurrentUser.mockResolvedValueOnce({
+        data: {
+          ...fakeUser,
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner v2',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: true,
+            usage_user_ranking_enabled: true,
+            tenant_active: true,
+            profile_revision: 'rev-2',
+          },
+        },
+      })
+      await store.refreshUser({ force: true })
+      expect(getViewCache('user:dashboard:stats')).toBeUndefined()
     })
   })
 })

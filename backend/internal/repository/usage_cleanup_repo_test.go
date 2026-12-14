@@ -4,14 +4,39 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"regexp"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
 )
+
+func expectOpsTraffic1mBucketInvalidation(mock sqlmock.Sqlmock, buckets []time.Time) {
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array(buckets)).
+		WillReturnResult(sqlmock.NewResult(0, int64(len(buckets))))
+	mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+}
+
+func expectDashboardHourlyCoverageInvalidation(mock sqlmock.Sqlmock, hourBuckets []time.Time) {
+	mock.ExpectExec(`SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array(hourBuckets)).
+		WillReturnResult(sqlmock.NewResult(0, int64(len(hourBuckets))))
+	mock.ExpectExec(`RELEASE SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+}
 
 func newSQLMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	t.Helper()
@@ -419,14 +444,11 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatch(t *testing.T) {
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectQuery("DELETE FROM usage_logs").
 		WithArgs(start, end, userID, "gpt-4", 2).
 		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(start.Add(time.Hour)).AddRow(start.Add(2 * time.Hour)))
-	mock.ExpectExec(`UPDATE usage_group_rollup_state`).
-		WithArgs(start.Add(time.Hour), "Asia/Shanghai").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{start.Add(time.Hour), start.Add(2 * time.Hour)})
+	expectDashboardHourlyCoverageInvalidation(mock, []time.Time{start.Add(time.Hour), start.Add(2 * time.Hour)})
 	mock.ExpectCommit()
 
 	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 2)
@@ -435,7 +457,9 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatch(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUsageCleanupRepositoryDeleteUsageLogsBatchAtomicallyInvalidatesGroupRollups(t *testing.T) {
+// 分组日桶失效由 usage_logs 的 AFTER DELETE 触发器完成，删除批次不再显式锁定/更新
+// usage_group_rollup_state，避免阻塞 usage_logs 写入。
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchDoesNotLockGroupRollupState(t *testing.T) {
 	setUsageCleanupRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := &usageCleanupRepository{sql: db}
@@ -447,16 +471,13 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchAtomicallyInvalidatesGroupRol
 	filters := service.UsageCleanupFilters{StartTime: start, EndTime: end}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
-	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+	mock.ExpectQuery(`(?s)WITH target AS.*DELETE FROM usage_logs.*RETURNING created_at`).
 		WithArgs(start, end, 2).
 		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).
 			AddRow(firstDeletedAt).
 			AddRow(secondDeletedAt))
-	mock.ExpectExec(`UPDATE usage_group_rollup_state`).
-		WithArgs(firstDeletedAt, "Asia/Shanghai").
-		WillReturnResult(sqlmock.NewResult(0, 1))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{firstDeletedAt, secondDeletedAt})
+	expectDashboardHourlyCoverageInvalidation(mock, []time.Time{firstDeletedAt, secondDeletedAt})
 	mock.ExpectCommit()
 
 	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 2)
@@ -465,29 +486,135 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchAtomicallyInvalidatesGroupRol
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestUsageCleanupRepositoryDeleteUsageLogsBatchRollsBackWhenInvalidationFails(t *testing.T) {
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchInvalidatesDistinctSortedOps1mBuckets(t *testing.T) {
 	setUsageCleanupRollupTestTimezone(t)
 	db, mock := newSQLMock(t)
 	repo := &usageCleanupRepository{sql: db}
 
-	start := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
-	end := start.Add(24 * time.Hour)
-	deletedAt := time.Date(2026, 8, 1, 3, 0, 0, 0, time.UTC)
+	loc := time.FixedZone("UTC+8", 8*3600)
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	// Includes exact minute boundary (10:05:00Z), duplicate minute (10:05:45Z),
+	// non-UTC timezone, and out-of-order timestamps.
+	tsLate := time.Date(2026, 8, 1, 10, 7, 12, 0, time.UTC)
+	tsBoundary := time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)
+	tsSameMinNonUTC := time.Date(2026, 8, 1, 18, 5, 45, 0, loc) // == 10:05:45Z
+
 	filters := service.UsageCleanupFilters{StartTime: start, EndTime: end}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
-		WithArgs(start, end, 1).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).
+			AddRow(tsLate).
+			AddRow(tsSameMinNonUTC).
+			AddRow(tsBoundary))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{
+		time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC),
+		time.Date(2026, 8, 1, 10, 7, 0, 0, time.UTC),
+	})
+	expectDashboardHourlyCoverageInvalidation(mock, []time.Time{
+		time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+	})
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchIgnoresMissingOpsTraffic1mTable42P01(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
+	db, mock := newSQLMock(t)
+	repo := &usageCleanupRepository{sql: db}
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	deletedAt := time.Date(2026, 8, 1, 10, 5, 30, 0, time.UTC)
+	wantBucket := time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
 		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(deletedAt))
-	mock.ExpectExec(`UPDATE usage_group_rollup_state`).
-		WithArgs(deletedAt, "Asia/Shanghai").
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{wantBucket})).
+		WillReturnError(&pq.Error{Code: "42P01", Message: `relation "ops_traffic_metrics_1m" does not exist`})
+	mock.ExpectExec(`ROLLBACK TO SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`RELEASE SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	expectDashboardHourlyCoverageInvalidation(mock, []time.Time{
+		time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+	})
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchRollsBackWhenOpsTraffic1mInvalidationFails(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
+	db, mock := newSQLMock(t)
+	repo := &usageCleanupRepository{sql: db}
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	deletedAt := time.Date(2026, 8, 1, 10, 5, 30, 0, time.UTC)
+	wantBucket := time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(deletedAt))
+	mock.ExpectExec(regexp.QuoteMeta(opsTraffic1mAdvisoryLockSQL)).
+		WithArgs(opsTraffic1mAdvisoryLockKey).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(`SAVEPOINT ops_traffic_1m_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM ops_traffic_metrics_1m\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{wantBucket})).
 		WillReturnError(sql.ErrConnDone)
 	mock.ExpectRollback()
 
-	_, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 1)
+	_, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
 	require.ErrorIs(t, err, sql.ErrConnDone)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchZeroDeletedSkipsInvalidation(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageCleanupRepository{sql: db}
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}))
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(0), deleted)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -500,8 +627,6 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchQueryError(t *testing.T) {
 	filters := service.UsageCleanupFilters{StartTime: start, EndTime: end}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`SELECT id FROM usage_group_rollup_state.*FOR UPDATE`).
-		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectQuery("DELETE FROM usage_logs").
 		WithArgs(start, end, 5).
 		WillReturnError(sql.ErrConnDone)
@@ -509,6 +634,103 @@ func TestUsageCleanupRepositoryDeleteUsageLogsBatchQueryError(t *testing.T) {
 
 	_, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 5)
 	require.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchInCallerTxInvalidatesCoverage(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
+	db, mock := newSQLMock(t)
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(2 * time.Hour)
+	ts1 := time.Date(2026, 8, 1, 10, 15, 0, 0, time.UTC)
+	ts2 := time.Date(2026, 8, 1, 11, 45, 0, 0, time.UTC)
+
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	require.NoError(t, err)
+	repo := &usageCleanupRepository{sql: tx}
+
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(ts2).AddRow(ts1))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{ts1, ts2})
+	expectDashboardHourlyCoverageInvalidation(mock, []time.Time{
+		time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC),
+		time.Date(2026, 8, 1, 11, 0, 0, 0, time.UTC),
+	})
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), deleted)
+	require.NoError(t, tx.Commit())
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchIgnoresMissingCoverageTable42P01(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
+	db, mock := newSQLMock(t)
+	repo := &usageCleanupRepository{sql: db}
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	deletedAt := time.Date(2026, 8, 1, 10, 5, 30, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(deletedAt))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)})
+	mock.ExpectExec(`SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)})).
+		WillReturnError(&pq.Error{Code: "42P01", Message: `relation "usage_dashboard_hourly_dimension_coverage" does not exist`})
+	mock.ExpectExec(`ROLLBACK TO SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`RELEASE SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
+	require.NoError(t, err)
+	require.Equal(t, int64(1), deleted)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageCleanupRepositoryDeleteUsageLogsBatchRollsBackWhenCoverageInvalidationFails(t *testing.T) {
+	setUsageCleanupRollupTestTimezone(t)
+	db, mock := newSQLMock(t)
+	repo := &usageCleanupRepository{sql: db}
+
+	start := time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	deletedAt := time.Date(2026, 8, 1, 10, 5, 30, 0, time.UTC)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`(?s)DELETE FROM usage_logs.*RETURNING created_at`).
+		WithArgs(start, end, 10).
+		WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(deletedAt))
+	expectOpsTraffic1mBucketInvalidation(mock, []time.Time{time.Date(2026, 8, 1, 10, 5, 0, 0, time.UTC)})
+	mock.ExpectExec(`SAVEPOINT dashboard_hourly_coverage_invalidate`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`DELETE FROM usage_dashboard_hourly_dimension_coverage\s+WHERE bucket_start = ANY\(\$1::timestamptz\[\]\)`).
+		WithArgs(pq.Array([]time.Time{time.Date(2026, 8, 1, 10, 0, 0, 0, time.UTC)})).
+		WillReturnError(sql.ErrConnDone)
+	mock.ExpectRollback()
+
+	_, err := repo.DeleteUsageLogsBatch(context.Background(), service.UsageCleanupFilters{
+		StartTime: start,
+		EndTime:   end,
+	}, 10)
+	require.ErrorIs(t, err, sql.ErrConnDone)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -568,6 +790,42 @@ func TestBuildUsageCleanupWhereRequestTypeLegacyFallback(t *testing.T) {
 	})
 
 	require.Equal(t, "created_at >= $1 AND created_at <= $2 AND (request_type = $3 OR (request_type = 0 AND stream = TRUE AND openai_ws_mode = FALSE))", where)
+	require.Equal(t, []any{start, end, requestType}, args)
+}
+
+func TestUsageCleanupRepository_RejectsUnrecognizedRequestTypeFailClosed(t *testing.T) {
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	unknownFutureType := int16(99)
+	filters := service.UsageCleanupFilters{
+		StartTime:   start,
+		EndTime:     end,
+		RequestType: &unknownFutureType,
+	}
+
+	repo := &usageCleanupRepository{}
+	matched, truncated, err := repo.CountUsageLogs(context.Background(), filters, 100)
+	require.ErrorContains(t, err, "unsupported cleanup filter request_type: 99")
+	require.Zero(t, matched)
+	require.False(t, truncated)
+
+	deleted, err := repo.DeleteUsageLogsBatch(context.Background(), filters, 100)
+	require.ErrorContains(t, err, "unsupported cleanup filter request_type: 99")
+	require.Zero(t, deleted)
+}
+
+func TestBuildUsageCleanupWhereUpstreamZeroOutputExactMatch(t *testing.T) {
+	start := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	requestType := int16(service.RequestTypeUpstreamZeroOutput)
+
+	where, args := buildUsageCleanupWhere(service.UsageCleanupFilters{
+		StartTime:   start,
+		EndTime:     end,
+		RequestType: &requestType,
+	})
+
+	require.Equal(t, "created_at >= $1 AND created_at <= $2 AND request_type = $3", where)
 	require.Equal(t, []any{start, end, requestType}, args)
 }
 

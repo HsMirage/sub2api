@@ -63,7 +63,7 @@ const (
 	// 陈旧版本会被优先丢弃（HTTP 200 + 流内 server_is_overloaded）；非官方客户端配不出
 	// 官方身份时整体回退到本常量，因此它必须跟随官方 CLI 的当前发布版本，
 	// 落后多个版本会让这些请求稳定落在被优先丢弃的一侧。
-	codexCLIVersion = "0.146.0"
+	codexCLIVersion = "0.177.3"
 	// Codex 限额快照仅用于后台展示/诊断，不需要每个成功请求都立即落库。
 	openAICodexSnapshotPersistMinInterval = 30 * time.Second
 	// 配额自动暂停时，超过该时长仍未刷新的 used% 快照视为陈旧，不再据此暂停账号。
@@ -247,6 +247,10 @@ type OpenAIUsage struct {
 	// when no usage frame arrived (see incomplete_request_usage.go). It never comes
 	// from the upstream, so it is not part of the wire format.
 	CacheReadEstimated bool `json:"-"`
+	// Refusal preserves Anthropic stop_reason=refusal across OpenAI-gateway native
+	// Anthropic passthrough/compat paths so type=6 (claude_refusal) always takes
+	// precedence over type=7 (upstream_zero_output).
+	Refusal bool `json:"-"`
 }
 
 // OpenAIForwardResult represents the result of forwarding
@@ -311,6 +315,13 @@ type OpenAIForwardResult struct {
 	Duration            time.Duration
 	FirstTokenMs        *int
 	ClientDisconnect    bool
+	// IncompleteStream is true when an upstream stream ended before receiving
+	// any protocol terminal frame (used to keep issue #456 truncated-stream
+	// billing distinct from completed zero-output 200 responses).
+	IncompleteStream bool
+	// PolicyRefusalBilled marks an upstream policy/safety refusal whose
+	// zero-output input charge must be preserved (e.g. DeepSeek Safety 400).
+	PolicyRefusalBilled bool
 	ImageCount          int
 	ImageSize           string
 	ImageInputSize      string
@@ -330,6 +341,8 @@ type OpenAIForwardResult struct {
 	VideoResolution string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
+	// VideoWithAudio 标记该视频请求是否开启音频生成，供渠道视频定价应用音频加价或倍率。
+	VideoWithAudio bool
 	// WebSearchCalls 是 Codex alpha/search 网页搜索调用次数（每次成功请求为 1）。
 	// 上游不返回 usage 字段，>0 时走按次计费（分组单价 × 次数 × 倍率）。
 	WebSearchCalls int
@@ -491,6 +504,7 @@ type OpenAIGatewayService struct {
 	cfg                     *config.Config
 	codexDetector           CodexClientRestrictionDetector
 	schedulerSnapshot       *SchedulerSnapshotService
+	routeHealth             *RouteGroupHealthTracker
 	concurrencyService      *ConcurrencyService
 	billingService          *BillingService
 	rateLimitService        *RateLimitService
@@ -499,7 +513,6 @@ type OpenAIGatewayService struct {
 	authCacheInvalidator    atomic.Pointer[APIKeyAuthCacheInvalidator]
 	userGroupRateResolver   *userGroupRateResolver
 	httpUpstream            HTTPUpstream
-	pluginManager           *PluginManager
 	deferredService         *DeferredService
 	openAITokenProvider     *OpenAITokenProvider
 	grokTokenProvider       *GrokTokenProvider
@@ -533,6 +546,7 @@ type OpenAIGatewayService struct {
 	openaiModelTransientFailOpenCount   atomic.Int64
 	openaiProxyStreamCircuit            *openAIProxyStreamCircuit
 	openaiProxyStreamFailOpenLogAt      atomic.Int64
+	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	codexQuotaOverdraftOnce             sync.Once
 	codexQuotaOverdraft                 *CodexQuotaOverdraftCoordinator
 	codexQuotaOverdraftFallbackThrottle *accountWriteThrottle
@@ -561,6 +575,7 @@ type OpenAIGatewayService struct {
 	responseBindAsyncSem                chan struct{}
 	responseBindStopped                 bool
 	responseBindWG                      sync.WaitGroup
+	asyncSessionWrites                  gatewayAsyncWritePool
 	openaiCompatSessionResponses        sync.Map
 	openaiCompatAnthropicDigestSessions sync.Map
 	// openaiCompatSessionNextSweep: 下一次回收两张兼容会话绑定表的时间（unix 纳秒），见 openai_compat_session_sweep.go。
@@ -722,6 +737,7 @@ func (s *OpenAIGatewayService) isCodexImageGenerationBridgeEnabled(ctx context.C
 }
 
 func (s *OpenAIGatewayService) checkChannelPricingRestriction(ctx context.Context, groupID *int64, requestedModel string) bool {
+	requestedModel = channelPricingRequestedModelFromContext(ctx, requestedModel)
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
@@ -790,6 +806,24 @@ func (s *OpenAIGatewayService) billingDeps() *billingDeps {
 	}
 }
 
+// EnableAsyncSessionWrites starts the bounded background pool for best-effort
+// OpenAI sticky-session bindings, TTL refreshes, and failed-affinity markers.
+func (s *OpenAIGatewayService) EnableAsyncSessionWrites() {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Enable(defaultGatewayAsyncWriteWorkers, defaultGatewayAsyncWriteQueueSize)
+}
+
+// DrainAsyncSessionWrites flushes pending asynchronous OpenAI sticky-session
+// writes before Redis closes during graceful shutdown.
+func (s *OpenAIGatewayService) DrainAsyncSessionWrites(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Stop(ctx)
+}
+
 // CloseOpenAIWSPool 关闭 OpenAI WebSocket 连接池的后台 worker 和空闲连接。
 // 应在应用优雅关闭时调用。
 func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
@@ -812,6 +846,14 @@ func (s *OpenAIGatewayService) CloseOpenAIWSPool() {
 func (s *OpenAIGatewayService) DrainAsyncSlotReleases() {
 	if s != nil && s.concurrencyService != nil {
 		s.concurrencyService.StopAsyncSlotRelease()
+	}
+}
+
+// DrainAsyncRateLimitResets stops and drains coalesced background OpenAI 403
+// counter resets before Redis closes during graceful shutdown.
+func (s *OpenAIGatewayService) DrainAsyncRateLimitResets(ctx context.Context) {
+	if s != nil && s.rateLimitService != nil {
+		s.rateLimitService.StopAsync403Reset(ctx)
 	}
 }
 
@@ -1351,7 +1393,7 @@ func hashSensitiveValueForLog(raw string) string {
 // GetAccessToken gets the access token for an OpenAI account
 func (s *OpenAIGatewayService) GetAccessToken(ctx context.Context, account *Account) (string, string, error) {
 	if account.IsShadow() {
-		credAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
+		credAccount, err := resolveCredentialAccountReadOnly(ctx, s.accountRepo, account)
 		if err != nil {
 			return "", "", err
 		}

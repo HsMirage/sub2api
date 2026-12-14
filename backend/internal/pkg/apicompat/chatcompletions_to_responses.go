@@ -18,6 +18,8 @@ type chatMessageContent struct {
 // target platform (for example DeepSeek), not from a client model alias.
 type ChatCompletionsToResponsesOptions struct {
 	PreserveReasoningContent bool
+	PreserveSafetyCheck      bool
+	TargetModel              string
 }
 
 // ChatCompletionsToResponses converts a Chat Completions request into a
@@ -46,8 +48,14 @@ func ChatCompletionsToAnthropicRequestWithOptions(req *ChatCompletionsRequest, o
 	if err != nil {
 		return nil, err
 	}
+	var targetModel string
+	if opts != nil {
+		targetModel = opts.TargetModel
+	}
 	return ResponsesToAnthropicRequestWithOptions(responses, &ResponsesToAnthropicOptions{
 		PreserveReasoningText: opts != nil && opts.PreserveReasoningContent,
+		PreserveSafetyCheck:   opts != nil && opts.PreserveSafetyCheck,
+		TargetModel:           targetModel,
 	})
 }
 
@@ -139,6 +147,10 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opt
 			return nil, fmt.Errorf("convert function_call: %w", err)
 		}
 		out.ToolChoice = tc
+	}
+
+	if opts != nil && opts.PreserveSafetyCheck {
+		out.SafetyCheck = cloneRawSafetyCheck(req.SafetyCheck)
 	}
 
 	return out, nil
@@ -483,13 +495,55 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 					Text:                  p.Text,
 				})
 			}
-		case "image_url":
+		case "image_url", "input_image":
 			if p.ImageURL != nil && p.ImageURL.URL != "" && !isEmptyBase64DataURI(p.ImageURL.URL) {
 				responseParts = append(responseParts, ResponsesContentPart{
 					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
 					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
 					Type:                  "input_image",
 					ImageURL:              p.ImageURL.URL,
+				})
+			}
+		case "video_url", "input_video":
+			videoURL := ""
+			if p.VideoURL != nil && p.VideoURL.URL != "" && !isEmptyBase64DataURI(p.VideoURL.URL) {
+				videoURL = p.VideoURL.URL
+			}
+			fileID := strings.TrimSpace(p.FileID)
+			if videoURL != "" || fileID != "" {
+				responseParts = append(responseParts, ResponsesContentPart{
+					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
+					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
+					Type:                  "input_video",
+					VideoURL:              videoURL,
+					FileID:                fileID,
+				})
+			}
+		case "input_audio", "audio_url":
+			audioURL := ""
+			if p.InputAudio != nil {
+				rawData := strings.TrimSpace(p.InputAudio.Data)
+				if rawData != "" {
+					if strings.HasPrefix(strings.ToLower(rawData), "data:") {
+						if !isEmptyBase64DataURI(rawData) {
+							audioURL = rawData
+						}
+					} else {
+						audioURL = "data:" + audioFormatToMIME(p.InputAudio.Format) + ";base64," + rawData
+					}
+				}
+			}
+			if audioURL == "" && p.AudioURL != nil && p.AudioURL.URL != "" && !isEmptyBase64DataURI(p.AudioURL.URL) {
+				audioURL = p.AudioURL.URL
+			}
+			fileID := strings.TrimSpace(p.FileID)
+			if audioURL != "" || fileID != "" {
+				responseParts = append(responseParts, ResponsesContentPart{
+					CacheControl:          cacheControlForAnthropic(p.CacheControl, anthropic),
+					PromptCacheBreakpoint: p.PromptCacheBreakpoint,
+					Type:                  "input_audio",
+					AudioURL:              audioURL,
+					FileID:                fileID,
 				})
 			}
 		case "file":
@@ -509,19 +563,20 @@ func convertChatContentPartsToResponses(parts []ChatContentPart, anthropic bool)
 }
 
 func isEmptyBase64DataURI(raw string) bool {
-	if !strings.HasPrefix(raw, "data:") {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < len("data:;base64,") || !strings.EqualFold(trimmed[:5], "data:") {
 		return false
 	}
-	rest := strings.TrimPrefix(raw, "data:")
-	semicolonIdx := strings.Index(rest, ";")
-	if semicolonIdx < 0 {
+	rest := trimmed[5:]
+	commaIdx := strings.IndexByte(rest, ',')
+	if commaIdx < 0 {
 		return false
 	}
-	rest = rest[semicolonIdx+1:]
-	if !strings.HasPrefix(rest, "base64,") {
+	meta := strings.ToLower(rest[:commaIdx])
+	if !strings.HasSuffix(meta, ";base64") {
 		return false
 	}
-	return strings.TrimSpace(strings.TrimPrefix(rest, "base64,")) == ""
+	return strings.TrimSpace(rest[commaIdx+1:]) == ""
 }
 
 func flattenChatContentParts(parts []ChatContentPart) string {

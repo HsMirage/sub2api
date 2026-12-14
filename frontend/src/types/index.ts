@@ -67,6 +67,19 @@ export interface UserProfileSourceContext {
   provider_label?: string | null
 }
 
+export interface CurrentUserTenantProfile {
+  site_name: string
+  site_subtitle: string
+  site_logo: string
+  contact_url: string
+  footer_text: string
+  affiliate_enabled: boolean
+  usage_user_ranking_enabled: boolean
+  tenant_active: boolean
+  model_plaza_description?: string
+  profile_revision?: string
+}
+
 export interface User {
   id: number
   username: string
@@ -94,11 +107,15 @@ export interface User {
   concurrency: number // Allowed concurrent requests
   rpm_limit?: number // User-level RPM cap (0 = unlimited); effective as fallback when group has no rpm_limit
   status: 'active' | 'disabled' // Account status
+  balance_disabled?: boolean // True when balance spending is independently frozen
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
   balance_notify_enabled: boolean
   balance_notify_threshold: number | null
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
+  tenant_isolated?: boolean
+  tenant_profile?: CurrentUserTenantProfile | null
+  bonus_balance?: number
   subsite_id?: number | null
   is_subsite_user?: boolean
   owns_subsite?: boolean
@@ -284,6 +301,7 @@ export interface PublicSettings {
   purchase_subscription_enabled?: boolean
   purchase_subscription_url?: string
   payment_enabled: boolean
+  invoice_enabled?: boolean
   crypto_enabled: boolean
   risk_control_enabled: boolean
   table_default_page_size: number
@@ -302,6 +320,7 @@ export interface PublicSettings {
   google_oauth_enabled: boolean
   backend_mode_enabled: boolean
   version: string
+  codex_client_version?: string
   // 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用；
   // 可选：注入的 __APP_CONFIG__ 旧缓存可能缺失
   server_timezone?: string
@@ -311,36 +330,42 @@ export interface PublicSettings {
   balance_low_notify_threshold: number
   balance_low_notify_recharge_url?: string
   channel_monitor_enabled: boolean
-  /** Exclusive mode: v1 active probes or v2 passive aggregation. Default v2. */
-  channel_monitor_mode?: 'v1' | 'v2'
-  channel_monitor_default_interval_seconds: number
   /** When true, user monitor hides RPM/TPM so scale cannot be reverse-estimated. */
   channel_monitor_hide_throughput?: boolean
-  /** When true, user monitor shows account quota/balance snapshots (default off). */
-  channel_monitor_show_quota?: boolean
   /** When true, user monitor hides the user ranking tab and /users payload. */
   channel_monitor_hide_user_ranking?: boolean
   available_channels_enabled: boolean
   model_plaza_enabled: boolean
   model_plaza_require_auth: boolean
-  plugin_management_enabled: boolean
   /** Removed from the public API; retained only for old injected configs. */
   service_quota_enabled?: boolean
   affiliate_enabled: boolean
   allow_user_view_error_requests?: boolean
+  usage_user_ranking_enabled?: boolean
   theme_primary?: string
   theme_neutral?: string
   theme_radius?: number
   theme_font?: string
   theme_default_mode?: 'system' | 'light' | 'dark' | string
+  tenant_isolated?: boolean
+  site_footer_text?: string
+  site_contact_url?: string
+  oauth_providers?: string[]
   subsite_id?: number
   subsite_domain?: string
   oauth_broker_origin?: string
   oauth_custom_providers?: string[]
   subsite_footer_text?: string
   subsite_contact_url?: string
+  subsite_enabled?: boolean
   subsite_self_apply_enabled?: boolean
   teams_enabled?: boolean
+  ai_tools_enabled?: boolean
+  personal_api_key_enabled?: boolean
+  api_key_create_verification_enabled?: boolean
+  bark_notify_enabled?: boolean
+  feishu_notify_enabled?: boolean
+  wecom_notify_enabled?: boolean
 }
 
 export interface AuthResponse {
@@ -708,6 +733,7 @@ export interface Group {
   is_new?: boolean
   launched_at?: string | null
   launch_rate?: number | null
+  wallet_mode?: 'bonus_only' | null
   is_self_operated?: boolean
   self_operated_funding_mode?: 'bonus_only' | 'balance_only' | null
 }
@@ -721,6 +747,8 @@ export interface GroupRecentRateChange {
 }
 
 export interface AdminGroup extends Group {
+  // 仅限分站对接使用（主站用户/匿名/主站 API Key 均不可见/不可用，仅管理端可见）
+  subsite_only?: boolean
   force_openai_fast: boolean
   free_openai_fast: boolean
   // 叠在分组倍率上的服务档位倍率（OpenAI / Composite 分组）；null / 缺省 = 官方默认。
@@ -1076,6 +1104,7 @@ export interface CreateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  subsite_only?: boolean
   subscription_type?: SubscriptionType
   daily_reset_mode?: DailyResetMode
   daily_limit_usd?: number | null
@@ -1158,6 +1187,7 @@ export interface UpdateGroupRequest {
   platform?: GroupPlatform
   rate_multiplier?: number
   is_exclusive?: boolean
+  subsite_only?: boolean
   status?: 'active' | 'inactive'
   subscription_type?: SubscriptionType
   daily_reset_mode?: DailyResetMode
@@ -1401,6 +1431,11 @@ export interface UpstreamBillingProbeSnapshot {
   // Value this probe wrote into the account rate multiplier; absent when the
   // probe did not sync a rate.
   synced_rate_multiplier?: number
+  // Set when rate sync refused an anomalous upstream multiplier instead of
+  // overwriting the account's rate_multiplier.
+  rate_sync_rejected_reason?: string
+  rate_sync_rejected_value?: number
+  rate_sync_rejected_at?: string
   // What the probe recognised the upstream as. Absent until the upstream answered one of the known
   // endpoints; kept across failed probes (backend/internal/service/upstream_kind_probe.go).
   upstream_kind?: UpstreamKind
@@ -1461,6 +1496,7 @@ export interface UpstreamBalanceSnapshot {
 export interface UpstreamBillingProbeSettings {
   enabled: boolean
   interval_minutes: number
+  balance_interval_minutes?: number
 }
 
 export interface UpstreamBillingProbeResult {
@@ -1472,6 +1508,7 @@ export interface UpstreamBillingProbeResult {
 export interface UpstreamBillingRateSnapshotItem {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot | null
+  balance_alert_state?: UpstreamBalanceAlertState | null
 }
 
 export interface UpstreamBillingRatesResponse {
@@ -1531,6 +1568,130 @@ export interface OllamaCloudUsageSettings {
   debounce_minutes: number
 }
 
+export type UpstreamRateGuardMode = 'selling_price' | 'custom' | 'both'
+
+export interface UpstreamRateGuardConfig {
+  enabled: boolean
+  mode: UpstreamRateGuardMode
+  max_rate_multiplier?: number | null
+  auto_resume?: boolean
+}
+
+export interface UpstreamRateGuardPause {
+  at?: string
+  reason: 'exceeded_selling_price' | 'exceeded_custom_threshold' | string
+  upstream_rate: number
+  rate_source?: 'upstream_probe' | 'account_rate_multiplier' | string
+  threshold: number
+  group_id?: number | null
+  group_name?: string
+}
+
+export interface UpstreamBalanceAlertConfig {
+  enabled: boolean
+  threshold?: number | null
+  cooldown_minutes?: number
+  notify_email?: boolean
+  notify_bark?: boolean
+  custom_emails?: string[]
+  auto_pause_enabled?: boolean
+  auto_pause_threshold?: number | null
+  auto_pause_confirm_count?: number
+  auto_resume_enabled?: boolean
+}
+
+export interface UpstreamBalanceAlertState {
+  alerting: boolean
+  recovery_pending?: boolean
+  last_notified_at?: string
+  last_balance?: number | null
+  unit?: string
+  observed_at?: string
+  last_recovered_at?: string
+  last_error?: string
+  consecutive_low_count?: number
+  last_low_observed_at?: string
+  auto_paused_at?: string
+}
+
+export interface UpstreamBalancePause {
+  at?: string
+  reason?: string
+  balance?: number | null
+  unit?: string
+  threshold?: number | null
+  consecutive_low_count?: number
+  observed_at?: string
+}
+
+export interface ModelWhitelistAutoSyncSettings {
+  enabled: boolean
+  default_interval_hours: number
+}
+
+export interface ModelWhitelistAutoSyncConfig {
+  enabled: boolean
+  interval_hours: number
+  mode: 'whitelist'
+}
+
+export interface ModelWhitelistAutoSyncState {
+  last_run_at?: string
+  last_success_at?: string
+  next_run_at?: string
+  last_error?: string
+  last_error_at?: string
+  last_skipped_reason?: string
+  consecutive_failures?: number
+  last_applied_models?: number
+}
+
+export interface ModelWhitelistAutoSyncStatusResponse {
+  account_id: number
+  supported: boolean
+  reason?: string
+  config: ModelWhitelistAutoSyncConfig
+  has_config: boolean
+  state?: ModelWhitelistAutoSyncState | null
+  runner_available: boolean
+  global_settings?: ModelWhitelistAutoSyncSettings | null
+}
+
+export interface ModelWhitelistAutoSyncRunResult {
+  account_id: number
+  applied: boolean
+  skipped_reason?: string
+  models?: string[]
+  model_count: number
+  error?: string
+  state?: ModelWhitelistAutoSyncState | null
+}
+
+export type ZeroOutputClientCancelPolicy = '' | 'waive_always' | 'bill_after_accepted' | 'bill_always'
+export type ZeroOutputEffectivePolicy = 'waive_always' | 'bill_after_accepted' | 'bill_always'
+export type ZeroOutputUpstreamProgress = 'none' | 'accepted' | 'delivered'
+
+export interface AccountZeroOutputProfileBucket {
+  progress: ZeroOutputUpstreamProgress | string
+  phase: string
+  count: number
+  total_pre_waive_cost: number
+  sample_upstream_request_ids: string[]
+}
+
+export interface AccountZeroOutputProfile {
+  account_id: number
+  effective_policy: ZeroOutputEffectivePolicy
+  configured_policy: ZeroOutputClientCancelPolicy
+  default_policy: ZeroOutputEffectivePolicy
+  vendor_fingerprint: string
+  relay_keepalive_events: string[]
+  buckets: AccountZeroOutputProfileBucket[]
+  recommendation: string
+  recommendation_reason: string
+  recommendation_reason_code?: string
+}
+
 export interface Account {
   id: number
   name: string
@@ -1559,6 +1720,17 @@ export interface Account {
     upstream_billing_probe_enabled?: boolean
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    upstream_rate_guard?: UpstreamRateGuardConfig
+    upstream_rate_guard_pause?: UpstreamRateGuardPause
+    upstream_balance_alert?: UpstreamBalanceAlertConfig
+    upstream_balance_alert_state?: UpstreamBalanceAlertState
+    upstream_balance_pause?: UpstreamBalancePause
+    model_whitelist_auto_sync?: ModelWhitelistAutoSyncConfig
+    model_whitelist_auto_sync_state?: ModelWhitelistAutoSyncState
+    zero_output_client_cancel_policy?: ZeroOutputClientCancelPolicy
+    relay_keepalive_events?: string[]
+    upstream_vendor_fingerprint?: string
+    schedulable_manual_off?: { at?: string; by?: number | null; source?: string }
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]
@@ -1707,6 +1879,7 @@ export interface WindowStats {
 
 export interface UsageProgress {
   utilization: number // Percentage (0-100+, 100 = 100%)
+  utilization_unknown?: boolean
   resets_at: string | null
   remaining_seconds: number
   window_stats?: WindowStats | null // 窗口期统计（从窗口开始到当前的使用量）
@@ -1808,9 +1981,9 @@ export interface AccountUsageInfo {
   // 状态标记（后端自动推导）
   needs_verify?: boolean    // 需要人工验证（forbidden_type=validation）
   is_banned?: boolean       // 账号被封（forbidden_type=violation）
-  needs_reauth?: boolean    // token 失效需重新授权（401）
+  needs_reauth?: boolean    // 已确认需要重新授权
 
-  // 机器可读错误码：forbidden / unauthenticated / rate_limited / network_error
+  // 机器可读错误码：forbidden / unauthenticated / access_token_expired / rate_limited / network_error / quota_refresh_failed
   error_code?: string
 
   error?: string            // usage 获取失败时的错误信息
@@ -2071,8 +2244,8 @@ export interface CodexSessionImportResult {
 
 // ==================== Usage & Redeem Types ====================
 
-export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation' | 'subsite_bonus'
-export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber' | 'live' | 'claude_refusal'
+export type RedeemCodeType = 'balance' | 'concurrency' | 'subscription' | 'invitation' | 'bonus' | 'subsite_bonus'
+export type UsageRequestType = 'unknown' | 'sync' | 'stream' | 'ws_v2' | 'cyber' | 'live' | 'claude_refusal' | 'upstream_zero_output'
 export type ImageSizeSource = 'output' | 'input' | 'default' | 'legacy'
 export type ImageSizeBreakdown = Record<string, number>
 
@@ -2181,6 +2354,10 @@ export interface AdminUsageLog extends UsageLog {
   upstream_model_mismatch?: boolean | null
   model_mapping_chain?: string | null
   upstream_request_id?: string | null
+  diag_flags?: number
+  upstream_status_code?: number | null
+  failover_attempts?: number | null
+  stop_reason?: string | null
 
   // 账号计费倍率（仅管理员可见）
   account_rate_multiplier?: number | null
@@ -2194,6 +2371,9 @@ export interface AdminUsageLog extends UsageLog {
   // 最小账号信息（仅管理员接口返回）
   account?: UsageLogAccountSummary
   account_summary?: UsageLogAccountSummary
+
+  // 分站后台：分站自身成本（自营=自有上游成本，分销=批发价）；仅分站用量接口返回
+  owner_cost?: number | null
 }
 
 export interface UsageCleanupFilters {
@@ -2244,7 +2424,8 @@ export interface RedeemCode {
   validity_days?: number // 订阅类型专用
   new_balance?: number // 余额兑换后后端权威账户余额
   new_concurrency?: number // 并发兑换后后端权威账户并发
-  new_subsite_bonus_balance?: number // 分站赠金兑换后后端权威分站赠金余额
+  new_bonus_balance?: number // 赠金兑换后后端权威赠金余额
+  new_subsite_bonus_balance?: number // 兼容字段：赠金兑换后后端权威赠金余额
   subsite_id?: number
   user?: User
   group?: Group // 关联的分组
@@ -2384,6 +2565,7 @@ export interface EndpointStat {
   total_tokens: number
   cost: number
   actual_cost: number
+  account_cost?: number
 }
 
 export interface GroupStat {

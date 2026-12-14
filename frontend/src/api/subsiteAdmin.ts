@@ -4,9 +4,45 @@
  * are transparently handled by the global `<StepUpGate />`.
  */
 
-import { apiClient } from './client'
-import type { TicketAttachment } from './tickets'
-import type { PaginatedResponse } from '@/types'
+import { apiClient, buildApiUrl } from './client'
+import { SILENT_STEP_UP } from './silentStepUp'
+import type {
+  AccountUpstreamBillingRatesWithEtagResult,
+  DetectUpstreamRequestIdHeaderPreviewParams,
+  DetectUpstreamRequestIdHeaderResult,
+  SyncUpstreamModelsResult,
+  SyncUpstreamPreviewParams
+} from './admin/accounts'
+import type {
+  Channel,
+  CreateChannelRequest,
+  DomesticPricingBatchRequest,
+  DomesticPricingBatchResult,
+  ModelDefaultPricing,
+  SyncPricingModelsResult,
+  SyncUpstreamTimePricingRequest,
+  SyncUpstreamTimePricingResult,
+  UpdateChannelRequest
+} from './admin/channels'
+import type {
+  GroupAccountPriorityPlanItem,
+  GroupAutoPriorityResult
+} from './admin/groups'
+import type { AdminUsageStatsResponse, SimpleApiKey } from './admin/usage'
+import { newClientID, type TicketAttachment } from './tickets'
+import type {
+  AdminUsageLog,
+  ClaudeModel,
+  ModelStat,
+  PaginatedResponse,
+  TrendDataPoint,
+  UpstreamBalanceAlertConfig,
+  UpstreamBalanceAlertState,
+  UpstreamBillingProbeResult,
+  UpstreamBillingProbeSnapshot,
+  UpstreamBillingRatesResponse,
+  UsageQueryParams
+} from '@/types'
 
 export type SubsiteStatus = 'pending' | 'active' | 'suspended' | 'closed'
 export type SubsiteRebateMode = 'spread_only' | 'hybrid'
@@ -35,6 +71,8 @@ export interface SubsiteProfile {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
+  usage_ranking_public_enabled?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number
@@ -48,11 +86,14 @@ export interface SubsiteWallet {
   total_earned: number
   debt_balance: number
   owner_balance: number
+  pending_withdrawal?: number
+  total_withdrawn?: number
 }
 
 export interface SubsiteOverviewStats {
   total_users: number
   active_users: number
+  today_new_users: number
   today_requests: number
   today_tokens: number
   today_billed: number
@@ -99,6 +140,8 @@ export interface SubsiteBrandConfig {
   footer_text: string
   model_plaza_description?: string
   show_main_announcements?: boolean
+  show_self_operated_monitor?: boolean
+  usage_ranking_public_enabled?: boolean
 }
 
 export interface SubsiteDomain {
@@ -149,27 +192,86 @@ export interface SubsiteDomainHTTPSCheckResult {
 export interface SubsiteGroupConfig {
   group_id: number
   group_name: string
+  group_description?: string
   platform: string
   floor_rate_multiplier: number
+  base_floor_rate_multiplier?: number
+  owner_discount_rate_multiplier?: number | null
   max_rate_multiplier: number
   rate_multiplier: number
   enabled: boolean
   configured?: boolean
   display_name: string
   description: string
+  hide_description?: boolean
   sort_order: number
+  group_allow_image_generation?: boolean
+  group_allow_batch_image_generation?: boolean
+  group_image_rate_independent?: boolean
+  group_image_rate_multiplier?: number
+  image_floor_rate_multiplier?: number
+  group_image_price_1k?: number | null
+  group_image_price_2k?: number | null
+  group_image_price_4k?: number | null
+  allow_image_generation?: boolean | null
+  effective_allow_image_generation?: boolean
+  image_rate_multiplier?: number | null
+  effective_image_rate_multiplier?: number
+  disabled_models?: string[]
   updated_at?: string
+}
+
+export type SubsiteGroupAutoSyncVisibility = 'show' | 'hide'
+export type SubsiteGroupAutoSyncPricingMode = 'percent' | 'fixed_delta' | 'floor'
+
+export interface SubsiteGroupAutoSyncRule {
+  enabled: boolean
+  visibility: SubsiteGroupAutoSyncVisibility
+  pricing_mode: SubsiteGroupAutoSyncPricingMode
+  pricing_value: number
+}
+
+export interface UpdateSubsiteGroupAutoSyncRuleRequest extends SubsiteGroupAutoSyncRule {
+  apply_existing?: boolean
+}
+
+export interface UpdateSubsiteGroupAutoSyncRuleResponse {
+  rule: SubsiteGroupAutoSyncRule
+  synced_count: number
+}
+
+export interface SubsiteAssignableGroup {
+  group_id: number
+  group_name: string
+  display_name: string
+  platform: string
+  floor_rate_multiplier: number
+  base_floor_rate_multiplier?: number
+  owner_discount_rate_multiplier?: number | null
+  rate_multiplier: number
+  enabled: boolean
+  is_self_operated: boolean
 }
 
 export interface UpdateSubsiteGroupRequest {
   enabled: boolean
   display_name: string
   description: string
+  hide_description?: boolean
   rate_multiplier: number
+  allow_image_generation?: boolean | null
+  image_rate_multiplier?: number | null
+  disabled_models?: string[]
   sort_order?: number
 }
 
-export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | { display_name: string }
+export interface UpdateSubsiteGroupDisplayPayload {
+  display_name?: string
+  description?: string
+  hide_description?: boolean
+}
+
+export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | UpdateSubsiteGroupDisplayPayload
 
 export interface BatchSubsiteGroupItem extends UpdateSubsiteGroupRequest {
   group_id: number
@@ -203,14 +305,29 @@ export interface SaveSubsiteAnnouncementRequest {
   ends_at?: string | null
 }
 
+export interface SubsiteUserFundingBreakdown {
+  owner_transfer_in: number
+  owner_redeem_in: number
+  owner_clawback_out: number
+  owner_net_funded: number
+  user_recharged: number
+  total_funded: number
+}
+
 export interface SubsiteDownstreamUser {
   id: number
   email: string
   username: string
   status: 'active' | 'disabled'
+  balance_disabled?: boolean
   balance: number
+  bonus_balance?: number
+  owner_net_funded?: number
+  max_refundable_clawback?: number
+  max_balance_clawback?: number
   total_spent: number
   total_recharged: number
+  funding_breakdown?: SubsiteUserFundingBreakdown
   total_requests?: number
   allowed_groups: number[] | null
   group_rates?: Record<number, number>
@@ -239,14 +356,13 @@ export interface SubsiteDownstreamUserApiKey {
 }
 
 export interface ResetSubsiteUserPasswordRequest {
-  mode: 'reset_link' | 'temp_password'
+  mode: 'reset_link'
   reason: string
 }
 
 export interface ResetSubsiteUserPasswordResponse {
   message: string
   reset_url?: string
-  temp_password?: string
   email_sent?: boolean
   sessions_revoked?: boolean
 }
@@ -256,13 +372,150 @@ export interface SubsiteOrderItem {
   out_trade_no: string
   user_id: number
   user_email: string
+  user_name?: string
+  order_type?: 'balance' | 'subscription' | string
+  payment_type: string
+  currency: string
   amount: number
   pay_amount: number
-  currency: string
-  payment_type: string
+  fee_rate?: number
   status: string
-  created_at: string
+  refund_amount?: number
+  settled_refund_amount?: number
+  refund_decision?: 'pending' | 'approved' | 'rejected' | ''
+  refund_rejected_at?: string | null
+  refund_reject_reason?: string | null
+  refund_reason?: string | null
+  refund_at?: string | null
+  force_refund?: boolean
+  refund_requested_at?: string | null
+  refund_request_reason?: string | null
+  refund_requested_by?: string | null
+  plan_id?: number | null
+  subscription_group_id?: number | null
+  subscription_days?: number | null
+  expires_at?: string
   paid_at?: string | null
+  completed_at?: string | null
+  failed_at?: string | null
+  failed_reason?: string | null
+  created_at: string
+  subsite_commission_reversed?: number
+}
+
+export interface SubsiteOrderQuery extends SubsiteListQuery {
+  payment_type?: string
+  order_type?: string
+  start_date?: string
+  end_date?: string
+  before_created_at?: string
+  before_id?: number
+}
+
+export interface SubsiteOrderAuditLog {
+  id: number
+  action: string
+  detail: string | null
+  operator: string | null
+  created_at: string
+}
+
+export interface SubsiteOrderDetailResponse {
+  order: SubsiteOrderItem
+  user_balance?: number | null
+  auditLogs?: SubsiteOrderAuditLog[]
+  audit_logs?: SubsiteOrderAuditLog[]
+}
+
+export interface SubsiteOrderRefundRequestPayload {
+  amount: number
+  reason: string
+  idempotency_key: string
+}
+
+export interface SubsiteOrderRefundRequestResult {
+  order: SubsiteOrderItem
+  idempotent_replay?: boolean
+}
+
+export interface SubsiteUserClawbackPreview {
+  user_id: number
+  user_email?: string
+  username?: string
+  status?: 'active' | 'disabled'
+  balance_disabled?: boolean
+  bonus_balance: number
+  user_balance: number
+  unsettled_balance: number
+  available_balance: number
+  owner_net_funded: number
+  max_refundable_clawback?: number
+  forfeitable_balance?: number
+  max_balance_clawback: number
+  owner_debt_balance: number
+}
+
+export interface SubsiteUserBonusClawbackRequest {
+  amount?: number
+  zero_out?: boolean
+  reason: string
+  idempotency_key: string
+}
+
+export interface SubsiteUserBonusClawbackResult {
+  user_id: number
+  deducted_amount: number
+  before_balance: number
+  after_balance: number
+  zero_out: boolean
+  idempotent_replay?: boolean
+}
+
+export interface SubsiteUserBalanceClawbackRequest {
+  amount?: number
+  zero_out?: boolean
+  reason: string
+  idempotency_key: string
+}
+
+export interface SubsiteUserBalanceClawbackResult {
+  user_id: number
+  deducted_amount: number
+  before_balance: number
+  after_balance: number
+  zero_out?: boolean
+  debt_offset: number
+  owner_refunded: number
+  forfeited_amount?: number
+  owner_net_funded_remaining: number
+  max_refundable_remaining?: number
+  max_deductible_remaining: number
+  idempotent_replay?: boolean
+}
+
+export type SubsiteDisableReclaimMode = 'none' | 'owner_funded' | 'all_available'
+
+export interface SubsiteDisableAndReclaimRequest {
+  reclaim_mode: SubsiteDisableReclaimMode
+  reason: string
+  idempotency_key: string
+}
+
+export interface SubsiteDisableAndReclaimResult {
+  user_id: number
+  status: 'disabled' | 'active'
+  reclaim_mode: SubsiteDisableReclaimMode
+  balance_deducted: number
+  before_balance: number
+  after_balance: number
+  bonus_deducted: number
+  before_bonus_balance: number
+  after_bonus_balance: number
+  debt_offset: number
+  owner_refunded: number
+  forfeited_amount: number
+  idempotent_replay?: boolean
+  user?: SubsiteDownstreamUser
 }
 
 export interface SubsiteCommissionLedgerItem {
@@ -299,6 +552,26 @@ export interface SubsiteRedeemCode {
   expires_at?: string | null
   notes?: string
   created_at: string
+}
+
+export interface SubsiteRedeemCodeLookupItem {
+  id: number
+  code: string
+  type: 'balance' | 'subsite_bonus' | 'concurrency' | 'subscription' | 'invitation' | string
+  value: number
+  status: 'unused' | 'used' | 'revoked' | 'expired' | string
+  used_by?: number | null
+  used_by_username?: string | null
+  used_by_email?: string | null
+  used_at?: string | null
+  expires_at?: string | null
+  notes?: string
+  created_at: string
+}
+
+export interface SubsiteRedeemCodeLookupResponse {
+  found: boolean
+  redeem_code: SubsiteRedeemCodeLookupItem | null
 }
 
 export interface CreateSubsiteRedeemCodesRequest {
@@ -386,6 +659,7 @@ export interface SubsiteListQuery {
   page_size?: number
   search?: string
   status?: string
+  balance_disabled?: string
   action?: string
 }
 
@@ -401,7 +675,7 @@ export async function getBrand(): Promise<SubsiteBrandConfig> {
   return data
 }
 
-export async function updateBrand(payload: SubsiteBrandConfig): Promise<SubsiteBrandConfig> {
+export async function updateBrand(payload: Partial<SubsiteBrandConfig>): Promise<SubsiteBrandConfig> {
   const { data } = await apiClient.put<SubsiteBrandConfig>('/subsite-admin/brand', payload)
   return data
 }
@@ -441,16 +715,65 @@ export async function deleteDomain(id: number): Promise<{ message: string }> {
   return data
 }
 
-export async function listGroups(): Promise<{ items: SubsiteGroupConfig[]; max_markup_ratio?: number }> {
-  const { data } = await apiClient.get<{ items?: SubsiteGroupConfig[]; max_markup_ratio?: number } | SubsiteGroupConfig[]>(
-    '/subsite-admin/groups',
-  )
+export async function listGroups(): Promise<{
+  items: SubsiteGroupConfig[]
+  max_markup_ratio?: number
+  auto_sync_rule?: SubsiteGroupAutoSyncRule
+}> {
+  const { data } = await apiClient.get<
+    | {
+        items?: SubsiteGroupConfig[]
+        max_markup_ratio?: number
+        auto_sync_rule?: SubsiteGroupAutoSyncRule
+      }
+    | SubsiteGroupConfig[]
+  >('/subsite-admin/groups')
   if (Array.isArray(data)) {
     return { items: data }
   }
   return {
     items: Array.isArray(data?.items) ? data.items : [],
     max_markup_ratio: data?.max_markup_ratio,
+    auto_sync_rule: data?.auto_sync_rule,
+  }
+}
+
+export async function getGroupAutoSyncRule(): Promise<SubsiteGroupAutoSyncRule> {
+  const { data } = await apiClient.get<SubsiteGroupAutoSyncRule>('/subsite-admin/groups/auto-sync-rule')
+  return data
+}
+
+export async function updateGroupAutoSyncRule(
+  payload: UpdateSubsiteGroupAutoSyncRuleRequest,
+): Promise<UpdateSubsiteGroupAutoSyncRuleResponse> {
+  const { data } = await apiClient.put<UpdateSubsiteGroupAutoSyncRuleResponse>(
+    '/subsite-admin/groups/auto-sync-rule',
+    payload,
+  )
+  return data
+}
+
+export async function listAssignableGroups(): Promise<{ items: SubsiteAssignableGroup[] }> {
+  const { data } = await apiClient.get<{ items?: SubsiteAssignableGroup[] } | SubsiteAssignableGroup[]>(
+    '/subsite-admin/assignable-groups',
+  )
+  if (Array.isArray(data)) {
+    return { items: data }
+  }
+  return {
+    items: Array.isArray(data?.items) ? data.items : [],
+  }
+}
+
+export async function listGroupModels(groupId: number): Promise<{ models: string[] }> {
+  const { data } = await apiClient.get<{ models?: string[] } | string[]>(
+    `/subsite-admin/groups/${groupId}/models`,
+  )
+  if (Array.isArray(data)) {
+    return { models: data }
+  }
+  return {
+    models: Array.isArray(data?.models) ? data.models : [],
   }
 }
 
@@ -534,6 +857,30 @@ export async function updateUserStatus(
   return data
 }
 
+export async function updateUserBalanceDisabled(
+  id: number,
+  balanceDisabled: boolean,
+  reason?: string,
+): Promise<SubsiteDownstreamUser> {
+  const { data } = await apiClient.put<SubsiteDownstreamUser>(`/subsite-admin/users/${id}/balance-disabled`, {
+    balance_disabled: balanceDisabled,
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+  })
+  return data
+}
+
+export async function disableUserAndReclaim(
+  id: number,
+  payload: SubsiteDisableAndReclaimRequest,
+): Promise<SubsiteDisableAndReclaimResult> {
+  const { data } = await apiClient.post<SubsiteDisableAndReclaimResult>(
+    `/subsite-admin/users/${id}/disable-and-reclaim`,
+    payload,
+    { headers: { 'Idempotency-Key': payload.idempotency_key } },
+  )
+  return data
+}
+
 export async function updateUserAllowedGroups(
   id: number,
   allowedGroups: number[] | null,
@@ -593,10 +940,58 @@ export async function disableUserApiKey(
   return data
 }
 
-export async function listOrders(params?: SubsiteListQuery): Promise<PaginatedResponse<SubsiteOrderItem>> {
+export async function listOrders(params?: SubsiteOrderQuery): Promise<PaginatedResponse<SubsiteOrderItem>> {
   const { data } = await apiClient.get<PaginatedResponse<SubsiteOrderItem>>('/subsite-admin/orders', {
     params,
   })
+  return data
+}
+
+export async function getOrder(id: number): Promise<SubsiteOrderDetailResponse> {
+  const { data } = await apiClient.get<SubsiteOrderDetailResponse>(`/subsite-admin/orders/${id}`)
+  return data
+}
+
+export async function requestOrderRefund(
+  id: number,
+  payload: SubsiteOrderRefundRequestPayload,
+): Promise<SubsiteOrderRefundRequestResult> {
+  const { data } = await apiClient.post<SubsiteOrderRefundRequestResult>(
+    `/subsite-admin/orders/${id}/refund-request`,
+    payload,
+    { headers: { 'Idempotency-Key': payload.idempotency_key } },
+  )
+  return data
+}
+
+export async function getUserClawbackPreview(userId: number): Promise<SubsiteUserClawbackPreview> {
+  const { data } = await apiClient.get<SubsiteUserClawbackPreview>(
+    `/subsite-admin/users/${userId}/clawback-preview`,
+  )
+  return data
+}
+
+export async function clawbackUserBonus(
+  userId: number,
+  payload: SubsiteUserBonusClawbackRequest,
+): Promise<SubsiteUserBonusClawbackResult> {
+  const { data } = await apiClient.post<SubsiteUserBonusClawbackResult>(
+    `/subsite-admin/users/${userId}/bonus-clawback`,
+    payload,
+    { headers: { 'Idempotency-Key': payload.idempotency_key } },
+  )
+  return data
+}
+
+export async function clawbackUserBalance(
+  userId: number,
+  payload: SubsiteUserBalanceClawbackRequest,
+): Promise<SubsiteUserBalanceClawbackResult> {
+  const { data } = await apiClient.post<SubsiteUserBalanceClawbackResult>(
+    `/subsite-admin/users/${userId}/balance-clawback`,
+    payload,
+    { headers: { 'Idempotency-Key': payload.idempotency_key } },
+  )
   return data
 }
 
@@ -626,6 +1021,14 @@ export async function listRedeemCodes(
   const { data } = await apiClient.get<PaginatedResponse<SubsiteRedeemCode>>('/subsite-admin/redeem-codes', {
     params,
   })
+  return data
+}
+
+export async function lookupRedeemCode(code: string): Promise<SubsiteRedeemCodeLookupResponse> {
+  const { data } = await apiClient.post<SubsiteRedeemCodeLookupResponse>(
+    '/subsite-admin/redeem-codes/lookup',
+    { code: code.trim() },
+  )
   return data
 }
 
@@ -780,6 +1183,8 @@ export interface SubsiteOAuthProviderConfigDTO {
   internal_corp_id?: string
 }
 
+export type SubsiteSMTPProvider = 'smtp' | 'cloudflare'
+
 export interface SubsiteSecurityConfigDTO {
   subsite_id: number
   captcha_provider: SubsiteCaptchaProvider
@@ -797,6 +1202,8 @@ export interface SubsiteSecurityConfigDTO {
   aliyun_access_key_secret_configured: boolean
   oauth_providers: Record<string, SubsiteOAuthProviderConfigDTO>
   smtp_mode: SubsiteSMTPMode
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
   smtp_host: string
   smtp_port: number
   smtp_username: string
@@ -804,6 +1211,7 @@ export interface SubsiteSecurityConfigDTO {
   smtp_from_name: string
   smtp_use_tls: boolean
   smtp_password_configured: boolean
+  email_verify_enabled?: boolean
   admin_disabled_captcha: boolean
   admin_disabled_oauth: boolean
   admin_disabled_smtp: boolean
@@ -865,6 +1273,8 @@ export interface UpdateSubsiteOAuthSecurityRequest {
 
 export interface UpdateSubsiteSMTPSecurityRequest {
   smtp_mode: SubsiteSMTPMode
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
   smtp_host?: string
   smtp_port?: number
   smtp_username?: string
@@ -872,15 +1282,18 @@ export interface UpdateSubsiteSMTPSecurityRequest {
   smtp_from_name?: string
   smtp_use_tls?: boolean
   smtp_password?: string
+  email_verify_enabled?: boolean
 }
 
 export interface TestSubsiteSMTPSecurityRequest {
-  smtp_host: string
-  smtp_port: number
+  smtp_provider?: SubsiteSMTPProvider
+  smtp_cloudflare_account_id?: string
+  smtp_host?: string
+  smtp_port?: number
   smtp_username?: string
-  smtp_from_email: string
+  smtp_from_email?: string
   smtp_from_name?: string
-  smtp_use_tls: boolean
+  smtp_use_tls?: boolean
   smtp_password?: string
   to_email?: string
 }
@@ -1028,8 +1441,15 @@ export interface SubsiteSelfOperatedAccount {
   type: SubsiteSelfOperatedAccountType | string
   credentials?: Record<string, unknown>
   credentials_status?: Record<string, unknown>
-  extra?: Record<string, unknown>
+  extra?: ({
+    upstream_billing_rate_sync_enabled?: boolean
+    upstream_billing_probe_enabled?: boolean
+    upstream_billing_probe?: UpstreamBillingProbeSnapshot
+    upstream_balance_alert?: UpstreamBalanceAlertConfig
+    upstream_balance_alert_state?: UpstreamBalanceAlertState
+  } & Record<string, unknown>)
   concurrency: number
+  current_concurrency?: number | null
   load_factor?: number | null
   priority: number
   rate_multiplier?: number | null
@@ -1048,6 +1468,11 @@ export interface SubsiteSelfOperatedAccountQuery extends SubsiteListQuery {
   platform?: string
   type?: string
   status?: string
+  group_id?: number | string
+  upstream_host?: string
+  has_upstream_balance?: boolean
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 }
 
 export interface CreateSubsiteSelfOperatedAccountRequest {
@@ -1056,6 +1481,7 @@ export interface CreateSubsiteSelfOperatedAccountRequest {
   platform: string
   type: string
   credentials: Record<string, unknown>
+  model_mapping?: Record<string, string>
   extra?: Record<string, unknown>
   concurrency?: number
   priority?: number
@@ -1064,6 +1490,8 @@ export interface CreateSubsiteSelfOperatedAccountRequest {
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
+  probe_enabled?: boolean
+  rate_sync_enabled?: boolean
 }
 
 export interface UpdateSubsiteSelfOperatedAccountRequest {
@@ -1071,6 +1499,7 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   notes?: string | null
   type?: string
   credentials?: Record<string, unknown>
+  model_mapping?: Record<string, string>
   extra?: Record<string, unknown>
   concurrency?: number
   priority?: number
@@ -1081,6 +1510,19 @@ export interface UpdateSubsiteSelfOperatedAccountRequest {
   group_ids?: number[]
   expires_at?: number | null
   auto_pause_on_expired?: boolean
+  probe_enabled?: boolean
+  rate_sync_enabled?: boolean
+}
+
+export interface SubsiteSelfOperatedGroupBoundAccount {
+  account_id: number
+  name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  priority: number
+  rate_multiplier: number
 }
 
 export interface SubsiteSelfOperatedGroup {
@@ -1095,12 +1537,28 @@ export interface SubsiteSelfOperatedGroup {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
   subsite_id?: number | null
   is_self_operated?: boolean
   self_operated_funding_mode: SubsiteSelfOperatedFundingMode
   account_count: number
   active_account_count: number
+  current_concurrency?: number
+  max_concurrency?: number
+  bound_accounts?: SubsiteSelfOperatedGroupBoundAccount[]
+  account_groups?: SubsiteSelfOperatedGroupBoundAccount[]
   created_at: string
   updated_at: string
 }
@@ -1120,6 +1578,18 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
   account_ids?: number[]
 }
@@ -1135,15 +1605,28 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   daily_limit_usd?: number | null
   weekly_limit_usd?: number | null
   monthly_limit_usd?: number | null
+  long_context_pricing_enabled?: boolean
+  allow_image_generation?: boolean
+  allow_batch_image_generation?: boolean
+  image_rate_independent?: boolean
+  image_rate_multiplier?: number
+  image_price_1k?: number | null
+  image_price_2k?: number | null
+  image_price_4k?: number | null
+  video_price_480p?: number | null
+  video_price_720p?: number | null
+  video_price_1080p?: number | null
+  video_model_prices?: Record<string, Record<string, number>> | null
   supported_model_scopes?: string[] | null
 }
 
 export async function listSelfOperatedAccounts(
   params?: SubsiteSelfOperatedAccountQuery,
+  options?: { signal?: AbortSignal },
 ): Promise<PaginatedResponse<SubsiteSelfOperatedAccount>> {
   const { data } = await apiClient.get<PaginatedResponse<SubsiteSelfOperatedAccount>>(
     '/subsite-admin/self-operated/accounts',
-    { params },
+    { params, signal: options?.signal },
   )
   return data
 }
@@ -1265,9 +1748,277 @@ export async function bindSelfOperatedGroupAccounts(
   return data
 }
 
+export type SubsiteGroupAccountPriorityPlanItem = GroupAccountPriorityPlanItem
+export type SubsiteGroupAutoPriorityResult = GroupAutoPriorityResult
+
+export async function previewSelfOperatedGroupAutoPriority(
+  id: number,
+): Promise<SubsiteGroupAutoPriorityResult> {
+  const { data } = await apiClient.get<SubsiteGroupAutoPriorityResult>(
+    `/subsite-admin/self-operated/groups/${id}/auto-priority/preview`,
+    SILENT_STEP_UP,
+  )
+  return data
+}
+
+export async function autoConfigureSelfOperatedGroupPriority(
+  id: number,
+): Promise<SubsiteGroupAutoPriorityResult> {
+  const { data } = await apiClient.post<SubsiteGroupAutoPriorityResult>(
+    `/subsite-admin/self-operated/groups/${id}/auto-priority`,
+    {},
+  )
+  return data
+}
+
 export async function deleteSelfOperatedGroup(id: number): Promise<{ message: string }> {
   const { data } = await apiClient.delete<{ message: string }>(
     `/subsite-admin/self-operated/groups/${id}`,
+  )
+  return data
+}
+
+// ==================== R4: Self-Operated Account Test, Model Sync & Billing Probe ====================
+
+export function getSelfOperatedAccountTestUrl(accountId: number): string {
+  return buildApiUrl(`/subsite-admin/self-operated/accounts/${accountId}/test`)
+}
+
+export async function getSelfOperatedAccountModels(accountId: number): Promise<ClaudeModel[]> {
+  const { data } = await apiClient.get<ClaudeModel[]>(
+    `/subsite-admin/self-operated/accounts/${accountId}/models`,
+    SILENT_STEP_UP,
+  )
+  return data
+}
+
+export async function syncSelfOperatedAccountModels(accountId: number): Promise<SyncUpstreamModelsResult> {
+  const { data } = await apiClient.post<SyncUpstreamModelsResult>(
+    `/subsite-admin/self-operated/accounts/${accountId}/models/sync-upstream`,
+  )
+  return data
+}
+
+export async function syncSelfOperatedAccountModelsPreview(
+  params: SyncUpstreamPreviewParams,
+): Promise<SyncUpstreamModelsResult> {
+  const { data } = await apiClient.post<SyncUpstreamModelsResult>(
+    '/subsite-admin/self-operated/accounts/models/sync-upstream-preview',
+    params,
+  )
+  return data
+}
+
+export async function detectSelfOperatedAccountUpstreamRequestIdHeader(
+  accountId: number,
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    `/subsite-admin/self-operated/accounts/${accountId}/upstream-request-id-header/detect`,
+  )
+  return data
+}
+
+export async function detectSelfOperatedAccountUpstreamRequestIdHeaderPreview(
+  params: DetectUpstreamRequestIdHeaderPreviewParams,
+): Promise<DetectUpstreamRequestIdHeaderResult> {
+  const { data } = await apiClient.post<DetectUpstreamRequestIdHeaderResult>(
+    '/subsite-admin/self-operated/accounts/upstream-request-id-header/detect-preview',
+    params,
+  )
+  return data
+}
+
+export interface SubsiteUpstreamBillingProbeConfigRequest {
+  enabled: boolean
+  rate_sync_enabled?: boolean
+}
+
+export interface SubsiteUpstreamBillingProbeConfigResponse {
+  account_id: number
+  enabled: boolean
+  rate_sync_enabled?: boolean
+}
+
+export async function setSelfOperatedUpstreamBillingProbeConfig(
+  accountId: number,
+  payload: SubsiteUpstreamBillingProbeConfigRequest,
+): Promise<SubsiteUpstreamBillingProbeConfigResponse> {
+  const { data } = await apiClient.put<SubsiteUpstreamBillingProbeConfigResponse>(
+    `/subsite-admin/self-operated/accounts/${accountId}/upstream-billing-probe`,
+    payload,
+  )
+  return data
+}
+
+export interface ProbeSelfOperatedUpstreamBillingPayload {
+  confirm_rate_anomaly?: boolean
+  expected_rate_multiplier?: number
+}
+
+export async function probeSelfOperatedUpstreamBilling(
+  accountId: number,
+  payload?: ProbeSelfOperatedUpstreamBillingPayload,
+): Promise<UpstreamBillingProbeResult> {
+  const { data } = await apiClient.post<UpstreamBillingProbeResult>(
+    `/subsite-admin/self-operated/accounts/${accountId}/upstream-billing-probe`,
+    payload ?? {},
+  )
+  return data
+}
+
+export async function probeSelfOperatedUpstreamBillingBatch(
+  accountIds: number[],
+): Promise<UpstreamBillingProbeResult[]> {
+  const { data } = await apiClient.post<{ results: UpstreamBillingProbeResult[] }>(
+    '/subsite-admin/self-operated/accounts/upstream-billing-probe/batch',
+    { account_ids: accountIds },
+  )
+  return data.results ?? []
+}
+
+export async function getSelfOperatedUpstreamBillingRatesWithEtag(
+  page = 1,
+  pageSize = 20,
+  filters?: {
+    platform?: string
+    type?: string
+    status?: string
+    search?: string
+    group_id?: number | string
+    upstream_host?: string
+    has_upstream_balance?: boolean
+    sort_by?: string
+    sort_order?: 'asc' | 'desc'
+  },
+  options?: {
+    signal?: AbortSignal
+    etag?: string | null
+  },
+): Promise<AccountUpstreamBillingRatesWithEtagResult> {
+  const headers: Record<string, string> = {}
+  if (options?.etag) headers['If-None-Match'] = options.etag
+
+  const response = await apiClient.get<UpstreamBillingRatesResponse>(
+    '/subsite-admin/self-operated/accounts/upstream-billing-rates',
+    {
+      ...SILENT_STEP_UP,
+      params: { page, page_size: pageSize, ...filters },
+      headers,
+      signal: options?.signal,
+      validateStatus: (status) => (status >= 200 && status < 300) || status === 304,
+    },
+  )
+
+  const etagHeader = typeof response.headers?.etag === 'string' ? response.headers.etag : null
+  if (response.status === 304) return { notModified: true, etag: etagHeader, data: null }
+  return { notModified: false, etag: etagHeader, data: response.data }
+}
+
+// ==================== R5: Self-Operated Channel Pricing ====================
+
+export async function listSelfOperatedChannels(
+  page = 1,
+  pageSize = 20,
+  filters?: {
+    status?: string
+    search?: string
+    sort_by?: string
+    sort_order?: 'asc' | 'desc'
+  },
+  options?: { signal?: AbortSignal },
+): Promise<{ items: Channel[]; total: number }> {
+  const { data } = await apiClient.get<{ items: Channel[]; total: number }>(
+    '/subsite-admin/self-operated/channels',
+    {
+      params: { page, page_size: pageSize, ...filters },
+      signal: options?.signal,
+    },
+  )
+  return data
+}
+
+export async function getSelfOperatedChannel(id: number): Promise<Channel> {
+  const { data } = await apiClient.get<Channel>(`/subsite-admin/self-operated/channels/${id}`)
+  return data
+}
+
+export async function createSelfOperatedChannel(req: CreateChannelRequest): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>('/subsite-admin/self-operated/channels', req)
+  return data
+}
+
+export async function updateSelfOperatedChannel(
+  id: number,
+  req: UpdateChannelRequest,
+): Promise<Channel> {
+  const { data } = await apiClient.put<Channel>(`/subsite-admin/self-operated/channels/${id}`, req)
+  return data
+}
+
+export async function deleteSelfOperatedChannel(id: number): Promise<void> {
+  await apiClient.delete(`/subsite-admin/self-operated/channels/${id}`)
+}
+
+export async function duplicateSelfOperatedChannel(
+  id: number,
+  req?: { name?: string },
+): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>(
+    `/subsite-admin/self-operated/channels/${id}/duplicate`,
+    req ?? {},
+  )
+  return data
+}
+
+export interface BatchSelfOperatedChannelsRequest {
+  ids: number[]
+  action: 'enable' | 'disable' | 'delete'
+}
+
+export async function batchSelfOperatedChannels(
+  payload: BatchSelfOperatedChannelsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/self-operated/channels/batch',
+    payload,
+  )
+  return data
+}
+
+export async function getSelfOperatedChannelModelPricing(model: string): Promise<ModelDefaultPricing> {
+  const { data } = await apiClient.get<ModelDefaultPricing>(
+    '/subsite-admin/self-operated/channels/model-pricing',
+    { params: { model } },
+  )
+  return data
+}
+
+export async function syncSelfOperatedChannelPricingModels(
+  platform: string,
+): Promise<SyncPricingModelsResult> {
+  const { data } = await apiClient.get<SyncPricingModelsResult>(
+    '/subsite-admin/self-operated/channels/pricing/sync-models',
+    { params: { platform } },
+  )
+  return data
+}
+
+export async function syncSelfOperatedChannelUpstreamTimePricing(
+  payload: SyncUpstreamTimePricingRequest,
+): Promise<SyncUpstreamTimePricingResult> {
+  const { data } = await apiClient.post<SyncUpstreamTimePricingResult>(
+    '/subsite-admin/self-operated/channels/pricing/sync-upstream-time-pricing',
+    payload,
+  )
+  return data
+}
+
+export async function getSelfOperatedChannelDomesticPricingBatch(
+  payload: DomesticPricingBatchRequest,
+): Promise<DomesticPricingBatchResult> {
+  const { data } = await apiClient.post<DomesticPricingBatchResult>(
+    '/subsite-admin/self-operated/channels/domestic-pricing-batch',
+    payload,
   )
   return data
 }
@@ -1332,6 +2083,612 @@ export async function revokeBonusRedeemCode(
   return data
 }
 
+// ==================== Usage Logs & Stats ====================
+
+export interface SubsiteUsageQueryParams extends UsageQueryParams {
+  user_id?: number
+  exact_total?: boolean
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
+export interface SubsiteUsageGroupOption {
+  id: number
+  name: string
+  platform?: string
+}
+
+export async function listUsage(
+  params: SubsiteUsageQueryParams,
+): Promise<PaginatedResponse<AdminUsageLog>> {
+  const { data } = await apiClient.get<PaginatedResponse<AdminUsageLog>>('/subsite-admin/usage', {
+    params,
+  })
+  return data
+}
+
+export async function getUsageStats(
+  params: SubsiteUsageQueryParams,
+): Promise<AdminUsageStatsResponse> {
+  const { data } = await apiClient.get<AdminUsageStatsResponse>('/subsite-admin/usage/stats', {
+    params,
+  })
+  return data
+}
+
+export interface SubsiteUsageChartParams extends Omit<SubsiteUsageQueryParams, 'request_id'> {
+  granularity?: 'day' | 'hour'
+  timezone?: string
+}
+
+export interface SubsiteUsageTrendResponse {
+  trend: TrendDataPoint[]
+  start_date: string
+  end_date: string
+  granularity: 'day' | 'hour'
+}
+
+export interface SubsiteUsageModelsResponse {
+  models: ModelStat[]
+  start_date: string
+  end_date: string
+}
+
+export async function getUsageTrend(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageTrendResponse> {
+  const { data } = await apiClient.get<SubsiteUsageTrendResponse>(
+    '/subsite-admin/usage/dashboard/trend',
+    { params },
+  )
+  return data
+}
+
+export async function getUsageModels(
+  params: SubsiteUsageChartParams,
+): Promise<SubsiteUsageModelsResponse> {
+  const { data } = await apiClient.get<SubsiteUsageModelsResponse>(
+    '/subsite-admin/usage/dashboard/models',
+    { params },
+  )
+  return data
+}
+
+export interface SubsiteUserBreakdownItem {
+  user_id: number
+  email: string
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  cost: number
+  actual_cost: number
+}
+
+export interface SubsiteUsageUserBreakdownParams extends SubsiteUsageChartParams {
+  sort_by?: string
+  limit?: number
+}
+
+export interface SubsiteUsageUserBreakdownResponse {
+  users: SubsiteUserBreakdownItem[]
+  start_date: string
+  end_date: string
+}
+
+export async function getUsageUserBreakdown(
+  params: SubsiteUsageUserBreakdownParams,
+): Promise<SubsiteUsageUserBreakdownResponse> {
+  const { data } = await apiClient.get<SubsiteUsageUserBreakdownResponse>(
+    '/subsite-admin/usage/dashboard/user-breakdown',
+    { params },
+  )
+  return data
+}
+
+export async function exportUsageCsv(params: SubsiteUsageQueryParams): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>('/subsite-admin/usage/export', {
+    params,
+    responseType: 'blob',
+  })
+  return data
+}
+
+export interface SubsiteUsageUserOption {
+  id: number
+  email: string
+  username?: string
+  deleted?: boolean
+  deleted_at?: string
+}
+
+export async function searchUsageUsers(keyword: string): Promise<SubsiteUsageUserOption[]> {
+  const { data } = await apiClient.get<SubsiteUsageUserOption[]>('/subsite-admin/usage/users', {
+    params: keyword ? { q: keyword } : undefined,
+  })
+  return data
+}
+
+export async function searchUsageApiKeys(userId?: number, keyword = ''): Promise<SimpleApiKey[]> {
+  const params: Record<string, string | number> = {}
+  if (userId) params.user_id = userId
+  if (keyword) params.q = keyword
+  const { data } = await apiClient.get<SimpleApiKey[]>('/subsite-admin/usage/api-keys', {
+    params: Object.keys(params).length ? params : undefined,
+  })
+  return data
+}
+
+export async function listUsageGroups(): Promise<SubsiteUsageGroupOption[]> {
+  const { data } = await apiClient.get<SubsiteUsageGroupOption[]>('/subsite-admin/usage/groups')
+  return data
+}
+
+// ==================== Unified Duplicate & Batch Operations ====================
+
+export interface SubsiteBatchItemResult {
+  id: number
+  success: boolean
+  error?: string
+}
+
+export interface SubsiteBatchResult {
+  total: number
+  success_count: number
+  failed_count: number
+  success_ids: number[]
+  failed_ids: number[]
+  results?: SubsiteBatchItemResult[]
+  refunded_amount?: number
+  reclaimed_balance?: number
+  reclaimed_bonus?: number
+  debt_offset?: number
+  owner_refunded?: number
+  forfeited_amount?: number
+}
+
+export type SubsiteSelfOperatedAccountBatchAction =
+  | 'enable'
+  | 'disable'
+  | 'set_schedulable'
+  | 'delete'
+  | 'clear_error'
+  | 'batch_update'
+
+export interface BatchSelfOperatedAccountUpdates {
+  rate_multiplier?: number
+  concurrency?: number
+  priority?: number
+  group_ids?: number[]
+  schedulable?: boolean
+}
+
+export interface BatchSelfOperatedAccountsRequest {
+  ids: number[]
+  action: SubsiteSelfOperatedAccountBatchAction
+  schedulable?: boolean
+  updates?: BatchSelfOperatedAccountUpdates
+}
+
+export type SubsiteSelfOperatedGroupBatchAction =
+  | 'enable'
+  | 'disable'
+  | 'funding_mode'
+  | 'delete'
+
+export interface BatchSelfOperatedGroupsRequest {
+  ids: number[]
+  action: SubsiteSelfOperatedGroupBatchAction
+  self_operated_funding_mode?: SubsiteSelfOperatedFundingMode
+}
+
+export interface BatchSubsiteUsersRequest {
+  ids: number[]
+  action: 'enable' | 'disable' | 'disable_balance' | 'enable_balance' | 'set_allowed_groups'
+  allowed_groups?: number[]
+  reason?: string
+  reclaim_mode?: SubsiteDisableReclaimMode
+  idempotency_key?: string
+}
+
+export type SubsiteTicketStatus = 'open' | 'resolved' | 'closed' | string
+
+export interface BatchSubsiteTicketsRequest {
+  ids: number[]
+  action: 'set_status' | 'resolve' | 'close'
+  status?: SubsiteTicketStatus
+}
+
+export interface BatchSubsiteAffiliateUserRatesRequest {
+  user_ids: number[]
+  action: 'set' | 'clear'
+  rate_percent?: number
+}
+
+export interface BatchSubsiteAnnouncementsRequest {
+  ids: number[]
+  action: 'enable' | 'disable' | 'status' | 'delete'
+  status?: 'draft' | 'active' | 'archived'
+}
+
+const selfOperatedAccountDuplicateKeys = new Map<number, string>()
+const selfOperatedGroupDuplicateKeys = new Map<number, string>()
+
+function getStoredDuplicateKey(storageKey: string): string | null {
+  try {
+    return globalThis.sessionStorage?.getItem(storageKey) ?? null
+  } catch {
+    return null
+  }
+}
+
+function storeDuplicateKey(storageKey: string, value: string | null): void {
+  try {
+    if (value) globalThis.sessionStorage?.setItem(storageKey, value)
+    else globalThis.sessionStorage?.removeItem(storageKey)
+  } catch {
+    // In-memory retry protection still works when browser storage is unavailable.
+  }
+}
+
+function resolveIdempotencyKey(
+  cache: Map<number, string>,
+  prefix: string,
+  id: number,
+): { storageKey: string; key: string } {
+  const storageKey = `sub2api:subsite-admin:${prefix}-duplicate:${id}`
+  let key = cache.get(id) ?? getStoredDuplicateKey(storageKey)
+  if (!key) {
+    const requestID =
+      globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
+    key = `${prefix}-duplicate-${id}-${requestID}`
+  }
+  cache.set(id, key)
+  storeDuplicateKey(storageKey, key)
+  return { storageKey, key }
+}
+
+export async function duplicateSelfOperatedAccount(
+  id: number,
+): Promise<SubsiteSelfOperatedAccount> {
+  const { storageKey, key } = resolveIdempotencyKey(
+    selfOperatedAccountDuplicateKeys,
+    'self-operated-account',
+    id,
+  )
+  const { data } = await apiClient.post<SubsiteSelfOperatedAccount>(
+    `/subsite-admin/self-operated/accounts/${id}/duplicate`,
+    undefined,
+    { headers: { 'Idempotency-Key': key } },
+  )
+  selfOperatedAccountDuplicateKeys.delete(id)
+  storeDuplicateKey(storageKey, null)
+  return data
+}
+
+export async function batchSelfOperatedAccounts(
+  payload: BatchSelfOperatedAccountsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/self-operated/accounts/batch',
+    payload,
+  )
+  return data
+}
+
+export async function duplicateSelfOperatedGroup(id: number): Promise<SubsiteSelfOperatedGroup> {
+  const { storageKey, key } = resolveIdempotencyKey(
+    selfOperatedGroupDuplicateKeys,
+    'self-operated-group',
+    id,
+  )
+  const { data } = await apiClient.post<SubsiteSelfOperatedGroup>(
+    `/subsite-admin/self-operated/groups/${id}/duplicate`,
+    undefined,
+    { headers: { 'Idempotency-Key': key } },
+  )
+  selfOperatedGroupDuplicateKeys.delete(id)
+  storeDuplicateKey(storageKey, null)
+  return data
+}
+
+export async function batchSelfOperatedGroups(
+  payload: BatchSelfOperatedGroupsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/self-operated/groups/batch',
+    payload,
+  )
+  return data
+}
+
+export async function batchUpdateUsers(
+  payload: BatchSubsiteUsersRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>('/subsite-admin/users/batch', payload)
+  return data
+}
+
+export async function batchRevokeRedeemCodes(ids: number[]): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/redeem-codes/batch-revoke',
+    { ids },
+  )
+  return data
+}
+
+export async function batchRevokeBonusRedeemCodes(ids: number[]): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/bonus-redeem-codes/batch-revoke',
+    { ids },
+  )
+  return data
+}
+
+export async function batchUpdateTickets(
+  payload: BatchSubsiteTicketsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/tickets/batch',
+    payload,
+  )
+  return data
+}
+
+export async function batchUpdateAffiliateUserRates(
+  payload: BatchSubsiteAffiliateUserRatesRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/affiliate-user-rates/batch',
+    payload,
+  )
+  return data
+}
+
+export async function batchUpdateAnnouncements(
+  payload: BatchSubsiteAnnouncementsRequest,
+): Promise<SubsiteBatchResult> {
+  const { data } = await apiClient.post<SubsiteBatchResult>(
+    '/subsite-admin/announcements/batch',
+    payload,
+  )
+  return data
+}
+
+export type SubsiteUsdtNetwork = 'trc20' | 'erc20' | 'bep20' | 'polygon' | 'solana'
+export type SubsitePayoutMethod = 'usdt' | 'alipay'
+export type SubsiteWithdrawalStatus = 'pending' | 'approved' | 'paid' | 'rejected' | 'cancelled'
+export type SubsitePayoutVerifyMethod = 'email_code' | 'totp' | 'passkey'
+
+export interface SubsitePayoutVerificationInfo {
+  owner_email_masked: string
+  email_available: boolean
+  totp_enabled: boolean
+  passkey_enabled: boolean
+}
+
+export interface SubsitePayoutAccount {
+  usdt_configured: boolean
+  usdt_network: SubsiteUsdtNetwork | ''
+  usdt_address: string
+  usdt_label: string
+  usdt_version?: string
+  alipay_configured: boolean
+  alipay_account_name: string
+  alipay_qr_mime?: string
+  alipay_qr_sha256?: string
+  alipay_qr_width?: number
+  alipay_qr_height?: number
+  alipay_qr_updated_at?: string | null
+  alipay_version?: string
+  last_verified_method?: string
+  last_verified_at?: string | null
+  updated_at?: string | null
+  verification: SubsitePayoutVerificationInfo
+}
+
+export interface SendSubsitePayoutVerifyCodeResponse {
+  cooldown_seconds: number
+  expires_in_seconds: number
+  masked_email: string
+}
+
+export interface UpdateSubsitePayoutAccountRequest {
+  usdt_network?: SubsiteUsdtNetwork | ''
+  usdt_address?: string
+  usdt_label?: string
+  clear_usdt?: boolean
+  alipay_account_name?: string
+  clear_alipay_qr?: boolean
+  verify_method: SubsitePayoutVerifyMethod
+  verify_code?: string
+}
+
+export interface UploadSubsitePayoutAlipayQRRequest {
+  file: File
+  alipay_account_name?: string
+  verify_method: SubsitePayoutVerifyMethod
+  verify_code?: string
+}
+
+export interface SubsiteWithdrawalItem {
+  id: number
+  request_no: string
+  subsite_id: number
+  subsite_name?: string
+  owner_user_id: number
+  owner_email?: string
+  owner_username?: string
+  amount: number
+  payout_method: SubsitePayoutMethod
+  snapshot_usdt_network?: SubsiteUsdtNetwork | ''
+  snapshot_usdt_address?: string
+  snapshot_usdt_label?: string
+  snapshot_alipay_account_name?: string
+  has_snapshot_alipay_qr: boolean
+  snapshot_alipay_qr_mime?: string
+  snapshot_alipay_qr_sha256?: string
+  owner_note?: string
+  status: SubsiteWithdrawalStatus
+  reviewed_by?: number | null
+  reviewed_by_email?: string
+  reviewed_at?: string | null
+  paid_by?: number | null
+  paid_by_email?: string
+  paid_at?: string | null
+  payout_reference?: string
+  reject_reason?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SubsiteWithdrawalSummary {
+  available_commission: number
+  frozen_commission: number
+  pending_withdrawal: number
+  total_withdrawn: number
+  debt_balance: number
+  min_withdrawal_amount: number
+  pending_count: number
+}
+
+export interface SubsiteWithdrawalListParams {
+  page?: number
+  page_size?: number
+  status?: SubsiteWithdrawalStatus | ''
+  payout_method?: SubsitePayoutMethod | ''
+  search?: string
+}
+
+export interface SubsiteWithdrawalListResponse {
+  items: SubsiteWithdrawalItem[]
+  total: number
+  page: number
+  page_size: number
+  pages: number
+  summary: SubsiteWithdrawalSummary
+}
+
+export interface CreateSubsiteWithdrawalRequest {
+  amount: number
+  payout_method: SubsitePayoutMethod
+  owner_note?: string
+  idempotency_key?: string
+  expected_payout_version?: string
+}
+
+export interface SubsiteWithdrawalMutationResponse {
+  withdrawal: SubsiteWithdrawalItem
+  wallet: SubsiteWallet
+}
+
+export async function getSubsitePayoutAccount(): Promise<SubsitePayoutAccount> {
+  const { data } = await apiClient.get<SubsitePayoutAccount>('/subsite-admin/payout-account')
+  return data
+}
+
+export async function sendSubsitePayoutVerifyCode(): Promise<SendSubsitePayoutVerifyCodeResponse> {
+  const { data } = await apiClient.post<SendSubsitePayoutVerifyCodeResponse>(
+    '/subsite-admin/payout-account/send-verify-code',
+  )
+  return data
+}
+
+export async function updateSubsitePayoutAccount(
+  payload: UpdateSubsitePayoutAccountRequest,
+): Promise<SubsitePayoutAccount> {
+  const { data } = await apiClient.put<SubsitePayoutAccount>(
+    '/subsite-admin/payout-account',
+    payload,
+  )
+  return data
+}
+
+export async function uploadSubsitePayoutAlipayQR(
+  payload: UploadSubsitePayoutAlipayQRRequest,
+  signal?: AbortSignal,
+): Promise<SubsitePayoutAccount> {
+  const form = new FormData()
+  form.append('file', payload.file)
+  if (payload.alipay_account_name !== undefined) {
+    form.append('alipay_account_name', payload.alipay_account_name)
+  }
+  form.append('verify_method', payload.verify_method)
+  if (payload.verify_code !== undefined && payload.verify_code.trim() !== '') {
+    form.append('verify_code', payload.verify_code.trim())
+  }
+  const { data } = await apiClient.post<SubsitePayoutAccount>(
+    '/subsite-admin/payout-account/alipay-qr',
+    form,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      signal,
+    },
+  )
+  return data
+}
+
+export async function fetchSubsitePayoutAlipayQRBlob(
+  signal?: AbortSignal,
+  expectedSha256?: string,
+): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>('/subsite-admin/payout-account/alipay-qr', {
+    responseType: 'blob',
+    ...(expectedSha256 ? { params: { sha256: expectedSha256 } } : {}),
+    signal,
+  })
+  return data
+}
+
+export async function listSubsiteWithdrawals(
+  params?: SubsiteWithdrawalListParams,
+): Promise<SubsiteWithdrawalListResponse> {
+  const { data } = await apiClient.get<SubsiteWithdrawalListResponse>('/subsite-admin/withdrawals', {
+    params,
+  })
+  return data
+}
+
+export async function createSubsiteWithdrawal(
+  payload: CreateSubsiteWithdrawalRequest,
+): Promise<SubsiteWithdrawalMutationResponse> {
+  const key = payload.idempotency_key?.trim() || newClientID()
+  const body: CreateSubsiteWithdrawalRequest = {
+    amount: payload.amount,
+    payout_method: payload.payout_method,
+    ...(payload.owner_note?.trim() ? { owner_note: payload.owner_note.trim() } : {}),
+    ...(payload.expected_payout_version?.trim()
+      ? { expected_payout_version: payload.expected_payout_version.trim() }
+      : {}),
+    idempotency_key: key,
+  }
+  const { data } = await apiClient.post<SubsiteWithdrawalMutationResponse>(
+    '/subsite-admin/withdrawals',
+    body,
+    { headers: { 'Idempotency-Key': key } },
+  )
+  return data
+}
+
+export async function cancelSubsiteWithdrawal(id: number): Promise<SubsiteWithdrawalMutationResponse> {
+  const { data } = await apiClient.post<SubsiteWithdrawalMutationResponse>(
+    `/subsite-admin/withdrawals/${id}/cancel`,
+  )
+  return data
+}
+
+export async function fetchSubsiteWithdrawalAlipayQRBlob(
+  id: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/subsite-admin/withdrawals/${id}/alipay-qr`, {
+    responseType: 'blob',
+    signal,
+  })
+  return data
+}
+
 export const subsiteAdminAPI = {
   getOverview,
   getBrand,
@@ -1343,50 +2700,94 @@ export const subsiteAdminAPI = {
   checkDomainHTTPS,
   deleteDomain,
   listGroups,
+  getGroupAutoSyncRule,
+  updateGroupAutoSyncRule,
+  listAssignableGroups,
+  listGroupModels,
   updateGroup,
   batchUpdateGroups,
   listAnnouncements,
   createAnnouncement,
   updateAnnouncement,
   deleteAnnouncement,
+  batchUpdateAnnouncements,
   listUsers,
   getUser,
   updateUserStatus,
+  updateUserBalanceDisabled,
+  disableUserAndReclaim,
   updateUserAllowedGroups,
+  batchUpdateUsers,
   setUserGroupRate,
   deleteUserGroupRate,
   resetUserPassword,
   listUserApiKeys,
   disableUserApiKey,
+  getUserClawbackPreview,
+  clawbackUserBonus,
+  clawbackUserBalance,
   listOrders,
+  getOrder,
+  requestOrderRefund,
   listCommissionLedger,
   transferCommissionToBalance,
   listRedeemCodes,
+  lookupRedeemCode,
   createRedeemCodes,
   revokeRedeemCode,
+  batchRevokeRedeemCodes,
   listBonusRedeemCodes,
   createBonusRedeemCodes,
   revokeBonusRedeemCode,
+  batchRevokeBonusRedeemCodes,
   createBalanceTransfer,
   getAffiliateConfig,
   updateAffiliateConfig,
   listAffiliateUserRates,
   setUserAffiliateRate,
   deleteUserAffiliateRate,
+  batchUpdateAffiliateUserRates,
   listSelfOperatedAccounts,
   getSelfOperatedAccount,
   createSelfOperatedAccount,
   updateSelfOperatedAccount,
   toggleSelfOperatedAccountStatus,
+  duplicateSelfOperatedAccount,
+  batchSelfOperatedAccounts,
   deleteSelfOperatedAccount,
   listSelfOperatedGroups,
   getSelfOperatedGroup,
   createSelfOperatedGroup,
   updateSelfOperatedGroup,
   toggleSelfOperatedGroupStatus,
+  duplicateSelfOperatedGroup,
+  batchSelfOperatedGroups,
   switchSelfOperatedGroupFundingMode,
   bindSelfOperatedGroupAccounts,
+  previewSelfOperatedGroupAutoPriority,
+  autoConfigureSelfOperatedGroupPriority,
   deleteSelfOperatedGroup,
+  getSelfOperatedAccountTestUrl,
+  getSelfOperatedAccountModels,
+  syncSelfOperatedAccountModels,
+  syncSelfOperatedAccountModelsPreview,
+  detectSelfOperatedAccountUpstreamRequestIdHeader,
+  detectSelfOperatedAccountUpstreamRequestIdHeaderPreview,
+  setSelfOperatedUpstreamBillingProbeConfig,
+  probeSelfOperatedUpstreamBilling,
+  probeSelfOperatedUpstreamBillingBatch,
+  getSelfOperatedUpstreamBillingRatesWithEtag,
+  listSelfOperatedChannels,
+  getSelfOperatedChannel,
+  createSelfOperatedChannel,
+  updateSelfOperatedChannel,
+  duplicateSelfOperatedChannel,
+  batchSelfOperatedChannels,
+  deleteSelfOperatedChannel,
+  getSelfOperatedChannelModelPricing,
+  syncSelfOperatedChannelPricingModels,
+  syncSelfOperatedChannelUpstreamTimePricing,
+  getSelfOperatedChannelDomesticPricingBatch,
   listTickets,
   createTicket,
   getTicket,
@@ -1395,12 +2796,31 @@ export const subsiteAdminAPI = {
   deletePendingTicketAttachment,
   fetchTicketAttachmentBlob,
   updateTicketStatus,
+  batchUpdateTickets,
+  listUsage,
+  getUsageStats,
+  getUsageTrend,
+  getUsageModels,
+  getUsageUserBreakdown,
+  exportUsageCsv,
+  searchUsageUsers,
+  searchUsageApiKeys,
+  listUsageGroups,
   listAuditLogs,
   getSecurityConfig,
   updateSecurityCaptcha,
   updateSecurityOAuth,
   updateSecuritySMTP,
   testSecuritySMTP,
+  getSubsitePayoutAccount,
+  sendSubsitePayoutVerifyCode,
+  updateSubsitePayoutAccount,
+  uploadSubsitePayoutAlipayQR,
+  fetchSubsitePayoutAlipayQRBlob,
+  listSubsiteWithdrawals,
+  createSubsiteWithdrawal,
+  cancelSubsiteWithdrawal,
+  fetchSubsiteWithdrawalAlipayQRBlob,
 }
 
 export default subsiteAdminAPI

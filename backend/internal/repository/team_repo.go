@@ -1073,11 +1073,15 @@ func (r *teamRepository) DepositToTeamAtomic(
 		}
 	}
 
-	var userBalRaw, userStatus string
+	var (
+		userBalRaw          string
+		userStatus          string
+		userBalanceDisabled bool
+	)
 	if err := tx.QueryRowContext(ctx,
-		`SELECT balance::text, status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT balance::text, status, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
 		actorUserID,
-	).Scan(&userBalRaw, &userStatus); err != nil {
+	).Scan(&userBalRaw, &userStatus, &userBalanceDisabled); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, service.ErrUserNotFound
 		}
@@ -1085,6 +1089,9 @@ func (r *teamRepository) DepositToTeamAtomic(
 	}
 	if userStatus != service.StatusActive {
 		return nil, service.ErrTeamForbidden
+	}
+	if userBalanceDisabled {
+		return nil, service.ErrBalanceDisabled
 	}
 
 	// users.balance already reflects direct-PG frozen_balance holds; only subtract
@@ -2428,7 +2435,7 @@ func (r *teamRepository) GetInvitationPreviewByTokenHash(ctx context.Context, to
 				}
 				if !int64PtrEqual(tSub, vSub) {
 					p.Valid = false
-					p.InvalidReason = "TEAM_SUBSITE_MISMATCH"
+					p.InvalidReason = "TEAM_SITE_MISMATCH"
 				} else if p.InviteType == service.TeamInviteTypeDirect {
 					if inviteeUID.Valid && inviteeUID.Int64 != viewerUserID {
 						p.Valid = false

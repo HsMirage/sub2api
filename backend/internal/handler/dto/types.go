@@ -10,19 +10,20 @@ import (
 )
 
 type User struct {
-	ID            int64      `json:"id"`
-	Email         string     `json:"email"`
-	Username      string     `json:"username"`
-	Role          string     `json:"role"`
-	Balance       float64    `json:"balance"`
-	FrozenBalance float64    `json:"frozen_balance"`
-	Concurrency   int        `json:"concurrency"`
-	Status        string     `json:"status"`
-	AllowedGroups []int64    `json:"allowed_groups"`
-	LastActiveAt  *time.Time `json:"last_active_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	ID              int64      `json:"id"`
+	Email           string     `json:"email"`
+	Username        string     `json:"username"`
+	Role            string     `json:"role"`
+	Balance         float64    `json:"balance"`
+	FrozenBalance   float64    `json:"frozen_balance"`
+	Concurrency     int        `json:"concurrency"`
+	Status          string     `json:"status"`
+	BalanceDisabled bool       `json:"balance_disabled,omitempty"`
+	AllowedGroups   []int64    `json:"allowed_groups"`
+	LastActiveAt    *time.Time `json:"last_active_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
 
 	// 余额不足通知
 	BalanceNotifyEnabled       bool               `json:"balance_notify_enabled"`
@@ -234,6 +235,8 @@ type Group struct {
 	LaunchedAt       *time.Time             `json:"launched_at,omitempty"`
 	LaunchRate       *float64               `json:"launch_rate,omitempty"`
 
+	WalletMode string `json:"wallet_mode,omitempty"`
+	// 内部自营标记：仅管理端/站长自营接口填充；终端用户 DTO（GroupFromServiceForUser / GroupFromServiceShallow）留空自动省略。
 	IsSelfOperated          bool    `json:"is_self_operated,omitempty"`
 	SelfOperatedFundingMode *string `json:"self_operated_funding_mode,omitempty"`
 
@@ -254,6 +257,9 @@ type GroupRecentRateChange struct {
 // 注意：普通用户接口不得返回 model_routing/account_count/account_groups 等内部信息。
 type AdminGroup struct {
 	Group
+	// SubsiteOnly 仅限分站对接使用（主站用户/匿名/主站 API Key 均视为已停用下架）。
+	// 仅超级管理员 DTO 暴露，严禁下放到 dto.Group 或任何终端用户响应。
+	SubsiteOnly bool `json:"subsite_only"`
 	// 内部故障转移与账号过滤调度策略（仅管理端可见，不下发到普通用户分组目录）。
 	FallbackGroupID                 *int64                          `json:"fallback_group_id"`
 	FallbackGroupIDOnInvalidRequest *int64                          `json:"fallback_group_id_on_invalid_request"`
@@ -641,8 +647,14 @@ type RedeemCode struct {
 	Message                string   `json:"message,omitempty"`
 	SubsiteID              *int64   `json:"subsite_id,omitempty"`
 	NewBalance             *float64 `json:"new_balance,omitempty"`
+	NewBonusBalance        *float64 `json:"new_bonus_balance,omitempty"`
 	NewSubsiteBonusBalance *float64 `json:"new_subsite_bonus_balance,omitempty"`
 	NewConcurrency         *int     `json:"new_concurrency,omitempty"`
+
+	// Invoice enrichment (main-site only; omitted for subsites or when invoicing is disabled).
+	Invoice          *service.OrderInvoiceSummary `json:"invoice,omitempty"`
+	InvoiceEligible  bool                         `json:"invoice_eligible,omitempty"`
+	InvoiceAmountCNY *float64                     `json:"invoice_amount_cny,omitempty"`
 }
 
 // GeneratedRedeemCode 是「生成卡密」接口的一次性响应元素。
@@ -897,6 +909,12 @@ type AdminUsageLog struct {
 	AccountRateMultiplier *float64 `json:"account_rate_multiplier"`
 	// AccountStatsCost 自定义定价规则计算的账号统计费用（nil 表示使用默认公式）
 	AccountStatsCost *float64 `json:"account_stats_cost,omitempty"`
+
+	// Diagnostic metadata (migration 457)
+	DiagFlags          int16   `json:"diag_flags,omitempty"`
+	UpstreamStatusCode *int16  `json:"upstream_status_code,omitempty"`
+	FailoverAttempts   *int16  `json:"failover_attempts,omitempty"`
+	StopReason         *string `json:"stop_reason,omitempty"`
 
 	// IPAddress 用户请求 IP
 	IPAddress *string `json:"ip_address,omitempty"`

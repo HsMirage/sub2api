@@ -131,6 +131,29 @@
           </div>
         </div>
 
+        <!-- Gemini CLI Model Picker (when key's supported models are known) -->
+        <div
+          v-if="showGeminiCliModelPicker && geminiAvailableModels.length > 0"
+          data-testid="gemini-model-picker"
+          class="rounded-lg border border-default p-3"
+        >
+          <label
+            for="use-key-gemini-model"
+            class="mb-1.5 block text-sm font-medium text-highlighted"
+          >
+            {{ t('keys.useKeyModal.gemini.modelLabel') }}
+          </label>
+          <Select
+            id="use-key-gemini-model"
+            :model-value="effectiveGeminiModel"
+            :options="geminiModelOptions"
+            :searchable="geminiModelOptions.length > 8"
+            :aria-label="t('keys.useKeyModal.gemini.modelLabel')"
+            data-testid="gemini-model-select"
+            @update:model-value="onGeminiModelSelect"
+          />
+        </div>
+
         <!-- OS/Shell Tabs -->
         <div v-if="showShellTabs" class="overflow-x-auto border-b border-default">
           <nav ref="shellTablistRef" class="-mb-px flex min-w-max gap-4" role="tablist" aria-label="Tabs">
@@ -183,8 +206,9 @@
                 <span class="min-w-0 truncate font-mono text-xs text-muted">{{ file.path }}</span>
                 <button
                   type="button"
+                  :disabled="isCopyDisabled"
                   @click="copyContent(file.content, index)"
-                  class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                  class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-50"
                   :class="copiedIndex === index
                     ? 'bg-success/15 text-success'
                     : 'bg-default text-toned ring-1 ring-inset ring-default [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
@@ -216,6 +240,10 @@
               </h3>
               <p class="mt-1 text-xs text-muted">
                 {{ t('keys.useKeyModal.codexModelCatalog.description') }}
+              </p>
+              <p v-if="codexClientVersion" data-testid="codex-client-version" class="mt-1 text-xs text-default">
+                {{ t('keys.useKeyModal.codexModelCatalog.clientVersion') }}
+                <span class="font-mono">{{ codexClientVersion }}</span>
               </p>
               <p class="mt-1 truncate font-mono text-xs text-default">
                 {{ codexModelCatalogMode === 'remote' ? codexModelCatalogUrl : codexModelCatalogPath }}
@@ -263,12 +291,18 @@
                 : t('keys.useKeyModal.codexModelCatalog.fetch') }}
             </UButton>
           </div>
-          <p
+          <div
             v-if="codexModelManifestState === 'ready'"
             class="border-t border-default px-4 py-2 text-xs tabular-nums text-success"
           >
             {{ t('keys.useKeyModal.codexModelCatalog.modelsCount', { count: codexModelManifestModelCount }) }}
-          </p>
+            <details v-if="codexCatalogModelSlugs.length" data-testid="codex-catalog-models" class="mt-1">
+              <summary class="cursor-pointer">{{ t('keys.useKeyModal.codexModelCatalog.viewModels') }}</summary>
+              <ul class="mt-1 max-h-40 overflow-y-auto font-mono text-default">
+                <li v-for="(slug, index) in codexCatalogModelSlugs" :key="index" class="break-all">{{ slug }}</li>
+              </ul>
+            </details>
+          </div>
           <p
             v-else-if="codexModelManifestState === 'error'"
             class="border-t border-error/30 px-4 py-2 text-xs text-error"
@@ -314,16 +348,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, h, nextTick, watch, type Component } from 'vue'
+import { ref, computed, h, nextTick, onBeforeUnmount, watch, type Component } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
-import { saveAs } from 'file-saver'
+import { downloadBlob } from '@/utils/downloadBlob'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
+import { getPublicSettings } from '@/api/auth'
 import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
-import type { GroupPlatform } from '@/types'
+import type { GroupPlatform, User } from '@/types'
+import { isTenantIsolatedUser } from '@/utils/tenantProfile'
 import {
   findCodexCatalogModel,
   formatCodexReasoningEffortTomlLine,
@@ -345,8 +381,10 @@ interface Props {
   platform: GroupPlatform | null
   siteName?: string
   isSubsite?: boolean
+  isSubsiteUser?: boolean
   allowMessagesDispatch?: boolean
   showGuideLink?: boolean
+  availableModels?: string[]
 }
 
 interface Emits {
@@ -380,6 +418,7 @@ interface AmbientAppState {
   siteName?: string
   cachedPublicSettings?: {
     site_name?: string
+    tenant_isolated?: boolean
     subsite_id?: number
     subsite_domain?: string
   } | null
@@ -392,21 +431,27 @@ const ambientApp = computed(() => {
       ? (window as Window & {
           __APP_CONFIG__?: {
             site_name?: string
+            tenant_isolated?: boolean
             subsite_id?: number
             subsite_domain?: string
           }
         }).__APP_CONFIG__
       : undefined
+  const tenantIsolated = Boolean(
+    fromPinia?.cachedPublicSettings?.tenant_isolated ?? fromWindow?.tenant_isolated
+  )
+  const subsiteId =
+    fromPinia?.cachedPublicSettings?.subsite_id ??
+    fromWindow?.subsite_id ??
+    0
   return {
     siteName:
       fromPinia?.cachedPublicSettings?.site_name ||
       fromPinia?.siteName ||
       fromWindow?.site_name ||
       '',
-    subsiteId:
-      fromPinia?.cachedPublicSettings?.subsite_id ??
-      fromWindow?.subsite_id ??
-      0,
+    tenantIsolated,
+    subsiteId,
     subsiteDomain:
       fromPinia?.cachedPublicSettings?.subsite_domain ||
       fromWindow?.subsite_domain ||
@@ -414,24 +459,39 @@ const ambientApp = computed(() => {
   }
 })
 
-const isSubsite = computed(() => Boolean(props.isSubsite) || ambientApp.value.subsiteId > 0)
+const ambientAuthUser = computed<User | null>(() => {
+  const fromPinia = activePinia?.state.value?.auth as { user?: User | null } | undefined
+  return fromPinia?.user ?? null
+})
+
+const isHostSubsite = computed(
+  () => Boolean(props.isSubsite) || ambientApp.value.tenantIsolated || ambientApp.value.subsiteId > 0
+)
+const isTenantUser = computed(
+  () => Boolean(props.isSubsiteUser) || isTenantIsolatedUser(ambientAuthUser.value)
+)
+const isTenantBranded = computed(() => isHostSubsite.value || isTenantUser.value)
 const effectiveBaseUrl = computed(() => {
   const resolved = resolveEffectiveApiBaseUrl(props.baseUrl, {
-    isSubsite: isSubsite.value,
+    isHostSubsite: isHostSubsite.value,
     subsiteDomain: ambientApp.value.subsiteDomain
   })
   return resolved || (typeof window !== 'undefined' ? window.location.origin : '')
 })
-const effectiveSiteName = computed(() =>
-  resolveSiteDisplayName(props.siteName || ambientApp.value.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: ambientApp.value.subsiteDomain,
+const effectiveSiteName = computed(() => {
+  const rawName =
+    !isHostSubsite.value && isTenantUser.value
+      ? props.siteName || ambientAuthUser.value?.tenant_profile?.site_name || ''
+      : props.siteName || ambientApp.value.siteName
+  return resolveSiteDisplayName(rawName, {
+    isSubsite: isTenantBranded.value,
+    subsiteDomain: isHostSubsite.value ? ambientApp.value.subsiteDomain : '',
     fallbackOrigin: effectiveBaseUrl.value
   })
-)
+})
 const providerSlug = computed(() =>
   resolveSiteProviderSlug(effectiveSiteName.value, {
-    isSubsite: isSubsite.value,
+    isSubsite: isTenantBranded.value,
     fallbackOrigin: effectiveBaseUrl.value
   })
 )
@@ -494,7 +554,7 @@ const codexModelCatalogModeOptions = computed(() => [
     label: t('keys.useKeyModal.codexModelCatalog.local')
   }
 ])
-const codexModelCatalogUrl = computed(() => buildCodexModelCatalogUrl(props.baseUrl))
+const codexModelCatalogUrl = computed(() => buildCodexModelCatalogUrl(effectiveBaseUrl.value))
 const codexLocalCatalogToml = computed(() => codexModelCatalogMode.value === 'file'
   ? `model_catalog_json = "${CODEX_MODEL_CATALOG_CONFIG_PATH}"\n`
   : '')
@@ -507,6 +567,21 @@ const showCodexModelCatalog = computed(() =>
     (props.platform === 'openai' && activeClientTab.value === 'codex-ws'))
 )
 
+const codexClientVersion = ref('')
+// Read the live gateway value on open. The HTML bootstrap can predate a sync.
+watch(showCodexModelCatalog, async (visible, _, onCleanup) => {
+  codexClientVersion.value = ''
+  if (!visible) return
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const settings = await getPublicSettings()
+    if (current) codexClientVersion.value = settings.codex_client_version?.trim() || ''
+  } catch {
+    // Version metadata is optional. Catalog fetch and download remain available.
+  }
+}, { immediate: true })
+
 const codexModelCatalogPath = computed(() => {
   const isWindows = activeTab.value === 'windows'
   const configDir = isWindows ? '%userprofile%\\.codex' : '~/.codex'
@@ -516,9 +591,171 @@ const codexModelCatalogPath = computed(() => {
 // Codex 读的是客户端自己的配置文件，路径相对客户端家目录，不随后台生成时的系统变化。
 const CODEX_MODEL_CATALOG_CONFIG_PATH = '~/.codex/codex-models.json'
 
+const DEFAULT_GEMINI_CLI_MODEL = 'gemini-4-neon'
+/** Strict allowlist for model IDs written into copyable shell / PowerShell / CMD commands alongside the API key. */
+const SAFE_GEMINI_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
+const NON_CHAT_GEMINI_MODEL_RE = /(?:^imagen|^veo|(?:^|-)embedding(?:-|$)|-image(?:-|$))/i
+const GEMINI_DISCOVERY_TIMEOUT_MS = 5000
+const fetchedGeminiModels = ref<string[]>([])
+const geminiModelsLoading = ref(false)
+const selectedGeminiModel = ref('')
+let geminiModelsController: AbortController | null = null
+let geminiModelsRequestID = 0
+
+const showGeminiCliModelPicker = computed(() =>
+  props.show &&
+  activeClientTab.value === 'gemini' &&
+  (props.platform === 'gemini' || props.platform === 'antigravity')
+)
+
+const isCopyDisabled = computed(() => showGeminiCliModelPicker.value && geminiModelsLoading.value)
+
+const geminiModelsContext = computed(() => {
+  if (!showGeminiCliModelPicker.value || !props.apiKey) return ''
+  return `${props.platform}|${effectiveBaseUrl.value}|${props.apiKey}`
+})
+
+function normalizeGeminiModelIds(models: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of models) {
+    if (typeof raw !== 'string') continue
+    const cleaned = raw.trim().replace(/^models\//, '')
+    if (!cleaned || !SAFE_GEMINI_MODEL_ID_RE.test(cleaned) || seen.has(cleaned)) continue
+    if (NON_CHAT_GEMINI_MODEL_RE.test(cleaned)) continue
+    seen.add(cleaned)
+    result.push(cleaned)
+  }
+  return result
+}
+
+function parseGeminiModelsPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== 'object') return []
+  const rawIds: string[] = []
+  const models = (payload as { models?: unknown }).models
+  if (Array.isArray(models)) {
+    for (const item of models) {
+      if (typeof item === 'string') {
+        rawIds.push(item)
+      } else if (item && typeof item === 'object') {
+        const row = item as { id?: unknown; name?: unknown }
+        if (typeof row.id === 'string') rawIds.push(row.id)
+        else if (typeof row.name === 'string') rawIds.push(row.name)
+      }
+    }
+  }
+  if (!rawIds.length) {
+    const data = (payload as { data?: unknown }).data
+    if (Array.isArray(data)) {
+      for (const item of data) {
+        if (typeof item === 'string') {
+          rawIds.push(item)
+        } else if (item && typeof item === 'object') {
+          const row = item as { id?: unknown; name?: unknown }
+          if (typeof row.id === 'string') rawIds.push(row.id)
+          else if (typeof row.name === 'string') rawIds.push(row.name)
+        }
+      }
+    }
+  }
+  return normalizeGeminiModelIds(rawIds)
+}
+
+const geminiAvailableModels = computed(() => {
+  if (props.availableModels?.length) {
+    return normalizeGeminiModelIds(props.availableModels)
+  }
+  return fetchedGeminiModels.value
+})
+
+const geminiModelOptions = computed(() =>
+  geminiAvailableModels.value.map((id) => ({ value: id, label: id }))
+)
+
+const effectiveGeminiModel = computed(() => {
+  const available = geminiAvailableModels.value
+  const picked = selectedGeminiModel.value.trim()
+  if (picked && SAFE_GEMINI_MODEL_ID_RE.test(picked) && (!available.length || available.includes(picked))) {
+    return picked
+  }
+  if (available.length > 0) {
+    const geminiChat = available.filter((id) => /^gemini-/i.test(id))
+    const pool = geminiChat.length > 0 ? geminiChat : available
+    if (pool.includes(DEFAULT_GEMINI_CLI_MODEL)) return DEFAULT_GEMINI_CLI_MODEL
+    return pool[0]
+  }
+  return DEFAULT_GEMINI_CLI_MODEL
+})
+
+function onGeminiModelSelect(value: string | number | boolean | null) {
+  if (typeof value === 'string') {
+    const cleaned = value.trim()
+    if (cleaned && SAFE_GEMINI_MODEL_ID_RE.test(cleaned)) {
+      selectedGeminiModel.value = cleaned
+    }
+  }
+}
+
+function resetGeminiCliModels() {
+  geminiModelsController?.abort()
+  geminiModelsController = null
+  geminiModelsRequestID += 1
+  geminiModelsLoading.value = false
+  fetchedGeminiModels.value = []
+  selectedGeminiModel.value = ''
+}
+
+async function loadGeminiCliModels() {
+  if (!showGeminiCliModelPicker.value || !props.apiKey || props.availableModels?.length) return
+  if (typeof fetch !== 'function') return
+
+  geminiModelsController?.abort()
+  const controller = new AbortController()
+  const requestID = ++geminiModelsRequestID
+  geminiModelsController = controller
+  geminiModelsLoading.value = true
+
+  const baseRoot = effectiveBaseUrl.value.replace(/\/v1\/?$/, '').replace(/\/+$/, '')
+  if (!baseRoot) {
+    geminiModelsLoading.value = false
+    geminiModelsController = null
+    return
+  }
+  const prefix = props.platform === 'antigravity' ? `${baseRoot}/antigravity` : baseRoot
+  const url = prefix.endsWith('/v1beta') ? `${prefix}/models` : `${prefix}/v1beta/models`
+
+  const timeoutId = setTimeout(() => {
+    controller.abort()
+  }, GEMINI_DISCOVERY_TIMEOUT_MS)
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'x-goog-api-key': props.apiKey
+      },
+      cache: 'no-store',
+      signal: controller.signal
+    })
+    if (requestID !== geminiModelsRequestID || !response?.ok) return
+    const payload: unknown = await response.json()
+    if (requestID !== geminiModelsRequestID) return
+    fetchedGeminiModels.value = parseGeminiModelsPayload(payload)
+  } catch {
+    // Degrade silently to DEFAULT_GEMINI_CLI_MODEL when live discovery is unavailable.
+  } finally {
+    clearTimeout(timeoutId)
+    if (requestID === geminiModelsRequestID) {
+      geminiModelsLoading.value = false
+      geminiModelsController = null
+    }
+  }
+}
+
 const codexManifestContext = computed(() => {
   if (!showCodexModelCatalog.value) return ''
-  return `${props.platform}|${props.baseUrl}|${props.apiKey}`
+  return `${props.platform}|${effectiveBaseUrl.value}|${props.apiKey}`
 })
 
 // Reset tabs when platform changes
@@ -555,6 +792,26 @@ watch(codexManifestContext, (context, previousContext) => {
   if (context !== previousContext) {
     resetCodexModelManifest()
   }
+})
+
+watch(geminiModelsContext, (context, previousContext) => {
+  if (context !== previousContext) {
+    resetGeminiCliModels()
+    if (context) {
+      void loadGeminiCliModels()
+    }
+  }
+}, { immediate: true })
+
+watch(() => props.availableModels, () => {
+  if (selectedGeminiModel.value && geminiAvailableModels.value.length && !geminiAvailableModels.value.includes(selectedGeminiModel.value)) {
+    selectedGeminiModel.value = ''
+  }
+})
+
+onBeforeUnmount(() => {
+  resetCodexModelManifest()
+  resetGeminiCliModels()
 })
 
 // Reset shell tab when client changes
@@ -758,13 +1015,14 @@ const platformDescription = computed(() => {
 })
 
 const platformNote = computed(() => {
+  const envKeyParams = { envKey: envKeyName.value }
   if (activeClientTab.value === 'codex' &&
     props.platform !== 'openai' &&
     props.platform !== 'grok' &&
     props.platform !== 'deepseek' &&
     props.platform !== 'minimax' &&
     props.platform !== 'composite') {
-    return t('keys.useKeyModal.routedCodex.note')
+    return t('keys.useKeyModal.routedCodex.note', envKeyParams)
   }
   switch (props.platform) {
     case 'openai':
@@ -786,8 +1044,8 @@ const platformNote = computed(() => {
       }
       if (activeClientTab.value === 'codex') {
         return activeTab.value === 'windows'
-          ? t('keys.useKeyModal.grok.codexNoteWindows')
-          : t('keys.useKeyModal.grok.codexNote')
+          ? t('keys.useKeyModal.grok.codexNoteWindows', envKeyParams)
+          : t('keys.useKeyModal.grok.codexNote', envKeyParams)
       }
       // Grok CLI: shell-specific path guidance (env + ~/.grok/config.toml).
       if (activeClientTab.value === 'grok' && (activeTab.value === 'cmd' || activeTab.value === 'powershell')) {
@@ -799,15 +1057,15 @@ const platformNote = computed(() => {
       return t('keys.useKeyModal.grok.note')
     case 'deepseek':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.deepseek.codexNote')
+        ? t('keys.useKeyModal.deepseek.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     case 'minimax':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.minimax.codexNote')
+        ? t('keys.useKeyModal.minimax.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     case 'composite':
       return activeClientTab.value === 'codex'
-        ? t('keys.useKeyModal.composite.codexNote')
+        ? t('keys.useKeyModal.composite.codexNote', envKeyParams)
         : t('keys.useKeyModal.note')
     default:
       return t('keys.useKeyModal.note')
@@ -858,7 +1116,7 @@ async function loadCodexModelManifest() {
 
 function downloadCodexModelManifest() {
   if (!codexModelManifestContent.value) return
-  saveAs(
+  downloadBlob(
     new Blob([codexModelManifestContent.value], { type: 'application/json;charset=utf-8' }),
     'codex-models.json'
   )
@@ -939,25 +1197,25 @@ const currentFiles = computed((): FileConfig[] => {
   switch (props.platform) {
     case 'openai':
       if (activeClientTab.value === 'claude') {
-        return generateAnthropicFiles(baseUrl, apiKey)
+        return generateAnthropicFiles(baseRoot, apiKey)
       }
       if (activeClientTab.value === 'codex-ws') {
-        return generateOpenAIWsFiles(baseUrl, apiKey)
+        return generateOpenAIWsFiles(apiBase, apiKey)
       }
-      return generateOpenAIFiles(baseUrl, apiKey)
+      return generateOpenAIFiles(apiBase, apiKey)
     case 'gemini':
       if (activeClientTab.value === 'codex') {
         return generateRoutedCodexFiles(apiBase, apiKey, 'gemini')
       }
-      return [generateGeminiCliContent(baseUrl, apiKey)]
+      return [generateGeminiCliContent(baseRoot, apiKey)]
     case 'antigravity':
       if (activeClientTab.value === 'codex') {
         return generateRoutedCodexFiles(apiBase, apiKey, 'antigravity')
       }
       if (activeClientTab.value === 'gemini') {
-        return [generateGeminiCliContent(`${baseUrl}/antigravity`, apiKey)]
+        return [generateGeminiCliContent(`${baseRoot}/antigravity`, apiKey)]
       }
-      return generateAnthropicFiles(`${baseUrl}/antigravity`, apiKey)
+      return generateAnthropicFiles(`${baseRoot}/antigravity`, apiKey)
     case 'grok':
       if (activeClientTab.value === 'claude') {
         return generateGrokClaudeFiles(baseRoot, apiKey)
@@ -985,7 +1243,7 @@ const currentFiles = computed((): FileConfig[] => {
       if (activeClientTab.value === 'codex' && props.platform) {
         return generateRoutedCodexFiles(apiBase, apiKey, props.platform)
       }
-      return generateAnthropicFiles(baseUrl, apiKey)
+      return generateAnthropicFiles(baseRoot, apiKey)
   }
 })
 
@@ -1097,7 +1355,7 @@ function generateGrokClaudeFiles(baseUrl: string, apiKey: string): FileConfig[] 
 }
 
 function generateGeminiCliContent(baseUrl: string, apiKey: string): FileConfig {
-  const model = 'gemini-2.0-flash'
+  const model = effectiveGeminiModel.value
   const modelComment = t('keys.useKeyModal.gemini.modelComment')
   let path: string
   let content: string
@@ -1540,6 +1798,11 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
       }
     }
   }
+  const solAstraOptions = {
+    limit: { context: 1050000, output: 128000 },
+    options: { store: false },
+    variants: { low: {}, medium: {}, high: {}, xhigh: {}, max: {} }
+  }
   const openaiModels = {
     'gpt-6': {
       name: 'GPT-6 (Astra)',
@@ -1614,6 +1877,9 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
       options: { store: false },
       variants: { none: {}, low: {}, medium: {}, high: {}, xhigh: {}, max: {} }
     },
+    'gpt-6.3-astra': { name: 'GPT-6.3 Astra', ...solAstraOptions },
+    'gpt-6.2-sol': { name: 'GPT-6.2 Sol', ...solAstraOptions },
+    'gpt-6.2-astra': { name: 'GPT-6.2 Astra', ...solAstraOptions },
     'gpt-6.1-sol': {
       name: 'GPT-6.1 Sol',
       limit: {

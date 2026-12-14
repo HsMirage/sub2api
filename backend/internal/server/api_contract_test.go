@@ -1076,6 +1076,15 @@ func TestAPIContracts(t *testing.T) {
 					"payment_cancel_rate_limit_window_mode": "",
 					"payment_alipay_force_qrcode": false,
 					"payment_alipay_mobile_precreate_deep_link": false,
+					"invoice_enabled": false,
+					"invoice_api_base_url": "",
+					"invoice_api_key_configured": false,
+					"invoice_fee_surcharge_percent": 1,
+					"invoice_cny_to_balance_rate": 0,
+					"invoice_default_item": "技术服务费",
+					"invoice_min_amount_cny": 0.01,
+					"invoice_webhook_url": "",
+					"invoice_webhook_secret_configured": false,
 					"balance_low_notify_enabled": false,
 					"billing_balance_preauthorization_enabled": false,
 					"billing_inflight_reservation_enabled": false,
@@ -1086,16 +1095,12 @@ func TestAPIContracts(t *testing.T) {
 					"balance_low_notify_recharge_url": "",
 					"account_quota_notify_emails": [],
 					"channel_monitor_enabled": true,
-					"channel_monitor_mode": "v1",
 					"channel_monitor_hide_throughput": true,
-					"channel_monitor_show_quota": false,
 					"channel_monitor_hide_user_ranking": false,
-					"channel_monitor_default_interval_seconds": 60,
 					"available_channels_enabled": false,
 					"model_plaza_enabled": false,
 					"model_plaza_require_auth": false,
 					"model_plaza_description": "",
-					"plugin_management_enabled": false,
 					"risk_control_enabled": false,
 					"cyber_session_block_enabled": false,
 					"cyber_session_block_ttl_seconds": 3600,
@@ -1117,7 +1122,19 @@ func TestAPIContracts(t *testing.T) {
 					"wechat_connect_frontend_redirect_url": "/auth/wechat/callback",
 					"wechat_connect_scopes": "snsapi_login",
 					"teams_enabled": true,
-					"allow_user_view_error_requests": false
+					"subsite_enabled": true,
+					"ai_tools_enabled": true,
+					"personal_api_key_enabled": true,
+					"api_key_create_verification_enabled": true,
+					"bark_notify_enabled": true,
+					"feishu_notify_enabled": true,
+					"wecom_notify_enabled": true,
+					"allow_user_view_error_requests": false,
+					"usage_user_ranking_enabled": false,
+					"zero_output_client_cancel_default_policy": "bill_after_accepted",
+					"zero_output_cancel_guard_enabled": true,
+					"zero_output_cancel_guard_hourly_threshold": 100,
+					"zero_output_cancel_guard_ratio_threshold": 0.6
 				}
 			}`,
 		},
@@ -1405,6 +1422,15 @@ func TestAPIContracts(t *testing.T) {
 					"payment_cancel_rate_limit_window_mode": "",
 					"payment_alipay_force_qrcode": false,
 					"payment_alipay_mobile_precreate_deep_link": false,
+					"invoice_enabled": false,
+					"invoice_api_base_url": "",
+					"invoice_api_key_configured": false,
+					"invoice_fee_surcharge_percent": 1,
+					"invoice_cny_to_balance_rate": 0,
+					"invoice_default_item": "技术服务费",
+					"invoice_min_amount_cny": 0.01,
+					"invoice_webhook_url": "",
+					"invoice_webhook_secret_configured": false,
 					"balance_low_notify_enabled": false,
 					"billing_balance_preauthorization_enabled": false,
 					"billing_inflight_reservation_enabled": false,
@@ -1415,16 +1441,12 @@ func TestAPIContracts(t *testing.T) {
 					"balance_low_notify_recharge_url": "",
 					"account_quota_notify_emails": [],
 					"channel_monitor_enabled": true,
-					"channel_monitor_mode": "v1",
 					"channel_monitor_hide_throughput": true,
-					"channel_monitor_show_quota": false,
 					"channel_monitor_hide_user_ranking": false,
-					"channel_monitor_default_interval_seconds": 60,
 					"available_channels_enabled": false,
 					"model_plaza_enabled": false,
 					"model_plaza_require_auth": false,
 					"model_plaza_description": "",
-					"plugin_management_enabled": false,
 					"risk_control_enabled": false,
 					"cyber_session_block_enabled": false,
 					"cyber_session_block_ttl_seconds": 3600,
@@ -1482,7 +1504,19 @@ func TestAPIContracts(t *testing.T) {
 					"auth_source_default_dingtalk_grant_on_first_bind": false,
 					"force_email_on_third_party_signup": false,
 					"teams_enabled": true,
-					"allow_user_view_error_requests": false
+					"subsite_enabled": true,
+					"ai_tools_enabled": true,
+					"personal_api_key_enabled": true,
+					"api_key_create_verification_enabled": true,
+					"bark_notify_enabled": true,
+					"feishu_notify_enabled": true,
+					"wecom_notify_enabled": true,
+					"allow_user_view_error_requests": false,
+					"usage_user_ranking_enabled": false,
+					"zero_output_client_cancel_default_policy": "bill_after_accepted",
+					"zero_output_cancel_guard_enabled": true,
+					"zero_output_cancel_guard_hourly_threshold": 100,
+					"zero_output_cancel_guard_ratio_threshold": 0.6
 				}
 			}`,
 		},
@@ -2138,6 +2172,10 @@ func (s *stubAccountRepo) ClearAntigravityQuotaScopes(ctx context.Context, id in
 }
 
 func (s *stubAccountRepo) ClearModelRateLimits(ctx context.Context, id int64) error {
+	return errors.New("not implemented")
+}
+
+func (s *stubAccountRepo) ClearModelRateLimit(ctx context.Context, id int64, modelKey string) error {
 	return errors.New("not implemented")
 }
 

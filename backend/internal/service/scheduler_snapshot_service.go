@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -150,16 +151,17 @@ type SchedulerSnapshotService struct {
 	// decodeCache avoids decoding every account JSON payload on every request.
 	// Scheduler snapshots are immutable in this cache; derefAccounts clones the
 	// request-mutable JSON maps while preserving ordering and overlay semantics.
-	decodeCache sync.Map // bucket.String() -> *schedulerSnapshotDecodeCacheEntry
+	decodeCache        sync.Map // SchedulerBucket -> *schedulerSnapshotDecodeCacheEntry
+	decodeSingleflight singleflight.Group
 
 	// snapshotVersionCache bounds the number of cache-version reads to one per
 	// bucket per second when a cache implementation exposes GetSnapshotVersion.
 	// The current Redis cache does not require that optional method, so a local
 	// generation is also maintained and TTL remains the cross-instance safety net.
 	snapshotVersionCacheTTL time.Duration
-	snapshotVersionCache    sync.Map // bucket.String() -> *schedulerSnapshotVersionCacheEntry
+	snapshotVersionCache    sync.Map // SchedulerBucket -> *schedulerSnapshotVersionCacheEntry
 	snapshotGenerationMu    sync.Mutex
-	snapshotGenerations     map[string]uint64
+	snapshotGenerations     map[SchedulerBucket]uint64
 	invalidationListenersMu sync.RWMutex
 	invalidationListeners   []func(groupID *int64)
 
@@ -172,6 +174,15 @@ type SchedulerSnapshotService struct {
 	// snapshot/cache miss.  Coalesce that per-account database fallback so a
 	// Redis outage does not turn into one GetByID query per request.
 	accountFallbackGroup singleflight.Group
+
+	// Optional short-TTL in-process L1 cache for hydrated single-account
+	// snapshots (enabled in production Wire bootstrap; disabled by default so
+	// unit tests observe direct cache mutations immediately).
+	accountSnapshotCacheTTL atomic.Int64
+	accountSnapshotCacheGen atomic.Uint64
+	accountSnapshotCacheMu  sync.Mutex
+	accountSnapshotCache    sync.Map // int64(accountID) -> *schedulerAccountSnapshotCacheEntry
+	accountSnapshotSF       singleflight.Group
 
 	// groupCache stores the small routing-policy projection used by gateway
 	// admission (platform, privacy, profit and model-routing fields). It is
@@ -210,6 +221,57 @@ type schedulerSnapshotDecodeCacheEntry struct {
 type schedulerSnapshotVersionCacheEntry struct {
 	version string
 	readAt  time.Time
+}
+
+type schedulerAccountSnapshotCacheEntry struct {
+	account Account
+	exp     time.Time
+}
+
+const (
+	defaultAccountSnapshotLocalCacheTTL = 3 * time.Second
+	accountSnapshotReadTimeout          = 5 * time.Second
+)
+
+// EnableAccountSnapshotLocalCache enables a short-TTL process-local L1 cache
+// for GetAccountSnapshot so cross-region replicas avoid a Redis MGET RTT on
+// every hydrated account lookup. A non-positive ttl disables and clears it.
+func (s *SchedulerSnapshotService) EnableAccountSnapshotLocalCache(ttl time.Duration) {
+	if s == nil {
+		return
+	}
+	if ttl <= 0 {
+		s.accountSnapshotCacheTTL.Store(0)
+		s.invalidateAccountSnapshotLocalCacheAll()
+		return
+	}
+	s.accountSnapshotCacheTTL.Store(int64(ttl))
+}
+
+// InvalidateAccountLocalCache evicts one account from the local L1 snapshot cache
+// and advances the generation fence so an in-flight singleflight read cannot
+// store a stale snapshot after this invalidation.
+func (s *SchedulerSnapshotService) InvalidateAccountLocalCache(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.accountSnapshotCacheMu.Lock()
+	s.accountSnapshotCacheGen.Add(1)
+	s.accountSnapshotCache.Delete(accountID)
+	s.accountSnapshotCacheMu.Unlock()
+}
+
+func (s *SchedulerSnapshotService) invalidateAccountSnapshotLocalCacheAll() {
+	if s == nil {
+		return
+	}
+	s.accountSnapshotCacheMu.Lock()
+	s.accountSnapshotCacheGen.Add(1)
+	s.accountSnapshotCache.Range(func(key, _ any) bool {
+		s.accountSnapshotCache.Delete(key)
+		return true
+	})
+	s.accountSnapshotCacheMu.Unlock()
 }
 
 type schedulerGroupCacheEntry struct {
@@ -272,7 +334,7 @@ func NewSchedulerSnapshotService(
 		stopCh:                  make(chan struct{}),
 		fallbackLimit:           newFallbackLimiter(maxQPS),
 		snapshotVersionCacheTTL: snapshotVersionCacheWindow,
-		snapshotGenerations:     make(map[string]uint64),
+		snapshotGenerations:     make(map[SchedulerBucket]uint64),
 		groupCache:              make(map[int64]schedulerGroupCacheEntry),
 		groupRefreshState:       make(map[int64]schedulerGroupRefreshState),
 	}
@@ -329,11 +391,19 @@ func (s *SchedulerSnapshotService) requestFreshnessEnabled() bool {
 	return s.cfg.Gateway.Scheduling.RequestFreshnessEnabled
 }
 
+type snapshotMaterializeMode uint8
+
+const (
+	snapshotMaterializeSchedulableClone snapshotMaterializeMode = iota
+	snapshotMaterializeSchedulableReadOnly
+	snapshotMaterializeConfiguredPoolReadOnly
+)
+
 // ListSchedulableAccounts returns a published scheduler snapshot when
 // available and retains the legacy database fallback for explicit callers
 // (startup/recovery and compatibility paths).
 func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, true)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, true, snapshotMaterializeSchedulableClone)
 }
 
 // ListSchedulableAccountsSnapshot is the normal request-path API.  It is
@@ -341,17 +411,30 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 // caller instead of implicitly scanning PostgreSQL.  The explicit
 // ListSchedulableAccounts method remains available for cold-start/recovery.
 func (s *SchedulerSnapshotService) ListSchedulableAccountsSnapshot(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, snapshotMaterializeSchedulableClone)
+}
+
+// listConfiguredPoolAccountsSnapshotReadOnly returns read-only shallow views of
+// every persistently configured pool account (active + schedulable=true) stored
+// in the snapshot, deliberately retaining accounts under transient runtime
+// blocks (temp_unschedulable, rate limit, overload, expiry, quota). Used by
+// model-availability diagnosis so transient capacity outages stay 503/429
+// instead of flipping into bogus 404 model_not_found errors.
+func (s *SchedulerSnapshotService) listConfiguredPoolAccountsSnapshotReadOnly(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, false, snapshotMaterializeConfiguredPoolReadOnly)
 }
 
 // listSchedulableAccountsForRequest selects the strict snapshot path for a
 // normal request while preserving the legacy fallback for explicit callers
 // that did not opt into snapshot-only mode.
+//
+// Request-path callers only read candidate accounts during filtering and
+// hydrate the single selected account via getAccountForRequest (which returns
+// a mutable deep clone). Returning read-only shallow views avoids deep-cloning
+// Credentials/Extra maps and preserves the pre-warmed atomic modelMappingCache
+// across all candidates.
 func (s *SchedulerSnapshotService) listSchedulableAccountsForRequest(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool) ([]Account, bool, error) {
-	if schedulerSnapshotOnlyFromContext(ctx) {
-		return s.ListSchedulableAccountsSnapshot(ctx, groupID, platform, hasForcePlatform)
-	}
-	return s.ListSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+	return s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform, !schedulerSnapshotOnlyFromContext(ctx), snapshotMaterializeSchedulableReadOnly)
 }
 
 // listSchedulableAccountsBatchForRequest resolves multiple platform buckets for
@@ -393,7 +476,6 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	type pendingPlatform struct {
 		platform string
 		bucket   SchedulerBucket
-		cacheKey string
 	}
 	var missing []pendingPlatform
 	missingBuckets := make([]SchedulerBucket, 0, len(platforms))
@@ -401,22 +483,21 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	for _, platform := range platforms {
 		mode := s.resolveMode(platform, hasForcePlatform)
 		bucket := s.bucketFor(groupID, platform, mode)
-		cacheKey := bucket.String()
-		if entry, ok := s.decodeCache.Load(cacheKey); ok {
+		if entry, ok := s.decodeCache.Load(bucket); ok {
 			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && now.Before(e.exp) {
-				if version, fresh := s.cachedSnapshotVersion(cacheKey, now); fresh && e.version == version {
-					out[platform] = derefAccounts(e.accounts)
+				if version, fresh := s.cachedSnapshotVersion(bucket, now); fresh && e.version == version {
+					out[platform] = derefAccountsReadOnly(e.accounts)
 					continue
 				}
 				if s.snapshotVersionCacheTTL > 0 {
-					localVer := s.localSnapshotVersion(cacheKey)
-					s.storeSnapshotVersion(cacheKey, localVer, now)
+					localVer := s.localSnapshotVersion(bucket)
+					s.storeSnapshotVersion(bucket, localVer, now)
 					if e.version == localVer {
-						out[platform] = derefAccounts(e.accounts)
+						out[platform] = derefAccountsReadOnly(e.accounts)
 						continue
 					}
 				} else if e.version == "" {
-					out[platform] = derefAccounts(e.accounts)
+					out[platform] = derefAccountsReadOnly(e.accounts)
 					continue
 				}
 			}
@@ -424,7 +505,6 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 		missing = append(missing, pendingPlatform{
 			platform: platform,
 			bucket:   bucket,
-			cacheKey: cacheKey,
 		})
 		missingBuckets = append(missingBuckets, bucket)
 	}
@@ -437,9 +517,9 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	if s.snapshotVersionCacheTTL > 0 {
 		captureAt := time.Now()
 		for _, item := range missing {
-			version := s.localSnapshotVersion(item.cacheKey)
+			version := s.localSnapshotVersion(item.bucket)
 			capturedVersions[item.bucket] = version
-			s.storeSnapshotVersion(item.cacheKey, version, captureAt)
+			s.storeSnapshotVersion(item.bucket, version, captureAt)
 		}
 	}
 
@@ -467,22 +547,25 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 		if hits[item.bucket] {
 			cached := snapshots[item.bucket]
 			if len(cached) > 0 {
+				prepared := prepareDecodedSnapshotAccounts(cached)
 				version := ""
 				if s.snapshotVersionCacheTTL > 0 {
 					version = capturedVersions[item.bucket]
 				}
-				s.decodeCache.Store(item.cacheKey, &schedulerSnapshotDecodeCacheEntry{
-					accounts: cached,
+				s.decodeCache.Store(item.bucket, &schedulerSnapshotDecodeCacheEntry{
+					accounts: prepared,
 					version:  version,
 					exp:      loadedAt.Add(snapshotDecodeCacheTTL),
 				})
+				out[item.platform] = derefAccountsReadOnly(prepared)
+				continue
 			}
-			out[item.platform] = derefAccounts(cached)
+			out[item.platform] = []Account{}
 			continue
 		}
 		if !snapshotOnly {
 			useMixed := (item.platform == PlatformAnthropic || item.platform == PlatformGemini) && !hasForcePlatform
-			accounts, _, fallbackErr := s.listSchedulableAccountsFallback(ctx, item.bucket, useMixed)
+			accounts, _, fallbackErr := s.listSchedulableAccountsFallback(ctx, item.bucket, useMixed, true)
 			if fallbackErr == nil {
 				out[item.platform] = accounts
 			}
@@ -491,7 +574,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsBatchForRequest(
 	return out
 }
 
-func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool, allowDBFallback bool) ([]Account, bool, error) {
+func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, groupID *int64, platform string, hasForcePlatform bool, allowDBFallback bool, materializeMode snapshotMaterializeMode) ([]Account, bool, error) {
 	useMixed := (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform
 	mode := s.resolveMode(platform, hasForcePlatform)
 	bucket := s.bucketFor(groupID, platform, mode)
@@ -499,78 +582,103 @@ func (s *SchedulerSnapshotService) listSchedulableAccounts(ctx context.Context, 
 		return nil, useMixed, err
 	}
 
+	var materialize func([]*Account) []Account
+	switch materializeMode {
+	case snapshotMaterializeConfiguredPoolReadOnly:
+		materialize = derefConfiguredPoolAccountsReadOnly
+	case snapshotMaterializeSchedulableReadOnly:
+		materialize = derefAccountsReadOnly
+	default:
+		materialize = derefAccounts
+	}
+
 	if s.cache != nil {
-		cacheKey := bucket.String()
-		// Fast path: reuse the decoded snapshot locally.  A local publication
+		// Fast path: reuse the decoded snapshot locally. A local publication
 		// bumps the generation immediately; other instances are covered by the
 		// short TTL when the cache has no version introspection method.
-		if entry, ok := s.decodeCache.Load(cacheKey); ok {
-			if e, ok := entry.(*schedulerSnapshotDecodeCacheEntry); ok && time.Now().Before(e.exp) {
-				if version, fresh := s.cachedSnapshotVersion(cacheKey, time.Now()); fresh {
-					if e.version == version {
-						if err := ctx.Err(); err != nil {
-							return nil, useMixed, err
-						}
-						return derefAccounts(e.accounts), useMixed, nil
-					}
-				} else if version, ok := s.readSnapshotVersion(ctx, bucket); ok {
-					s.storeSnapshotVersion(cacheKey, version, time.Now())
-					if e.version == version {
-						if err := ctx.Err(); err != nil {
-							return nil, useMixed, err
-						}
-						return derefAccounts(e.accounts), useMixed, nil
-					}
-				} else if e.version == "" {
-					// A cache implementation without version support can still
-					// safely use an unversioned entry until its short TTL expires.
-					if err := ctx.Err(); err != nil {
-						return nil, useMixed, err
-					}
-					return derefAccounts(e.accounts), useMixed, nil
-				}
+		if prepared, ok := s.loadDecodedSnapshotFastPath(ctx, bucket); ok {
+			if err := ctx.Err(); err != nil {
+				return nil, useMixed, err
 			}
+			return materialize(prepared), useMixed, nil
 		}
 
-		version, versionAvailable := s.readSnapshotVersion(ctx, bucket)
-		versioned := snapshotVersionHasRemoteAuthority(version)
-		if versionAvailable {
-			s.storeSnapshotVersion(cacheKey, version, time.Now())
+		// Coalesce concurrent cache misses / post-invalidation refreshes per
+		// bucket so N simultaneous requests perform at most one GetSnapshot and
+		// one prepareDecodedSnapshotAccounts deep clone.
+		type decodeFlightResult struct {
+			prepared []*Account
+			hit      bool
 		}
-		cached, hit, err := s.cache.GetSnapshot(ctx, bucket)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, useMixed, ctxErr
-		}
-		if err != nil {
-			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
-		} else if hit {
+		resultCh := s.decodeSingleflight.DoChan(bucket.String(), func() (any, error) {
+			readCtx, cancel := context.WithTimeout(context.Background(), accountSnapshotReadTimeout)
+			defer cancel()
+
+			if prepared, ok := s.loadDecodedSnapshotFastPath(readCtx, bucket); ok {
+				return decodeFlightResult{prepared: prepared, hit: true}, nil
+			}
+
+			version, versionAvailable := s.readSnapshotVersion(readCtx, bucket)
+			versioned := snapshotVersionHasRemoteAuthority(version)
+			if versionAvailable {
+				s.storeSnapshotVersion(bucket, version, time.Now())
+			}
+			cached, hit, err := s.cache.GetSnapshot(readCtx, bucket)
+			if err != nil {
+				logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
+				return decodeFlightResult{hit: false}, nil
+			}
+			if !hit {
+				return decodeFlightResult{hit: false}, nil
+			}
 			// 空快照不做本地解码缓存：管理员新增号池账号后，下一次请求必须立刻看见。
 			// 若把空集缓存起来，在 TTL（5s，版本化 30s）内新号对在途估算和模型列表
 			// 都不可见——这是运营侧的"加了号却看不到"。空组本身是错误路径，每次穿透
 			// 到共享缓存读一次 Redis 的代价可以接受。
 			if len(cached) == 0 {
-				return derefAccounts(cached), useMixed, nil
+				return decodeFlightResult{prepared: nil, hit: true}, nil
 			}
+			prepared := prepareDecodedSnapshotAccounts(cached)
 			ttl := snapshotDecodeCacheTTL
 			if versioned {
 				ttl = snapshotDecodeVersionedTTL
 			}
-			s.decodeCache.Store(cacheKey, &schedulerSnapshotDecodeCacheEntry{
-				accounts: cached,
-				version:  version,
-				exp:      time.Now().Add(ttl),
-			})
-			return derefAccounts(cached), useMixed, nil
+			// Guard against caching a snapshot read that raced with a local invalidation.
+			if versioned || !versionAvailable || s.localSnapshotVersion(bucket) == version {
+				s.decodeCache.Store(bucket, &schedulerSnapshotDecodeCacheEntry{
+					accounts: prepared,
+					version:  version,
+					exp:      time.Now().Add(ttl),
+				})
+			}
+			return decodeFlightResult{prepared: prepared, hit: true}, nil
+		})
+
+		select {
+		case res := <-resultCh:
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, useMixed, ctxErr
+			}
+			if res.Err == nil {
+				if flight, ok := res.Val.(decodeFlightResult); ok && flight.hit {
+					if len(flight.prepared) == 0 {
+						return []Account{}, useMixed, nil
+					}
+					return materialize(flight.prepared), useMixed, nil
+				}
+			}
+		case <-ctx.Done():
+			return nil, useMixed, ctx.Err()
 		}
 	}
 	if !allowDBFallback || schedulerSnapshotOnlyFromContext(ctx) {
 		return nil, useMixed, ErrSchedulerCacheNotReady
 	}
 
-	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed)
+	return s.listSchedulableAccountsFallback(ctx, bucket, useMixed, materializeMode != snapshotMaterializeSchedulableClone)
 }
 
-func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, bool, error) {
+func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.Context, bucket SchedulerBucket, useMixed bool, readOnly bool) ([]Account, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, useMixed, err
 	}
@@ -593,7 +701,7 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		// a second rebuild.
 		if s.cache != nil {
 			if cached, hit, cacheErr := s.cache.GetSnapshot(fallbackCtx, bucket); cacheErr == nil && hit {
-				return derefAccounts(cached), nil
+				return derefAccountsReadOnly(prepareDecodedSnapshotAccounts(cached)), nil
 			}
 		}
 		// Only charge the fallback budget after the shared-cache recheck has
@@ -624,6 +732,9 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		if loadErr != nil {
 			return nil, loadErr
 		}
+		for i := range accounts {
+			_ = accounts[i].GetModelMapping()
+		}
 		if canPublish {
 			if publishErr := s.publishSnapshot(fallbackCtx, bucket, token, accounts); publishErr != nil {
 				if errors.Is(publishErr, ErrSchedulerBucketRetired) || errors.Is(publishErr, ErrSchedulerBucketWriteFenced) {
@@ -649,10 +760,21 @@ func (s *SchedulerSnapshotService) listSchedulableAccountsFallback(ctx context.C
 		return nil, useMixed, ctxErr
 	}
 	accounts, _ := value.([]Account)
+	if len(accounts) == 0 {
+		return []Account{}, useMixed, nil
+	}
+	if readOnly {
+		out := make([]Account, 0, len(accounts))
+		for i := range accounts {
+			if accounts[i].IsSchedulable() {
+				out = append(out, accounts[i])
+			}
+		}
+		return out, useMixed, nil
+	}
 	// singleflight publishes the same result value to every waiter. Keep that
-	// shared value immutable: gateway request paths may update nested Extra or
-	// Credentials values while handling rate limits and token refreshes.
-	return cloneSnapshotAccounts(accounts), useMixed, nil
+	// shared value immutable and filter out timed-blocked accounts on read.
+	return cloneSchedulableSnapshotAccounts(accounts), useMixed, nil
 }
 
 // publishSnapshot wraps the fenced cache write so successful local rebuilds
@@ -677,11 +799,10 @@ func (s *SchedulerSnapshotService) storeDecodedSnapshot(bucket SchedulerBucket, 
 	if s == nil {
 		return
 	}
-	key := bucket.String()
 	// 空快照不进本地解码缓存（与 listSchedulableAccounts 的读路径同口径）。
 	// 但必须删掉旧条目：否则上一份非空快照会继续命中，删掉的号还会被选中。
 	if len(accounts) == 0 {
-		s.decodeCache.Delete(key)
+		s.decodeCache.Delete(bucket)
 		return
 	}
 	// Publishing a snapshot must not inherit an unbounded cache-version read:
@@ -693,47 +814,70 @@ func (s *SchedulerSnapshotService) storeDecodedSnapshot(bucket SchedulerBucket, 
 	versionCancel()
 	versioned := snapshotVersionHasRemoteAuthority(version)
 	if !versionAvailable {
-		version = s.localSnapshotVersion(key)
+		version = s.localSnapshotVersion(bucket)
 	}
 	ttl := snapshotDecodeCacheTTL
 	if versioned {
 		ttl = snapshotDecodeVersionedTTL
 	}
-	s.decodeCache.Store(key, &schedulerSnapshotDecodeCacheEntry{
-		accounts: accountsToPointers(accounts),
+	s.decodeCache.Store(bucket, &schedulerSnapshotDecodeCacheEntry{
+		accounts: prepareDecodedSnapshotAccountsFromSlice(accounts),
 		version:  version,
 		exp:      time.Now().Add(ttl),
 	})
 }
 
-func accountsToPointers(accounts []Account) []*Account {
+// prepareDecodedSnapshotAccounts owns an immutable deep clone of each cached
+// account and pre-warms its thread-safe modelMappingCache BEFORE publishing
+// into s.decodeCache. Subsequent request-path reads can copy Account structs
+// by value via derefAccountsReadOnly with zero map allocations and zero races.
+func prepareDecodedSnapshotAccounts(accounts []*Account) []*Account {
+	if len(accounts) == 0 {
+		return nil
+	}
+	out := make([]*Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account == nil {
+			continue
+		}
+		cloned := cloneSnapshotAccount(account)
+		_ = cloned.GetModelMapping()
+		out = append(out, &cloned)
+	}
+	return out
+}
+
+func prepareDecodedSnapshotAccountsFromSlice(accounts []Account) []*Account {
 	if len(accounts) == 0 {
 		return nil
 	}
 	out := make([]*Account, len(accounts))
 	for i := range accounts {
-		account := accounts[i]
-		out[i] = &account
+		cloned := cloneSnapshotAccount(&accounts[i])
+		_ = cloned.GetModelMapping()
+		out[i] = &cloned
 	}
 	return out
 }
 
-func cloneSnapshotAccounts(accounts []Account) []Account {
+func cloneSchedulableSnapshotAccounts(accounts []Account) []Account {
 	if len(accounts) == 0 {
-		return nil
+		return []Account{}
 	}
-	out := make([]Account, len(accounts))
+	out := make([]Account, 0, len(accounts))
 	for i := range accounts {
-		out[i] = cloneSnapshotAccount(&accounts[i])
+		if accounts[i].IsSchedulable() {
+			out = append(out, cloneSnapshotAccount(&accounts[i]))
+		}
 	}
 	return out
 }
 
-func (s *SchedulerSnapshotService) cachedSnapshotVersion(cacheKey string, now time.Time) (string, bool) {
+func (s *SchedulerSnapshotService) cachedSnapshotVersion(bucket SchedulerBucket, now time.Time) (string, bool) {
 	if s == nil || s.snapshotVersionCacheTTL <= 0 {
 		return "", false
 	}
-	if raw, ok := s.snapshotVersionCache.Load(cacheKey); ok {
+	if raw, ok := s.snapshotVersionCache.Load(bucket); ok {
 		if entry, ok := raw.(*schedulerSnapshotVersionCacheEntry); ok && entry.version != "" && now.Sub(entry.readAt) < s.snapshotVersionCacheTTL {
 			return entry.version, true
 		}
@@ -741,11 +885,11 @@ func (s *SchedulerSnapshotService) cachedSnapshotVersion(cacheKey string, now ti
 	return "", false
 }
 
-func (s *SchedulerSnapshotService) storeSnapshotVersion(cacheKey, version string, now time.Time) {
+func (s *SchedulerSnapshotService) storeSnapshotVersion(bucket SchedulerBucket, version string, now time.Time) {
 	if s == nil || s.snapshotVersionCacheTTL <= 0 || version == "" {
 		return
 	}
-	s.snapshotVersionCache.Store(cacheKey, &schedulerSnapshotVersionCacheEntry{version: version, readAt: now})
+	s.snapshotVersionCache.Store(bucket, &schedulerSnapshotVersionCacheEntry{version: version, readAt: now})
 }
 
 // readSnapshotVersion uses an optional remote version reader when available;
@@ -771,18 +915,28 @@ func (s *SchedulerSnapshotService) readSnapshotVersion(ctx context.Context, buck
 	if s.snapshotVersionCacheTTL <= 0 {
 		return "", false
 	}
-	return s.localSnapshotVersion(bucket.String()), true
+	return s.localSnapshotVersion(bucket), true
 }
 
 func snapshotVersionHasRemoteAuthority(version string) bool {
 	return strings.HasPrefix(version, "remote:")
 }
 
-func (s *SchedulerSnapshotService) localSnapshotVersion(cacheKey string) string {
+func formatLocalSnapshotVersion(version uint64) string {
+	if version == 0 {
+		return "local:0"
+	}
+	var buf [32]byte
+	out := append(buf[:0], "local:"...)
+	out = strconv.AppendUint(out, version, 10)
+	return string(out)
+}
+
+func (s *SchedulerSnapshotService) localSnapshotVersion(bucket SchedulerBucket) string {
 	s.snapshotGenerationMu.Lock()
-	version := s.snapshotGenerations[cacheKey]
+	version := s.snapshotGenerations[bucket]
 	s.snapshotGenerationMu.Unlock()
-	return "local:" + strconv.FormatUint(version, 10)
+	return formatLocalSnapshotVersion(version)
 }
 
 // RegisterBucketInvalidationListener registers a callback invoked whenever a
@@ -813,17 +967,16 @@ func (s *SchedulerSnapshotService) bumpSnapshotGeneration(bucket SchedulerBucket
 	if s == nil {
 		return
 	}
-	key := bucket.String()
 	s.snapshotGenerationMu.Lock()
 	if s.snapshotGenerations == nil {
-		s.snapshotGenerations = make(map[string]uint64)
+		s.snapshotGenerations = make(map[SchedulerBucket]uint64)
 	}
-	s.snapshotGenerations[key]++
-	version := "local:" + strconv.FormatUint(s.snapshotGenerations[key], 10)
+	s.snapshotGenerations[bucket]++
+	version := formatLocalSnapshotVersion(s.snapshotGenerations[bucket])
 	s.snapshotGenerationMu.Unlock()
 	// Refresh the version cache timestamp so the just-published generation is
 	// immediately visible to concurrent readers without a Redis lookup.
-	s.storeSnapshotVersion(key, version, time.Now())
+	s.storeSnapshotVersion(bucket, version, time.Now())
 	if bucket.GroupID > 0 {
 		gid := bucket.GroupID
 		s.notifyBucketInvalidation(&gid)
@@ -832,15 +985,147 @@ func (s *SchedulerSnapshotService) bumpSnapshotGeneration(bucket SchedulerBucket
 	}
 }
 
+func (s *SchedulerSnapshotService) loadDecodedSnapshotFastPath(ctx context.Context, bucket SchedulerBucket) ([]*Account, bool) {
+	entry, ok := s.decodeCache.Load(bucket)
+	if !ok {
+		return nil, false
+	}
+	now := time.Now()
+	e, ok := entry.(*schedulerSnapshotDecodeCacheEntry)
+	if !ok || !now.Before(e.exp) {
+		return nil, false
+	}
+	if version, fresh := s.cachedSnapshotVersion(bucket, now); fresh {
+		if e.version == version {
+			return e.accounts, true
+		}
+		return nil, false
+	}
+	if version, ok := s.readSnapshotVersion(ctx, bucket); ok {
+		s.storeSnapshotVersion(bucket, version, now)
+		if e.version == version {
+			return e.accounts, true
+		}
+		return nil, false
+	}
+	if e.version == "" {
+		// A cache implementation without version support can still
+		// safely use an unversioned entry until its short TTL expires.
+		return e.accounts, true
+	}
+	return nil, false
+}
+
 func (s *SchedulerSnapshotService) invalidateSnapshotDecodeCache() {
 	if s == nil {
 		return
 	}
+	s.invalidateSnapshotDecodeCacheBucketsOnly()
+	s.invalidateAccountSnapshotLocalCacheAll()
+}
+
+func schedulerAffectedPlatformsForAccount(platform string) ([]string, bool) {
+	switch platform {
+	case PlatformAnthropic, PlatformGemini, PlatformOpenAI, PlatformGrok, PlatformKimi, PlatformZhipu, PlatformDeepseek, PlatformMiniMax, PlatformCline, PlatformCommandCode, PlatformTypeSafe:
+		return []string{platform}, true
+	case PlatformAntigravity:
+		// Antigravity accounts participate in Anthropic/Gemini mixed buckets
+		// (and mixed_scheduling may have just been disabled).
+		return []string{PlatformAntigravity, PlatformAnthropic, PlatformGemini}, true
+	default:
+		return nil, false
+	}
+}
+
+func mergeUniquePositiveGroupIDs(a, b []int64) []int64 {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[int64]struct{}, len(a)+len(b))
+	out := make([]int64, 0, len(a)+len(b))
+	for _, src := range [][]int64{a, b} {
+		for _, id := range src {
+			if id <= 0 {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *SchedulerSnapshotService) invalidateDecodeBucket(bucket SchedulerBucket) {
+	s.decodeCache.Delete(bucket)
+	s.snapshotGenerationMu.Lock()
+	if s.snapshotGenerations == nil {
+		s.snapshotGenerations = make(map[SchedulerBucket]uint64)
+	}
+	s.snapshotGenerations[bucket]++
+	version := formatLocalSnapshotVersion(s.snapshotGenerations[bucket])
+	s.snapshotGenerationMu.Unlock()
+	s.storeSnapshotVersion(bucket, version, time.Now())
+}
+
+func (s *SchedulerSnapshotService) invalidateSnapshotDecodeCacheBucketsOnly() {
+	if s == nil {
+		return
+	}
 	s.decodeCache.Range(func(key, _ any) bool {
-		s.decodeCache.Delete(key)
+		if bucket, ok := key.(SchedulerBucket); ok {
+			s.invalidateDecodeBucket(bucket)
+		} else {
+			s.decodeCache.Delete(key)
+		}
 		return true
 	})
 	s.notifyBucketInvalidation(nil)
+}
+
+func (s *SchedulerSnapshotService) invalidateSnapshotDecodeCacheForTargets(platforms []string, groupIDs []int64, includeWildcardGroupZero bool) {
+	if s == nil {
+		return
+	}
+	if len(platforms) == 0 {
+		s.invalidateSnapshotDecodeCacheBucketsOnly()
+		return
+	}
+	targetGroups := s.normalizeGroupIDs(groupIDs)
+	notifyGroups := make([]int64, 0, len(targetGroups))
+	notifyAll := false
+	hasZero := false
+	for _, gid := range targetGroups {
+		if gid == 0 {
+			hasZero = true
+			notifyAll = true
+		} else {
+			notifyGroups = append(notifyGroups, gid)
+		}
+	}
+	invalidateGroups := targetGroups
+	if includeWildcardGroupZero && !hasZero {
+		invalidateGroups = append(append([]int64(nil), targetGroups...), 0)
+	}
+	for _, platform := range platforms {
+		for _, gid := range invalidateGroups {
+			s.invalidateDecodeBucket(SchedulerBucket{GroupID: gid, Platform: platform, Mode: SchedulerModeSingle})
+			s.invalidateDecodeBucket(SchedulerBucket{GroupID: gid, Platform: platform, Mode: SchedulerModeForced})
+			if platform == PlatformAnthropic || platform == PlatformGemini {
+				s.invalidateDecodeBucket(SchedulerBucket{GroupID: gid, Platform: platform, Mode: SchedulerModeMixed})
+			}
+		}
+	}
+	if notifyAll {
+		s.notifyBucketInvalidation(nil)
+		return
+	}
+	for _, gid := range notifyGroups {
+		id := gid
+		s.notifyBucketInvalidation(&id)
+	}
 }
 
 func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int64) (*Account, error) {
@@ -898,6 +1183,8 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 			// full GetByID + proxy/groups hydration query.
 			if cacheErr := setSchedulerAccountCacheBestEffort(s.cache, fallbackCtx, account); cacheErr != nil {
 				slog.Debug("scheduler account fallback cache write failed", "account_id", accountID, "err", cacheErr)
+			} else {
+				s.InvalidateAccountLocalCache(account.ID)
 			}
 		}
 		return account, err
@@ -924,6 +1211,17 @@ func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int
 // GetByID queries.  Callers that explicitly need durable recovery should use
 // GetAccount, whose historical fallback behavior is retained.
 func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accountID int64) (*Account, error) {
+	return s.getAccountSnapshot(ctx, accountID, false)
+}
+
+// getAccountSnapshotReadOnly returns a shallow value copy of the immutable
+// cached account snapshot with its pre-warmed modelMappingCache intact and
+// zero JSON map cloning. Callers MUST NOT mutate Credentials or Extra maps.
+func (s *SchedulerSnapshotService) getAccountSnapshotReadOnly(ctx context.Context, accountID int64) (*Account, error) {
+	return s.getAccountSnapshot(ctx, accountID, true)
+}
+
+func (s *SchedulerSnapshotService) getAccountSnapshot(ctx context.Context, accountID int64, readOnly bool) (*Account, error) {
 	if accountID <= 0 {
 		return nil, nil
 	}
@@ -936,12 +1234,83 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 	if s == nil || s.cache == nil {
 		return nil, ErrSchedulerCacheNotReady
 	}
+	materialize := func(account *Account) *Account {
+		if account == nil {
+			return nil
+		}
+		if readOnly {
+			cp := *account
+			return &cp
+		}
+		cloned := cloneSnapshotAccount(account)
+		return &cloned
+	}
+	ttl := time.Duration(s.accountSnapshotCacheTTL.Load())
+	if ttl > 0 {
+		now := time.Now()
+		if raw, ok := s.accountSnapshotCache.Load(accountID); ok {
+			if entry, ok := raw.(*schedulerAccountSnapshotCacheEntry); ok && now.Before(entry.exp) {
+				return materialize(&entry.account), nil
+			}
+		}
+		key := strconv.FormatInt(accountID, 10)
+		ch := s.accountSnapshotSF.DoChan(key, func() (any, error) {
+			nowInner := time.Now()
+			if raw, ok := s.accountSnapshotCache.Load(accountID); ok {
+				if entry, ok := raw.(*schedulerAccountSnapshotCacheEntry); ok && nowInner.Before(entry.exp) {
+					return &entry.account, nil
+				}
+			}
+			genBefore := s.accountSnapshotCacheGen.Load()
+			readCtx, cancel := context.WithTimeout(context.Background(), accountSnapshotReadTimeout)
+			defer cancel()
+			account, err := s.cache.GetAccount(readCtx, accountID)
+			if err != nil {
+				return nil, err
+			}
+			if account == nil {
+				s.InvalidateAccountLocalCache(accountID)
+				return nil, ErrSchedulerCacheNotReady
+			}
+			stored := cloneSnapshotAccount(account)
+			_ = stored.GetModelMapping()
+			s.accountSnapshotCacheMu.Lock()
+			if s.accountSnapshotCacheGen.Load() == genBefore && time.Duration(s.accountSnapshotCacheTTL.Load()) > 0 {
+				s.accountSnapshotCache.Store(accountID, &schedulerAccountSnapshotCacheEntry{
+					account: stored,
+					exp:     time.Now().Add(ttl),
+				})
+			}
+			s.accountSnapshotCacheMu.Unlock()
+			return &stored, nil
+		})
+		select {
+		case res := <-ch:
+			if res.Err != nil {
+				return nil, res.Err
+			}
+			account, _ := res.Val.(*Account)
+			if account == nil {
+				return nil, ErrSchedulerCacheNotReady
+			}
+			return materialize(account), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	account, err := s.cache.GetAccount(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}
 	if account == nil {
 		return nil, ErrSchedulerCacheNotReady
+	}
+	if readOnly {
+		// Uncached snapshot adapters may still reuse backing pointers across
+		// calls, so only cached immutable entries skip deep cloning; uncached
+		// single-account reads fall back to cloneSnapshotAccount.
+		cloned := cloneSnapshotAccount(account)
+		return &cloned, nil
 	}
 	// Scheduler cache adapters are allowed to reuse decoded objects internally.
 	// Never expose that pointer to request code: rate-limit/credential refresh
@@ -956,6 +1325,15 @@ func (s *SchedulerSnapshotService) GetAccountSnapshot(ctx context.Context, accou
 func (s *SchedulerSnapshotService) getAccountForRequest(ctx context.Context, accountID int64) (*Account, error) {
 	if schedulerSnapshotOnlyFromContext(ctx) {
 		return s.GetAccountSnapshot(ctx, accountID)
+	}
+	return s.GetAccount(ctx, accountID)
+}
+
+// getAccountForRequestReadOnly mirrors getAccountForRequest for read-only
+// candidate/sticky/shadow-parent checks without deep-cloning JSON maps.
+func (s *SchedulerSnapshotService) getAccountForRequestReadOnly(ctx context.Context, accountID int64) (*Account, error) {
+	if schedulerSnapshotOnlyFromContext(ctx) {
+		return s.getAccountSnapshotReadOnly(ctx, accountID)
 	}
 	return s.GetAccount(ctx, accountID)
 }
@@ -1214,6 +1592,7 @@ func cloneSchedulerGroup(group *Group) *Group {
 	cp.AccountGroups = append([]AccountGroup(nil), group.AccountGroups...)
 	cp.MessagesDispatchModelConfig = cloneGroupMessagesDispatchModelConfig(group.MessagesDispatchModelConfig)
 	cp.ModelAllowlist.Models = append([]string(nil), group.ModelAllowlist.Models...)
+	cp.SubsiteDisabledModels = append([]string(nil), group.SubsiteDisabledModels...)
 	return &cp
 }
 
@@ -1224,6 +1603,7 @@ func (s *SchedulerSnapshotService) UpdateAccountInCache(ctx context.Context, acc
 	}
 	err := s.cache.SetAccount(ctx, account)
 	if err == nil {
+		s.InvalidateAccountLocalCache(account.ID)
 		s.invalidateSnapshotDecodeCache()
 	}
 	return err
@@ -1475,6 +1855,7 @@ func (s *SchedulerSnapshotService) handleBulkAccountEvent(ctx context.Context, p
 			if err := s.cache.SetAccount(ctx, account); err != nil {
 				return err
 			}
+			s.InvalidateAccountLocalCache(account.ID)
 		}
 		for _, gid := range account.GroupIDs {
 			if gid > 0 {
@@ -1493,6 +1874,7 @@ func (s *SchedulerSnapshotService) handleBulkAccountEvent(ctx context.Context, p
 			if err := s.cache.DeleteAccount(ctx, id); err != nil {
 				return err
 			}
+			s.InvalidateAccountLocalCache(id)
 		}
 	}
 
@@ -1570,11 +1952,13 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 	if s.accountRepo == nil {
 		return nil
 	}
-	s.invalidateSnapshotDecodeCache()
+	// Evict only the affected account from local L1 cache instead of flushing
+	// every account and every bucket across the entire instance.
+	s.InvalidateAccountLocalCache(*accountID)
 
-	var groupIDs []int64
+	var payloadGroupIDs []int64
 	if payload != nil {
-		groupIDs = parseInt64Slice(payload["group_ids"])
+		payloadGroupIDs = parseInt64Slice(payload["group_ids"])
 	}
 
 	account, err := s.accountRepo.GetByID(ctx, *accountID)
@@ -1584,8 +1968,17 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 				if err := s.cache.DeleteAccount(ctx, *accountID); err != nil {
 					return err
 				}
+				s.InvalidateAccountLocalCache(*accountID)
 			}
-			return s.rebuildByGroupIDs(ctx, groupIDs, "account_miss", seen)
+			if len(payloadGroupIDs) > 0 {
+				platforms := schedulerSnapshotPlatforms()
+				s.invalidateSnapshotDecodeCacheForTargets(platforms[:], payloadGroupIDs, true)
+			} else {
+				// Deleted account with no group_ids hint: fall back to clearing
+				// decoded bucket snapshots while preserving unrelated account L1 entries.
+				s.invalidateSnapshotDecodeCacheBucketsOnly()
+			}
+			return s.rebuildByGroupIDs(ctx, payloadGroupIDs, "account_miss", seen)
 		}
 		return err
 	}
@@ -1593,9 +1986,13 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 		if err := s.cache.SetAccount(ctx, account); err != nil {
 			return err
 		}
+		s.InvalidateAccountLocalCache(account.ID)
 	}
-	if len(groupIDs) == 0 {
-		groupIDs = account.GroupIDs
+	groupIDs := mergeUniquePositiveGroupIDs(payloadGroupIDs, account.GroupIDs)
+	if platforms, ok := schedulerAffectedPlatformsForAccount(account.Platform); ok {
+		s.invalidateSnapshotDecodeCacheForTargets(platforms, groupIDs, true)
+	} else {
+		s.invalidateSnapshotDecodeCacheBucketsOnly()
 	}
 	return s.rebuildByAccount(ctx, account, groupIDs, "account_change", seen)
 }
@@ -2407,6 +2804,15 @@ func (s *SchedulerSnapshotService) shouldLogOutboxLagWarning(active bool) bool {
 	return shouldLog
 }
 
+// schedulerSnapshotPoolLister is an optional AccountRepository extension that
+// loads full Account records (credentials, extra, proxy, groups, status,
+// schedulable, cooldown timestamps) for the persistently configured pool
+// including cooling-down accounts. Repositories that do not implement it (such
+// as legacy unit-test stubs) fall back to the ListSchedulable* methods.
+type schedulerSnapshotPoolLister interface {
+	ListSchedulerSnapshotPoolAccounts(ctx context.Context, groupID *int64, platforms []string, includeAllGroups bool) ([]Account, error)
+}
+
 func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucket SchedulerBucket, useMixed bool) ([]Account, error) {
 	if s.accountRepo == nil {
 		return nil, ErrSchedulerCacheNotReady
@@ -2414,6 +2820,30 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	groupID := bucket.GroupID
 	if s.isRunModeSimple() {
 		groupID = 0
+	}
+	if poolLister, ok := s.accountRepo.(schedulerSnapshotPoolLister); ok {
+		var groupIDPtr *int64
+		if groupID > 0 {
+			groupIDPtr = &groupID
+		}
+		platforms := []string{bucket.Platform}
+		if useMixed {
+			platforms = append(platforms, PlatformAntigravity)
+		}
+		// Cache the configured pool (active + schedulable) including cooling-down
+		// accounts so timed blocks expire automatically without waiting for rebuild.
+		accounts, err := poolLister.ListSchedulerSnapshotPoolAccounts(ctx, groupIDPtr, platforms, s.isRunModeSimple())
+		if err != nil || !useMixed {
+			return accounts, err
+		}
+		filtered := make([]Account, 0, len(accounts))
+		for _, acc := range accounts {
+			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+				continue
+			}
+			filtered = append(filtered, acc)
+		}
+		return filtered, nil
 	}
 
 	if useMixed {
@@ -2610,13 +3040,51 @@ func dedupeBuckets(in []SchedulerBucket) []SchedulerBucket {
 	return out
 }
 
+// derefAccountsReadOnly returns shallow value copies of immutable decoded
+// snapshot accounts for read-only request candidate filtering. Callers MUST NOT
+// mutate Credentials or Extra maps on these views; selected accounts are
+// hydrated via getAccountForRequest which returns an isolated deep clone.
+// Because prepareDecodedSnapshotAccounts pre-warms modelMappingCache before
+// publication, every copy reuses the thread-safe atomic memo without allocating.
+func derefAccountsReadOnly(accounts []*Account) []Account {
+	if len(accounts) == 0 {
+		return []Account{}
+	}
+	out := make([]Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account == nil || !account.IsSchedulable() {
+			continue
+		}
+		out = append(out, *account)
+	}
+	return out
+}
+
+// derefConfiguredPoolAccountsReadOnly returns shallow value copies of every
+// persistently eligible pool account (active + schedulable=true) without
+// filtering transient runtime blocks (rate limit, overload, temp_unschedulable,
+// expiry, quota, or runtime pauses). Mirrors ListModelAvailabilityCandidates.
+func derefConfiguredPoolAccountsReadOnly(accounts []*Account) []Account {
+	if len(accounts) == 0 {
+		return []Account{}
+	}
+	out := make([]Account, 0, len(accounts))
+	for _, account := range accounts {
+		if account == nil || !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		out = append(out, *account)
+	}
+	return out
+}
+
 func derefAccounts(accounts []*Account) []Account {
 	if len(accounts) == 0 {
 		return []Account{}
 	}
 	out := make([]Account, 0, len(accounts))
 	for _, account := range accounts {
-		if account == nil {
+		if account == nil || !account.IsSchedulable() {
 			continue
 		}
 		out = append(out, cloneSnapshotAccount(account))
@@ -2624,18 +3092,72 @@ func derefAccounts(accounts []*Account) []Account {
 	return out
 }
 
+// isImmutableSnapshotCredentialKey reports nested Credentials entries that are
+// only ever read or replaced wholesale (never mutated in-place by request-path
+// handlers), allowing cloneSnapshotAccount to share their backing maps/slices
+// safely while still deep-cloning any other nested values.
+func isImmutableSnapshotCredentialKey(key string) bool {
+	switch key {
+	case "model_mapping",
+		"api_base_urls",
+		"temp_unschedulable_rules",
+		"custom_error_codes",
+		"pool_mode_retry_status_codes",
+		openAIEndpointCapabilitiesCredentialKey:
+		return true
+	default:
+		return false
+	}
+}
+
+// isImmutableSnapshotExtraKey reports nested Extra entries that are only ever
+// read or replaced wholesale (never mutated in-place by request-path handlers).
+func isImmutableSnapshotExtraKey(key string) bool {
+	switch key {
+	case UpstreamBillingProbeExtraKey,
+		UpstreamModelMetadataExtraKey,
+		grokQuotaSnapshotExtraKey,
+		OllamaCloudUsageSnapshotExtraKey,
+		"openai_codex_usage_snapshot",
+		"claude_usage_snapshot":
+		return true
+	default:
+		return false
+	}
+}
+
 // cloneSnapshotAccount keeps the scheduler decode cache immutable from request
-// handlers. Account is intentionally copied by value for the hot path, but its
-// JSON maps can be updated by rate-limit, quota and token-refresh code. Clone
-// JSON-shaped values recursively while preserving typed runtime observations
-// that are treated as immutable by the scheduler.
+// handlers. Account is intentionally copied by value for the hot path, and its
+// JSON maps are cloned so per-request mutations never alias cached entries,
+// while known read-only/wholesale-replaced large subtrees (model_mapping,
+// upstream_model_metadata, billing probes, etc.) avoid recursive allocation.
 func cloneSnapshotAccount(account *Account) Account {
 	if account == nil {
 		return Account{}
 	}
 	clone := *account
-	clone.Credentials = cloneSnapshotJSONMap(account.Credentials)
-	clone.Extra = cloneSnapshotJSONMap(account.Extra)
+	if account.Credentials != nil {
+		creds := make(map[string]any, len(account.Credentials))
+		for k, v := range account.Credentials {
+			if isImmutableSnapshotCredentialKey(k) {
+				creds[k] = v
+			} else {
+				creds[k] = cloneSnapshotJSONValue(v)
+			}
+		}
+		clone.Credentials = creds
+	}
+	if account.Extra != nil {
+		extra := make(map[string]any, len(account.Extra))
+		for k, v := range account.Extra {
+			if isImmutableSnapshotExtraKey(k) {
+				extra[k] = v
+			} else {
+				extra[k] = cloneSnapshotJSONValue(v)
+			}
+		}
+		clone.Extra = extra
+	}
 	// Credentials/Extra now belong exclusively to this request object. Reset
 	// non-persistent memo fields instead of sharing a model-mapping atomic state
 	// or a header override map whose fingerprints refer to the old map identity.
@@ -2647,6 +3169,17 @@ func cloneSnapshotAccount(account *Account) Account {
 	clone.headerOverrideCacheRawLen = 0
 	clone.headerOverrideCacheRawSig = 0
 	return clone
+}
+
+// isolateSelectedSnapshotAccount returns a deep-cloned Account so downstream
+// request/rate-limit/token-refresh mutations to Credentials or Extra never
+// alias immutable entries cached in accountSnapshotCache.
+func isolateSelectedSnapshotAccount(account *Account) *Account {
+	if account == nil {
+		return nil
+	}
+	cloned := cloneSnapshotAccount(account)
+	return &cloned
 }
 
 func cloneSnapshotJSONMap(input map[string]any) map[string]any {

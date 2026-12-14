@@ -91,6 +91,9 @@ type ChainConfig struct {
 	// AddressBatchSize overrides how many addresses go into one eth_getLogs
 	// filter (clamped by rpc_limits.max_addresses). Zero keeps the default 200.
 	AddressBatchSize int
+	// SharedOnly marks a chain scanned solely for shared-address orders (not HD).
+	// Head observation is skipped on idle SharedOnly chains when no active orders exist.
+	SharedOnly bool
 }
 
 // NativeBlockScan reports whether a worker pass must read blocks for native
@@ -140,6 +143,10 @@ type Worker struct {
 	// chainPause paces the retries of a chain whose forward scan keeps failing
 	// without moving its cursor. Guarded by replayMu.
 	chainPause map[string]*chainPause
+	// authQuotaPause paces ALL stages (head, outflow security, observeHead,
+	// forward, replay) of a chain hitting persistent HTTP 401/403 or quota 429
+	// errors up to maxAuthQuotaChainPause (5m). Guarded by replayMu.
+	authQuotaPause map[string]*chainPause
 	// lockKey is the advisory lock this worker's passes take; zero means the
 	// shared scanLockKey. Set before Start and never changed afterwards.
 	lockKey int64
@@ -165,6 +172,7 @@ type Worker struct {
 	recentReplayInterval         time.Duration
 	recentReplayWindow           uint64
 	recentReplayBatchBlocks      uint64
+	recentReplayBudget           time.Duration
 	creditedRecheckInterval      time.Duration
 	provisionalRecheckInterval   time.Duration
 	creditedRecheckWindowMinutes int
@@ -174,8 +182,128 @@ type Worker struct {
 	headGates map[string]*chainHeadGate
 	// nativeCache caches parsed full-tx blocks for observeHead under NativeScanBlocks.
 	nativeCache *nativeBlockCache
+	// staleCursorMaxAge skips historical backfill when a chain's persisted
+	// cursor has not moved for at least this duration (e.g. a chain disabled
+	// for days/weeks and later re-enabled). Zero disables auto fast-forward.
+	staleCursorMaxAge time.Duration
+	// onCursorFastForward is invoked after the worker fast-forwards a stale
+	// cursor so in-process observers (such as node-status speed windows) can
+	// discard pre-skip samples.
+	onCursorFastForward func(chain string)
 	// clock is a test seam; nil falls back to time.Now.
 	clock func() time.Time
+}
+
+// SetStaleCursorMaxAge configures how old a durable cursor must be before the
+// worker skips historical backfill and bootstraps near the confirmed head.
+// Zero disables fast-forwarding and keeps legacy catch-up behaviour.
+func (w *Worker) SetStaleCursorMaxAge(maxAge time.Duration) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.staleCursorMaxAge = maxAge
+}
+
+// SetOnCursorFastForward registers an optional callback invoked after a stale
+// cursor fast-forward commits so callers can drop pre-skip rate baselines.
+func (w *Worker) SetOnCursorFastForward(fn func(chain string)) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	w.onCursorFastForward = fn
+}
+
+func (w *Worker) notifyCursorFastForward(chain string) {
+	if w == nil {
+		return
+	}
+	w.replayMu.Lock()
+	fn := w.onCursorFastForward
+	w.replayMu.Unlock()
+	if fn != nil {
+		fn(chain)
+	}
+}
+
+func (w *Worker) staleCursorAgeLimit() time.Duration {
+	if w == nil {
+		return 0
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	return w.staleCursorMaxAge
+}
+
+func (w *Worker) tracksSecurityGaps() bool {
+	return w != nil && w.db != nil && w.handler != nil && w.staleCursorAgeLimit() > 0
+}
+
+func (w *Worker) blockInRecordedSecurityGap(chain string, block uint64) bool {
+	if block == 0 {
+		return false
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.coverage[chain]
+	if c == nil || len(c.securityGaps) == 0 {
+		return false
+	}
+	return blockInSecurityGaps(c.securityGaps, block)
+}
+
+func (w *Worker) loadSecurityGaps(ctx context.Context, chain string) ([]securityGap, error) {
+	if !w.tracksSecurityGaps() || w.securityRange == nil {
+		return nil, nil
+	}
+	return w.cursor.loadSecurityGaps(ctx, chain)
+}
+
+func (w *Worker) hasRecordedSecurityGapOverlap(ctx context.Context, chain string, from, to uint64) (bool, error) {
+	if w.securityGapsOverlap(chain, from, to) {
+		return true, nil
+	}
+	if !w.tracksSecurityGaps() || w.securityRange != nil {
+		return false, nil
+	}
+	gaps, err := w.cursor.loadSecurityGaps(ctx, chain)
+	if err != nil {
+		return false, err
+	}
+	return gapsOverlapRange(gaps, from, to), nil
+}
+
+func (w *Worker) hasPendingDeposits(ctx context.Context, chain string) (bool, error) {
+	if w == nil || w.db == nil {
+		return false, nil
+	}
+	var has bool
+	if err := w.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM deposit_transactions WHERE chain = $1 AND status = 'pending')`,
+		chain).Scan(&has); err != nil {
+		return false, fmt.Errorf("check pending deposits %s: %w", chain, err)
+	}
+	return has, nil
+}
+
+func (w *Worker) loadCursor(ctx context.Context, chain string, now time.Time) (last uint64, updatedAt time.Time, stale bool, err error) {
+	limit := w.staleCursorAgeLimit()
+	if limit <= 0 {
+		last, err = w.cursor.Load(ctx, chain)
+		return last, time.Time{}, false, err
+	}
+	var found bool
+	last, updatedAt, found, err = w.cursor.LoadWithUpdatedAt(ctx, chain)
+	if err != nil {
+		return 0, time.Time{}, false, err
+	}
+	if found && last > 0 && !updatedAt.IsZero() && now.Sub(updatedAt) >= limit {
+		return last, updatedAt, true, nil
+	}
+	return last, updatedAt, false, nil
 }
 
 const defaultHeadRefreshInterval = 30 * time.Second
@@ -308,6 +436,11 @@ type securityCoverageRange struct {
 type chainCoverage struct {
 	cursor    uint64
 	hasCursor bool
+	// securityGaps records exact unscreened block intervals skipped by first-run
+	// bootstrap or stale-cursor fast-forward. Blocks inside any recorded gap are
+	// never treated as security-covered by cursor position alone, while blocks
+	// previously screened outside those gaps retain their coverage.
+	securityGaps []securityGap
 	// startCursor is the first durable cursor this pass saw, so the pass can tell
 	// afterwards whether the chain moved forward at all.
 	startCursor uint64
@@ -315,6 +448,10 @@ type chainCoverage struct {
 	ranges      []securityCoverageRange
 	head        uint64
 	hasHead     bool
+	// observeAuthQuotaFailed records an auth/quota failure from best-effort head
+	// observation during this pass so noteChainPass preserves/records the pause
+	// even when the forward scan returns nil, without double-counting.
+	observeAuthQuotaFailed bool
 }
 
 type chainHeadSnapshot struct {
@@ -352,6 +489,47 @@ func (w *Worker) noteCursor(chain string, cursor uint64) {
 	}
 }
 
+func (w *Worker) noteSecurityGaps(chain string, gaps []securityGap) {
+	if len(gaps) == 0 {
+		return
+	}
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.chainCoverageLocked(chain)
+	for _, g := range gaps {
+		c.securityGaps = mergeSecurityGaps(c.securityGaps, g)
+	}
+}
+
+func (w *Worker) replaceSecurityGaps(chain string, gaps []securityGap) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.chainCoverageLocked(chain)
+	c.securityGaps = append([]securityGap(nil), gaps...)
+}
+
+func (w *Worker) securityGapsOverlap(chain string, from, to uint64) bool {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	c := w.coverage[chain]
+	if c == nil || len(c.securityGaps) == 0 {
+		return false
+	}
+	return gapsOverlapRange(c.securityGaps, from, to)
+}
+
+func (w *Worker) markObserveAuthQuotaFailed(chain string) {
+	w.replayMu.Lock()
+	w.chainCoverageLocked(chain).observeAuthQuotaFailed = true
+	w.replayMu.Unlock()
+}
+
+func (w *Worker) hadObserveAuthQuotaFailure(chain string) bool {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	return w.coverage[chain] != nil && w.coverage[chain].observeAuthQuotaFailed
+}
+
 func (w *Worker) noteHead(chain string, head uint64) {
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
@@ -383,7 +561,7 @@ func (w *Worker) securityCovered(chain string, block uint64) bool {
 	if c == nil {
 		return false
 	}
-	if c.hasCursor && block <= c.cursor {
+	if c.hasCursor && block <= c.cursor && !blockInSecurityGaps(c.securityGaps, block) {
 		return true
 	}
 	for _, r := range c.ranges {
@@ -646,6 +824,38 @@ type provisionalCreditHandler interface {
 	ProcessProvisional(ctx context.Context, t Transfer, decimals int) (bool, error)
 }
 
+// headConfirmingObserver is an optional hook implemented by handlers (such as
+// shared-address order matching) that track verified unconfirmed transfers as
+// "confirming" without issuing provisional balance credit, refresh confirmation
+// progress, sync reorg-reincluded log indices, and release confirming state on revert.
+type headConfirmingObserver interface {
+	ObserveVerifiedUnconfirmed(ctx context.Context, t Transfer, decimals int, confirmations, required uint64) error
+	UpdateConfirmingProgress(ctx context.Context, chain, txHash string, logIndex int, confirmations, required uint64) error
+	OnPendingReverted(ctx context.Context, chain, txHash string, logIndex int, reason string) error
+	OnPendingReincluded(ctx context.Context, chain, txHash string, oldLogIndex, newLogIndex int, blockNumber uint64, blockHash string, blockTS time.Time) error
+	TracksSharedTransfer(ctx context.Context, chain, to string) bool
+	ShouldObserveSharedHead(ctx context.Context, chain string) bool
+}
+
+// sharedFinalityRequirements is an optional hook allowing shared-address handlers
+// to enforce chain-minimum confirmation depth even when HD mode sets confirmations=0
+// while shared orders are draining.
+type sharedFinalityRequirements interface {
+	SharedRequiredConfirmations(chain string) uint64
+}
+
+func (w *Worker) effectiveConfirmationsForTransfer(chain ChainConfig, isShared bool) uint64 {
+	conf := chain.Confirmations
+	if isShared {
+		if reqProvider, ok := w.handler.(sharedFinalityRequirements); ok {
+			if req := reqProvider.SharedRequiredConfirmations(chain.Chain); req > conf {
+				conf = req
+			}
+		}
+	}
+	return conf
+}
+
 // NewWorker builds the scan loop. addresses returns the watched recipient
 // list per chain (cached by the caller).
 func NewWorker(
@@ -738,6 +948,26 @@ func (w *Worker) run(ctx context.Context) {
 	}
 }
 
+// passSecurityCheckedKey marks a pass context after beforePass (or an earlier
+// security check in the same pass) already validated wallet.CheckSecurity, so
+// per-batch outflow scans do not repeat CheckSecurity redundantly.
+type passSecurityCheckedKey struct{}
+
+// WithPassSecurityChecked annotates ctx to indicate wallet.CheckSecurity already
+// succeeded during the current scan pass.
+func WithPassSecurityChecked(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	return context.WithValue(ctx, passSecurityCheckedKey{}, true)
+}
+
+// IsPassSecurityChecked reports whether wallet.CheckSecurity already succeeded
+// during the current scan pass.
+func IsPassSecurityChecked(ctx context.Context) bool {
+	return ctx != nil && ctx.Value(passSecurityCheckedKey{}) != nil
+}
+
 // periodicPassKey marks the context of a timer-driven pass. Only those passes
 // are paced by a chain's failure backoff: a manual scan or backfill is an
 // operator asking to try now, and always runs.
@@ -821,6 +1051,99 @@ type chainPause struct {
 
 // maxChainPause caps how long a stalled chain's forward scan is left alone.
 const maxChainPause = time.Minute
+
+// maxAuthQuotaChainPause caps backoff for chains failing with persistent
+// CategoryAuthConfig (401/403) or provider quota exhaustion (402/429 quota),
+// throttling head, outflow security, observeHead and forward probes together.
+const (
+	authQuotaPauseBaseDelay = 30 * time.Second
+	maxAuthQuotaChainPause  = 5 * time.Minute
+)
+
+// isAuthOrQuotaError reports whether err (or any wrapped/joined leaf) is a
+// persistent endpoint auth/config refusal (401/403) or exhausted provider quota.
+func isAuthOrQuotaError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, inner := range joined.Unwrap() {
+			if isAuthOrQuotaError(inner) {
+				return true
+			}
+		}
+		return false
+	}
+	if inner := errors.Unwrap(err); inner != nil && isAuthOrQuotaError(inner) {
+		return true
+	}
+	var failure *rpc.Failure
+	if errors.As(err, &failure) {
+		return failure.Quota || failure.Category() == rpc.CategoryAuthConfig
+	}
+	return false
+}
+
+// authQuotaPauseDelay backs off persistent auth/quota failures from 30s up to
+// maxAuthQuotaChainPause (5m) with +-20% jitter.
+func authQuotaPauseDelay(failures int) time.Duration {
+	if failures <= 0 {
+		return 0
+	}
+	delay := authQuotaPauseBaseDelay
+	for i := 1; i < failures && delay < maxAuthQuotaChainPause; i++ {
+		delay *= 2
+	}
+	if delay > maxAuthQuotaChainPause {
+		delay = maxAuthQuotaChainPause
+	}
+	jitter := time.Duration(rand.Int63n(int64(delay)/5*2+1)) - delay/5
+	return delay + jitter
+}
+
+type authQuotaPausedError struct {
+	failures int
+	wait     time.Duration
+}
+
+func (e *authQuotaPausedError) Error() string {
+	return fmt.Sprintf("chain scan paused after %d consecutive auth/quota failures; next probe in %s", e.failures, e.wait.Round(time.Second))
+}
+
+func (w *Worker) authQuotaPauseState(chain string, now time.Time) (*authQuotaPausedError, bool) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	st := w.authQuotaPause[chain]
+	if st == nil || !now.Before(st.next) {
+		return nil, false
+	}
+	return &authQuotaPausedError{failures: st.failures, wait: st.next.Sub(now)}, true
+}
+
+func (w *Worker) noteAuthQuotaFailure(chain string, now time.Time) {
+	w.replayMu.Lock()
+	defer w.replayMu.Unlock()
+	if w.authQuotaPause == nil {
+		w.authQuotaPause = make(map[string]*chainPause)
+	}
+	st := w.authQuotaPause[chain]
+	if st == nil {
+		st = &chainPause{}
+		w.authQuotaPause[chain] = st
+	}
+	st.failures++
+	st.next = now.Add(authQuotaPauseDelay(st.failures))
+	if st.failures == 1 || st.failures == 2 || st.failures%10 == 0 {
+		slog.Warn("[cryptopay] chain hit auth/quota failure; throttling head/outflow/forward probes",
+			"chain", chain, "consecutive_auth_quota_failures", st.failures, "next_probe_in", st.next.Sub(now).Round(time.Second).String())
+	}
+}
+
+func (w *Worker) clearAuthQuotaPause(chain string) {
+	w.replayMu.Lock()
+	delete(w.authQuotaPause, chain)
+	w.replayMu.Unlock()
+}
 
 // chainPauseDelay is how long a chain's forward scan waits before the next
 // timer-driven attempt after `failures` consecutive passes that needed to move
@@ -922,6 +1245,14 @@ func (w *Worker) forwardStalled(chain ChainConfig) bool {
 // extends the pause. A pass whose forward scan was itself skipped, or that never
 // got past the head lookup, is neither.
 func (w *Worker) noteChainPass(chain ChainConfig, scanErr error, now time.Time) {
+	var authPaused *authQuotaPausedError
+	if errors.As(scanErr, &authPaused) {
+		return
+	}
+	if isAuthOrQuotaError(scanErr) || w.hadObserveAuthQuotaFailure(chain.Chain) {
+		w.noteAuthQuotaFailure(chain.Chain, now)
+		return
+	}
 	var skipped *chainPausedError
 	if errors.As(scanErr, &skipped) {
 		return
@@ -934,6 +1265,7 @@ func (w *Worker) noteChainPass(chain ChainConfig, scanErr error, now time.Time) 
 	if scanErr != nil && headStageFailed(scanErr) {
 		return
 	}
+	w.clearAuthQuotaPause(chain.Chain)
 	blocked := scanErr != nil && w.forwardStalled(chain)
 	w.replayMu.Lock()
 	defer w.replayMu.Unlock()
@@ -1047,10 +1379,11 @@ func isRateLimitedScan(err error) bool {
 	}
 	var failure *rpc.Failure
 	if errors.As(err, &failure) {
-		// A refusal by this process's own pacing (Throttled) is not a node saying "wait
-		// a moment": waiting 3 s and repeating the whole pass only meets the limiter
-		// again, so it is left to the chain's own backoff.
-		return !failure.Throttled && (failure.HTTPStatus == http.StatusTooManyRequests || failure.RPCCode == 429)
+		// A refusal by this process's own pacing (Throttled) or an exhausted
+		// provider daily/monthly quota (Quota) is not a short burst limit:
+		// repeating the whole pass 3s later only burns more refusals, so leave
+		// it to the endpoint/chain backoff.
+		return !failure.Throttled && !failure.Quota && (failure.HTTPStatus == http.StatusTooManyRequests || failure.RPCCode == 429)
 	}
 	return false
 }
@@ -1190,6 +1523,7 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		if err := w.beforePass(ctx); err != nil {
 			return err
 		}
+		ctx = WithPassSecurityChecked(ctx)
 	}
 	release, err := w.tryScanLock(ctx)
 	if err != nil {
@@ -1222,15 +1556,38 @@ func (w *Worker) runOnceFrom(ctx context.Context, fromBlock uint64, observePerio
 		if head <= chain.Confirmations || fromBlock > head-chain.Confirmations || head-fromBlock > 100000 {
 			return fmt.Errorf("historical scan must start within the last 100000 confirmed blocks")
 		}
-		last, loadErr := w.cursor.Load(ctx, chain.Chain)
+		last, _, stale, loadErr := w.loadCursor(ctx, chain.Chain, passNow)
 		if loadErr != nil {
 			return loadErr
 		}
-		// Never skip an earlier unfinished range, even when the caller supplies
-		// a more recent block. A zero cursor is the only uninitialized case.
-		if last == 0 || fromBlock-1 < last {
-			if saveErr := w.cursor.Save(ctx, chain.Chain, fromBlock-1); saveErr != nil {
+		// Never skip an earlier unfinished range on a fresh cursor or when
+		// pending deposits exist on this chain. Uninitialized or long-stale
+		// cursors with zero pending deposits may jump directly to the bounded
+		// manual start block, persisting the exact skipped gap atomically with
+		// the cursor update so unscreened blocks never pass securityCovered.
+		target := fromBlock - 1
+		if stale && target > last {
+			hasPending, pendingErr := w.hasPendingDeposits(ctx, chain.Chain)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if hasPending {
+				stale = false
+			}
+		}
+		if last == 0 || stale || target < last {
+			recordGap := w.tracksSecurityGaps() && (last == 0 || stale) && target > last
+			gap := securityGap{From: last + 1, To: target}
+			consumeReset := last == 0
+			var clearReplayBefore time.Time
+			if w.handler != nil && stale && target > last {
+				clearReplayBefore = passNow.Add(-w.staleCursorAgeLimit())
+			}
+			if _, saveErr := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap, consumeReset, clearReplayBefore); saveErr != nil {
 				return saveErr
+			}
+			if stale && target > last {
+				w.notifyCursorFastForward(chain.Chain)
 			}
 		}
 	}
@@ -1380,6 +1737,7 @@ func (w *Worker) ScanOnce(ctx context.Context) (err error) {
 		if err := w.beforePass(ctx); err != nil {
 			return err
 		}
+		ctx = WithPassSecurityChecked(ctx)
 	}
 	// Reset per-pass coverage so long-lived workers (such as cached idle guard
 	// workers in RunGuardScan) never accumulate unbounded ranges across passes.
@@ -1424,6 +1782,16 @@ func (w *Worker) scanChainFrom(ctx context.Context, chain ChainConfig, manualFro
 }
 
 func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *chainHeadSnapshot {
+	if chain.SharedOnly {
+		if obs, ok := w.handler.(headConfirmingObserver); ok && !obs.ShouldObserveSharedHead(ctx, chain.Chain) {
+			return nil
+		}
+	}
+	if isPeriodicPass(ctx) {
+		if _, paused := w.authQuotaPauseState(chain.Chain, w.now()); paused {
+			return nil
+		}
+	}
 	observeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	pool := w.pools[chain.Chain]
@@ -1432,11 +1800,17 @@ func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *
 	}
 	pool, err := verifiedChainPool(observeCtx, pool, chain.Chain)
 	if err != nil {
+		if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+			w.markObserveAuthQuotaFailed(chain.Chain)
+		}
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
 	head, _, err := pool.BlockNumberEndpoint(observeCtx)
 	if err != nil {
+		if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+			w.markObserveAuthQuotaFailed(chain.Chain)
+		}
 		w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", err: err})
 		return nil
 	}
@@ -1447,6 +1821,9 @@ func (w *Worker) observeConfiguredHead(ctx context.Context, chain ChainConfig) *
 			w.nativeBlockCache().invalidateChain(chain.Chain)
 		}
 		if err := w.observeHead(observeCtx, pool, chain, head); err != nil {
+			if isPeriodicPass(ctx) && isAuthOrQuotaError(err) {
+				w.markObserveAuthQuotaFailed(chain.Chain)
+			}
 			w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
 		} else {
 			w.recordHeadObserved(chain.Chain, head, now)
@@ -1467,6 +1844,11 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	// stage for the per-chain report; cursor/address steps default to deposit.
 	defer func() { scanErr = tagStage(chain.Chain, "deposit", scanErr) }()
 	parent := ctx
+	if manualFromBlock == 0 && isPeriodicPass(parent) {
+		if paused, ok := w.authQuotaPauseState(chain.Chain, w.now()); ok {
+			return stageErr(chain.Chain, "head", 0, 0, paused)
+		}
+	}
 	ctx, cancel := context.WithTimeout(ctx, maxScanTimePerChain)
 	defer cancel()
 	pool := w.pools[chain.Chain]
@@ -1511,6 +1893,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	// passes (range eth_getLogs cannot cryptographically bind empty results to a
 	// specific fork branch). A security failure still records the deposit as
 	// pending (no funds move) and the confirmation path owns it.
+	headAuthQuotaErr := false
 	if w.securityRange != nil && head > 0 {
 		// Security incidents do not wait for deposit finality. Examine a
 		// bounded head window even when the credited-deposit cursor is caught
@@ -1524,6 +1907,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		span = min(span, head)
 		wantFrom := head - span + 1
 		if err := w.securityRange(ctx, passScanner, pool, chain, wantFrom, head); err != nil {
+			if isAuthOrQuotaError(err) {
+				headAuthQuotaErr = true
+			}
 			// This head window is an early warning only. A slow public node
 			// failing it must not freeze deposit discovery: every deposit range
 			// below still runs securityRange itself before credit or cursor
@@ -1534,7 +1920,7 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 			w.markSecurityCovered(chain.Chain, wantFrom, head)
 		}
 	}
-	if snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
+	if !headAuthQuotaErr && snapshot == nil && w.liveProgress && manualFromBlock == 0 && w.handler != nil {
 		// Recording pending deposits does not move the cursor; the security
 		// window above already decided whether a fresh observation may be
 		// credited instantly.
@@ -1543,6 +1929,9 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 				w.nativeBlockCache().invalidateChain(chain.Chain)
 			}
 			if err := w.observeHead(ctx, pool, chain, head); err != nil {
+				if isPeriodicPass(parent) && isAuthOrQuotaError(err) {
+					w.markObserveAuthQuotaFailed(chain.Chain)
+				}
 				w.reportObserveFailure(&scanStageError{chain: chain.Chain, stage: "observe", to: head, err: err})
 			} else {
 				w.recordHeadObserved(chain.Chain, head, now)
@@ -1554,13 +1943,21 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	}
 	confirmed := head - chain.Confirmations
 
-	last, err := w.cursor.Load(ctx, chain.Chain)
+	last, cursorUpdatedAt, cursorStale, err := w.loadCursor(ctx, chain.Chain, now)
 	if err != nil {
 		slog.Warn("[cryptopay] cursor load failed", "chain", chain.Chain, "error", err)
 		return err
 	}
-	// The durable cursor is the security boundary for pending credit: every
-	// block at or below it passed securityRange before the cursor moved.
+	securityGaps, gapErr := w.loadSecurityGaps(ctx, chain.Chain)
+	if gapErr != nil {
+		slog.Warn("[cryptopay] security gaps load failed", "chain", chain.Chain, "error", gapErr)
+		return gapErr
+	}
+	// The durable cursor is the security boundary for pending credit outside
+	// any recorded skipped gap: blocks previously screened below an old cursor
+	// remain covered, while blocks inside skipped/bootstrapped gaps remain
+	// uncovered unless explicitly scanned by securityRange.
+	w.noteSecurityGaps(chain.Chain, securityGaps)
 	w.noteCursor(chain.Chain, last)
 	hadCursor := last != 0
 	if observation != nil {
@@ -1573,26 +1970,110 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 	}
 	if manualFromBlock != 0 {
 		// A manual start may rewind the cursor, but must never skip blocks
-		// that have not yet been scanned. Keep the earlier durable boundary
-		// until every intervening range has been processed successfully.
-		if last == 0 || manualFromBlock-1 < last {
-			last = manualFromBlock - 1
-			if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
+		// that have not yet been scanned on a non-stale cursor or when pending
+		// deposits exist. Keep the earlier durable boundary otherwise.
+		prevLast := last
+		target := manualFromBlock - 1
+		if cursorStale && target > prevLast {
+			hasPending, pendingErr := w.hasPendingDeposits(ctx, chain.Chain)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if hasPending {
+				cursorStale = false
+			}
+		}
+		if prevLast == 0 || cursorStale || target < prevLast {
+			recordGap := w.tracksSecurityGaps() && (prevLast == 0 || cursorStale) && target > prevLast
+			gap := securityGap{From: prevLast + 1, To: target}
+			consumeReset := prevLast == 0
+			var clearReplayBefore time.Time
+			if w.handler != nil && cursorStale && target > prevLast {
+				clearReplayBefore = now.Add(-w.staleCursorAgeLimit())
+			}
+			mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, target, recordGap, gap, consumeReset, clearReplayBefore)
+			if err != nil {
 				return err
 			}
-			w.noteCursor(chain.Chain, last)
+			if recordGap {
+				w.noteSecurityGaps(chain.Chain, mergedGaps)
+			}
+			last = target
+			if !cursorStale || target < prevLast {
+				w.noteCursor(chain.Chain, last)
+			}
+			if cursorStale && target > prevLast {
+				w.notifyCursorFastForward(chain.Chain)
+			}
 		}
 	} else if last == 0 {
 		// First run: start from a small lookback window instead of the exact
 		// head. Starting AT the head leaves nothing to scan, so the cursor
 		// never advances and deposits landing right after boot are missed.
+		// Atomically record the unscreened gap (consuming any reset watermark
+		// left by ResetStaleReenabledCursors so previously screened blocks stay
+		// covered) alongside the bootstrap cursor.
 		if confirmed > evmFirstRunLookback {
 			last = confirmed - evmFirstRunLookback
 		} else {
 			last = 0
 		}
-		if err := w.cursor.Save(ctx, chain.Chain, last); err != nil {
+		recordGap := w.tracksSecurityGaps() && last > 0
+		mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, last, recordGap, securityGap{From: 1, To: last}, true, time.Time{})
+		if err != nil {
 			return err
+		}
+		if recordGap {
+			w.noteSecurityGaps(chain.Chain, mergedGaps)
+		}
+	} else if cursorStale {
+		// A chain disabled or idle for days/weeks must not attempt to backfill
+		// millions of historical blocks on re-enable when no pending deposits
+		// await reconciliation. Atomically persist the exact skipped interval
+		// [prevLast+1, bootstrap], clear any stale/completed recent-replay
+		// checkpoint, and advance the cursor so previously screened blocks
+		// <= prevLast keep coverage while skipped blocks stay gated.
+		bootstrap := uint64(0)
+		if confirmed > evmFirstRunLookback {
+			bootstrap = confirmed - evmFirstRunLookback
+		}
+		if bootstrap > last {
+			hasPending, pendingErr := w.hasPendingDeposits(ctx, chain.Chain)
+			if pendingErr != nil {
+				return pendingErr
+			}
+			if hasPending {
+				slog.Warn("[cryptopay] keeping stale chain cursor because pending deposits await reconciliation",
+					"chain", chain.Chain, "cursor", last, "cursor_age", now.Sub(cursorUpdatedAt).Round(time.Second).String())
+			} else {
+				prevLast := last
+				recordGap := w.tracksSecurityGaps()
+				var clearReplayBefore time.Time
+				if w.handler != nil {
+					clearReplayBefore = now.Add(-w.staleCursorAgeLimit())
+				}
+				mergedGaps, err := w.cursor.saveCursorWithSecurityGap(ctx, chain.Chain, bootstrap, recordGap, securityGap{From: prevLast + 1, To: bootstrap}, false, clearReplayBefore)
+				if err != nil {
+					return err
+				}
+				if recordGap {
+					w.noteSecurityGaps(chain.Chain, mergedGaps)
+				}
+				w.notifyCursorFastForward(chain.Chain)
+				slog.Warn("[cryptopay] skipped historical backfill for stale chain cursor; fast-forwarded near head",
+					"chain", chain.Chain,
+					"previous_block", prevLast,
+					"new_block", bootstrap,
+					"skipped_blocks", bootstrap-prevLast,
+					"cursor_age", now.Sub(cursorUpdatedAt).Round(time.Second).String())
+				last = bootstrap
+				hadCursor = false
+				if observation != nil {
+					observation.CursorBefore = last
+					observation.Cursor = last
+					observation.CanMeasure = false
+				}
+			}
 		}
 	}
 	if last >= confirmed && (!w.recentReplay || manualFromBlock != 0 || w.handler == nil) {
@@ -1676,8 +2157,16 @@ func (w *Worker) scanChainObserved(ctx context.Context, chain ChainConfig, manua
 		if observation != nil && to == confirmed {
 			observation.NearHeadScanned = true
 		}
-		if err := w.cursor.Save(ctx, chain.Chain, to); err != nil {
-			return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+		if w.tracksSecurityGaps() && w.securityRange != nil && w.securityGapsOverlap(chain.Chain, from, to) {
+			remaining, err := w.cursor.saveCursorSubtractingSecurityGap(ctx, chain.Chain, to, from, to)
+			if err != nil {
+				return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+			}
+			w.replaceSecurityGaps(chain.Chain, remaining)
+		} else {
+			if err := w.cursor.Save(ctx, chain.Chain, to); err != nil {
+				return errors.Join(liveErr, stageErr(chain.Chain, "deposit", from, to, err))
+			}
 		}
 		w.noteCursor(chain.Chain, to)
 		if observation != nil {
@@ -1800,12 +2289,15 @@ func (w *Worker) creditProvisional(ctx context.Context, chain ChainConfig, trans
 }
 
 // verifyAndCreditProvisional is the head-observation path: the transfer was
-// only just discovered, so it must be proven on the canonical chain before any
-// balance moves. A verification failure is not evidence against the deposit;
-// the row stays pending and the confirmation-gated retry path owns it.
-func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) (credited bool, handled bool, err error) {
-	if _, ok := w.handler.(provisionalCreditHandler); !ok {
-		return false, false, nil
+// only just discovered, so it must be proven live on the canonical chain before
+// any balance moves or confirming state transitions. A verification failure is
+// not evidence against the deposit; the row stays pending and the
+// confirmation-gated retry path owns it.
+func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool, chain ChainConfig, transfer Transfer, decimals int) (credited bool, handled bool, observed bool, err error) {
+	_, supportsProvisional := w.handler.(provisionalCreditHandler)
+	obs, supportsConfirming := w.handler.(headConfirmingObserver)
+	if !supportsProvisional && !supportsConfirming {
+		return false, false, false, nil
 	}
 	verifyCtx := ctx
 	if deadline, ok := ctx.Deadline(); ok {
@@ -1814,11 +2306,16 @@ func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool,
 		verifyCtx, cancel = context.WithDeadline(ctx, deadline.Add(-500*time.Millisecond))
 		defer cancel()
 	}
+	requireTS := supportsConfirming && obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
+	var blockTime time.Time
 	if verifyErr == nil {
-		verifyErr = verifyCanonicalBlock(verifyCtx, pool, receipt)
+		// Always pass a nil cache to force a live canonical block check before
+		// provisional crediting or confirming observation.
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
 	}
 	if verifyErr == nil {
+		transfer.BlockTimestamp = blockTime
 		if transfer.Native {
 			verifyErr = verifyNativeTransfer(verifyCtx, pool, transfer, receipt)
 		} else {
@@ -1826,9 +2323,26 @@ func (w *Worker) verifyAndCreditProvisional(ctx context.Context, pool *rpc.Pool,
 		}
 	}
 	if verifyErr != nil {
-		return false, true, nil
+		return false, supportsProvisional, false, nil
 	}
-	return w.creditProvisional(ctx, chain, transfer, decimals)
+	if supportsConfirming {
+		effectiveConf := w.effectiveConfirmationsForTransfer(chain, requireTS)
+		var conf uint64
+		if head, ok := w.passHead(chain.Chain); ok {
+			conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
+		}
+		if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
+			slog.Warn("[cryptopay] confirming observation failed",
+				"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex, "cause", rpc.SafeError(obsErr))
+		} else {
+			observed = true
+		}
+	}
+	if !supportsProvisional {
+		return false, false, observed, nil
+	}
+	credited, handled, err = w.creditProvisional(ctx, chain, transfer, decimals)
+	return credited, handled, observed, err
 }
 
 // finalizeProvisional promotes an instant credit once its transaction reached
@@ -1875,11 +2389,15 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		verifyCtx, cancel = context.WithDeadline(ctx, deadline.Add(-500*time.Millisecond))
 		defer cancel()
 	}
+	obs, hasObs := w.handler.(headConfirmingObserver)
+	requireTS := hasObs && obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
 	receipt, verifyErr := VerifyTransaction(verifyCtx, pool, transfer.TxHash)
+	var blockTime time.Time
 	if verifyErr == nil {
-		verifyErr = verifyCanonicalBlock(verifyCtx, pool, receipt)
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
 	}
 	if verifyErr == nil {
+		transfer.BlockTimestamp = blockTime
 		if transfer.Native {
 			// A native transfer has no log: prove it with the transaction's
 			// own to/value instead of a Transfer event.
@@ -1889,10 +2407,30 @@ func (w *Worker) processTransfer(ctx context.Context, pool *rpc.Pool, chain Chai
 		}
 	}
 	final := false
+	effectiveConf := w.effectiveConfirmationsForTransfer(chain, requireTS)
 	if verifyErr == nil {
-		final, verifyErr = transactionIsFinalForChain(verifyCtx, pool, chain.Chain, receipt.BlockNumber, chain.Confirmations)
+		final, verifyErr = transactionIsFinalForChain(verifyCtx, pool, chain.Chain, receipt.BlockNumber, effectiveConf)
+	}
+	if verifyErr == nil && final {
+		// Force a live canonical header check after finality right before crediting
+		// so a mid-batch reorg combined with a lagging RPC can never credit a
+		// non-canonical block.
+		blockTime, verifyErr = verifyCanonicalBlockCachedWithTime(verifyCtx, pool, chain.Chain, receipt, nil, requireTS)
+		if verifyErr == nil {
+			transfer.BlockTimestamp = blockTime
+		}
 	}
 	if verifyErr == nil && !final {
+		if obs, ok := w.handler.(headConfirmingObserver); ok {
+			var conf uint64
+			if head, hasHead := w.passHead(chain.Chain); hasHead {
+				conf = confirmationsAt(head, transfer.BlockNumber, effectiveConf)
+			}
+			if obsErr := obs.ObserveVerifiedUnconfirmed(ctx, transfer, decimals, conf, effectiveConf); obsErr != nil {
+				slog.Warn("[cryptopay] confirming observation failed",
+					"chain", transfer.Chain, "tx", transfer.TxHash, "log_index", transfer.LogIndex, "cause", rpc.SafeError(obsErr))
+			}
+		}
 		// Instant credit: the receipt, canonical block and transfer identity
 		// above are already proven, so the balance may land now. The ledger
 		// decides eligibility (switch + amount floor) and records the row as
@@ -1972,6 +2510,11 @@ func observeHeadCap(confirmations, maxRange uint64) uint64 {
 // moves the cursor and never credits. Rows already recorded only get their
 // confirmation counter refreshed.
 func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainConfig, head uint64) error {
+	if chain.SharedOnly {
+		if obs, ok := w.handler.(headConfirmingObserver); ok && !obs.ShouldObserveSharedHead(ctx, chain.Chain) {
+			return nil
+		}
+	}
 	maxRange := w.effectiveMaxRange(chain)
 	limit := observeHeadCap(chain.Confirmations, maxRange)
 	if limit == 0 || head == 0 {
@@ -2017,6 +2560,7 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 		transfers = kept
 	}
 	recorded, _ := w.handler.(recordedTransferHandler)
+	obs, hasObs := w.handler.(headConfirmingObserver)
 	var errs []error
 	if scanErr != nil {
 		errs = append(errs, scanErr)
@@ -2036,6 +2580,7 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 				continue
 			}
 		}
+		observedThisTick := false
 		if !known {
 			if err := w.handler.ProcessPending(ctx, transfer, decimals); err != nil {
 				errs = append(errs, fmt.Errorf("observe pending %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, err))
@@ -2046,7 +2591,9 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 			// observation pass, so coverage is already recorded when it
 			// succeeded; a transient security failure leaves the row pending.
 			if w.securityRange == nil || w.securityCovered(chain.Chain, transfer.BlockNumber) {
-				credited, _, creditErr := w.verifyAndCreditProvisional(ctx, pool, chain, transfer, decimals)
+				var credited bool
+				var creditErr error
+				credited, _, observedThisTick, creditErr = w.verifyAndCreditProvisional(ctx, pool, chain, transfer, decimals)
 				if creditErr != nil {
 					errs = append(errs, fmt.Errorf("observe instant credit %s/%s/%d: %w", transfer.Chain, transfer.TxHash, transfer.LogIndex, creditErr))
 					continue
@@ -2057,9 +2604,17 @@ func (w *Worker) observeHead(ctx context.Context, pool *rpc.Pool, chain ChainCon
 				}
 			}
 		}
-		if err := w.updatePendingConfirmations(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex,
-			confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)); err != nil {
+		conf := confirmationsAt(head, transfer.BlockNumber, chain.Confirmations)
+		if err := w.updatePendingConfirmations(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, conf); err != nil {
 			errs = append(errs, err)
+		}
+		if hasObs && !observedThisTick {
+			isShared := obs.TracksSharedTransfer(ctx, transfer.Chain, transfer.To)
+			effectiveConf := w.effectiveConfirmationsForTransfer(chain, isShared)
+			sharedConf := confirmationsAt(head, transfer.BlockNumber, effectiveConf)
+			if err := obs.UpdateConfirmingProgress(ctx, transfer.Chain, transfer.TxHash, transfer.LogIndex, sharedConf, effectiveConf); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)

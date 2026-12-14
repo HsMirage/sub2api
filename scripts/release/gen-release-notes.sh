@@ -25,7 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # 生产仓库；所有 gh 调用必须带 --repo 指向它，避免在 fork/多远程下写错目标。
-DEFAULT_REPO="kiss-kedaya/sub2api"
+DEFAULT_REPO="HsMirage/sub2api"
 NOTES_DIR="docs/release-notes"
 MIGRATIONS_DIR="backend/migrations"
 # 单次 gh pr list 的上限；命中上限时提示用 --from/--to 缩小区间。
@@ -71,7 +71,7 @@ usage() {
   --publish           用生成内容回填 GitHub Release 说明（默认只生成文件）
   --dry-run           配合 --publish 时只打印将要写入的 body，不真正写
   --no-verify         跳过读取 PR 的「## 验证」章节
-  --repo <owner/repo> gh 目标仓库；默认 kiss-kedaya/sub2api
+  --repo <owner/repo> gh 目标仓库；默认 HsMirage/sub2api
   --force             覆盖有未提交改动的手写 notes 文件
   -h, --help          显示帮助
 

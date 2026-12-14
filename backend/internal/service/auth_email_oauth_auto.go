@@ -246,6 +246,7 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 		Status:       StatusActive,
 		SignupSource: providerType,
 	}
+	autoBoundSubsite := s.applySubsiteAttributionForRegistration(ctx, user, affiliateCode)
 	if err := s.createOAuthRegisteredUser(ctx, user); err != nil {
 		if errors.Is(err, ErrEmailExists) {
 			existing, loadErr := s.userRepo.GetByEmail(ctx, email)
@@ -257,10 +258,12 @@ func (s *AuthService) createEmailOAuthUser(ctx context.Context, email, username,
 		return nil, ErrServiceUnavailable
 	}
 	s.postAuthUserBootstrap(ctx, user, providerType, false)
-	s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	if autoBoundSubsite == nil {
+		s.assignSubscriptions(ctx, user.ID, grantPlan.Subscriptions, "auto assigned by signup defaults")
+	}
 	// snapshot user × platform quota（fail-open）
 	_ = s.snapshotPlatformQuotaDefaults(ctx, user.ID, &grantPlan)
-	s.bindOAuthAffiliate(ctx, user, affiliateCode)
+	s.bindOAuthAffiliate(ctx, user, affiliateCode, autoBoundSubsite)
 	if invitationRedeemCode != nil {
 		if err := s.useOAuthRegistrationInvitation(ctx, invitationRedeemCode.ID, user.ID); err != nil {
 			_ = s.RollbackOAuthEmailAccountCreation(ctx, user.ID, invitationCode)
@@ -304,7 +307,7 @@ func (s *AuthService) lookupOAuthIdentityBoundEmail(ctx context.Context, provide
 		Where(
 			authidentity.ProviderTypeEQ(providerType),
 			authidentity.ProviderKeyEQ(providerKey),
-			authidentity.ProviderSubjectEQ(providerSubject),
+			AuthIdentitySubjectLookupPredicate(providerType, providerSubject),
 		).
 		Only(ctx)
 	if err != nil || identity == nil {
@@ -318,7 +321,6 @@ func (s *AuthService) lookupOAuthIdentityBoundEmail(ctx context.Context, provide
 
 func (s *AuthService) ensureEmailOAuthIdentity(ctx context.Context, userID int64, input EmailOAuthIdentityInput) error {
 	metadata := map[string]any{
-		"email":          strings.TrimSpace(strings.ToLower(input.Email)),
 		"email_verified": input.EmailVerified,
 	}
 	for key, value := range input.UpstreamMetadata {

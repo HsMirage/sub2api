@@ -58,6 +58,7 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 		// Pricing service initialization failure should not block startup, use fallback prices
 		println("[Service] Warning: Pricing service initialization failed:", err.Error())
 	}
+	SetDefaultOutputCapPricingService(svc)
 	return svc, nil
 }
 
@@ -206,6 +207,7 @@ func ProvideOpenAIGatewayService(
 		svc.SetTeamUsageDailyRecorder(rec)
 	}
 	svc.EnableAsyncResponseBinding()
+	svc.EnableAsyncSessionWrites()
 	return svc
 }
 
@@ -277,6 +279,7 @@ func ProvideGatewayService(
 	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
 		svc.SetTeamUsageDailyRecorder(rec)
 	}
+	svc.EnableAsyncSessionWrites()
 	return svc
 }
 
@@ -437,7 +440,6 @@ func ProvideAccountTestService(
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
 	settingService *SettingService,
-	pluginManager *PluginManager,
 ) *AccountTestService {
 	service := NewAccountTestService(
 		accountRepo,
@@ -455,7 +457,6 @@ func ProvideAccountTestService(
 	if openAIGatewayService != nil {
 		service.SetCodexQuotaOverdraftCoordinator(openAIGatewayService.codexQuotaOverdraftCoordinator(tlsFPProfileService))
 	}
-	service.SetPluginManager(pluginManager)
 	return service
 }
 
@@ -573,6 +574,14 @@ func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *Timing
 	return svc
 }
 
+// ProvideUsageExportService 创建并启动异步使用记录导出服务
+func ProvideUsageExportService(repo UsageExportRepository, usageService *UsageService, timingWheel *TimingWheelService, teamService *TeamService) *UsageExportService {
+	svc := NewUsageExportService(repo, usageService, timingWheel)
+	svc.SetTeamAuthorizer(teamService)
+	startBackgroundJob(svc.Start)
+	return svc
+}
+
 // ProvideAccountExpiryService creates and starts AccountExpiryService.
 func ProvideAccountExpiryService(accountRepo AccountRepository) *AccountExpiryService {
 	svc := NewAccountExpiryService(accountRepo, time.Minute)
@@ -658,6 +667,24 @@ func ProvideUserMessageQueueService(cache UserMsgQueueCache, rpmCache RPMCache, 
 	return svc
 }
 
+// ProvideCompositeRouteResolver creates CompositeRouteResolver and pre-warms
+// all active composite groups within a single bounded startup deadline before
+// the HTTP server starts accepting traffic.
+func ProvideCompositeRouteResolver(
+	repo CompositeModelRouteRepository,
+	groupRepo GroupRepository,
+) *CompositeRouteResolver {
+	resolver := NewCompositeRouteResolver(repo)
+	if repo != nil && groupRepo != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := resolver.WarmActiveCompositeGroups(ctx, groupRepo); err != nil {
+			logger.LegacyPrintf("service.composite", "[CompositeRouteResolver] Startup warmup failed: %v", err)
+		}
+	}
+	return resolver
+}
+
 // ProvideSchedulerSnapshotService creates and starts SchedulerSnapshotService.
 func ProvideSchedulerSnapshotService(
 	cache SchedulerCache,
@@ -667,6 +694,7 @@ func ProvideSchedulerSnapshotService(
 	cfg *config.Config,
 ) *SchedulerSnapshotService {
 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
+	svc.EnableAccountSnapshotLocalCache(defaultAccountSnapshotLocalCacheTTL)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -695,6 +723,7 @@ func ProvideRateLimitService(
 	svc.SetTokenCacheInvalidator(tokenCacheInvalidator)
 	svc.SetAccountOpsService(accountOps)
 	attachAccountCircuitBreaker(svc, cfg, httpUpstream)
+	svc.EnableAsync403Reset()
 	return svc
 }
 
@@ -759,8 +788,6 @@ func ProvideOpsAlertEvaluatorService(
 }
 
 // ProvideOpsCleanupService creates and starts OpsCleanupService (cron scheduled).
-// channelMonitorSvc 让维护任务（聚合 + 历史/聚合软删）跟随 ops 清理 cron 一起跑，
-// 共享 leader lock + heartbeat。
 // settingRepo 让 cleanup service 自己读 ops_advanced_settings.data_retention 覆盖 cfg；
 // opsService 用来反向注入 cleanup hook，以便 UI 改清理设置时能 Reload cron。
 func ProvideOpsCleanupService(
@@ -768,11 +795,10 @@ func ProvideOpsCleanupService(
 	db *sql.DB,
 	redisClient *redis.Client,
 	cfg *config.Config,
-	channelMonitorSvc *ChannelMonitorService,
 	settingRepo SettingRepository,
 	opsService *OpsService,
 ) *OpsCleanupService {
-	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, channelMonitorSvc, settingRepo)
+	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, settingRepo)
 	startBackgroundJob(svc.Start)
 	if opsService != nil {
 		opsService.SetCleanupReloader(svc)
@@ -925,9 +951,11 @@ func ProvideBackupService(
 	dumper DBDumper,
 	lockCache LeaderLockCache,
 	db *sql.DB,
+	settingsInvalidationBus SettingCacheInvalidationBus,
 ) *BackupService {
 	svc := NewBackupService(settingRepo, cfg, encryptor, storeFactory, dumper)
 	svc.SetLeaderLock(lockCache, db)
+	svc.SetSettingsInvalidationBus(settingsInvalidationBus)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -1156,17 +1184,29 @@ func ProvideAPIKeyVerificationService(
 	return svc
 }
 
+// ProvideUserService creates UserService with asynchronous last-active touch
+// enabled for production routes so cross-region DB writes do not stall /auth/me.
+func ProvideUserService(
+	userRepo UserRepository,
+	settingRepo SettingRepository,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	billingCache BillingCache,
+) *UserService {
+	svc := NewUserService(userRepo, settingRepo, authCacheInvalidator, billingCache)
+	svc.EnableAsyncLastActiveTouch()
+	return svc
+}
+
 var ProviderSet = wire.NewSet(
 	NewExcelGrantService,
 	NewExcelBPSChannel,
 	ProvideOpsAutomationService,
 	ProvideCredentialGuardService,
 	ProvideAccountOpsService,
-	NewMihomoProxyService,
 	// Core services
 	ProvideAuthService,
 	NewPasskeyService,
-	NewUserService,
+	ProvideUserService,
 	ProvideAPIKeyService,
 	NewAPIKeySecretService,
 	ProvideAPIKeyVerificationService,
@@ -1178,7 +1218,7 @@ var ProviderSet = wire.NewSet(
 	ProvideAPIKeyAuthCacheInvalidator,
 	ProvideAuthCacheInvalidationWorker,
 	NewGroupService,
-	NewCompositeRouteResolver,
+	ProvideCompositeRouteResolver,
 	NewAccountService,
 	NewProxyService,
 	ProvideRedeemService,
@@ -1277,6 +1317,7 @@ var ProviderSet = wire.NewSet(
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,
 	ProvideUsageCleanupService,
+	ProvideUsageExportService,
 	ProvideDeferredService,
 	NewAntigravityQuotaFetcher,
 	NewGrokQuotaFetcher,
@@ -1286,7 +1327,6 @@ var ProviderSet = wire.NewSet(
 	ProvideAdmin2FAResetService,
 	NewErrorPassthroughService,
 	NewTLSFingerprintProfileService,
-	NewPluginManager,
 	NewDigestSessionStore,
 	ProvideIdempotencyCoordinator,
 	ProvideSystemOperationLockService,
@@ -1295,7 +1335,7 @@ var ProviderSet = wire.NewSet(
 	ProvideScheduledTestRunnerService,
 	NewGroupQualityCheckService,
 	ProvideGroupCapacityService,
-	NewChannelService,
+	ProvideChannelService,
 	wire.Bind(new(ChannelCacheInvalidator), new(*ChannelService)),
 	NewModelPricingResolver,
 	ProvideModelPlazaService,
@@ -1303,16 +1343,13 @@ var ProviderSet = wire.NewSet(
 	ProvideContentModerationWithPenalties,
 	NewAffiliateService,
 	ProvidePaymentConfigService,
+	NewInvoiceService,
 	ProvidePaymentService,
 	ProvideAPIKeyDatacenterAutoBlockService,
 	ProvideBalanceNotifyService,
-	ProvideChannelMonitorService,
-	ProvideChannelMonitorRunner,
-	NewChannelMonitorQuotaFetcher,
 	ProvideChannelMonitorV2Service,
 	ProvideGroupWatchService,
 	ProvideChannelMonitorV2Aggregator,
-	NewChannelMonitorRequestTemplateService,
 	ProvideVendorStatusService,
 	ProvideUserPlatformQuotaUsageFlusher,
 	NewUserPersonalAPIKeyService,
@@ -1427,6 +1464,23 @@ func ProvideSubsiteSecurityService(
 	return svc
 }
 
+// ProvideChannelService creates ChannelService and attaches AccountRepository
+// while preserving the 5-arg NewChannelService constructor used by unit tests.
+func ProvideChannelService(
+	repo ChannelRepository,
+	groupRepo GroupRepository,
+	accountRepo AccountRepository,
+	authCacheInvalidator APIKeyAuthCacheInvalidator,
+	pricingService *PricingService,
+	billingService *BillingService,
+	cachePubSub ChannelCachePubSub,
+) *ChannelService {
+	svc := NewChannelService(repo, groupRepo, authCacheInvalidator, pricingService, cachePubSub)
+	svc.SetAccountRepository(accountRepo)
+	svc.SetBillingService(billingService)
+	return svc
+}
+
 // ProvideSubsiteConsoleService wraps NewSubsiteConsoleService and attaches
 // SubsiteSecurityService, GroupWatch subsite price-change notifications,
 // and self-operated account/group repositories + scheduler snapshot cache.
@@ -1446,6 +1500,11 @@ func ProvideSubsiteConsoleService(
 	accountRepo AccountRepository,
 	groupRepo GroupRepository,
 	schedulerSnapshot *SchedulerSnapshotService,
+	accountTestSvc *AccountTestService,
+	upstreamBillingProbeSvc *UpstreamBillingProbeService,
+	rateLimitSvc *RateLimitService,
+	paymentService *PaymentService,
+	concurrencyService *ConcurrencyService,
 ) *SubsiteConsoleService {
 	svc := NewSubsiteConsoleService(subsiteService, userRepo, apiKeyRepo, announcementSvc, authService, emailService, totpService, billingCache, authCache, settingService)
 	svc.SetSecurityService(securityService)
@@ -1459,6 +1518,9 @@ func ProvideSubsiteConsoleService(
 		svc.SetGroupPriceChangeNotifier(groupWatchService)
 	}
 	svc.SetSelfOperatedDeps(accountRepo, groupRepo, schedulerSnapshot)
+	svc.SetSelfOperatedR4Deps(accountTestSvc, upstreamBillingProbeSvc, rateLimitSvc)
+	svc.SetPaymentService(paymentService)
+	svc.SetConcurrencyService(concurrencyService)
 	return svc
 }
 
@@ -1507,10 +1569,11 @@ func ProvideNotificationEmailService(settingRepo SettingRepository, emailService
 }
 
 // ProvidePaymentService creates PaymentService and attaches notification email delivery.
-func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, subsiteService *SubsiteService, cfg *config.Config) *PaymentService {
+func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, subsiteService *SubsiteService, invoiceService *InvoiceService, cfg *config.Config) *PaymentService {
 	svc := NewPaymentService(entClient, registry, loadBalancer, redeemService, subscriptionSvc, configService, userRepo, groupRepo, affiliateService)
 	svc.SetNotificationEmailService(notificationEmailService)
 	svc.SetSubsiteService(subsiteService)
+	svc.SetInvoiceChecker(invoiceService)
 	svc.SetConfig(cfg)
 	return svc
 }
@@ -1521,42 +1584,6 @@ func ProvidePaymentOrderExpiryService(paymentSvc *PaymentService, lockCache Lead
 	svc.SetLeaderLock(lockCache, db)
 	startBackgroundJob(svc.Start)
 	return svc
-}
-
-// ProvideChannelMonitorService 创建渠道监控服务（CRUD + RunCheck + 用户视图聚合）。
-// 加密器复用 wire 中已注入的 SecretEncryptor（AES-256-GCM）。
-// settingService gates RunCheck via channel_monitor_enabled + channel_monitor_mode.
-func ProvideChannelMonitorService(
-	repo ChannelMonitorRepository,
-	encryptor SecretEncryptor,
-	settingService *SettingService,
-) *ChannelMonitorService {
-	svc := NewChannelMonitorService(repo, encryptor)
-	svc.SetRuntimeReader(settingService)
-	return svc
-}
-
-// ProvideChannelMonitorRunner 创建并启动渠道监控调度器。
-// 通过 SetScheduler 注入回 service 后再 Start，确保启动时加载所有 enabled monitor，
-// 后续 CRUD 也能即时同步任务表。Runner.Stop 由 cleanup function 调用。
-// settingService 用于 runner 每次 fire 读取功能开关。
-// quotaFetcher（账号侧用量聚合）也在此注入：accountUsage/CN 服务在 wire 图中
-// 晚于 channelMonitorService 构造，走 setter 注入避免调整既有构造顺序。
-func ProvideChannelMonitorRunner(
-	svc *ChannelMonitorService,
-	settingService *SettingService,
-	quotaFetcher *ChannelMonitorQuotaFetcher,
-) *ChannelMonitorRunner {
-	r := NewChannelMonitorRunner(svc, settingService)
-	if svc != nil {
-		// Ensure runtime reader is set even if ProvideChannelMonitorService
-		// was constructed without settings (tests / alternate providers).
-		svc.SetRuntimeReader(settingService)
-		svc.SetScheduler(r)
-		svc.SetQuotaFetcher(quotaFetcher)
-	}
-	startBackgroundJob(r.Start)
-	return r
 }
 
 // ProvideChannelMonitorV2Service wires settings for user-facing privacy flags
@@ -1600,6 +1627,7 @@ func ProvideAdminService(
 	channelCacheInvalidator ChannelCacheInvalidator,
 	subsiteService *SubsiteService,
 	teamRepo TeamRepository,
+	userPlatformQuotaRepo UserPlatformQuotaRepository,
 ) AdminService {
 	svc := NewAdminService(
 		cfg,
@@ -1635,6 +1663,11 @@ func ProvideAdminService(
 		SetTeamRepository(TeamRepository)
 	}); ok {
 		setter.SetTeamRepository(teamRepo)
+	}
+	if setter, ok := svc.(interface {
+		SetUserPlatformQuotaRepository(UserPlatformQuotaRepository)
+	}); ok {
+		setter.SetUserPlatformQuotaRepository(userPlatformQuotaRepo)
 	}
 	return svc
 }

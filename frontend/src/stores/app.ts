@@ -3,18 +3,34 @@
  * Manages global UI state including sidebar, loading indicators, and toast notifications
  */
 
-import { defineStore } from 'pinia'
+import { defineStore, getActivePinia } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Toast, ToastType, PublicSettings } from '@/types'
+import type { Toast, ToastType, PublicSettings, User } from '@/types'
 import { i18n } from '@/i18n'
-import {
-  checkUpdates as checkUpdatesAPI,
-  type VersionInfo,
-  type ReleaseInfo
+import type {
+  VersionInfo,
+  ReleaseInfo
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
+import {
+  resolveEffectiveAffiliateEnabled,
+  resolveEffectiveAvailableChannelsEnabled,
+  resolveEffectiveContactInfo,
+  resolveEffectiveContactUrl,
+  resolveEffectiveCustomMenuItems,
+  resolveEffectiveDocUrl,
+  resolveEffectiveFooterText,
+  resolveEffectiveInvoiceEnabled,
+  resolveEffectiveModelPlazaDescription,
+  resolveEffectivePurchaseSubscriptionEnabled,
+  resolveEffectiveSiteLogo,
+  resolveEffectiveSiteName,
+  resolveEffectiveSiteSubtitle,
+  resolveEffectiveTenantActive,
+  resolveEffectiveUsageUserRankingEnabled,
+} from '@/utils/tenantProfile'
 
 export const useAppStore = defineStore('app', () => {
   // ==================== State ====================
@@ -38,7 +54,7 @@ export const useAppStore = defineStore('app', () => {
   const publicSettingsNeedsRevalidate = computed(
     () => publicSettingsFromInjection.value && !publicSettingsRevalidated
   )
-  const siteName = ref<string>('Sub2API')
+  const siteName = ref<string>('AI API Gateway')
   const siteLogo = ref<string>('')
   const siteVersion = ref<string>('')
   const contactInfo = ref<string>('')
@@ -77,13 +93,85 @@ export const useAppStore = defineStore('app', () => {
   const backendModeEnabled = computed(() => cachedPublicSettings.value?.backend_mode_enabled ?? false)
   const publicSettings = computed(() => cachedPublicSettings.value)
   const subsiteId = computed(() => cachedPublicSettings.value?.subsite_id ?? 0)
-  const isSubsite = computed(() => subsiteId.value > 0)
-  const subsiteDomain = computed(() => cachedPublicSettings.value?.subsite_domain ?? '')
+  const isSubsite = computed(
+    () => Boolean(cachedPublicSettings.value?.tenant_isolated) || subsiteId.value > 0
+  )
+  const subsiteDomain = computed(
+    () =>
+      cachedPublicSettings.value?.subsite_domain ||
+      (isSubsite.value && typeof window !== 'undefined' ? window.location.hostname : '')
+  )
   const oauthBrokerOrigin = computed(() => cachedPublicSettings.value?.oauth_broker_origin ?? '')
-  const oauthCustomProviders = computed(() => cachedPublicSettings.value?.oauth_custom_providers ?? [])
-  const subsiteFooterText = computed(() => cachedPublicSettings.value?.subsite_footer_text ?? '')
-  const subsiteContactUrl = computed(() => cachedPublicSettings.value?.subsite_contact_url ?? '')
+  const oauthCustomProviders = computed(
+    () =>
+      cachedPublicSettings.value?.oauth_providers ??
+      cachedPublicSettings.value?.oauth_custom_providers ??
+      []
+  )
+  const subsiteFooterText = computed(
+    () =>
+      cachedPublicSettings.value?.site_footer_text ??
+      cachedPublicSettings.value?.subsite_footer_text ??
+      ''
+  )
+  const subsiteContactUrl = computed(
+    () =>
+      cachedPublicSettings.value?.site_contact_url ??
+      cachedPublicSettings.value?.subsite_contact_url ??
+      ''
+  )
   const teamsEnabled = computed(() => cachedPublicSettings.value?.teams_enabled !== false)
+  const subsiteEnabled = computed(() => cachedPublicSettings.value?.subsite_enabled === true)
+  const aiToolsEnabled = computed(() => cachedPublicSettings.value?.ai_tools_enabled !== false)
+  const personalApiKeyEnabled = computed(() => cachedPublicSettings.value?.personal_api_key_enabled !== false)
+  const apiKeyCreateVerificationEnabled = computed(() => cachedPublicSettings.value?.api_key_create_verification_enabled !== false)
+  const barkNotifyEnabled = computed(() => cachedPublicSettings.value?.bark_notify_enabled !== false)
+  const feishuNotifyEnabled = computed(() => cachedPublicSettings.value?.feishu_notify_enabled !== false)
+  const wecomNotifyEnabled = computed(() => cachedPublicSettings.value?.wecom_notify_enabled !== false)
+
+  // Read-only derived tenant-profile overlay. Reads the active auth store user via Pinia's
+  // reactive state map so `stores/app` never mutates `cachedPublicSettings` / `window.__APP_CONFIG__`
+  // and never statically pulls `@/stores/auth` into public boot or standalone appStore tests.
+  const activeAuthUser = computed<User | null>(() => {
+    const pinia = getActivePinia()
+    const authState = pinia?.state.value?.auth as { user?: User | null } | undefined
+    return authState?.user ?? null
+  })
+  const effectiveBrandContext = computed(() => ({
+    isHostIsolated: isSubsite.value,
+    hostDomain: subsiteDomain.value,
+    fallbackSiteName: siteName.value,
+    fallbackSiteLogo: siteLogo.value,
+    fallbackContactInfo: contactInfo.value,
+    fallbackDocUrl: docUrl.value,
+    fallbackFooterText: subsiteFooterText.value,
+    fallbackContactUrl: subsiteContactUrl.value,
+    publicSettings: cachedPublicSettings.value,
+    user: activeAuthUser.value,
+  }))
+  const effectiveSiteName = computed(() => resolveEffectiveSiteName(effectiveBrandContext.value))
+  const effectiveSiteSubtitle = computed(() => resolveEffectiveSiteSubtitle(effectiveBrandContext.value))
+  const effectiveSiteLogo = computed(() => resolveEffectiveSiteLogo(effectiveBrandContext.value))
+  const effectiveContactUrl = computed(() => resolveEffectiveContactUrl(effectiveBrandContext.value))
+  const effectiveFooterText = computed(() => resolveEffectiveFooterText(effectiveBrandContext.value))
+  const effectiveDocUrl = computed(() => resolveEffectiveDocUrl(effectiveBrandContext.value))
+  const effectiveCustomMenuItems = computed(() => resolveEffectiveCustomMenuItems(effectiveBrandContext.value))
+  const effectiveAffiliateEnabled = computed(() => resolveEffectiveAffiliateEnabled(effectiveBrandContext.value))
+  const effectiveUsageUserRankingEnabled = computed(() =>
+    resolveEffectiveUsageUserRankingEnabled(effectiveBrandContext.value),
+  )
+  const effectiveInvoiceEnabled = computed(() => resolveEffectiveInvoiceEnabled(effectiveBrandContext.value))
+  const effectivePurchaseSubscriptionEnabled = computed(() =>
+    resolveEffectivePurchaseSubscriptionEnabled(effectiveBrandContext.value),
+  )
+  const effectiveAvailableChannelsEnabled = computed(() =>
+    resolveEffectiveAvailableChannelsEnabled(effectiveBrandContext.value),
+  )
+  const effectiveTenantActive = computed(() => resolveEffectiveTenantActive(effectiveBrandContext.value))
+  const effectiveModelPlazaDescription = computed(() =>
+    resolveEffectiveModelPlazaDescription(effectiveBrandContext.value),
+  )
+  const effectiveContactInfo = computed(() => resolveEffectiveContactInfo(effectiveBrandContext.value))
 
   const loadingCount = ref<number>(0)
 
@@ -294,7 +382,8 @@ export const useAppStore = defineStore('app', () => {
 
     versionLoading.value = true
     try {
-      const data = await checkUpdatesAPI(force)
+      const { checkUpdates } = await import('@/api/admin/system')
+      const data = await checkUpdates(force)
       currentVersion.value = data.current_version
       latestVersion.value = data.latest_version
       hasUpdate.value = data.has_update
@@ -337,9 +426,13 @@ export const useAppStore = defineStore('app', () => {
       window.__APP_CONFIG__ = { ...normalizedConfig }
     }
     cachedPublicSettings.value = normalizedConfig
+    const tenantIsolated =
+      Boolean(normalizedConfig.tenant_isolated) || (normalizedConfig.subsite_id ?? 0) > 0
     siteName.value = resolveSiteDisplayName(normalizedConfig.site_name, {
-      isSubsite: (normalizedConfig.subsite_id ?? 0) > 0,
-      subsiteDomain: normalizedConfig.subsite_domain
+      isSubsite: tenantIsolated,
+      subsiteDomain:
+        normalizedConfig.subsite_domain ||
+        (tenantIsolated && typeof window !== 'undefined' ? window.location.hostname : '')
     })
     siteLogo.value = normalizedConfig.site_logo || ''
     siteVersion.value = normalizedConfig.version || ''
@@ -438,6 +531,7 @@ export const useAppStore = defineStore('app', () => {
         compact_home_enabled: false,
         hide_ccs_import_button: false,
         payment_enabled: false,
+        invoice_enabled: false,
         crypto_enabled: false,
         table_default_page_size: 20,
         table_page_size_options: [10, 20, 50, 100],
@@ -459,16 +553,22 @@ export const useAppStore = defineStore('app', () => {
         account_quota_notify_enabled: false,
         balance_low_notify_threshold: 0,
         channel_monitor_enabled: true,
-        channel_monitor_default_interval_seconds: 60,
         available_channels_enabled: false,
         model_plaza_enabled: false,
         model_plaza_require_auth: false,
-        plugin_management_enabled: false,
         risk_control_enabled: false,
         service_quota_enabled: false,
         affiliate_enabled: false,
         teams_enabled: true,
+        subsite_enabled: true,
+        ai_tools_enabled: true,
+        personal_api_key_enabled: true,
+        api_key_create_verification_enabled: true,
+        bark_notify_enabled: true,
+        feishu_notify_enabled: true,
+        wecom_notify_enabled: true,
         allow_user_view_error_requests: false,
+        usage_user_ranking_enabled: false,
         theme_primary: 'blue',
         theme_neutral: 'neutral',
         theme_radius: 0.375,
@@ -593,6 +693,16 @@ export const useAppStore = defineStore('app', () => {
   }
 
   /**
+   * Trigger a non-blocking background revalidation when running on an injected
+   * window.__APP_CONFIG__ snapshot. Deduplicates against any in-flight request
+   * and respects failure backoff via fetchPublicSettings().
+   */
+  function revalidatePublicSettingsInBackground(): void {
+    if (!publicSettingsNeedsRevalidate.value) return
+    void fetchPublicSettings()
+  }
+
+  /**
    * Clear public settings cache
    */
   function clearPublicSettingsCache(): void {
@@ -678,6 +788,28 @@ export const useAppStore = defineStore('app', () => {
     subsiteFooterText,
     subsiteContactUrl,
     teamsEnabled,
+    subsiteEnabled,
+    aiToolsEnabled,
+    personalApiKeyEnabled,
+    apiKeyCreateVerificationEnabled,
+    barkNotifyEnabled,
+    feishuNotifyEnabled,
+    wecomNotifyEnabled,
+    effectiveSiteName,
+    effectiveSiteSubtitle,
+    effectiveSiteLogo,
+    effectiveContactUrl,
+    effectiveFooterText,
+    effectiveDocUrl,
+    effectiveCustomMenuItems,
+    effectiveAffiliateEnabled,
+    effectiveUsageUserRankingEnabled,
+    effectiveInvoiceEnabled,
+    effectivePurchaseSubscriptionEnabled,
+    effectiveAvailableChannelsEnabled,
+    effectiveTenantActive,
+    effectiveModelPlazaDescription,
+    effectiveContactInfo,
 
     // Actions
     toggleSidebar,
@@ -702,6 +834,7 @@ export const useAppStore = defineStore('app', () => {
 
     // Public settings actions
     fetchPublicSettings,
+    revalidatePublicSettingsInBackground,
     patchPublicSettings,
     clearPublicSettingsCache,
     initFromInjectedConfig

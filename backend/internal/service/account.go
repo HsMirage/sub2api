@@ -123,6 +123,13 @@ type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
+// OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
+// into treating terminal "default" response service_tier echoes as
+// non-authoritative (matching the private ChatGPT/Codex OAuth backend contract).
+// Intended for API-key accounts backed by Codex relays or third-party Codex
+// upstreams so Fast/Ultrafast requests are not downgraded to Standard billing.
+const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
+
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
@@ -1002,11 +1009,25 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 	if HasLocalReasoningModelPause(a, nil, requestedModel) {
 		return false
 	}
+	return a.isModelConfigured(requestedModel)
+}
+
+// isModelConfigured reports whether the account's persistent configuration
+// (passthrough mode, platform family rules, and model_mapping) admits the
+// requested model, deliberately ignoring transient runtime model pauses such
+// as local_reasoning_model_pauses. Used by model-availability diagnosis so a
+// temporary quality-guard pause yields 503 instead of 404 model_not_found.
+func (a *Account) isModelConfigured(requestedModel string) bool {
 	// 透传模式仅替换认证、模型语义完全交由上游决定，因此放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
 	// credentials 里常残留旧的非空 model_mapping，若不在此放行，透传账号会被
 	// model_mapping 白名单错误排除出候选集，导致 no available accounts / 404（issue #4936）。
 	if a.IsOpenAIPassthroughEnabled() {
+		// OAuth / Setup Token 透传的出口恒为 chatgpt.com/backend-api/codex，异族厂商模型必然
+		// 返回不可重试的 400，调度阶段直接跳过；API Key 透传的上游由 base_url 决定，不受此限。
+		if a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(requestedModel) {
+			return false
+		}
 		return true
 	}
 	// Anthropic 自动透传（api_key + extra.anthropic_passthrough=true）与 OpenAI 透传
@@ -1027,7 +1048,7 @@ func (a *Account) IsModelSupported(requestedModel string) bool {
 	}
 	mapping := a.GetModelMapping()
 	if len(mapping) == 0 {
-		if a.IsOpenAIOAuth() {
+		if a.IsOpenAIOAuthLike() {
 			return isOpenAIOAuthServableModel(requestedModel)
 		}
 		if a.IsCNProvider() {
@@ -1539,6 +1560,41 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	}
 	enabled, ok := a.Extra[openAILongContextBillingEnabledKey].(bool)
 	return ok && enabled
+}
+
+// IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled reports whether an OpenAI
+// API-key account explicitly ignores terminal "default" response service_tier
+// downgrades during billing.
+func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
+	if a == nil || !a.IsOpenAIApiKey() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey].(bool)
+	if !ok || !enabled {
+		return false
+	}
+	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+}
+
+func isCustomOpenAITierEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return false
+	}
+	host := strings.TrimSuffix(endpoint.Hostname(), ".")
+	return host != "" && !strings.EqualFold(host, "api.openai.com")
+}
+
+// IgnoresOpenAIDefaultServiceTierDowngrade reports whether terminal "default"
+// response service_tier values from this account's upstream are non-authoritative
+// for billing. ChatGPT/Codex OAuth-like credentials always use the private Codex
+// contract; OpenAI API-key credentials opt in explicitly when backed by a Codex
+// relay or third-party Codex upstream.
+func (a *Account) IgnoresOpenAIDefaultServiceTierDowngrade() bool {
+	if a == nil {
+		return false
+	}
+	return a.IsOpenAIOAuthLike() || a.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
 }
 
 func (a *Account) IsAnthropic() bool {
@@ -2631,6 +2687,23 @@ func (a *Account) IsCodexCLIOnlyEnabled() bool {
 		return false
 	}
 	enabled, ok := a.Extra["codex_cli_only"].(bool)
+	return ok && enabled
+}
+
+// CodexRequestCompressionExtraKey is the accounts.extra key controlling
+// per-account zstd compression for HTTP requests sent to the ChatGPT Codex
+// Responses endpoint.
+const CodexRequestCompressionExtraKey = "codex_request_compression"
+
+// IsCodexRequestCompressionEnabled reports whether HTTP requests sent from this
+// account to the ChatGPT Codex Responses endpoint are compressed with zstd.
+// Field: accounts.extra.codex_request_compression. Missing or non-boolean
+// values are treated as false.
+func (a *Account) IsCodexRequestCompressionEnabled() bool {
+	if a == nil || !a.IsOpenAIOAuthLike() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[CodexRequestCompressionExtraKey].(bool)
 	return ok && enabled
 }
 

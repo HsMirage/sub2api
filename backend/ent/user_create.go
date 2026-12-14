@@ -396,6 +396,48 @@ func (_c *UserCreate) SetNillableSubsiteID(v *int64) *UserCreate {
 	return _c
 }
 
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (_c *UserCreate) SetSubsiteBoundAt(v time.Time) *UserCreate {
+	_c.mutation.SetSubsiteBoundAt(v)
+	return _c
+}
+
+// SetNillableSubsiteBoundAt sets the "subsite_bound_at" field if the given value is not nil.
+func (_c *UserCreate) SetNillableSubsiteBoundAt(v *time.Time) *UserCreate {
+	if v != nil {
+		_c.SetSubsiteBoundAt(*v)
+	}
+	return _c
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (_c *UserCreate) SetSubsitePreMigrationBalance(v float64) *UserCreate {
+	_c.mutation.SetSubsitePreMigrationBalance(v)
+	return _c
+}
+
+// SetNillableSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field if the given value is not nil.
+func (_c *UserCreate) SetNillableSubsitePreMigrationBalance(v *float64) *UserCreate {
+	if v != nil {
+		_c.SetSubsitePreMigrationBalance(*v)
+	}
+	return _c
+}
+
+// SetBalanceDisabled sets the "balance_disabled" field.
+func (_c *UserCreate) SetBalanceDisabled(v bool) *UserCreate {
+	_c.mutation.SetBalanceDisabled(v)
+	return _c
+}
+
+// SetNillableBalanceDisabled sets the "balance_disabled" field if the given value is not nil.
+func (_c *UserCreate) SetNillableBalanceDisabled(v *bool) *UserCreate {
+	if v != nil {
+		_c.SetBalanceDisabled(*v)
+	}
+	return _c
+}
+
 // AddAPIKeyIDs adds the "api_keys" edge to the APIKey entity by IDs.
 func (_c *UserCreate) AddAPIKeyIDs(ids ...int64) *UserCreate {
 	_c.mutation.AddAPIKeyIDs(ids...)
@@ -706,6 +748,14 @@ func (_c *UserCreate) defaults() error {
 		v := user.DefaultRpmLimit
 		_c.mutation.SetRpmLimit(v)
 	}
+	if _, ok := _c.mutation.SubsitePreMigrationBalance(); !ok {
+		v := user.DefaultSubsitePreMigrationBalance
+		_c.mutation.SetSubsitePreMigrationBalance(v)
+	}
+	if _, ok := _c.mutation.BalanceDisabled(); !ok {
+		v := user.DefaultBalanceDisabled
+		_c.mutation.SetBalanceDisabled(v)
+	}
 	return nil
 }
 
@@ -800,6 +850,12 @@ func (_c *UserCreate) check() error {
 	}
 	if _, ok := _c.mutation.RpmLimit(); !ok {
 		return &ValidationError{Name: "rpm_limit", err: errors.New(`ent: missing required field "User.rpm_limit"`)}
+	}
+	if _, ok := _c.mutation.SubsitePreMigrationBalance(); !ok {
+		return &ValidationError{Name: "subsite_pre_migration_balance", err: errors.New(`ent: missing required field "User.subsite_pre_migration_balance"`)}
+	}
+	if _, ok := _c.mutation.BalanceDisabled(); !ok {
+		return &ValidationError{Name: "balance_disabled", err: errors.New(`ent: missing required field "User.balance_disabled"`)}
 	}
 	return nil
 }
@@ -935,6 +991,18 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.SubsiteID(); ok {
 		_spec.SetField(user.FieldSubsiteID, field.TypeInt64, value)
 		_node.SubsiteID = &value
+	}
+	if value, ok := _c.mutation.SubsiteBoundAt(); ok {
+		_spec.SetField(user.FieldSubsiteBoundAt, field.TypeTime, value)
+		_node.SubsiteBoundAt = &value
+	}
+	if value, ok := _c.mutation.SubsitePreMigrationBalance(); ok {
+		_spec.SetField(user.FieldSubsitePreMigrationBalance, field.TypeFloat64, value)
+		_node.SubsitePreMigrationBalance = value
+	}
+	if value, ok := _c.mutation.BalanceDisabled(); ok {
+		_spec.SetField(user.FieldBalanceDisabled, field.TypeBool, value)
+		_node.BalanceDisabled = value
 	}
 	if nodes := _c.mutation.APIKeysIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -1596,6 +1664,54 @@ func (u *UserUpsert) ClearSubsiteID() *UserUpsert {
 	return u
 }
 
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (u *UserUpsert) SetSubsiteBoundAt(v time.Time) *UserUpsert {
+	u.Set(user.FieldSubsiteBoundAt, v)
+	return u
+}
+
+// UpdateSubsiteBoundAt sets the "subsite_bound_at" field to the value that was provided on create.
+func (u *UserUpsert) UpdateSubsiteBoundAt() *UserUpsert {
+	u.SetExcluded(user.FieldSubsiteBoundAt)
+	return u
+}
+
+// ClearSubsiteBoundAt clears the value of the "subsite_bound_at" field.
+func (u *UserUpsert) ClearSubsiteBoundAt() *UserUpsert {
+	u.SetNull(user.FieldSubsiteBoundAt)
+	return u
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (u *UserUpsert) SetSubsitePreMigrationBalance(v float64) *UserUpsert {
+	u.Set(user.FieldSubsitePreMigrationBalance, v)
+	return u
+}
+
+// UpdateSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field to the value that was provided on create.
+func (u *UserUpsert) UpdateSubsitePreMigrationBalance() *UserUpsert {
+	u.SetExcluded(user.FieldSubsitePreMigrationBalance)
+	return u
+}
+
+// AddSubsitePreMigrationBalance adds v to the "subsite_pre_migration_balance" field.
+func (u *UserUpsert) AddSubsitePreMigrationBalance(v float64) *UserUpsert {
+	u.Add(user.FieldSubsitePreMigrationBalance, v)
+	return u
+}
+
+// SetBalanceDisabled sets the "balance_disabled" field.
+func (u *UserUpsert) SetBalanceDisabled(v bool) *UserUpsert {
+	u.Set(user.FieldBalanceDisabled, v)
+	return u
+}
+
+// UpdateBalanceDisabled sets the "balance_disabled" field to the value that was provided on create.
+func (u *UserUpsert) UpdateBalanceDisabled() *UserUpsert {
+	u.SetExcluded(user.FieldBalanceDisabled)
+	return u
+}
+
 // UpdateNewValues updates the mutable fields using the new values that were set on create.
 // Using this option is equivalent to using:
 //
@@ -2100,6 +2216,62 @@ func (u *UserUpsertOne) UpdateSubsiteID() *UserUpsertOne {
 func (u *UserUpsertOne) ClearSubsiteID() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.ClearSubsiteID()
+	})
+}
+
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (u *UserUpsertOne) SetSubsiteBoundAt(v time.Time) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsiteBoundAt(v)
+	})
+}
+
+// UpdateSubsiteBoundAt sets the "subsite_bound_at" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateSubsiteBoundAt() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsiteBoundAt()
+	})
+}
+
+// ClearSubsiteBoundAt clears the value of the "subsite_bound_at" field.
+func (u *UserUpsertOne) ClearSubsiteBoundAt() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSubsiteBoundAt()
+	})
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (u *UserUpsertOne) SetSubsitePreMigrationBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsitePreMigrationBalance(v)
+	})
+}
+
+// AddSubsitePreMigrationBalance adds v to the "subsite_pre_migration_balance" field.
+func (u *UserUpsertOne) AddSubsitePreMigrationBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddSubsitePreMigrationBalance(v)
+	})
+}
+
+// UpdateSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateSubsitePreMigrationBalance() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsitePreMigrationBalance()
+	})
+}
+
+// SetBalanceDisabled sets the "balance_disabled" field.
+func (u *UserUpsertOne) SetBalanceDisabled(v bool) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetBalanceDisabled(v)
+	})
+}
+
+// UpdateBalanceDisabled sets the "balance_disabled" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateBalanceDisabled() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateBalanceDisabled()
 	})
 }
 
@@ -2773,6 +2945,62 @@ func (u *UserUpsertBulk) UpdateSubsiteID() *UserUpsertBulk {
 func (u *UserUpsertBulk) ClearSubsiteID() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.ClearSubsiteID()
+	})
+}
+
+// SetSubsiteBoundAt sets the "subsite_bound_at" field.
+func (u *UserUpsertBulk) SetSubsiteBoundAt(v time.Time) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsiteBoundAt(v)
+	})
+}
+
+// UpdateSubsiteBoundAt sets the "subsite_bound_at" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateSubsiteBoundAt() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsiteBoundAt()
+	})
+}
+
+// ClearSubsiteBoundAt clears the value of the "subsite_bound_at" field.
+func (u *UserUpsertBulk) ClearSubsiteBoundAt() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.ClearSubsiteBoundAt()
+	})
+}
+
+// SetSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field.
+func (u *UserUpsertBulk) SetSubsitePreMigrationBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetSubsitePreMigrationBalance(v)
+	})
+}
+
+// AddSubsitePreMigrationBalance adds v to the "subsite_pre_migration_balance" field.
+func (u *UserUpsertBulk) AddSubsitePreMigrationBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddSubsitePreMigrationBalance(v)
+	})
+}
+
+// UpdateSubsitePreMigrationBalance sets the "subsite_pre_migration_balance" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateSubsitePreMigrationBalance() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateSubsitePreMigrationBalance()
+	})
+}
+
+// SetBalanceDisabled sets the "balance_disabled" field.
+func (u *UserUpsertBulk) SetBalanceDisabled(v bool) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetBalanceDisabled(v)
+	})
+}
+
+// UpdateBalanceDisabled sets the "balance_disabled" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateBalanceDisabled() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateBalanceDisabled()
 	})
 }
 

@@ -26,7 +26,6 @@ import type {
   MonitorModelRow,
   MonitorSnapshot,
 } from '../src/api/channelMonitorV2'
-import type { UserMonitorDetail, UserMonitorView } from '../src/api/channelMonitor'
 import type { UserAvailableChannel } from '../src/api/channels'
 import type { RedeemHistoryItem } from '../src/api/redeem'
 import type {
@@ -317,7 +316,37 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
       extra: {
         preview: true,
         plan_type: index % 2 === 0 ? 'team' : 'pro',
+        ...(index === 0 ? {
+          zero_output_client_cancel_policy: 'bill_after_accepted' as const,
+          upstream_vendor_fingerprint: 'sub2api',
+          relay_keepalive_events: ['response.relay_ready'],
+        } : {}),
+        ...(index === 1 ? {
+          zero_output_client_cancel_policy: 'waive_always' as const,
+          upstream_vendor_fingerprint: 'new-api',
+          relay_keepalive_events: ['codex.client.keepalive'],
+        } : {}),
+        ...(index === 2 ? {
+          zero_output_client_cancel_policy: 'bill_always' as const,
+          upstream_vendor_fingerprint: 'openai-official',
+        } : {}),
         ...(upstreamBillingProbe ? { upstream_billing_probe: upstreamBillingProbe as never, upstream_billing_probe_enabled: true } : {}),
+        ...(index === 1 ? {
+          upstream_balance_alert: {
+            enabled: true,
+            threshold: 50,
+            cooldown_minutes: 60,
+            notify_email: true,
+            notify_bark: true,
+            custom_emails: ['ops@example.com'],
+          },
+          upstream_balance_alert_state: {
+            alerting: true,
+            last_notified_at: at(-18 * 60_000),
+            last_balance: 12.5,
+            unit: 'USD',
+          },
+        } : {}),
       },
       scheduler_score: { base_score: 0.91 - (index % 7) * 0.07, sticky_weighted_enabled: true },
     }
@@ -342,17 +371,22 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
     const owner = adminUsers.find(item => item.id === apiKey.user_id) ?? adminUsers[0]
     const account = adminAccounts[index % adminAccounts.length]
     const group = adminGroups[(row.group_id ?? 1) - 1]
-    return {
+    const baseRow: AdminUsageLog = {
       ...row,
       id: 950001 + index,
       user_id: owner.id,
       api_key_id: apiKey.id,
       account_id: account.id,
       request_id: `admin-preview-request-${index + 1}`,
+      client_request_id: `cli-demo-usage-${index + 1}`,
       upstream_request_id: `upstream-demo-${index + 1}`,
       upstream_model: row.model,
       upstream_response_model: row.model,
       upstream_model_mismatch: false,
+      upstream_status_code: 200,
+      failover_attempts: 0,
+      stop_reason: 'end_turn',
+      diag_flags: 0,
       account_rate_multiplier: account.rate_multiplier ?? 1,
       account_stats_cost: row.total_cost * (account.rate_multiplier ?? 1),
       user: owner,
@@ -360,6 +394,45 @@ function createAdminFixtures(now: Date, groups: Group[], sourceKeys: ApiKey[], s
       account: { id: account.id, name: account.name },
       group,
     }
+    if (index === 1) {
+      return {
+        ...baseRow,
+        output_tokens: 0,
+        output_cost: 0,
+        actual_cost: 0,
+        request_type: 'upstream_zero_output',
+        client_request_id: 'cli_20261204_session_8801_alpha',
+        upstream_request_id: 'demo-upstream-alpha-req-01',
+        diag_flags: (1 << 0) | (1 << 1),
+        upstream_status_code: 200,
+        stop_reason: 'client_disconnect',
+      }
+    }
+    if (index === 2) {
+      return {
+        ...baseRow,
+        output_tokens: 0,
+        output_cost: 0,
+        actual_cost: 0.0124,
+        total_cost: 0.0124,
+        client_request_id: 'cli_demo_zero_accepted_8802',
+        upstream_request_id: 'demo-upstream-beta-req-02',
+        diag_flags: (1 << 0) | (1 << 2) | (1 << 6),
+        upstream_status_code: 200,
+        failover_attempts: 1,
+        stop_reason: 'client_disconnect',
+      }
+    }
+    if (index === 3) {
+      return {
+        ...baseRow,
+        diag_flags: (1 << 3) | (1 << 5),
+        upstream_status_code: 502,
+        failover_attempts: 2,
+        stop_reason: 'max_tokens',
+      }
+    }
+    return baseRow
   })
 
   const adminProxies: Proxy[] = [
@@ -510,43 +583,6 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     metrics: makeMetric(entry.count, entry.error, entry.ttft, entry.cache),
     health: makeHealth(entry.state, entry.score),
   }))
-  const monitorViews: UserMonitorView[] = monitorCases.map((entry, index) => ({
-    id: 7001 + index,
-    name: `${entry.group?.name ?? entry.platform} · ${PREVIEW_LABEL}`,
-    provider: entry.platform,
-    group_name: entry.group?.name ?? '',
-    primary_model: entry.model,
-    primary_status: entry.state === 'healthy' ? 'operational' : entry.state === 'warning' ? 'degraded' : entry.state === 'unknown' ? 'error' : 'failed',
-    primary_latency_ms: entry.ttft,
-    primary_ping_latency_ms: entry.ttft == null ? null : Math.max(35, Math.round(entry.ttft * 0.16)),
-    availability_7d: entry.state === 'healthy' ? 99.92 - index * 0.08 : entry.state === 'warning' ? 96.4 : entry.state === 'critical' ? 71.8 : 0,
-    extra_models: [{ model: `${entry.model}-mini`, status: entry.state === 'healthy' ? 'operational' : 'degraded', latency_ms: entry.ttft == null ? null : Math.round(entry.ttft * 0.72) }],
-    timeline: Array.from({ length: 30 }, (_, point) => ({
-      status: entry.state === 'healthy' ? 'operational' : entry.state === 'warning' ? 'degraded' : entry.state === 'unknown' ? 'error' : point > 22 ? 'failed' : 'degraded',
-      latency_ms: entry.ttft == null ? null : entry.ttft + (point % 4) * 40,
-      ping_latency_ms: entry.ttft == null ? null : Math.round(entry.ttft * 0.16),
-      checked_at: at(-(29 - point) * 60 * 60_000),
-    })),
-    latest_quota: index === 0 ? {
-      source: 'usage', success: true, plan_level: 'demo', fetched_at: at(-60_000),
-      tiers: [{ window: '5h', used_percent: 42, reset_at: at(2 * 60 * 60_000) }, { window: '7d', used_percent: 68, reset_at: at(4 * DAY) }],
-    } : null,
-  }))
-  const monitorDetails: Record<number, UserMonitorDetail> = Object.fromEntries(monitorViews.map(item => [item.id, {
-    id: item.id,
-    name: item.name,
-    provider: item.provider,
-    group_name: item.group_name,
-    models: [item.primary_model, ...item.extra_models.map(model => model.model)].map((model, index) => ({
-      model,
-      latest_status: index === 0 ? item.primary_status : item.extra_models[index - 1].status,
-      latest_latency_ms: index === 0 ? item.primary_latency_ms : item.extra_models[index - 1].latency_ms,
-      availability_7d: Math.max(0, item.availability_7d - index * 0.4),
-      availability_15d: Math.max(0, item.availability_7d - index * 0.5 - 0.2),
-      availability_30d: Math.max(0, item.availability_7d - index * 0.6 - 0.5),
-      avg_latency_7d_ms: item.primary_latency_ms,
-    })),
-  }]))
 
   const tokenPricing = (input: number, output: number) => ({
     billing_mode: 'token' as const,
@@ -598,12 +634,34 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     }
   }
   const plazaCatalog: Record<string, Array<{ name: string; input: number; output: number }>> = {
-    anthropic: [{ name: 'claude-sonnet-4-5', input: 3, output: 15 }],
-    openai: [{ name: 'gpt-5', input: 1.25, output: 10 }, { name: 'gpt-5-mini', input: 0.25, output: 2 }],
-    gemini: [{ name: 'gemini-2.5-pro', input: 1.25, output: 10 }],
-    grok: [{ name: 'grok-4', input: 3, output: 15 }],
-    deepseek: [{ name: 'deepseek-chat', input: 0.27, output: 1.1 }],
-    kimi: [{ name: 'kimi-k2', input: 0.6, output: 2.5 }],
+    anthropic: [
+      { name: 'claude-sonnet-5-5', input: 3, output: 15 },
+      { name: 'claude-opus-5-5', input: 15, output: 75 },
+      { name: 'claude-sonnet-4-6', input: 3, output: 15 },
+    ],
+    openai: [
+      { name: 'gpt-6.2-sol', input: 1.5, output: 12 },
+      { name: 'gpt-6.1-sol', input: 1.25, output: 10 },
+      { name: 'gpt-5.6-sol', input: 1, output: 8 },
+    ],
+    gemini: [
+      { name: 'gemini-4-neon', input: 1.25, output: 10 },
+      { name: 'gemini-4-neon-high', input: 1.25, output: 10 },
+      { name: 'gemini-4-hydrogen', input: 1.25, output: 10 },
+      { name: 'gemini-4-carbon', input: 1, output: 8 },
+      { name: 'gemini-3.8-flash', input: 0.3, output: 2.5 },
+    ],
+    grok: [
+      { name: 'grok-4.7', input: 3, output: 15 },
+      { name: 'grok-4.6', input: 3, output: 15 },
+    ],
+    deepseek: [
+      { name: 'deepseek-v4.1-flash', input: 0.27, output: 1.1 },
+      { name: 'deepseek-v4-pro', input: 0.55, output: 2.2 },
+    ],
+    kimi: [
+      { name: 'kimi-k3.1-pro', input: 0.6, output: 2.5 },
+    ],
   }
   const plazaRates = [1, 0.07, 1, 1, 0.5, 1]
   const modelPlaza = {
@@ -701,7 +759,13 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
             per_request_price: tool.unitPrice,
             intervals: [],
           },
-          official_pricing: null,
+          official_pricing: {
+            input_price: null,
+            output_price: null,
+            cache_write_price: null,
+            cache_read_price: null,
+            per_request_price: tool.unitPrice,
+          },
         })) : []),
       ],
     })),
@@ -750,7 +814,8 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     { id: 51004, user_id: user.id, amount: 30, pay_amount: 30, currency: 'USDT', fee_rate: 0, payment_type: 'epusdt', out_trade_no: 'LOCAL-DEMO-20260918-004', status: 'COMPLETED', order_type: 'balance', created_at: at(-5 * DAY), expires_at: at(-5 * DAY + 30 * 60_000), paid_at: at(-5 * DAY + 6 * 60_000), completed_at: at(-5 * DAY + 7 * 60_000), refund_amount: 0, provider_instance_id: 'local-demo-epusdt' },
     { id: 51003, user_id: user.id, amount: 29, pay_amount: 208.8, currency: 'CNY', fee_rate: 0, payment_type: 'alipay', out_trade_no: 'LOCAL-DEMO-20260918-003', status: 'COMPLETED', order_type: 'subscription', plan_id: 8101, created_at: at(-12 * DAY), expires_at: at(-12 * DAY + 30 * 60_000), paid_at: at(-12 * DAY + 2 * 60_000), completed_at: at(-12 * DAY + 3 * 60_000), refund_amount: 0, provider_instance_id: 'local-demo-alipay' },
     { id: 51002, user_id: user.id, amount: 20, pay_amount: 20, currency: 'CNY', fee_rate: 0, payment_type: 'alipay', out_trade_no: 'LOCAL-DEMO-20260918-002', status: 'FAILED', order_type: 'balance', created_at: at(-18 * DAY), expires_at: at(-18 * DAY + 30 * 60_000), refund_amount: 0, provider_instance_id: 'local-demo-alipay' },
-    { id: 51001, user_id: user.id, amount: 10, pay_amount: 10, currency: 'CNY', fee_rate: 0, payment_type: 'alipay', out_trade_no: 'LOCAL-DEMO-20260918-001', status: 'REFUNDED', order_type: 'balance', created_at: at(-26 * DAY), expires_at: at(-26 * DAY + 30 * 60_000), paid_at: at(-26 * DAY + 2 * 60_000), completed_at: at(-26 * DAY + 3 * 60_000), refund_amount: 10, refund_reason: '本地演示退款', provider_instance_id: 'local-demo-alipay' },
+    { id: 51001, user_id: user.id, amount: 10, pay_amount: 10, currency: 'CNY', fee_rate: 0, payment_type: 'alipay', out_trade_no: 'LOCAL-DEMO-20260918-001', status: 'REFUNDED', order_type: 'balance', created_at: at(-26 * DAY), expires_at: at(-26 * DAY + 30 * 60_000), paid_at: at(-26 * DAY + 2 * 60_000), completed_at: at(-26 * DAY + 3 * 60_000), refund_amount: 10, settled_refund_amount: 10, refund_decision: 'approved', refund_reason: '本地演示退款', provider_instance_id: 'local-demo-alipay' },
+    { id: 51000, user_id: 910002, amount: 25, pay_amount: 25, currency: 'USD', fee_rate: 2.5, payment_type: 'stripe', out_trade_no: 'LOCAL-DEMO-20260918-000', status: 'REFUND_REQUESTED', order_type: 'balance', created_at: at(-2 * DAY), expires_at: at(-2 * DAY + 30 * 60_000), paid_at: at(-2 * DAY + 2 * 60_000), completed_at: at(-2 * DAY + 3 * 60_000), refund_amount: 10, settled_refund_amount: 0, refund_decision: 'pending', refund_requested_at: at(-3600_000), refund_requested_by: 'subsite_owner:101', refund_request_reason: '分站客户申请部分退款（本地预览示例）', provider_instance_id: 'local-demo-stripe' },
   ]
 
   const subscriptions: UserSubscription[] = [
@@ -777,6 +842,12 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     monthly: usageWindow(item.monthly_usage_usd, item.group?.monthly_limit_usd, item.monthly_window_start, 1_555_200),
   }))
   const redeemHistory: RedeemHistoryItem[] = [
+    { id: 9106, code: 'DEMO-ADMIN-CREDIT-60', type: 'admin_balance', value: 60, status: 'used', used_at: at(-1 * DAY), created_at: at(-1 * DAY), notes: '管理员余额充值（本地演示）' },
+    { id: 9104, code: 'DEMO-PAY-SHADOW', type: 'payment_balance', value: 100, status: 'used', used_at: at(-2 * DAY), created_at: at(-2 * DAY), notes: '订单支付入账影子记录' },
+    { id: 9105, code: 'DEMO-BALANCE-40', type: 'balance', value: 40, status: 'used', used_at: at(-3 * DAY), created_at: at(-3 * DAY) },
+    { id: 9108, code: 'PAY-900001-LEGACY', type: 'balance', value: 50, status: 'used', used_at: at(-4 * DAY), created_at: at(-4 * DAY), notes: '历史支付入账影子记录' },
+    { id: 9109, code: 'crypto-deadbeef01', type: 'balance', value: 30, status: 'used', used_at: at(-5 * DAY), created_at: at(-5 * DAY), notes: '历史链上入账影子记录' },
+    { id: 9107, code: 'DEMO-CONCURRENCY-2', type: 'admin_concurrency', value: 2, status: 'used', used_at: at(-6 * DAY), created_at: at(-6 * DAY), notes: '管理员并发调整（非金额）' },
     { id: 9103, code: 'DEMO-SUB-USED', type: 'subscription', value: 30, status: 'used', used_at: at(-12 * DAY), created_at: at(-15 * DAY), group_id: groups[0].id, validity_days: 30, group: { id: groups[0].id, name: groups[0].name } },
     { id: 9102, code: 'DEMO-BALANCE-USED', type: 'balance', value: 25, status: 'used', used_at: at(-28 * DAY), created_at: at(-29 * DAY) },
     { id: 9101, code: 'DEMO-ADJUSTMENT', type: 'admin_balance', value: -3.5, status: 'used', used_at: at(-40 * DAY), created_at: at(-40 * DAY), notes: '本地演示调整记录' },
@@ -803,8 +874,6 @@ function createPageFixtures(now: Date, user: User, groups: Group[]) {
     monitorDimensions,
     monitorMatrixRows,
     monitorModels,
-    monitorViews,
-    monitorDetails,
     availableChannels,
     modelPlaza,
     paymentPlans,
@@ -822,19 +891,25 @@ export const settings: PublicSettings = {
   registration_enabled: false, email_verify_enabled: false, force_email_on_third_party_signup: false,
   registration_email_suffix_whitelist: [], promo_code_enabled: false, password_reset_enabled: false,
   invitation_code_enabled: false, turnstile_enabled: false, turnstile_site_key: '',
-  site_name: 'kedaya.ai', site_logo: '', site_subtitle: PREVIEW_LABEL, api_base_url: '',
+  site_name: 'AI API Gateway', site_logo: '', site_subtitle: PREVIEW_LABEL, api_base_url: '',
   contact_info: '', doc_url: '', home_content: '', compact_home_enabled: true,
-  hide_ccs_import_button: true, payment_enabled: true, risk_control_enabled: false, crypto_enabled: false,
+  hide_ccs_import_button: false, payment_enabled: true, invoice_enabled: true, risk_control_enabled: false, crypto_enabled: true,
   table_default_page_size: 10, table_page_size_options: [10, 20, 50, 100],
   custom_menu_items: [], custom_endpoints: [], linuxdo_oauth_enabled: false,
   wechat_oauth_enabled: false, oidc_oauth_enabled: false, oidc_oauth_provider_name: '',
   github_oauth_enabled: false, google_oauth_enabled: false, backend_mode_enabled: false,
   version: PREVIEW_LABEL, balance_low_notify_enabled: false, account_quota_notify_enabled: false,
-  balance_low_notify_threshold: 20, channel_monitor_enabled: true, channel_monitor_mode: 'v2',
-  channel_monitor_default_interval_seconds: 60, channel_monitor_show_quota: true,
+  balance_low_notify_threshold: 20, channel_monitor_enabled: true,
   available_channels_enabled: true,
-  model_plaza_enabled: true, model_plaza_require_auth: false, plugin_management_enabled: false,
+  model_plaza_enabled: true, model_plaza_require_auth: false,
   service_quota_enabled: false, affiliate_enabled: true, allow_user_view_error_requests: true,
+  subsite_enabled: true,
   subsite_self_apply_enabled: true,
   teams_enabled: true,
+  ai_tools_enabled: true,
+  personal_api_key_enabled: true,
+  api_key_create_verification_enabled: true,
+  bark_notify_enabled: true,
+  feishu_notify_enabled: true,
+  wecom_notify_enabled: true,
 }

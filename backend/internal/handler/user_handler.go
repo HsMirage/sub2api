@@ -24,7 +24,6 @@ type UserHandler struct {
 	emailCache            service.EmailCache
 	affiliateService      *service.AffiliateService
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
-	cfAllowlist           *service.CFAllowlistService
 	// totpService 用于「校验当前密码」类入口的 5 分钟 2FA 凭证门控。
 	// 由 wire 装配（ProvideUserHandler）；为 nil 时保持门控引入前的行为。
 	totpService *service.TotpService
@@ -101,7 +100,7 @@ func (h *UserHandler) GetMyPlatformQuotas(c *gin.Context) {
 // ChangePasswordRequest represents the change password request payload
 type ChangePasswordRequest struct {
 	OldPassword string `json:"old_password" binding:"required"`
-	NewPassword string `json:"new_password" binding:"required,min=6"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
 }
 
 // UpdateProfileRequest represents the update profile request payload

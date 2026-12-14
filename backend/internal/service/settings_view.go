@@ -203,12 +203,9 @@ type SystemSettings struct {
 	OpsMetricsIntervalSeconds    int
 
 	// Channel Monitor feature
-	ChannelMonitorEnabled                bool   `json:"channel_monitor_enabled"`
-	ChannelMonitorMode                   string `json:"channel_monitor_mode"`
-	ChannelMonitorDefaultIntervalSeconds int    `json:"channel_monitor_default_interval_seconds"`
-	ChannelMonitorHideThroughput         bool   `json:"channel_monitor_hide_throughput"`
-	ChannelMonitorShowQuota              bool   `json:"channel_monitor_show_quota"`
-	ChannelMonitorHideUserRanking        bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`
+	ChannelMonitorHideThroughput  bool `json:"channel_monitor_hide_throughput"`
+	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
 
 	// Grok model mapping policy (admin settings; empty mapping falls back to these).
 	GrokDefaultTextModel           string `json:"grok_default_text_model"`
@@ -219,10 +216,9 @@ type SystemSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 
 	// Claude Code version check
 	MinClaudeCodeVersion string
@@ -325,8 +321,38 @@ type SystemSettings struct {
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool
 
+	// 允许终端用户在用量页查看脱敏用户排行（默认关闭）
+	UsageUserRankingEnabled bool
+
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool
+
+	// 分站功能开关（默认开启，兼容已有现网分站）
+	SubsiteEnabled bool
+
+	// AI 工具入口开关（无限画布 / 批量生图，默认开启）
+	AIToolsEnabled bool
+
+	// 个人接口密钥开关（默认开启）
+	PersonalAPIKeyEnabled bool
+
+	// 创建 API Key 身份验证开关（默认开启）
+	APIKeyCreateVerificationEnabled bool
+
+	// 用户端 Bark 推送通知开关（默认开启）
+	BarkNotifyEnabled bool
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool
+
+	// 零输出客户端取消默认计费策略与 1h 高撤单软保护
+	ZeroOutputClientCancelDefaultPolicy  string
+	ZeroOutputCancelGuardEnabled         bool
+	ZeroOutputCancelGuardHourlyThreshold int
+	ZeroOutputCancelGuardRatioThreshold  float64
 }
 
 type DefaultSubscriptionSetting struct {
@@ -385,6 +411,7 @@ type PublicSettings struct {
 	WeChatOAuthMobileEnabled bool
 	BackendModeEnabled       bool
 	PaymentEnabled           bool
+	InvoiceEnabled           bool
 	// CryptoEnabled reflects the built-in crypto deposit channel's own
 	// enabled flag (crypto.config JSON). The user sidebar hides /deposit
 	// while it is off; the default config ships disabled.
@@ -401,12 +428,9 @@ type PublicSettings struct {
 	BalanceLowNotifyRechargeURL string
 
 	// Channel Monitor feature
-	ChannelMonitorEnabled                bool   `json:"channel_monitor_enabled"`
-	ChannelMonitorMode                   string `json:"channel_monitor_mode"`
-	ChannelMonitorDefaultIntervalSeconds int    `json:"channel_monitor_default_interval_seconds"`
-	ChannelMonitorHideThroughput         bool   `json:"channel_monitor_hide_throughput"`
-	ChannelMonitorShowQuota              bool   `json:"channel_monitor_show_quota"`
-	ChannelMonitorHideUserRanking        bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`
+	ChannelMonitorHideThroughput  bool `json:"channel_monitor_hide_throughput"`
+	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
 
 	// Grok model mapping policy (admin settings).
 	GrokDefaultTextModel           string `json:"grok_default_text_model"`
@@ -417,9 +441,8 @@ type PublicSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	ModelPlazaEnabled     bool `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool `json:"model_plaza_require_auth"`
 
 	// Affiliate (邀请返利) feature toggle
 	AffiliateEnabled bool `json:"affiliate_enabled"`
@@ -430,19 +453,47 @@ type PublicSettings struct {
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
 
+	// 允许终端用户在用量页查看脱敏用户排行（主站读系统设置，分站投影本站设置）
+	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
+
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool `json:"teams_enabled"`
+
+	// AI 工具入口开关（默认开启）
+	AIToolsEnabled bool `json:"ai_tools_enabled"`
+
+	// 个人接口密钥开关（默认开启）
+	PersonalAPIKeyEnabled bool `json:"personal_api_key_enabled"`
+
+	// 创建 API Key 身份验证开关（默认开启）
+	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+
+	// 用户端 Bark 推送通知开关（默认开启）
+	BarkNotifyEnabled bool `json:"bark_notify_enabled"`
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool `json:"feishu_notify_enabled"`
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
 
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings
 
-	// 分站上下文覆盖字段（主站为空）
+	// 租户白标隔离上下文的中性投影字段（分站宿主使用，主站留空）
+	TenantIsolated bool     `json:"tenant_isolated,omitempty"`
+	SiteFooterText string   `json:"site_footer_text,omitempty"`
+	SiteContactURL string   `json:"site_contact_url,omitempty"`
+	OAuthProviders []string `json:"oauth_providers,omitempty"`
+
+	// 分站上下文覆盖字段（主站/兼容字段；活跃分站响应中已由中性字段替代并剥离）
 	SubsiteID               *int64   `json:"subsite_id,omitempty"`
 	SubsiteDomain           string   `json:"subsite_domain,omitempty"`
 	OAuthBrokerOrigin       string   `json:"oauth_broker_origin,omitempty"`
 	OAuthCustomProviders    []string `json:"oauth_custom_providers,omitempty"`
 	SubsiteFooterText       string   `json:"subsite_footer_text,omitempty"`
 	SubsiteContactURL       string   `json:"subsite_contact_url,omitempty"`
+	SubsiteEnabled          bool     `json:"subsite_enabled"`
 	SubsiteSelfApplyEnabled bool     `json:"subsite_self_apply_enabled"`
 }
 

@@ -224,6 +224,7 @@ import { useRoute } from 'vue-router'
 import {
   hasExplicitWeChatOAuthCapabilities,
   isSubsiteCustomOAuthProvider,
+  isWeChatWebOAuthEnabled,
   resolveWeChatOAuthStartStrict,
   type WeChatOAuthPublicSettings,
 } from '@/api/auth'
@@ -372,7 +373,14 @@ function resolveLegacyCompatibleWeChatSettings(
   }
 }
 
+const isMainHostSubsiteUser = computed(
+  () => !appStore.isSubsite && Boolean(authStore.isSubsiteUser),
+)
+
 const wechatOAuthSettings = computed<WeChatOAuthPublicSettings | null>(() => {
+  if (isMainHostSubsiteUser.value) {
+    return null
+  }
   const cachedSettings = resolveLegacyCompatibleWeChatSettings(appStore.cachedPublicSettings)
   if (cachedSettings) {
     return cachedSettings
@@ -444,6 +452,9 @@ function getDisplayableEmail(user: User | null | undefined): string {
 }
 
 function isProviderEnabledForBinding(provider: BindableProvider): boolean {
+  if (isMainHostSubsiteUser.value) {
+    return false
+  }
   if (provider === 'github') {
     return props.githubEnabled
   }
@@ -462,82 +473,96 @@ function isProviderEnabledForBinding(provider: BindableProvider): boolean {
   return resolvedWeChatBinding.value.mode !== null
 }
 
-const providerItems = computed(() => [
-  {
+function isProviderVisible(provider: BindableProvider, bound: boolean): boolean {
+  if (bound) {
+    return true
+  }
+  if (provider === 'wechat') {
+    return resolvedWeChatBinding.value.mode !== null || isWeChatWebOAuthEnabled(wechatOAuthSettings.value)
+  }
+  return isProviderEnabledForBinding(provider)
+}
+
+const providerItems = computed(() => {
+  const emailItem = {
     provider: 'email' as const,
     label: t('profile.authBindings.providers.email'),
     bound: getBindingStatus('email'),
     canBind: false,
     canUnbind: false,
     details: getBindingDetails('email'),
-  },
-  {
-    provider: 'github' as const,
-    label: t('profile.authBindings.providers.github'),
-    bound: getBindingStatus('github'),
-    canBind:
-      !getBindingStatus('github') &&
-      isProviderEnabledForBinding('github') &&
-      (getBindingDetails('github')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('github') && getBindingDetails('github')?.can_unbind),
-    details: getBindingDetails('github'),
-  },
-  {
-    provider: 'google' as const,
-    label: t('profile.authBindings.providers.google'),
-    bound: getBindingStatus('google'),
-    canBind:
-      !getBindingStatus('google') &&
-      isProviderEnabledForBinding('google') &&
-      (getBindingDetails('google')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('google') && getBindingDetails('google')?.can_unbind),
-    details: getBindingDetails('google'),
-  },
-  {
-    provider: 'linuxdo' as const,
-    label: t('profile.authBindings.providers.linuxdo'),
-    bound: getBindingStatus('linuxdo'),
-    canBind:
-      !getBindingStatus('linuxdo') &&
-      isProviderEnabledForBinding('linuxdo') &&
-      (getBindingDetails('linuxdo')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('linuxdo') && getBindingDetails('linuxdo')?.can_unbind),
-    details: getBindingDetails('linuxdo'),
-  },
-  {
-    provider: 'dingtalk' as const,
-    label: t('profile.authBindings.providers.dingtalk'),
-    bound: getBindingStatus('dingtalk'),
-    canBind:
-      !getBindingStatus('dingtalk') &&
-      isProviderEnabledForBinding('dingtalk') &&
-      (getBindingDetails('dingtalk')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('dingtalk') && getBindingDetails('dingtalk')?.can_unbind),
-    details: getBindingDetails('dingtalk'),
-  },
-  {
-    provider: 'oidc' as const,
-    label: t('profile.authBindings.providers.oidc', { providerName: props.oidcProviderName }),
-    bound: getBindingStatus('oidc'),
-    canBind:
-      !getBindingStatus('oidc') &&
-      isProviderEnabledForBinding('oidc') &&
-      (getBindingDetails('oidc')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('oidc') && getBindingDetails('oidc')?.can_unbind),
-    details: getBindingDetails('oidc'),
-  },
-  {
-    provider: 'wechat' as const,
-    label: t('profile.authBindings.providers.wechat'),
-    bound: getBindingStatus('wechat'),
-    canBind:
-      !getBindingStatus('wechat') &&
-      isProviderEnabledForBinding('wechat') &&
-      (getBindingDetails('wechat')?.can_bind ?? true),
-    canUnbind: Boolean(getBindingStatus('wechat') && getBindingDetails('wechat')?.can_unbind),
-    details: getBindingDetails('wechat'),
-  },
-])
+  }
+  const thirdPartyItems = [
+    {
+      provider: 'github' as const,
+      label: t('profile.authBindings.providers.github'),
+      bound: getBindingStatus('github'),
+      canBind:
+        !getBindingStatus('github') &&
+        isProviderEnabledForBinding('github') &&
+        (getBindingDetails('github')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('github') && getBindingDetails('github')?.can_unbind),
+      details: getBindingDetails('github'),
+    },
+    {
+      provider: 'google' as const,
+      label: t('profile.authBindings.providers.google'),
+      bound: getBindingStatus('google'),
+      canBind:
+        !getBindingStatus('google') &&
+        isProviderEnabledForBinding('google') &&
+        (getBindingDetails('google')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('google') && getBindingDetails('google')?.can_unbind),
+      details: getBindingDetails('google'),
+    },
+    {
+      provider: 'linuxdo' as const,
+      label: t('profile.authBindings.providers.linuxdo'),
+      bound: getBindingStatus('linuxdo'),
+      canBind:
+        !getBindingStatus('linuxdo') &&
+        isProviderEnabledForBinding('linuxdo') &&
+        (getBindingDetails('linuxdo')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('linuxdo') && getBindingDetails('linuxdo')?.can_unbind),
+      details: getBindingDetails('linuxdo'),
+    },
+    {
+      provider: 'dingtalk' as const,
+      label: t('profile.authBindings.providers.dingtalk'),
+      bound: getBindingStatus('dingtalk'),
+      canBind:
+        !getBindingStatus('dingtalk') &&
+        isProviderEnabledForBinding('dingtalk') &&
+        (getBindingDetails('dingtalk')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('dingtalk') && getBindingDetails('dingtalk')?.can_unbind),
+      details: getBindingDetails('dingtalk'),
+    },
+    {
+      provider: 'oidc' as const,
+      label: t('profile.authBindings.providers.oidc', { providerName: props.oidcProviderName }),
+      bound: getBindingStatus('oidc'),
+      canBind:
+        !getBindingStatus('oidc') &&
+        isProviderEnabledForBinding('oidc') &&
+        (getBindingDetails('oidc')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('oidc') && getBindingDetails('oidc')?.can_unbind),
+      details: getBindingDetails('oidc'),
+    },
+    {
+      provider: 'wechat' as const,
+      label: t('profile.authBindings.providers.wechat'),
+      bound: getBindingStatus('wechat'),
+      canBind:
+        !getBindingStatus('wechat') &&
+        isProviderEnabledForBinding('wechat') &&
+        (getBindingDetails('wechat')?.can_bind ?? true),
+      canUnbind: Boolean(getBindingStatus('wechat') && getBindingDetails('wechat')?.can_unbind),
+      details: getBindingDetails('wechat'),
+    },
+  ].filter((item) => isProviderVisible(item.provider, item.bound))
+
+  return [emailItem, ...thirdPartyItems]
+})
 
 function providerIconClass(provider: UserAuthProvider): string {
   if (provider === 'github') {
@@ -613,6 +638,10 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
   if (provider === 'email' || bindingProvider.value) {
     return
   }
+  if (isMainHostSubsiteUser.value) {
+    appStore.showWarning(t('profile.authBindings.subsiteBindUnsupported'))
+    return
+  }
   const brokerOrigin = appStore.oauthBrokerOrigin
   let currentOrigin = typeof window !== 'undefined' ? window.location?.origin || '' : ''
   if (!currentOrigin && typeof window !== 'undefined' && window.location?.href) {
@@ -623,12 +652,14 @@ async function startBinding(provider: UserAuthProvider): Promise<void> {
     }
   }
   const isCustomSubsiteProvider = isSubsiteCustomOAuthProvider(provider, {
+    tenant_isolated: appStore.isSubsite,
     subsite_id: appStore.subsiteId,
+    oauth_providers: appStore.oauthCustomProviders,
     oauth_custom_providers: appStore.cachedPublicSettings?.oauth_custom_providers,
   })
   const isCrossOriginSubsite =
     !isCustomSubsiteProvider &&
-    appStore.subsiteId > 0 &&
+    appStore.isSubsite &&
     Boolean(brokerOrigin) &&
     (!currentOrigin || brokerOrigin !== currentOrigin)
   if (isCrossOriginSubsite) {
@@ -699,7 +730,7 @@ function validateEmailBindingForm(requireCode: boolean): boolean {
     appStore.showError(t('auth.passwordRequired'))
     return false
   }
-  if (requireCode && !emailBound.value && emailBindingForm.password.length < 6) {
+  if (requireCode && !emailBound.value && Array.from(emailBindingForm.password).length < 8) {
     appStore.showError(t('auth.passwordMinLength'))
     return false
   }

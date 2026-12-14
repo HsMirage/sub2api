@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -54,6 +57,16 @@ type ChannelRepository interface {
 	ReplaceModelPricing(ctx context.Context, channelID int64, pricingList []ChannelModelPricing) error
 }
 
+// SubsiteScopedChannelRepository is optionally implemented by ChannelRepository
+// to enforce strict subsite_id isolation on channel CRUD and name uniqueness.
+type SubsiteScopedChannelRepository interface {
+	ListByScope(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, status, search string) ([]Channel, *pagination.PaginationResult, error)
+	GetByIDForScope(ctx context.Context, id int64, subsiteID *int64) (*Channel, error)
+	ExistsByNameInScope(ctx context.Context, subsiteID *int64, name string, excludeID int64) (bool, error)
+	UpdateStatusForScope(ctx context.Context, id int64, subsiteID *int64, status string) error
+	DeleteForScope(ctx context.Context, id int64, subsiteID *int64) error
+}
+
 // channelModelKey 渠道缓存复合键（显式包含 platform 防止跨平台同名模型冲突）
 type channelModelKey struct {
 	groupID  int64
@@ -61,10 +74,97 @@ type channelModelKey struct {
 	model    string // lowercase
 }
 
-// normalizeChannelPricingModelName makes Anthropic's dot and hyphen spelling
-// differences equivalent in channel pricing cache keys.
+// NormalizeModelNameDashes trims surrounding whitespace and replaces Unicode
+// dash/hyphen variants (U+2010..U+2015, U+2212, U+FE58, U+FE63, U+FF0D) with
+// ASCII '-'. Pure ASCII strings return without allocating.
+func NormalizeModelNameDashes(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	hasNonASCII := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			hasNonASCII = true
+			break
+		}
+	}
+	if !hasNonASCII {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case '\u2010', '\u2011', '\u2012', '\u2013', '\u2014', '\u2015',
+			'\u2212', '\ufe58', '\ufe63', '\uff0d':
+			_ = b.WriteByte('-')
+		default:
+			_, _ = b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func normalizeModelNameSlice(models []string) []string {
+	if len(models) == 0 {
+		return models
+	}
+	changed := false
+	for _, m := range models {
+		if NormalizeModelNameDashes(m) != m {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return models
+	}
+	out := make([]string, len(models))
+	for i, m := range models {
+		out[i] = NormalizeModelNameDashes(m)
+	}
+	return out
+}
+
+func normalizeChannelModelMappingKeys(mapping map[string]map[string]string) map[string]map[string]string {
+	if len(mapping) == 0 {
+		return mapping
+	}
+	changed := false
+	for _, platformMap := range mapping {
+		for src := range platformMap {
+			if NormalizeModelNameDashes(src) != src {
+				changed = true
+				break
+			}
+		}
+		if changed {
+			break
+		}
+	}
+	if !changed {
+		return mapping
+	}
+	out := make(map[string]map[string]string, len(mapping))
+	for platform, platformMap := range mapping {
+		if platformMap == nil {
+			out[platform] = nil
+			continue
+		}
+		normPlatform := make(map[string]string, len(platformMap))
+		for src, dst := range platformMap {
+			normPlatform[NormalizeModelNameDashes(src)] = dst
+		}
+		out[platform] = normPlatform
+	}
+	return out
+}
+
+// normalizeChannelPricingModelName makes Unicode dash variants and Anthropic's
+// dot and hyphen spelling differences equivalent in channel pricing cache keys.
 func normalizeChannelPricingModelName(model string) string {
-	model = strings.ToLower(strings.TrimSpace(model))
+	model = strings.ToLower(NormalizeModelNameDashes(model))
 	if strings.HasPrefix(model, "claude-") {
 		model = strings.ReplaceAll(model, ".", "-")
 	}
@@ -94,6 +194,7 @@ type channelCache struct {
 	// 热路径查找
 	pricingByGroupModel     map[channelModelKey]*ChannelModelPricing            // (groupID, platform, model) → 定价
 	wildcardByGroupPlatform map[channelGroupPlatformKey][]*wildcardPricingEntry // (groupID, platform) → 通配符定价（按配置顺序，先匹配先使用）
+	hasExplicitPricingByGP  map[channelGroupPlatformKey]bool                    // (groupID, platform) → 是否配置了显式定价条目
 	mappingByGroupModel     map[channelModelKey]string                          // (groupID, platform, model) → 映射目标
 	wildcardMappingByGP     map[channelGroupPlatformKey][]*wildcardMappingEntry // (groupID, platform) → 通配符映射（按配置顺序，先匹配先使用）
 	channelByGroupID        map[int64]*Channel                                  // groupID → 渠道
@@ -161,8 +262,10 @@ type ChannelCachePubSub interface {
 type ChannelService struct {
 	repo                 ChannelRepository
 	groupRepo            GroupRepository
+	accountRepo          AccountRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	pricingService       *PricingService // 用于「可用渠道」展示时回落到全局定价；可为 nil（测试场景）
+	billingService       *BillingService // 用于批量官方价预览与新模型自动定价的精确 USD 查询；可为 nil
 	cachePubSub          ChannelCachePubSub
 
 	cache   atomic.Value // *channelCache
@@ -176,6 +279,27 @@ type ChannelService struct {
 	refreshStateMu  sync.Mutex
 	refreshFailures int
 	refreshRetryAt  time.Time
+
+	syncGroupPricingMu sync.Mutex
+
+	onInvalidateMu sync.RWMutex
+	onInvalidate   []func()
+}
+
+// SetAccountRepository attaches AccountRepository for validating account_stats_pricing_rules
+// tenant ownership across main-site and subsite self-operated channels.
+func (s *ChannelService) SetAccountRepository(accountRepo AccountRepository) {
+	if s != nil {
+		s.accountRepo = accountRepo
+	}
+}
+
+// SetBillingService attaches BillingService for exact official USD pricing lookups
+// in batch official-pricing preview and automatic group-model pricing sync.
+func (s *ChannelService) SetBillingService(billingService *BillingService) {
+	if s != nil {
+		s.billingService = billingService
+	}
 }
 
 // NewChannelService 创建渠道服务实例。
@@ -294,6 +418,7 @@ func newEmptyChannelCache() *channelCache {
 	return &channelCache{
 		pricingByGroupModel:     make(map[channelModelKey]*ChannelModelPricing),
 		wildcardByGroupPlatform: make(map[channelGroupPlatformKey][]*wildcardPricingEntry),
+		hasExplicitPricingByGP:  make(map[channelGroupPlatformKey]bool),
 		mappingByGroupModel:     make(map[channelModelKey]string),
 		wildcardMappingByGP:     make(map[channelGroupPlatformKey][]*wildcardMappingEntry),
 		channelByGroupID:        make(map[int64]*Channel),
@@ -315,6 +440,10 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 		pricingPlatform := pricing.Platform
 		gpKey := channelGroupPlatformKey{groupID: gid, platform: pricingPlatform}
 		for _, model := range pricing.Models {
+			if strings.TrimSpace(model) == "" {
+				continue
+			}
+			cache.hasExplicitPricingByGP[gpKey] = true
 			if strings.HasSuffix(model, "*") {
 				prefix := normalizeChannelPricingModelName(strings.TrimSuffix(model, "*"))
 				cache.wildcardByGroupPlatform[gpKey] = append(cache.wildcardByGroupPlatform[gpKey], &wildcardPricingEntry{
@@ -329,6 +458,28 @@ func expandPricingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 	}
 }
 
+// preferMappingSourceKey deterministically chooses which raw source key wins
+// when two distinct persisted keys normalize to the same lowercase cache key
+// (e.g. "qwen-foo" vs "qwen\u2011foo"):
+//  1. Prefer an already-normalized ASCII key over a Unicode-dash/padded variant.
+//  2. Prefer exact lowercase ASCII over mixed-case.
+//  3. Break remaining ties lexicographically.
+func preferMappingSourceKey(candidateRaw, existingRaw string) bool {
+	candNorm := NormalizeModelNameDashes(candidateRaw)
+	existNorm := NormalizeModelNameDashes(existingRaw)
+	candASCII := candidateRaw == candNorm
+	existASCII := existingRaw == existNorm
+	if candASCII != existASCII {
+		return candASCII
+	}
+	candLower := candidateRaw == strings.ToLower(candNorm)
+	existLower := existingRaw == strings.ToLower(existNorm)
+	if candLower != existLower {
+		return candLower
+	}
+	return candidateRaw < existingRaw
+}
+
 // expandMappingToCache 将渠道的模型映射展开到缓存（按分组+平台维度）。
 // 各平台严格独立：antigravity 分组只匹配 antigravity 映射。
 func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform string) {
@@ -339,15 +490,57 @@ func expandMappingToCache(cache *channelCache, ch *Channel, gid int64, platform 
 		}
 		// 使用映射条目的原始平台作为缓存 key，防止跨平台同名映射冲突
 		gpKey := channelGroupPlatformKey{groupID: gid, platform: mappingPlatform}
-		for src, dst := range platformMapping {
-			if strings.HasSuffix(src, "*") {
-				prefix := strings.ToLower(strings.TrimSuffix(src, "*"))
+		rawKeys := make([]string, 0, len(platformMapping))
+		for src := range platformMapping {
+			rawKeys = append(rawKeys, src)
+		}
+		sort.Strings(rawKeys)
+
+		chosenExact := make(map[string]string, len(rawKeys))
+		chosenWildcardIdx := make(map[string]int)
+		chosenWildcardRaw := make(map[string]string)
+
+		for _, src := range rawKeys {
+			dst := platformMapping[src]
+			normSrc := NormalizeModelNameDashes(src)
+			if strings.HasSuffix(normSrc, "*") {
+				prefix := strings.ToLower(strings.TrimSuffix(normSrc, "*"))
+				if prevRaw, exists := chosenWildcardRaw[prefix]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenWildcardRaw[prefix] = src
+						cache.wildcardMappingByGP[gpKey][chosenWildcardIdx[prefix]].target = dst
+					}
+					slog.Warn("channel model mapping wildcard key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_prefix", prefix, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenWildcardRaw[prefix] = src
+				chosenWildcardIdx[prefix] = len(cache.wildcardMappingByGP[gpKey])
 				cache.wildcardMappingByGP[gpKey] = append(cache.wildcardMappingByGP[gpKey], &wildcardMappingEntry{
 					prefix: prefix,
 					target: dst,
 				})
 			} else {
-				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: strings.ToLower(src)}
+				normLower := strings.ToLower(normSrc)
+				key := channelModelKey{groupID: gid, platform: mappingPlatform, model: normLower}
+				if prevRaw, exists := chosenExact[normLower]; exists {
+					keepCandidate := preferMappingSourceKey(src, prevRaw)
+					kept, ignored := prevRaw, src
+					if keepCandidate {
+						kept, ignored = src, prevRaw
+						chosenExact[normLower] = src
+						cache.mappingByGroupModel[key] = dst
+					}
+					slog.Warn("channel model mapping key collision after unicode dash normalization",
+						"channel_id", ch.ID, "group_id", gid, "platform", mappingPlatform,
+						"normalized_key", normLower, "kept_key", kept, "ignored_key", ignored)
+					continue
+				}
+				chosenExact[normLower] = src
 				cache.mappingByGroupModel[key] = dst
 			}
 		}
@@ -495,12 +688,57 @@ func (s *ChannelService) invalidateCache() {
 	s.notifyCacheUpdate()
 }
 
+// OnCacheInvalidate registers a listener invoked whenever the channel cache
+// is cleared locally or via cross-instance Redis Pub/Sub invalidation.
+func (s *ChannelService) OnCacheInvalidate(fn func()) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.onInvalidateMu.Lock()
+	s.onInvalidate = append(s.onInvalidate, fn)
+	s.onInvalidateMu.Unlock()
+}
+
+func (s *ChannelService) notifyInvalidateListeners() {
+	if s == nil {
+		return
+	}
+	s.onInvalidateMu.RLock()
+	listeners := append([]func(){}, s.onInvalidate...)
+	s.onInvalidateMu.RUnlock()
+	for _, fn := range listeners {
+		if fn == nil {
+			continue
+		}
+		func(listener func()) {
+			defer func() {
+				_ = recover()
+			}()
+			listener()
+		}(fn)
+	}
+}
+
+// NotifyCacheInvalidated invokes local cache-invalidation listeners and
+// broadcasts a cross-instance invalidation signal without forcing a
+// synchronous channel cache rebuild on the caller. Used when related catalog
+// metadata (such as groups) mutates and downstream caches like ModelPlazaService
+// must invalidate immediately across all replicas.
+func (s *ChannelService) NotifyCacheInvalidated() {
+	if s == nil {
+		return
+	}
+	s.notifyInvalidateListeners()
+	s.notifyCacheUpdate()
+}
+
 // clearCache clears only the in-process snapshot. Keeping this separate from
 // invalidateCache prevents notifications received from Redis from being
 // published again in a loop.
 func (s *ChannelService) clearCache() {
 	s.cache.Store((*channelCache)(nil))
 	s.cacheSF.Forget("channel_cache")
+	s.notifyInvalidateListeners()
 }
 
 func (s *ChannelService) notifyCacheUpdate() {
@@ -568,6 +806,7 @@ func lookupPricingAcrossPlatforms(cache *channelCache, groupID int64, groupPlatf
 // lookupMappingAcrossPlatforms 在分组平台内查找模型映射。
 // 逻辑与 lookupPricingAcrossPlatforms 相同：先精确查找，再通配符。
 func lookupMappingAcrossPlatforms(cache *channelCache, groupID int64, groupPlatform, modelLower string) string {
+	modelLower = strings.ToLower(NormalizeModelNameDashes(modelLower))
 	for _, p := range matchingPlatforms(groupPlatform) {
 		key := channelModelKey{groupID: groupID, platform: p, model: modelLower}
 		if mapped, ok := cache.mappingByGroupModel[key]; ok {
@@ -595,6 +834,81 @@ func (s *ChannelService) GetChannelForGroup(ctx context.Context, groupID int64) 
 	}
 
 	return ch.Clone(), nil
+}
+
+const (
+	maxBillingInfoModelTimePricingEntries = 100
+	maxBillingInfoModelTimePricingBytes   = 48 * 1024
+)
+
+// GetGroupModelTimePricing 返回指定分组在活跃渠道下生效的模型级分时倍率映射。
+// 仅返回校验通过且包含非空时段的规则；按模型名小写去重并限制返回条目与序列化字节上限，
+// 供 /v1/sub2api/billing?include_time_pricing=1 向已鉴权下游站点同步上游峰谷定价使用。
+func (s *ChannelService) GetGroupModelTimePricing(ctx context.Context, groupID int64, platform string) map[string]*ChannelTimePricing {
+	matched, _ := s.GetGroupModelTimePricingWithExemptions(ctx, groupID, platform)
+	return matched
+}
+
+// GetGroupModelTimePricingWithExemptions 同时返回有分时倍率的模型映射，以及渠道中
+// 显式配置了精确规则但未配置分时倍率的模型列表（用于避免下游通配符规则误覆盖精确豁免模型）。
+func (s *ChannelService) GetGroupModelTimePricingWithExemptions(ctx context.Context, groupID int64, platform string) (map[string]*ChannelTimePricing, []string) {
+	if s == nil || groupID <= 0 {
+		return nil, nil
+	}
+	ch, err := s.GetChannelForGroup(ctx, groupID)
+	if err != nil || ch == nil || !ch.IsActive() {
+		return nil, nil
+	}
+	platformNorm := strings.ToLower(strings.TrimSpace(platform))
+	out := make(map[string]*ChannelTimePricing)
+	unscheduledSeen := make(map[string]struct{})
+	var unscheduled []string
+	estimatedBytes := 2
+	for i := range ch.ModelPricing {
+		entry := &ch.ModelPricing[i]
+		entryPlatform := strings.ToLower(strings.TrimSpace(entry.Platform))
+		if platformNorm != "" && platformNorm != PlatformComposite && entryPlatform != "" && entryPlatform != platformNorm {
+			continue
+		}
+		for _, rawModel := range entry.Models {
+			model := strings.TrimSpace(rawModel)
+			if model == "" {
+				continue
+			}
+			var tp *ChannelTimePricing
+			if entry.TimePricing != nil && len(entry.TimePricing.Periods) > 0 {
+				tp = entry.TimePricing
+			} else if ch.DomesticOfficialPeakEnabled && (entry.BillingMode == "" || entry.BillingMode == BillingModeToken) {
+				tp = LookupDomesticOfficialTimePricing(model, entry.Platform)
+			}
+			if tp == nil || len(tp.Periods) == 0 || validateChannelTimePricing(tp) != nil {
+				if !strings.HasSuffix(model, "*") && len(unscheduled) < maxBillingInfoModelTimePricingEntries {
+					norm := normalizeChannelPricingModelName(model)
+					if _, exists := unscheduledSeen[norm]; !exists {
+						unscheduledSeen[norm] = struct{}{}
+						unscheduled = append(unscheduled, model)
+					}
+				}
+				continue
+			}
+			if len(out) >= maxBillingInfoModelTimePricingEntries {
+				continue
+			}
+			if _, exists := out[model]; exists {
+				continue
+			}
+			entryBytes := len(model) + len(tp.Timezone) + len(tp.Periods)*64 + 48
+			if estimatedBytes+entryBytes > maxBillingInfoModelTimePricingBytes {
+				continue
+			}
+			estimatedBytes += entryBytes
+			out[model] = cloneChannelTimePricing(tp)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, unscheduled
 }
 
 // ResponseModelExposedChannels 返回给定渠道 ID 中开启了"向用户显示实际响应模型"的集合。
@@ -655,6 +969,7 @@ func (s *ChannelService) lookupGroupChannel(ctx context.Context, groupID int64) 
 
 // GetChannelModelPricing 获取指定分组+模型的渠道定价（热路径 O(1)）。
 // 各平台严格独立，只在本平台内查找定价。
+// 若渠道启用了国产模型默认定价/官方峰谷规则，则在无显式规则覆盖时自动回落官方人民币目录并换算为余额单位。
 func (s *ChannelService) GetChannelModelPricing(ctx context.Context, groupID int64, model string) *ChannelModelPricing {
 	lk, err := s.lookupGroupChannel(ctx, groupID)
 	if err != nil {
@@ -667,12 +982,24 @@ func (s *ChannelService) GetChannelModelPricing(ctx context.Context, groupID int
 
 	modelLower := strings.ToLower(model)
 	pricing := lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower)
-	if pricing == nil {
-		return nil
+	if pricing != nil {
+		cp := pricing.Clone()
+		if lk.channel.DomesticOfficialPeakEnabled && cp.TimePricing == nil &&
+			(cp.BillingMode == "" || cp.BillingMode == BillingModeToken) {
+			if officialTP := LookupDomesticOfficialTimePricing(model, lk.platform); officialTP != nil {
+				cp.TimePricing = officialTP
+			}
+		}
+		return ConvertChannelPricingToBalanceUnits(&cp, lk.channel.DomesticCNYExchangeRate)
 	}
 
-	cp := pricing.Clone()
-	return &cp
+	if lk.channel.DomesticDefaultPricingEnabled {
+		if fallback := BuildChannelModelPricingFromDomesticDefault(lk.channel, lk.platform, model); fallback != nil {
+			return fallback
+		}
+	}
+
+	return nil
 }
 
 // ResolveChannelMapping 解析渠道级模型映射（热路径 O(1)）
@@ -736,8 +1063,22 @@ func resolveMapping(lk *channelLookup, groupID int64, model string) ChannelMappi
 	return result
 }
 
+func hasExplicitPricingAcrossPlatforms(cache *channelCache, groupID int64, platform string) bool {
+	if cache == nil {
+		return false
+	}
+	for _, p := range matchingPlatforms(platform) {
+		if cache.hasExplicitPricingByGP[channelGroupPlatformKey{groupID: groupID, platform: p}] {
+			return true
+		}
+	}
+	return false
+}
+
 // checkRestricted 基于已查找的渠道信息检查模型是否被限制。
-// 只在本平台的定价列表中查找。
+// 优先在本平台的显式定价列表中查找；若渠道启用了国产默认官方价且该平台未配置任何显式定价条目，
+// 则自动放行命中国产官方定价目录且厂商匹配当前平台的模型，避免开启默认价又勾选限制模型时全量 503。
+// 一旦该平台配置了显式定价条目，仍严格按显式定价列表放行。
 func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
 	if !lk.channel.RestrictModels {
 		return false
@@ -746,6 +1087,11 @@ func checkRestricted(lk *channelLookup, groupID int64, model string) bool {
 	// 使用与查找定价相同的跨平台逻辑
 	if lookupPricingAcrossPlatforms(lk.cache, groupID, lk.platform, modelLower) != nil {
 		return false
+	}
+	if lk.channel.DomesticDefaultPricingEnabled && !hasExplicitPricingAcrossPlatforms(lk.cache, groupID, lk.platform) {
+		if spec, ok := LookupDomesticOfficialPricing(model); ok && spec != nil && domesticVendorMatchesPlatform(spec.Vendor, lk.platform) {
+			return false
+		}
 	}
 	return true
 }
@@ -789,19 +1135,78 @@ func validateChannelConfig(pricing []ChannelModelPricing, mapping map[string]map
 	return validateNoConflictingMappings(mapping)
 }
 
-// validatePricingEntries 校验定价条目（冲突检测 + 区间校验 + 计费模式校验），
+func hasAnyConfiguredModelPricing(pricing []ChannelModelPricing) bool {
+	for i := range pricing {
+		for _, m := range pricing[i].Models {
+			if strings.TrimSpace(m) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// validateChannelRestrictionConfig rejects active channels that enable RestrictModels
+// with zero explicit ModelPricing rules and DomesticDefaultPricingEnabled disabled,
+// because such a channel would unconditionally reject 100% of requests with 503.
+func validateChannelRestrictionConfig(ch *Channel) error {
+	if ch == nil || ch.Status == StatusDisabled || !ch.RestrictModels {
+		return nil
+	}
+	if !hasAnyConfiguredModelPricing(ch.ModelPricing) && !ch.DomesticDefaultPricingEnabled {
+		return infraerrors.BadRequest(
+			"CHANNEL_RESTRICT_MODELS_EMPTY_PRICING",
+			"restrict_models requires at least one model_pricing rule or domestic_default_pricing_enabled",
+		)
+	}
+	return nil
+}
+
+// validatePricingEntries 校验定价条目（冲突检测 + 区间校验 + 计费模式校验 + 币种/视频定价校验），
 // 同时用于主渠道定价和 account_stats_pricing_rules 的内部定价。
 func validatePricingEntries(pricing []ChannelModelPricing) error {
+	for i := range pricing {
+		pricing[i].Models = normalizeModelNameSlice(pricing[i].Models)
+	}
 	if err := validateNoConflictingModels(pricing); err != nil {
 		return err
 	}
 	if err := validatePricingIntervals(pricing); err != nil {
 		return err
 	}
+	if err := validatePricingCurrencyAndVideo(pricing); err != nil {
+		return err
+	}
 	if err := validatePricingBillingMode(pricing); err != nil {
 		return err
 	}
 	return validatePricingTimePricing(pricing)
+}
+
+func validatePricingCurrencyAndVideo(pricing []ChannelModelPricing) error {
+	for i := range pricing {
+		curr, err := NormalizePricingCurrency(pricing[i].PricingCurrency)
+		if err != nil {
+			return err
+		}
+		pricing[i].PricingCurrency = curr
+		if err := ValidateCNYExchangeRate("cny_exchange_rate", pricing[i].CNYExchangeRate); err != nil {
+			return err
+		}
+		if pricing[i].VideoPricing != nil {
+			if pricing[i].VideoPricing.IsEmpty() {
+				pricing[i].VideoPricing = nil
+				continue
+			}
+			if pricing[i].BillingMode != BillingModeVideo {
+				return infraerrors.BadRequest("VIDEO_PRICING_UNSUPPORTED_MODE", "video_pricing is only supported when billing_mode is video")
+			}
+			if err := ValidateChannelVideoPricing(pricing[i].VideoPricing); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func validatePricingTimePricing(pricing []ChannelModelPricing) error {
@@ -833,6 +1238,14 @@ func validateAccountStatsPricingRules(rules []AccountStatsPricingRule) error {
 				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
 					infraerrors.BadRequest("ACCOUNT_STATS_TIME_PRICING_UNSUPPORTED", "account stats pricing does not support time pricing"))
 			}
+			if strings.EqualFold(strings.TrimSpace(pricing.PricingCurrency), PricingCurrencyCNY) || pricing.CNYExchangeRate != nil {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_CURRENCY_UNSUPPORTED", "account stats pricing does not support non-USD currency"))
+			}
+			if pricing.BillingMode == BillingModeVideo || (pricing.VideoPricing != nil && !pricing.VideoPricing.IsEmpty()) {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_VIDEO_PRICING_UNSUPPORTED", "account stats pricing does not support video pricing"))
+			}
 		}
 		if err := validatePricingEntries(rules[i].Pricing); err != nil {
 			return fmt.Errorf("account stats pricing rule #%d: %w", i+1, err)
@@ -859,10 +1272,19 @@ func validatePricingBillingMode(pricing []ChannelModelPricing) error {
 
 func checkBillingModeRequirements(p ChannelModelPricing) error {
 	if p.BillingMode == BillingModePerRequest || p.BillingMode == BillingModeImage || p.BillingMode == BillingModeVideo {
-		if p.PerRequestPrice == nil && len(p.Intervals) == 0 {
+		hasCatchAllVideoTier := false
+		if p.BillingMode == BillingModeVideo && p.VideoPricing != nil {
+			for _, tier := range p.VideoPricing.DurationTiers {
+				if strings.TrimSpace(tier.Resolution) == "" && tier.DurationSeconds == 0 && tier.WithAudio == nil {
+					hasCatchAllVideoTier = true
+					break
+				}
+			}
+		}
+		if p.PerRequestPrice == nil && len(p.Intervals) == 0 && !hasCatchAllVideoTier {
 			return infraerrors.BadRequest(
 				"BILLING_MODE_MISSING_PRICE",
-				"per-request price or intervals required for per_request/image billing mode",
+				"per-request price or intervals required for per_request/image/video billing mode",
 			)
 		}
 	}
@@ -929,39 +1351,189 @@ func formatMaxTokens(max *int) string {
 
 // --- CRUD ---
 
-// Create 创建渠道
-func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) (*Channel, error) {
-	exists, err := s.repo.ExistsByName(ctx, input.Name)
-	if err != nil {
-		return nil, fmt.Errorf("check channel exists: %w", err)
+func sameChannelSubsiteScope(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
 	}
-	if exists {
-		return nil, ErrChannelExists
+	if a != nil && b != nil {
+		return *a == *b
+	}
+	return false
+}
+
+func (s *ChannelService) scopedRepo() SubsiteScopedChannelRepository {
+	if s == nil || s.repo == nil {
+		return nil
+	}
+	scoped, _ := s.repo.(SubsiteScopedChannelRepository)
+	return scoped
+}
+
+func (s *ChannelService) validateChannelTenantBindings(
+	ctx context.Context,
+	subsiteID *int64,
+	groupIDs []int64,
+	rules []AccountStatsPricingRule,
+) error {
+	groupSet := make(map[int64]struct{}, len(groupIDs))
+	allGroupIDs := make([]int64, 0, len(groupIDs))
+	addGroupID := func(gid int64) {
+		if _, seen := groupSet[gid]; seen {
+			return
+		}
+		groupSet[gid] = struct{}{}
+		allGroupIDs = append(allGroupIDs, gid)
+	}
+	for _, gid := range groupIDs {
+		addGroupID(gid)
+	}
+	accountSet := make(map[int64]struct{})
+	allAccountIDs := make([]int64, 0)
+	for _, rule := range rules {
+		for _, gid := range rule.GroupIDs {
+			addGroupID(gid)
+		}
+		for _, aid := range rule.AccountIDs {
+			if _, seen := accountSet[aid]; seen {
+				continue
+			}
+			accountSet[aid] = struct{}{}
+			allAccountIDs = append(allAccountIDs, aid)
+		}
 	}
 
+	if len(allGroupIDs) > 0 {
+		if subsiteID != nil && *subsiteID <= 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
+		if subsiteID != nil && s.groupRepo == nil {
+			return ErrServiceUnavailable
+		}
+		if s.groupRepo != nil {
+			for _, gid := range allGroupIDs {
+				if gid <= 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+				grp, err := s.groupRepo.GetByIDLite(ctx, gid)
+				if err != nil {
+					if errors.Is(err, ErrGroupNotFound) {
+						if subsiteID != nil {
+							return ErrSubsiteSelfOperatedIsolation
+						}
+						return err
+					}
+					return fmt.Errorf("validate channel group %d: %w", gid, err)
+				}
+				if subsiteID != nil {
+					if grp == nil || grp.SubsiteID == nil || *grp.SubsiteID != *subsiteID {
+						return ErrSubsiteSelfOperatedIsolation
+					}
+				} else if grp != nil && grp.SubsiteID != nil && *grp.SubsiteID > 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+			}
+		}
+	}
+
+	if len(allAccountIDs) > 0 {
+		if subsiteID != nil && *subsiteID <= 0 {
+			return ErrSubsiteSelfOperatedIsolation
+		}
+		if subsiteID != nil && s.accountRepo == nil {
+			return ErrServiceUnavailable
+		}
+		if s.accountRepo != nil {
+			for _, aid := range allAccountIDs {
+				if aid <= 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+				acc, err := s.accountRepo.GetByID(ctx, aid)
+				if err != nil {
+					if errors.Is(err, ErrAccountNotFound) {
+						if subsiteID != nil {
+							return ErrSubsiteSelfOperatedIsolation
+						}
+						return err
+					}
+					return fmt.Errorf("validate channel account %d: %w", aid, err)
+				}
+				if subsiteID != nil {
+					if acc == nil || acc.SubsiteID == nil || *acc.SubsiteID != *subsiteID {
+						return ErrSubsiteSelfOperatedIsolation
+					}
+				} else if acc != nil && acc.SubsiteID != nil && *acc.SubsiteID > 0 {
+					return ErrSubsiteSelfOperatedIsolation
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+// Create 创建渠道
+func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) (*Channel, error) {
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	if input.SubsiteID != nil && *input.SubsiteID > 0 {
+		return s.CreateForSubsite(ctx, *input.SubsiteID, input)
+	}
+	if scoped := s.scopedRepo(); scoped != nil {
+		exists, err := scoped.ExistsByNameInScope(ctx, nil, input.Name, 0)
+		if err != nil {
+			return nil, fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return nil, ErrChannelExists
+		}
+	} else {
+		exists, err := s.repo.ExistsByName(ctx, input.Name)
+		if err != nil {
+			return nil, fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return nil, ErrChannelExists
+		}
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, nil, input.GroupIDs, input.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
 	if err := s.checkGroupConflicts(ctx, 0, input.GroupIDs); err != nil {
 		return nil, err
 	}
 
 	channel := &Channel{
-		Name:                       input.Name,
-		Description:                input.Description,
-		Status:                     StatusActive,
-		BillingModelSource:         input.BillingModelSource,
-		RestrictModels:             input.RestrictModels,
-		GroupIDs:                   input.GroupIDs,
-		ModelPricing:               input.ModelPricing,
-		ModelMapping:               input.ModelMapping,
-		Features:                   input.Features,
-		FeaturesConfig:             input.FeaturesConfig,
-		ApplyPricingToAccountStats: input.ApplyPricingToAccountStats,
-		AccountStatsPricingRules:   input.AccountStatsPricingRules,
+		SubsiteID:                     nil,
+		Name:                          input.Name,
+		Description:                   input.Description,
+		Status:                        StatusActive,
+		BillingModelSource:            input.BillingModelSource,
+		RestrictModels:                input.RestrictModels,
+		GroupIDs:                      input.GroupIDs,
+		ModelPricing:                  input.ModelPricing,
+		ModelMapping:                  input.ModelMapping,
+		Features:                      input.Features,
+		FeaturesConfig:                input.FeaturesConfig,
+		ApplyPricingToAccountStats:    input.ApplyPricingToAccountStats,
+		AccountStatsPricingRules:      input.AccountStatsPricingRules,
+		DomesticDefaultPricingEnabled: input.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       clonePricingFloat64(input.DomesticCNYExchangeRate),
+		DomesticOfficialPeakEnabled:   input.DomesticOfficialPeakEnabled,
 	}
 	channel.normalizeBillingModelSource()
 
+	if err := ValidateCNYExchangeRate("domestic_cny_exchange_rate", channel.DomesticCNYExchangeRate); err != nil {
+		return nil, err
+	}
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -971,18 +1543,28 @@ func (s *ChannelService) Create(ctx context.Context, input *CreateChannelInput) 
 	}
 
 	s.invalidateCache()
-	created, err := s.repo.GetByID(ctx, channel.ID)
+	created, err := s.GetByID(ctx, channel.ID)
 	if err != nil {
 		return nil, err
 	}
-	created.normalizeBillingModelSource()
 	return created, nil
 }
 
 // GetByID 获取渠道详情。返回前统一把空 BillingModelSource 回填为 ChannelMapped，
 // 让所有 handler 无需重复处理历史空值。
 func (s *ChannelService) GetByID(ctx context.Context, id int64) (*Channel, error) {
-	ch, err := s.repo.GetByID(ctx, id)
+	var (
+		ch  *Channel
+		err error
+	)
+	if scoped := s.scopedRepo(); scoped != nil {
+		ch, err = scoped.GetByIDForScope(ctx, id, nil)
+	} else {
+		ch, err = s.repo.GetByID(ctx, id)
+		if err == nil && ch != nil && ch.SubsiteID != nil {
+			return nil, ErrChannelNotFound
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -992,18 +1574,25 @@ func (s *ChannelService) GetByID(ctx context.Context, id int64) (*Channel, error
 
 // Update 更新渠道
 func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChannelInput) (*Channel, error) {
-	channel, err := s.repo.GetByID(ctx, id)
+	channel, err := s.GetByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, ErrChannelNotFound) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("get channel: %w", err)
 	}
 
-	if err := s.applyUpdateInput(ctx, channel, input); err != nil {
+	if err := s.applyUpdateInputForScope(ctx, channel, input, nil); err != nil {
 		return nil, err
 	}
 
 	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
 		return nil, err
 	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
 	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
 		return nil, err
 	}
@@ -1017,18 +1606,139 @@ func (s *ChannelService) Update(ctx context.Context, id int64, input *UpdateChan
 	s.invalidateCache()
 	s.invalidateAuthCacheForGroups(ctx, oldGroupIDs, channel.GroupIDs)
 
-	updated, err := s.repo.GetByID(ctx, id)
+	updated, err := s.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	updated.normalizeBillingModelSource()
 	return updated, nil
 }
 
-// applyUpdateInput 将更新请求的字段应用到渠道实体上。
-func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel, input *UpdateChannelInput) error {
+func channelSubsiteIDEqual(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+// pruneDeletedPreservedChannelBindings strips confirmed same-tenant soft-deleted
+// group/account IDs from bindings loaded from storage when the caller did not
+// explicitly modify those bindings, so deleting a same-tenant group or account
+// never wedges unrelated channel mutations (status toggle, duplicate) with
+// ErrSubsiteSelfOperatedIsolation. Cross-tenant rows (live OR soft-deleted),
+// non-positive IDs, and unknown IDs are NEVER pruned and always fail closed.
+func (s *ChannelService) pruneDeletedPreservedChannelBindings(
+	ctx context.Context,
+	subsiteID *int64,
+	pruneGroupIDs bool,
+	pruneRules bool,
+	groupIDs *[]int64,
+	rules *[]AccountStatsPricingRule,
+) error {
+	groupLookup, hasGroupLookup := s.groupRepo.(GroupTombstoneOwnerLookup)
+	accountLookup, hasAccountLookup := s.accountRepo.(AccountTombstoneOwnerLookup)
+
+	pruneGroupSlice := func(ids []int64) ([]int64, error) {
+		kept := make([]int64, 0, len(ids))
+		for _, gid := range ids {
+			if gid <= 0 {
+				kept = append(kept, gid)
+				continue
+			}
+			if _, err := s.groupRepo.GetByIDLite(ctx, gid); err != nil {
+				if errors.Is(err, ErrGroupNotFound) {
+					if hasGroupLookup && groupLookup != nil {
+						ownerSubsiteID, deleted, exists, lookupErr := groupLookup.GetOwnershipIncludingDeleted(ctx, gid)
+						if lookupErr != nil {
+							return nil, fmt.Errorf("inspect deleted channel group %d: %w", gid, lookupErr)
+						}
+						if exists {
+							if !channelSubsiteIDEqual(subsiteID, ownerSubsiteID) {
+								return nil, ErrSubsiteSelfOperatedIsolation
+							}
+							if deleted {
+								continue
+							}
+						}
+					}
+					// Unknown ID or repo without tombstone lookup: leave intact so validation fails closed.
+					kept = append(kept, gid)
+					continue
+				}
+				return nil, fmt.Errorf("prune deleted channel group %d: %w", gid, err)
+			}
+			kept = append(kept, gid)
+		}
+		return kept, nil
+	}
+
+	if pruneGroupIDs && groupIDs != nil && len(*groupIDs) > 0 && s.groupRepo != nil {
+		kept, err := pruneGroupSlice(*groupIDs)
+		if err != nil {
+			return err
+		}
+		*groupIDs = kept
+	}
+	if pruneRules && rules != nil && len(*rules) > 0 {
+		for i := range *rules {
+			if len((*rules)[i].GroupIDs) > 0 && s.groupRepo != nil {
+				keptGroups, err := pruneGroupSlice((*rules)[i].GroupIDs)
+				if err != nil {
+					return err
+				}
+				(*rules)[i].GroupIDs = keptGroups
+			}
+			if len((*rules)[i].AccountIDs) > 0 && s.accountRepo != nil {
+				keptAccounts := make([]int64, 0, len((*rules)[i].AccountIDs))
+				for _, aid := range (*rules)[i].AccountIDs {
+					if aid <= 0 {
+						keptAccounts = append(keptAccounts, aid)
+						continue
+					}
+					if _, err := s.accountRepo.GetByID(ctx, aid); err != nil {
+						if errors.Is(err, ErrAccountNotFound) {
+							if hasAccountLookup && accountLookup != nil {
+								ownerSubsiteID, deleted, exists, lookupErr := accountLookup.GetOwnershipIncludingDeleted(ctx, aid)
+								if lookupErr != nil {
+									return fmt.Errorf("inspect deleted channel rule account %d: %w", aid, lookupErr)
+								}
+								if exists {
+									if !channelSubsiteIDEqual(subsiteID, ownerSubsiteID) {
+										return ErrSubsiteSelfOperatedIsolation
+									}
+									if deleted {
+										continue
+									}
+								}
+							}
+							keptAccounts = append(keptAccounts, aid)
+							continue
+						}
+						return fmt.Errorf("prune deleted channel rule account %d: %w", aid, err)
+					}
+					keptAccounts = append(keptAccounts, aid)
+				}
+				(*rules)[i].AccountIDs = keptAccounts
+			}
+		}
+	}
+	return nil
+}
+
+// applyUpdateInputForScope 将更新请求的字段应用到渠道实体上，并按租户作用域校验名称唯一性。
+func (s *ChannelService) applyUpdateInputForScope(ctx context.Context, channel *Channel, input *UpdateChannelInput, subsiteID *int64) error {
 	if input.Name != "" && input.Name != channel.Name {
-		exists, err := s.repo.ExistsByNameExcluding(ctx, input.Name, channel.ID)
+		var (
+			exists bool
+			err    error
+		)
+		if scoped := s.scopedRepo(); scoped != nil {
+			exists, err = scoped.ExistsByNameInScope(ctx, subsiteID, input.Name, channel.ID)
+		} else {
+			exists, err = s.repo.ExistsByNameExcluding(ctx, input.Name, channel.ID)
+		}
 		if err != nil {
 			return fmt.Errorf("check channel exists: %w", err)
 		}
@@ -1050,9 +1760,6 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 		channel.Features = *input.Features
 	}
 	if input.GroupIDs != nil {
-		if err := s.checkGroupConflicts(ctx, channel.ID, *input.GroupIDs); err != nil {
-			return err
-		}
 		channel.GroupIDs = *input.GroupIDs
 	}
 	if input.ModelPricing != nil {
@@ -1065,7 +1772,11 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 		channel.BillingModelSource = input.BillingModelSource
 	}
 	if input.FeaturesConfig != nil {
-		channel.FeaturesConfig = input.FeaturesConfig
+		if subsiteID == nil {
+			channel.FeaturesConfig = mergeWebSearchEmulationDimensions(channel.FeaturesConfig, input.FeaturesConfig)
+		} else {
+			channel.FeaturesConfig = mergeSubsiteFeaturesConfig(channel.FeaturesConfig, input.FeaturesConfig)
+		}
 	}
 	if input.ApplyPricingToAccountStats != nil {
 		channel.ApplyPricingToAccountStats = *input.ApplyPricingToAccountStats
@@ -1073,7 +1784,96 @@ func (s *ChannelService) applyUpdateInput(ctx context.Context, channel *Channel,
 	if input.AccountStatsPricingRules != nil {
 		channel.AccountStatsPricingRules = *input.AccountStatsPricingRules
 	}
+	if input.DomesticDefaultPricingEnabled != nil {
+		channel.DomesticDefaultPricingEnabled = *input.DomesticDefaultPricingEnabled
+	}
+	if input.DomesticOfficialPeakEnabled != nil {
+		channel.DomesticOfficialPeakEnabled = *input.DomesticOfficialPeakEnabled
+	}
+	if input.DomesticCNYExchangeRateSet {
+		if input.DomesticCNYExchangeRate == nil {
+			channel.DomesticCNYExchangeRate = nil
+		} else {
+			if err := ValidateCNYExchangeRate("domestic_cny_exchange_rate", input.DomesticCNYExchangeRate); err != nil {
+				return err
+			}
+			channel.DomesticCNYExchangeRate = clonePricingFloat64(input.DomesticCNYExchangeRate)
+		}
+	} else if input.DomesticCNYExchangeRate != nil {
+		if err := ValidateCNYExchangeRate("domestic_cny_exchange_rate", input.DomesticCNYExchangeRate); err != nil {
+			return err
+		}
+		channel.DomesticCNYExchangeRate = clonePricingFloat64(input.DomesticCNYExchangeRate)
+	}
+	if input.GroupIDs == nil || input.AccountStatsPricingRules == nil {
+		if err := s.pruneDeletedPreservedChannelBindings(
+			ctx,
+			subsiteID,
+			input.GroupIDs == nil,
+			input.AccountStatsPricingRules == nil,
+			&channel.GroupIDs,
+			&channel.AccountStatsPricingRules,
+		); err != nil {
+			return err
+		}
+	}
+	// Validate tenant ownership BEFORE checking group conflicts in other channels so
+	// cross-tenant group IDs always fail with ErrSubsiteSelfOperatedIsolation (403)
+	// rather than leaking cross-tenant binding state via ErrGroupAlreadyInChannel (409).
+	if err := s.validateChannelTenantBindings(ctx, subsiteID, channel.GroupIDs, channel.AccountStatsPricingRules); err != nil {
+		return err
+	}
+	if input.GroupIDs != nil {
+		if err := s.checkGroupConflicts(ctx, channel.ID, channel.GroupIDs); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// mergeWebSearchEmulationDimensions preserves per-platform dimensions under
+// features_config.web_search_emulation across channel updates.
+//
+// Rules:
+//   - key present with non-empty map: request dimensions win, missing dimensions inherit from existing;
+//   - key absent from request: inherit existing map copy so clients unaware of other platforms do not wipe them;
+//   - explicit empty object {} or nil: treated as clear and replaces the value.
+func mergeWebSearchEmulationDimensions(existing, incoming map[string]any) map[string]any {
+	if incoming == nil {
+		return nil
+	}
+	current, _ := existing[featureKeyWebSearchEmulation].(map[string]any)
+	rawIncoming, present := incoming[featureKeyWebSearchEmulation]
+	incomingDims, incomingIsMap := rawIncoming.(map[string]any)
+
+	if !present && len(current) > 0 {
+		return withWebSearchEmulationKey(incoming, current)
+	}
+	if !incomingIsMap || len(current) == 0 || len(incomingDims) == 0 {
+		return incoming
+	}
+
+	merged := make(map[string]any, len(incomingDims)+len(current))
+	for platform, value := range current {
+		merged[platform] = value
+	}
+	for platform, value := range incomingDims {
+		merged[platform] = value
+	}
+	return withWebSearchEmulationKey(incoming, merged)
+}
+
+func withWebSearchEmulationKey(incoming, value map[string]any) map[string]any {
+	out := make(map[string]any, len(incoming)+1)
+	for key, item := range incoming {
+		out[key] = item
+	}
+	copied := make(map[string]any, len(value))
+	for platform, item := range value {
+		copied[platform] = item
+	}
+	out[featureKeyWebSearchEmulation] = copied
+	return out
 }
 
 // checkGroupConflicts 检查待关联的分组是否已属于其他渠道。
@@ -1123,13 +1923,25 @@ func (s *ChannelService) invalidateAuthCacheForGroups(ctx context.Context, group
 
 // Delete 删除渠道
 func (s *ChannelService) Delete(ctx context.Context, id int64) error {
+	scoped := s.scopedRepo()
+	if scoped != nil {
+		if _, err := scoped.GetByIDForScope(ctx, id, nil); err != nil {
+			return err
+		}
+	}
 	groupIDs, err := s.repo.GetGroupIDs(ctx, id)
 	if err != nil {
 		slog.Warn("failed to get group IDs before delete", "channel_id", id, "error", err)
 	}
 
-	if err := s.repo.Delete(ctx, id); err != nil {
-		return fmt.Errorf("delete channel: %w", err)
+	if scoped != nil {
+		if err := scoped.DeleteForScope(ctx, id, nil); err != nil {
+			return fmt.Errorf("delete channel: %w", err)
+		}
+	} else {
+		if err := s.repo.Delete(ctx, id); err != nil {
+			return fmt.Errorf("delete channel: %w", err)
+		}
 	}
 
 	s.invalidateCache()
@@ -1140,7 +1952,16 @@ func (s *ChannelService) Delete(ctx context.Context, id int64) error {
 
 // List 获取渠道列表
 func (s *ChannelService) List(ctx context.Context, params pagination.PaginationParams, status, search string) ([]Channel, *pagination.PaginationResult, error) {
-	channels, res, err := s.repo.List(ctx, params, status, search)
+	var (
+		channels []Channel
+		res      *pagination.PaginationResult
+		err      error
+	)
+	if scoped := s.scopedRepo(); scoped != nil {
+		channels, res, err = scoped.ListByScope(ctx, nil, params, status, search)
+	} else {
+		channels, res, err = s.repo.List(ctx, params, status, search)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1148,6 +1969,405 @@ func (s *ChannelService) List(ctx context.Context, params pagination.PaginationP
 		channels[i].normalizeBillingModelSource()
 	}
 	return channels, res, nil
+}
+
+// --- Subsite Self-Operated Channel CRUD ---
+
+func (s *ChannelService) ListForSubsite(
+	ctx context.Context,
+	subsiteID int64,
+	params pagination.PaginationParams,
+	status, search string,
+) ([]Channel, *pagination.PaginationResult, error) {
+	if subsiteID <= 0 {
+		return nil, nil, ErrSubsiteSelfOperatedIsolation
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	channels, res, err := scoped.ListByScope(ctx, &subID, params, status, search)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range channels {
+		channels[i].normalizeBillingModelSource()
+	}
+	return channels, res, nil
+}
+
+func (s *ChannelService) GetByIDForSubsite(ctx context.Context, subsiteID, id int64) (*Channel, error) {
+	if subsiteID <= 0 || id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	ch, err := scoped.GetByIDForScope(ctx, id, &subID)
+	if err != nil {
+		return nil, err
+	}
+	ch.normalizeBillingModelSource()
+	return ch, nil
+}
+
+func (s *ChannelService) CreateForSubsite(ctx context.Context, subsiteID int64, input *CreateChannelInput) (*Channel, error) {
+	if subsiteID <= 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	exists, err := scoped.ExistsByNameInScope(ctx, &subID, input.Name, 0)
+	if err != nil {
+		return nil, fmt.Errorf("check channel exists: %w", err)
+	}
+	if exists {
+		return nil, ErrChannelExists
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, &subID, input.GroupIDs, input.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+	if err := s.checkGroupConflicts(ctx, 0, input.GroupIDs); err != nil {
+		return nil, err
+	}
+
+	channel := &Channel{
+		SubsiteID:                     &subID,
+		Name:                          input.Name,
+		Description:                   input.Description,
+		Status:                        StatusActive,
+		BillingModelSource:            input.BillingModelSource,
+		RestrictModels:                input.RestrictModels,
+		GroupIDs:                      input.GroupIDs,
+		ModelPricing:                  input.ModelPricing,
+		ModelMapping:                  input.ModelMapping,
+		Features:                      input.Features,
+		FeaturesConfig:                SanitizeSubsiteFeaturesConfig(input.FeaturesConfig),
+		ApplyPricingToAccountStats:    input.ApplyPricingToAccountStats,
+		AccountStatsPricingRules:      input.AccountStatsPricingRules,
+		DomesticDefaultPricingEnabled: input.DomesticDefaultPricingEnabled,
+		DomesticCNYExchangeRate:       clonePricingFloat64(input.DomesticCNYExchangeRate),
+		DomesticOfficialPeakEnabled:   input.DomesticOfficialPeakEnabled,
+	}
+	channel.normalizeBillingModelSource()
+
+	if err := ValidateCNYExchangeRate("domestic_cny_exchange_rate", channel.DomesticCNYExchangeRate); err != nil {
+		return nil, err
+	}
+	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
+	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.Create(ctx, channel); err != nil {
+		return nil, fmt.Errorf("create subsite channel: %w", err)
+	}
+
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, channel.GroupIDs)
+	return s.GetByIDForSubsite(ctx, subID, channel.ID)
+}
+
+func (s *ChannelService) UpdateForSubsite(ctx context.Context, subsiteID, id int64, input *UpdateChannelInput) (*Channel, error) {
+	if subsiteID <= 0 || id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	if input == nil {
+		return nil, infraerrors.BadRequest("VALIDATION_ERROR", "channel input is required")
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	subID := subsiteID
+	channel, err := scoped.GetByIDForScope(ctx, id, &subID)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.applyUpdateInputForScope(ctx, channel, input, &subID); err != nil {
+		return nil, err
+	}
+	channel.SubsiteID = &subID
+
+	if err := validateChannelConfig(channel.ModelPricing, channel.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateChannelRestrictionConfig(channel); err != nil {
+		return nil, err
+	}
+	channel.ModelMapping = normalizeChannelModelMappingKeys(channel.ModelMapping)
+	if err := validateAccountStatsPricingRules(channel.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	oldGroupIDs := s.getOldGroupIDs(ctx, id)
+
+	if err := s.repo.Update(ctx, channel); err != nil {
+		return nil, fmt.Errorf("update subsite channel: %w", err)
+	}
+
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, oldGroupIDs, channel.GroupIDs)
+
+	return s.GetByIDForSubsite(ctx, subID, id)
+}
+
+func (s *ChannelService) DeleteForSubsite(ctx context.Context, subsiteID, id int64) error {
+	if subsiteID <= 0 || id <= 0 {
+		return ErrChannelNotFound
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return ErrServiceUnavailable
+	}
+	subID := subsiteID
+	if _, err := scoped.GetByIDForScope(ctx, id, &subID); err != nil {
+		return err
+	}
+	groupIDs := s.getOldGroupIDs(ctx, id)
+	if err := scoped.DeleteForScope(ctx, id, &subID); err != nil {
+		return fmt.Errorf("delete subsite channel: %w", err)
+	}
+	s.invalidateCache()
+	s.invalidateAuthCacheForGroups(ctx, groupIDs)
+	return nil
+}
+
+func truncateChannelNameRunes(name string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(name) <= maxRunes {
+		return name
+	}
+	runes := []rune(name)
+	return strings.TrimSpace(string(runes[:maxRunes]))
+}
+
+func (s *ChannelService) channelNameExistsInScope(ctx context.Context, subsiteID *int64, name string) (bool, error) {
+	if scoped := s.scopedRepo(); scoped != nil {
+		return scoped.ExistsByNameInScope(ctx, subsiteID, name, 0)
+	}
+	return s.repo.ExistsByName(ctx, name)
+}
+
+func (s *ChannelService) resolveDuplicateChannelName(ctx context.Context, subsiteID *int64, sourceName, customName string) (string, error) {
+	const maxLen = 100
+	if trimmed := strings.TrimSpace(customName); trimmed != "" {
+		if subsiteID != nil {
+			trimmed = SanitizeSubsitePlainText(trimmed, maxLen)
+		} else if utf8.RuneCountInString(trimmed) > maxLen {
+			return "", infraerrors.BadRequest("VALIDATION_ERROR", "channel name must not exceed 100 characters")
+		}
+		if trimmed == "" {
+			return "", infraerrors.BadRequest("VALIDATION_ERROR", "channel name is required")
+		}
+		exists, err := s.channelNameExistsInScope(ctx, subsiteID, trimmed)
+		if err != nil {
+			return "", fmt.Errorf("check channel exists: %w", err)
+		}
+		if exists {
+			return "", ErrChannelExists
+		}
+		return trimmed, nil
+	}
+
+	base := strings.TrimSpace(sourceName)
+	if base == "" {
+		base = "Channel"
+	}
+	for i := 1; i <= 50; i++ {
+		suffix := " (Copy)"
+		if i > 1 {
+			suffix = fmt.Sprintf(" (Copy %d)", i)
+		}
+		candidateBase := truncateChannelNameRunes(base, maxLen-utf8.RuneCountInString(suffix))
+		candidate := candidateBase + suffix
+		exists, err := s.channelNameExistsInScope(ctx, subsiteID, candidate)
+		if err != nil {
+			return "", fmt.Errorf("check channel exists: %w", err)
+		}
+		if !exists {
+			return candidate, nil
+		}
+	}
+	return "", ErrChannelExists
+}
+
+// DuplicateChannel clones an existing channel within its tenant scope (nil for
+// platform admin, positive subsiteID for subsite self-operated channels).
+// Copies start disabled with empty group_ids so they never conflict with the
+// source channel's exclusive group bindings; subsite copies strip FeaturesConfig.
+func (s *ChannelService) DuplicateChannel(ctx context.Context, id int64, subsiteID *int64, customName string) (*Channel, error) {
+	if id <= 0 {
+		return nil, ErrChannelNotFound
+	}
+	var (
+		source *Channel
+		err    error
+	)
+	if subsiteID != nil {
+		if *subsiteID <= 0 {
+			return nil, ErrSubsiteSelfOperatedIsolation
+		}
+		source, err = s.GetByIDForSubsite(ctx, *subsiteID, id)
+	} else {
+		source, err = s.GetByID(ctx, id)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if source == nil {
+		return nil, ErrChannelNotFound
+	}
+
+	name, err := s.resolveDuplicateChannelName(ctx, subsiteID, source.Name, customName)
+	if err != nil {
+		return nil, err
+	}
+
+	dup := source.Clone()
+	dup.ID = 0
+	dup.Name = name
+	dup.Status = StatusDisabled
+	dup.GroupIDs = []int64{}
+	dup.CreatedAt = time.Time{}
+	dup.UpdatedAt = time.Time{}
+	if subsiteID != nil {
+		subID := *subsiteID
+		dup.SubsiteID = &subID
+		dup.FeaturesConfig = SanitizeSubsiteFeaturesConfig(source.FeaturesConfig)
+	} else {
+		dup.SubsiteID = nil
+	}
+	for i := range dup.ModelPricing {
+		dup.ModelPricing[i].ID = 0
+		dup.ModelPricing[i].ChannelID = 0
+		for j := range dup.ModelPricing[i].Intervals {
+			dup.ModelPricing[i].Intervals[j].ID = 0
+			dup.ModelPricing[i].Intervals[j].PricingID = 0
+		}
+	}
+	for i := range dup.AccountStatsPricingRules {
+		dup.AccountStatsPricingRules[i].ID = 0
+		dup.AccountStatsPricingRules[i].ChannelID = 0
+		dup.AccountStatsPricingRules[i].SortOrder = i
+		for j := range dup.AccountStatsPricingRules[i].Pricing {
+			dup.AccountStatsPricingRules[i].Pricing[j].ID = 0
+			dup.AccountStatsPricingRules[i].Pricing[j].ChannelID = 0
+			for k := range dup.AccountStatsPricingRules[i].Pricing[j].Intervals {
+				dup.AccountStatsPricingRules[i].Pricing[j].Intervals[k].ID = 0
+				dup.AccountStatsPricingRules[i].Pricing[j].Intervals[k].PricingID = 0
+			}
+		}
+	}
+	dup.normalizeBillingModelSource()
+
+	if err := s.pruneDeletedPreservedChannelBindings(ctx, dup.SubsiteID, false, true, nil, &dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+	if err := s.validateChannelTenantBindings(ctx, dup.SubsiteID, dup.GroupIDs, dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+	if err := validateChannelConfig(dup.ModelPricing, dup.ModelMapping); err != nil {
+		return nil, err
+	}
+	if err := validateAccountStatsPricingRules(dup.AccountStatsPricingRules); err != nil {
+		return nil, err
+	}
+
+	if err := s.repo.Create(ctx, dup); err != nil {
+		return nil, fmt.Errorf("duplicate channel: %w", err)
+	}
+	s.invalidateCache()
+	if dup.SubsiteID != nil {
+		return s.GetByIDForSubsite(ctx, *dup.SubsiteID, dup.ID)
+	}
+	return s.GetByID(ctx, dup.ID)
+}
+
+// BatchForSubsite executes bounded tenant-scoped enable/disable/delete mutations
+// on self-operated channels owned by subsiteID.
+func (s *ChannelService) BatchForSubsite(ctx context.Context, subsiteID int64, rawIDs []int64, action string) (*SubsiteBatchUpdateResult, error) {
+	if subsiteID <= 0 {
+		return nil, ErrSubsiteSelfOperatedIsolation
+	}
+	scoped := s.scopedRepo()
+	if scoped == nil {
+		return nil, ErrServiceUnavailable
+	}
+	ids, err := NormalizeSubsiteBatchIDs(rawIDs, subsiteMaxBatchIDs)
+	if err != nil {
+		return nil, err
+	}
+	act := strings.TrimSpace(strings.ToLower(action))
+	switch act {
+	case "enable", "disable", "delete":
+	default:
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "action must be enable, disable, or delete")
+	}
+
+	subID := subsiteID
+	res := &SubsiteBatchUpdateResult{
+		Total:      len(ids),
+		SuccessIDs: make([]int64, 0, len(ids)),
+		FailedIDs:  make([]int64, 0),
+		Results:    make([]SubsiteBatchItemResult, 0, len(ids)),
+	}
+	var affectedGroups []int64
+	for _, cid := range ids {
+		ch, gErr := scoped.GetByIDForScope(ctx, cid, &subID)
+		if gErr != nil || ch == nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, cid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: false, Error: "channel not found"})
+			continue
+		}
+		var opErr error
+		switch act {
+		case "enable":
+			candidate := *ch
+			candidate.Status = StatusActive
+			if err := validateChannelRestrictionConfig(&candidate); err != nil {
+				opErr = err
+			} else {
+				opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusActive)
+			}
+		case "disable":
+			opErr = scoped.UpdateStatusForScope(ctx, cid, &subID, StatusDisabled)
+		case "delete":
+			opErr = scoped.DeleteForScope(ctx, cid, &subID)
+		}
+		if opErr != nil {
+			res.FailedCount++
+			res.FailedIDs = append(res.FailedIDs, cid)
+			res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: false, Error: opErr.Error()})
+			continue
+		}
+		affectedGroups = append(affectedGroups, ch.GroupIDs...)
+		res.SuccessCount++
+		res.SuccessIDs = append(res.SuccessIDs, cid)
+		res.Results = append(res.Results, SubsiteBatchItemResult{ID: cid, Success: true})
+	}
+	if res.SuccessCount > 0 {
+		s.invalidateCache()
+		s.invalidateAuthCacheForGroups(ctx, affectedGroups)
+	}
+	return res, nil
 }
 
 // modelEntry 表示一个模型模式条目（用于冲突检测）
@@ -1173,9 +2393,9 @@ func conflictsBetween(a, b modelEntry) bool {
 }
 
 // toModelEntry 将模型名转换为 modelEntry（用于模型映射的冲突检测）。
-// 归一化必须与 expandMappingToCache 写缓存键的方式一致：映射缓存只做 strings.ToLower。
+// 归一化必须与 expandMappingToCache 写缓存键的方式一致：映射缓存做 Unicode 连字符归一化 + strings.ToLower。
 func toModelEntry(pattern string) modelEntry {
-	prefix, isWild := splitWildcardSuffix(strings.ToLower(pattern))
+	prefix, isWild := splitWildcardSuffix(strings.ToLower(NormalizeModelNameDashes(pattern)))
 	return modelEntry{pattern: pattern, prefix: prefix, wildcard: isWild}
 }
 
@@ -1257,31 +2477,541 @@ func detectConflicts(entries []modelEntry, platform, errCode, label string) erro
 
 // CreateChannelInput 创建渠道输入
 type CreateChannelInput struct {
-	Name                       string
-	Description                string
-	GroupIDs                   []int64
-	ModelPricing               []ChannelModelPricing
-	ModelMapping               map[string]map[string]string // platform → {src→dst}
-	BillingModelSource         string
-	RestrictModels             bool
-	Features                   string
-	FeaturesConfig             map[string]any
-	ApplyPricingToAccountStats bool
-	AccountStatsPricingRules   []AccountStatsPricingRule
+	SubsiteID                     *int64
+	Name                          string
+	Description                   string
+	GroupIDs                      []int64
+	ModelPricing                  []ChannelModelPricing
+	ModelMapping                  map[string]map[string]string // platform → {src→dst}
+	BillingModelSource            string
+	RestrictModels                bool
+	Features                      string
+	FeaturesConfig                map[string]any
+	ApplyPricingToAccountStats    bool
+	AccountStatsPricingRules      []AccountStatsPricingRule
+	DomesticDefaultPricingEnabled bool
+	DomesticCNYExchangeRate       *float64
+	DomesticOfficialPeakEnabled   bool
 }
 
 // UpdateChannelInput 更新渠道输入
 type UpdateChannelInput struct {
-	Name                       string
-	Description                *string
-	Status                     string
-	GroupIDs                   *[]int64
-	ModelPricing               *[]ChannelModelPricing
-	ModelMapping               map[string]map[string]string // platform → {src→dst}
-	BillingModelSource         string
-	RestrictModels             *bool
-	Features                   *string
-	FeaturesConfig             map[string]any
-	ApplyPricingToAccountStats *bool
-	AccountStatsPricingRules   *[]AccountStatsPricingRule
+	Name                          string
+	Description                   *string
+	Status                        string
+	GroupIDs                      *[]int64
+	ModelPricing                  *[]ChannelModelPricing
+	ModelMapping                  map[string]map[string]string // platform → {src→dst}
+	BillingModelSource            string
+	RestrictModels                *bool
+	Features                      *string
+	FeaturesConfig                map[string]any
+	ApplyPricingToAccountStats    *bool
+	AccountStatsPricingRules      *[]AccountStatsPricingRule
+	DomesticDefaultPricingEnabled *bool
+	DomesticCNYExchangeRate       *float64
+	DomesticCNYExchangeRateSet    bool
+	DomesticOfficialPeakEnabled   *bool
+}
+
+// DomesticOfficialPricingBatchEntry represents one official CNY pricing draft
+// generated for a candidate model discovered on associated channel groups.
+type DomesticOfficialPricingBatchEntry struct {
+	Pricing         ChannelModelPricing
+	SourceModel     string
+	MatchedProvider string
+}
+
+// DomesticOfficialPricingBatchResult is the read-only preview payload returned
+// when batch-generating official domestic CNY pricing entries for channel groups.
+type DomesticOfficialPricingBatchResult struct {
+	ExchangeRate    float64
+	MatchedCount    int
+	UnmatchedModels []string
+	Entries         []DomesticOfficialPricingBatchEntry
+}
+
+func resolveDomesticPricingBatchPlatform(candidatePlatform, vendor string) string {
+	p := strings.TrimSpace(candidatePlatform)
+	if p != "" && p != PlatformComposite {
+		return p
+	}
+	switch strings.ToLower(strings.TrimSpace(vendor)) {
+	case "deepseek":
+		return PlatformDeepseek
+	case "zhipu":
+		return PlatformZhipu
+	case "kimi":
+		return PlatformKimi
+	case "minimax":
+		return PlatformMiniMax
+	default:
+		return PlatformOpenAI
+	}
+}
+
+func resolveOfficialUSDEntryPlatform(candidatePlatform, provider, model string) string {
+	p := strings.TrimSpace(candidatePlatform)
+	if p != "" && p != PlatformComposite {
+		return p
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "anthropic":
+		return PlatformAnthropic
+	case "openai":
+		return PlatformOpenAI
+	case "gemini", "google", "vertex_ai", "vertex_ai-language-models":
+		return PlatformGemini
+	case "xai", "grok":
+		return PlatformGrok
+	case "moonshot", "kimi":
+		return PlatformKimi
+	case "deepseek":
+		return PlatformDeepseek
+	case "zhipu":
+		return PlatformZhipu
+	case "minimax":
+		return PlatformMiniMax
+	}
+	lower := strings.ToLower(strings.TrimSpace(model))
+	switch {
+	case strings.HasPrefix(lower, "claude"):
+		return PlatformAnthropic
+	case strings.HasPrefix(lower, "gemini"):
+		return PlatformGemini
+	case strings.HasPrefix(lower, "grok"):
+		return PlatformGrok
+	case strings.HasPrefix(lower, "k3.1-"):
+		return PlatformKimi
+	default:
+		return PlatformOpenAI
+	}
+}
+
+func (s *ChannelService) resolveOfficialUSDModelPricing(model string) (*ModelPricing, string, bool) {
+	if s == nil {
+		return nil, "", false
+	}
+	if s.billingService != nil {
+		return s.billingService.getModelPricingExactWithProvider(model)
+	}
+	if s.pricingService == nil {
+		return nil, "", false
+	}
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	if normalized == "" {
+		return nil, "", false
+	}
+	litellmPricing := s.pricingService.GetIdentifiedModelPricing(normalized)
+	if litellmPricing == nil || litellmPricing.TokenPricingAbsent {
+		return nil, "", false
+	}
+	bs := NewBillingService(nil, s.pricingService)
+	resolved := bs.modelPricingFromLiteLLM(normalized, litellmPricing)
+	if !hasPositiveExactModelPricing(resolved) {
+		return nil, "", false
+	}
+	provider := strings.ToLower(strings.TrimSpace(litellmPricing.LiteLLMProvider))
+	if provider == "" {
+		provider = "official_usd"
+	}
+	return resolved, provider, true
+}
+
+func (s *ChannelService) buildOfficialModelPricingEntry(
+	candidate groupModelCandidate,
+	customCNYRate *float64,
+	includeDomesticTimePricing bool,
+) (ChannelModelPricing, string, bool) {
+	if strings.TrimSpace(candidate.Model) == "" || strings.Contains(candidate.Model, "*") {
+		return ChannelModelPricing{}, "", false
+	}
+	if spec, ok := LookupDomesticOfficialPricing(candidate.Model); ok && spec != nil {
+		billingMode := spec.BillingMode
+		if billingMode == "" {
+			billingMode = BillingModeToken
+		}
+		var entryRate *float64
+		if customCNYRate != nil && *customCNYRate > 0 {
+			entryRate = clonePricingFloat64(customCNYRate)
+		}
+		entryPricing := ChannelModelPricing{
+			Platform:         resolveDomesticPricingBatchPlatform(candidate.Platform, spec.Vendor),
+			Models:           []string{candidate.Model},
+			BillingMode:      billingMode,
+			PricingCurrency:  PricingCurrencyCNY,
+			CNYExchangeRate:  entryRate,
+			InputPrice:       clonePricingFloat64(spec.InputPrice),
+			OutputPrice:      clonePricingFloat64(spec.OutputPrice),
+			CacheWritePrice:  clonePricingFloat64(spec.CacheWritePrice),
+			CacheReadPrice:   clonePricingFloat64(spec.CacheReadPrice),
+			ImageInputPrice:  clonePricingFloat64(spec.ImageInputPrice),
+			ImageOutputPrice: clonePricingFloat64(spec.ImageOutputPrice),
+			PerRequestPrice:  clonePricingFloat64(spec.PerRequestPrice),
+			VideoPricing:     spec.VideoPricing.Clone(),
+		}
+		if includeDomesticTimePricing {
+			entryPricing.TimePricing = cloneChannelTimePricing(spec.OfficialTimePricing)
+		}
+		if len(spec.Intervals) > 0 {
+			entryPricing.Intervals = make([]PricingInterval, len(spec.Intervals))
+			for i := range spec.Intervals {
+				entryPricing.Intervals[i] = clonePricingInterval(spec.Intervals[i])
+			}
+		}
+		return entryPricing, spec.Vendor, true
+	}
+
+	usdPricing, provider, ok := s.resolveOfficialUSDModelPricing(candidate.Model)
+	if !ok || usdPricing == nil || !hasPositiveExactModelPricing(usdPricing) {
+		return ChannelModelPricing{}, "", false
+	}
+
+	entryPricing := ChannelModelPricing{
+		Platform:        resolveOfficialUSDEntryPlatform(candidate.Platform, provider, candidate.Model),
+		Models:          []string{candidate.Model},
+		BillingMode:     BillingModeToken,
+		PricingCurrency: PricingCurrencyUSD,
+		CNYExchangeRate: nil,
+	}
+	if usdPricing.InputPricePerToken > 0 || usdPricing.OutputPricePerToken > 0 {
+		inVal := usdPricing.InputPricePerToken
+		outVal := usdPricing.OutputPricePerToken
+		entryPricing.InputPrice = &inVal
+		entryPricing.OutputPrice = &outVal
+	}
+	cacheWrite := usdPricing.CacheCreationPricePerToken
+	if usdPricing.SupportsCacheBreakdown {
+		if usdPricing.CacheCreation5mPrice > 0 {
+			cacheWrite = usdPricing.CacheCreation5mPrice
+		}
+		if usdPricing.CacheCreation1hPrice > 0 {
+			v := usdPricing.CacheCreation1hPrice
+			entryPricing.CacheWrite1hPrice = &v
+		}
+	}
+	if cacheWrite > 0 {
+		v := cacheWrite
+		entryPricing.CacheWritePrice = &v
+	}
+	if usdPricing.CacheCreation12hPricePerToken != nil && *usdPricing.CacheCreation12hPricePerToken > 0 {
+		entryPricing.CacheWrite12hPrice = clonePricingFloat64(usdPricing.CacheCreation12hPricePerToken)
+	}
+	if usdPricing.CacheReadPricePerToken > 0 {
+		v := usdPricing.CacheReadPricePerToken
+		entryPricing.CacheReadPrice = &v
+	}
+	if usdPricing.ImageInputPricePerToken > 0 {
+		v := usdPricing.ImageInputPricePerToken
+		entryPricing.ImageInputPrice = &v
+	}
+	if usdPricing.ImageOutputPricePerToken > 0 {
+		v := usdPricing.ImageOutputPricePerToken
+		entryPricing.ImageOutputPrice = &v
+	}
+	if v, ok := usdPricing.ReasoningEffortMultipliers["max"]; ok && v > 0 {
+		maxMult := v
+		entryPricing.MaxReasoningEffortMultiplier = &maxMult
+	}
+	return entryPricing, provider, true
+}
+
+// PreviewDomesticOfficialPricingBatch aggregates candidate models from groupIDs
+// (reusing the same candidate discovery as GetGroupModelsListCandidates) and
+// resolves official CNY pricing drafts (via LookupDomesticOfficialPricing) plus
+// exact official USD pricing drafts (via BillingService.GetModelPricingExact)
+// without mutating any database state. When subsiteID is non-nil, every group ID
+// must belong to that subsite (fail-closed tenant isolation).
+func (s *ChannelService) PreviewDomesticOfficialPricingBatch(
+	ctx context.Context,
+	subsiteID *int64,
+	groupIDs []int64,
+	cnyExchangeRate *float64,
+) (*DomesticOfficialPricingBatchResult, error) {
+	if s == nil || s.groupRepo == nil {
+		return nil, ErrServiceUnavailable
+	}
+	if err := ValidateCNYExchangeRate("cny_exchange_rate", cnyExchangeRate); err != nil {
+		return nil, err
+	}
+	exchangeRate := EffectiveCNYExchangeRate(cnyExchangeRate, nil)
+
+	dedupGroupIDs := make([]int64, 0, len(groupIDs))
+	seenGroups := make(map[int64]struct{}, len(groupIDs))
+	for _, gid := range groupIDs {
+		if gid <= 0 {
+			return nil, infraerrors.BadRequest("INVALID_REQUEST", "group_ids must contain positive integers")
+		}
+		if _, dup := seenGroups[gid]; dup {
+			continue
+		}
+		seenGroups[gid] = struct{}{}
+		dedupGroupIDs = append(dedupGroupIDs, gid)
+	}
+	if len(dedupGroupIDs) == 0 || len(dedupGroupIDs) > 50 {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "group_ids is required (1-50)")
+	}
+
+	if err := s.validateChannelTenantBindings(ctx, subsiteID, dedupGroupIDs, nil); err != nil {
+		return nil, err
+	}
+
+	type candidateKey struct {
+		platform string
+		lower    string
+	}
+	seenModels := make(map[candidateKey]struct{})
+	candidates := make([]groupModelCandidate, 0)
+	for _, gid := range dedupGroupIDs {
+		grp, err := s.groupRepo.GetByIDLite(ctx, gid)
+		if err != nil {
+			if errors.Is(err, ErrGroupNotFound) && subsiteID != nil {
+				return nil, ErrSubsiteSelfOperatedIsolation
+			}
+			return nil, err
+		}
+		groupCandidates, err := collectGroupModelCandidates(ctx, grp, s.accountRepo, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range groupCandidates {
+			ck := candidateKey{
+				platform: strings.TrimSpace(item.Platform),
+				lower:    strings.ToLower(strings.TrimSpace(item.Model)),
+			}
+			if ck.lower == "" {
+				continue
+			}
+			if _, dup := seenModels[ck]; dup {
+				continue
+			}
+			seenModels[ck] = struct{}{}
+			candidates = append(candidates, item)
+		}
+	}
+
+	entries := make([]DomesticOfficialPricingBatchEntry, 0)
+	unmatched := make([]string, 0)
+	unmatchedSeen := make(map[string]struct{})
+	for _, candidate := range candidates {
+		entryPricing, matchedProvider, ok := s.buildOfficialModelPricingEntry(candidate, cnyExchangeRate, true)
+		if !ok {
+			lower := strings.ToLower(strings.TrimSpace(candidate.Model))
+			if _, dup := unmatchedSeen[lower]; !dup {
+				unmatchedSeen[lower] = struct{}{}
+				unmatched = append(unmatched, candidate.Model)
+			}
+			continue
+		}
+		entries = append(entries, DomesticOfficialPricingBatchEntry{
+			Pricing:         entryPricing,
+			SourceModel:     candidate.Model,
+			MatchedProvider: matchedProvider,
+		})
+	}
+
+	return &DomesticOfficialPricingBatchResult{
+		ExchangeRate:    exchangeRate,
+		MatchedCount:    len(entries),
+		UnmatchedModels: unmatched,
+		Entries:         entries,
+	}, nil
+}
+
+// isModelCoveredByChannelPricing reports whether model on platform is already
+// covered by an exact or wildcard pricing rule in pricingList.
+func isModelCoveredByChannelPricing(pricingList []ChannelModelPricing, platform, model string) bool {
+	targetPlatform := strings.TrimSpace(platform)
+	if targetPlatform == "" {
+		targetPlatform = PlatformAnthropic
+	}
+	normModel := normalizeChannelPricingModelName(model)
+	rawLower := strings.ToLower(NormalizeModelNameDashes(model))
+	if normModel == "" {
+		return true
+	}
+	for i := range pricingList {
+		pPlatform := strings.TrimSpace(pricingList[i].Platform)
+		if pPlatform == "" {
+			pPlatform = PlatformAnthropic
+		}
+		if pPlatform != targetPlatform {
+			continue
+		}
+		for _, pat := range pricingList[i].Models {
+			normPat := normalizeChannelPricingModelName(pat)
+			rawPat := strings.ToLower(NormalizeModelNameDashes(pat))
+			if normPat == "" {
+				continue
+			}
+			if strings.HasSuffix(normPat, "*") {
+				prefix := strings.TrimSuffix(normPat, "*")
+				rawPrefix := strings.TrimSuffix(rawPat, "*")
+				if strings.HasPrefix(normModel, prefix) || strings.HasPrefix(rawLower, rawPrefix) {
+					return true
+				}
+				continue
+			}
+			if normModel == normPat || rawLower == rawPat {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SyncGroupModelsToChannelPricing discovers models from all active, same-tenant
+// accounts in groups bound to the channel owning groupID and appends exact
+// official CNY/USD pricing entries for newly uncovered models.
+//
+// Invariants:
+//   - Opt-in only: skips channels unless status == active AND features_config.auto_sync_group_models_pricing == true.
+//   - Fail-closed tenant isolation: channel.SubsiteID must strictly match every bound group & account SubsiteID.
+//   - Pure append & idempotent: never modifies, reorders, or overwrites existing exact/wildcard pricing rules.
+//   - Never emits $0/empty rows: unknown models are skipped.
+//   - Concurrency-safe: serialized via syncGroupPricingMu and persisted via CreateModelPricing.
+func (s *ChannelService) SyncGroupModelsToChannelPricing(ctx context.Context, groupID int64) (int, error) {
+	if s == nil || s.repo == nil || s.groupRepo == nil || s.accountRepo == nil || groupID <= 0 {
+		return 0, nil
+	}
+
+	channelID, err := s.repo.GetChannelIDByGroupID(ctx, groupID)
+	if err != nil {
+		if errors.Is(err, ErrChannelNotFound) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("lookup channel by group %d: %w", groupID, err)
+	}
+	if channelID <= 0 {
+		return 0, nil
+	}
+
+	s.syncGroupPricingMu.Lock()
+	defer s.syncGroupPricingMu.Unlock()
+
+	ch, err := s.repo.GetByID(ctx, channelID)
+	if err != nil {
+		if errors.Is(err, ErrChannelNotFound) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("load channel %d: %w", channelID, err)
+	}
+	if ch == nil || !ch.IsActive() || !ch.IsAutoSyncGroupModelsPricingEnabled() {
+		return 0, nil
+	}
+
+	triggerGrp, err := s.groupRepo.GetByIDLite(ctx, groupID)
+	if err != nil {
+		if errors.Is(err, ErrGroupNotFound) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("load trigger group %d: %w", groupID, err)
+	}
+	if triggerGrp == nil || !channelSubsiteIDEqual(ch.SubsiteID, triggerGrp.SubsiteID) {
+		return 0, ErrSubsiteSelfOperatedIsolation
+	}
+
+	boundGroupIDs := make([]int64, 0, len(ch.GroupIDs)+1)
+	seenGroups := make(map[int64]struct{}, len(ch.GroupIDs)+1)
+	hasTriggerGroup := false
+	for _, gid := range ch.GroupIDs {
+		if gid <= 0 {
+			continue
+		}
+		if gid == groupID {
+			hasTriggerGroup = true
+		}
+		if _, dup := seenGroups[gid]; dup {
+			continue
+		}
+		seenGroups[gid] = struct{}{}
+		boundGroupIDs = append(boundGroupIDs, gid)
+	}
+	if !hasTriggerGroup {
+		return 0, nil
+	}
+
+	type candidateKey struct {
+		platform string
+		lower    string
+	}
+	seenCandidates := make(map[candidateKey]struct{})
+	candidates := make([]groupModelCandidate, 0)
+	for _, gid := range boundGroupIDs {
+		var grp *Group
+		if gid == groupID {
+			grp = triggerGrp
+		} else {
+			g, gErr := s.groupRepo.GetByIDLite(ctx, gid)
+			if gErr != nil {
+				if errors.Is(gErr, ErrGroupNotFound) {
+					continue
+				}
+				return 0, fmt.Errorf("load channel group %d: %w", gid, gErr)
+			}
+			if g == nil {
+				continue
+			}
+			if !channelSubsiteIDEqual(ch.SubsiteID, g.SubsiteID) {
+				return 0, ErrSubsiteSelfOperatedIsolation
+			}
+			grp = g
+		}
+		groupCandidates, accErr := collectActiveGroupAccountModelCandidates(ctx, grp, s.accountRepo, "")
+		if accErr != nil {
+			return 0, fmt.Errorf("collect active models for group %d: %w", gid, accErr)
+		}
+		for _, item := range groupCandidates {
+			ck := candidateKey{platform: item.Platform, lower: strings.ToLower(strings.TrimSpace(item.Model))}
+			if ck.lower == "" {
+				continue
+			}
+			if _, dup := seenCandidates[ck]; dup {
+				continue
+			}
+			seenCandidates[ck] = struct{}{}
+			candidates = append(candidates, item)
+		}
+	}
+	if len(candidates) == 0 {
+		return 0, nil
+	}
+
+	existing := make([]ChannelModelPricing, len(ch.ModelPricing))
+	for i := range ch.ModelPricing {
+		existing[i] = ch.ModelPricing[i].Clone()
+	}
+
+	added := 0
+	defer func() {
+		if added > 0 {
+			s.invalidateCache()
+			s.invalidateAuthCacheForGroups(context.WithoutCancel(ctx), ch.GroupIDs)
+		}
+	}()
+
+	for _, candidate := range candidates {
+		entryPricing, _, ok := s.buildOfficialModelPricingEntry(candidate, nil, ch.DomesticOfficialPeakEnabled)
+		if !ok {
+			continue
+		}
+		if isModelCoveredByChannelPricing(existing, entryPricing.Platform, candidate.Model) {
+			continue
+		}
+		entryPricing.ChannelID = ch.ID
+		trial := make([]ChannelModelPricing, len(existing)+1)
+		copy(trial, existing)
+		trial[len(existing)] = entryPricing.Clone()
+		if err := validatePricingEntries(trial); err != nil {
+			continue
+		}
+		normalized := trial[len(existing)]
+		if err := s.repo.CreateModelPricing(ctx, &normalized); err != nil {
+			return added, fmt.Errorf("append channel %d pricing for model %s: %w", ch.ID, candidate.Model, err)
+		}
+		existing = append(existing, normalized)
+		added++
+	}
+
+	return added, nil
 }

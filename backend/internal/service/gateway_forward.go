@@ -72,6 +72,37 @@ func (s *GatewayService) shouldFailoverUpstreamResponse(statusCode int, headers 
 	return ShouldFailoverUpstreamResponse(statusCode, headers, body, failoverOn400)
 }
 
+// rotatedClaudeAccessToken recovers a token rotated while this request was in
+// flight. Compare against the token actually sent, which may have come from the
+// cache rather than the account snapshot. Never refresh or persist credentials
+// here: an unchanged token must retain the normal 401 policy.
+func (s *GatewayService) rotatedClaudeAccessToken(ctx context.Context, account *Account, rejectedToken string) string {
+	if account == nil || account.Platform != PlatformAnthropic || account.Type != AccountTypeOAuth ||
+		s.accountRepo == nil || rejectedToken == "" || ctx.Err() != nil {
+		return ""
+	}
+	latest, err := s.accountRepo.GetByID(ctx, account.ID)
+	if err != nil {
+		slog.Warn("claude_oauth_401_reload_failed", "account_id", account.ID, "error", err)
+		return ""
+	}
+	if latest == nil || latest.Platform != PlatformAnthropic || latest.Type != AccountTypeOAuth ||
+		latest.Status != StatusActive || !latest.Schedulable {
+		return ""
+	}
+	token := strings.TrimSpace(latest.GetCredential("access_token"))
+	if token == "" || token == rejectedToken {
+		return ""
+	}
+	if p := s.claudeTokenProvider; p != nil && p.tokenCache != nil {
+		if err := p.tokenCache.DeleteAccessToken(ctx, ClaudeTokenCacheKey(latest)); err != nil {
+			slog.Warn("claude_oauth_401_invalidate_cache_failed", "account_id", account.ID, "error", err)
+		}
+	}
+	slog.Info("claude_oauth_rotated_token_retry", "account_id", account.ID)
+	return token
+}
+
 func retryBackoffDelay(attempt int) time.Duration {
 	// attempt 从 1 开始，表示第 attempt 次请求刚失败，需要等待后进行第 attempt+1 次请求。
 	if attempt <= 0 {
@@ -164,7 +195,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	originalModel := reqModel
 
 	// === DEBUG: 打印客户端原始请求（headers + body 摘要）===
-	if c != nil {
+	if c != nil && s.debugGatewayBodyEnabled() {
 		s.debugLogGatewaySnapshot("CLIENT_ORIGINAL", c.Request.Header, body, map[string]string{
 			"account":      fmt.Sprintf("%d(%s)", account.ID, account.Name),
 			"account_type": string(account.Type),
@@ -409,10 +440,20 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, reqModel, body, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
+		writeKimiMediaValidationError(c, kimiMediaEndpointMessages, inlineErr)
+		return nil, inlineErr
+	} else if inlined {
+		if err := replaceBody(inlinedBody); err != nil {
+			return nil, err
+		}
+	}
+
 	// 重试循环
 	var resp *http.Response
 	lastWireBody := body
 	retryStart := time.Now()
+	retriedRotatedToken := false
 	// 上游调用随客户端结束：客户端一走就关上游，不留排空窗口。
 	upstream := newAnthropicUpstreamCall(ctx, c, reqStream)
 	defer upstream.close()
@@ -420,6 +461,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 构建上游请求（每次重试需要重新构建，因为请求体需要重新读取）
 		upstreamReq, wireBody, err := s.buildUpstreamRequest(upstream.attempt(), c, account, body, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
 		if err != nil {
+			if !isClientContextEnded(ctx, c) {
+				return nil, normalizeNonClientCancelError(err)
+			}
 			return nil, err
 		}
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
@@ -427,7 +471,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 		// 发送请求
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
+		upstreamStart := time.Now()
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		releaseUpstreamRequestPayload(upstreamReq, resp)
 		if err != nil {
 			if resp != nil && resp.Body != nil {
@@ -441,6 +487,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				}
 				return gone, newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
+			if upstream.drainEnded() {
+				return nil, err
+			}
 			// A transport failure has no upstream HTTP status. Return a typed
 			// failover error so the request handler can try the next account in
 			// the same group instead of committing an immediate 502 here.
@@ -452,6 +501,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				false,
 				err,
 			)
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
+			attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
+			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
+				_ = resp.Body.Close()
+				token = rotatedToken
+				retriedRotatedToken = true
+				continue
+			}
 		}
 
 		// 优先检测thinking block签名错误（400）并重试一次
@@ -765,12 +824,17 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 						return ""
 					}(),
 				})
-				return nil, &UpstreamFailoverError{
+				failoverErr := &UpstreamFailoverError{
 					StatusCode:             resp.StatusCode,
 					ResponseBody:           respBody,
 					ResponseHeaders:        resp.Header.Clone(),
 					RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 				}
+				if isUpstreamCorruptedGzipRequestBody400(resp.StatusCode, respBody) {
+					failoverErr.ClientStatusCode = http.StatusBadGateway
+					failoverErr.ClientMessage = UpstreamCorruptedGzipClientMessage
+				}
+				return nil, failoverErr
 			}
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
@@ -800,12 +864,17 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					return ""
 				}(),
 			})
-			return nil, &UpstreamFailoverError{
+			failoverErr := &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
 				ResponseBody:           respBody,
 				ResponseHeaders:        resp.Header.Clone(),
 				RetryableOnSameAccount: PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody),
 			}
+			if isUpstreamCorruptedGzipRequestBody400(resp.StatusCode, respBody) {
+				failoverErr.ClientStatusCode = http.StatusBadGateway
+				failoverErr.ClientMessage = UpstreamCorruptedGzipClientMessage
+			}
+			return nil, failoverErr
 		}
 		return s.handleErrorResponse(ctx, resp, c, account, reqModel)
 	}
@@ -828,15 +897,18 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var incompleteStream bool
 	var nonBillableUpstreamError bool
 	if reqStream {
 		writerSizeBeforeStream := c.Writer.Size()
+		modelMaxOutputTokens := resolveModelMaxOutputTokens(s.billingService, account, reqModel, originalModel)
+		incompleteOutputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolAnthropic), modelMaxOutputTokens)
 		var estimatedInputTokens int
 		var hasEstimatedInputTokens bool
 		var popRelease func()
 		ctx, popRelease = PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 			if !IsStreamInputUsageObserved(ctx, c) && len(body) > 0 {
-				estimatedInputTokens = estimateRequestInputTokens(body)
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic, reqModel, originalModel)
 				hasEstimatedInputTokens = true
 			}
 			body = nil
@@ -902,8 +974,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			}
 			// 流中断（缺失 terminal 事件、读错误、数据间隔超时、客户端断开等）时保留已观测到的
 			// usage 与错误一起返回，handler 在错误处理完成后照常提交 usage 记录。
-			// 上游没有 usage 上报的部分按已产出内容和请求体估算。
-			applyIncompleteAnthropicStreamUsageWithEstimate(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, originalModel, resp.Header.Get("x-request-id"), err)
+			// 上游没有 usage 上报的部分按已产出内容和请求体估算，并按上限钳制防止异常狂吐。
+			applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, originalModel, resp.Header.Get("x-request-id"), err)
 			if partial := partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
 				return partial, err
 			}
@@ -912,6 +984,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		incompleteStream = streamResult.incompleteStream
 		nonBillableUpstreamError = streamResult.nonBillableUpstreamError
 	} else {
 		nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
@@ -920,7 +993,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if upstream.departedClient(err) {
 				return anthropicClientGoneResult(account, body, originalModel, mappedModel, false, startTime, resp), newAnthropicClientGoneError(anthropicGoneRequest, err)
 			}
-			return nil, err
+			if upstream.drainEnded() {
+				return nil, err
+			}
+			return nil, normalizeAnthropicNonStreamingReadError(c, resp, err)
 		}
 		usage = nonStreamResult.ClaudeUsage
 		nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
@@ -943,6 +1019,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		IncompleteStream:              incompleteStream,
 		NonBillableUpstreamError:      nonBillableUpstreamError,
 		SearchCount:                   usage.WebSearchRequests,
 	}, nil
@@ -1049,10 +1126,36 @@ func (s *GatewayService) ResolveChannelMappingAndRestrict(ctx context.Context, g
 	return s.channelService.ResolveChannelMappingAndRestrict(ctx, groupID, model)
 }
 
+type channelPricingRequestedModelCtxKey struct{}
+
+// WithChannelPricingRequestedModel attaches the original client-requested model
+// for channel pricing restriction checks when account selection uses a mapped
+// routing model (such as count_tokens / input_tokens with channel aliases).
+func WithChannelPricingRequestedModel(ctx context.Context, model string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, channelPricingRequestedModelCtxKey{}, model)
+}
+
+func channelPricingRequestedModelFromContext(ctx context.Context, fallback string) string {
+	if ctx != nil {
+		if v, ok := ctx.Value(channelPricingRequestedModelCtxKey{}).(string); ok && v != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
 // checkChannelPricingRestriction 根据渠道计费基准检查模型是否受定价列表限制。
 // 供调度阶段预检查（requested / channel_mapped）。
 // upstream 需逐账号检查，此处返回 false。
 func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, groupID *int64, requestedModel string) bool {
+	requestedModel = channelPricingRequestedModelFromContext(ctx, requestedModel)
 	if groupID == nil || s.channelService == nil || requestedModel == "" {
 		return false
 	}
@@ -1131,4 +1234,26 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 		return false
 	}
 	return s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel)
+}
+
+// normalizeAnthropicNonStreamingReadError normalizes a non-client context.Canceled
+// read error on Anthropic/Bedrock/passthrough non-streaming paths. When nothing
+// has been written to the client yet, it returns an *UpstreamFailoverError
+// wrapping ErrUpstreamContextCanceled so the handler can transparently fail
+// over to another account instead of terminating with a raw non-failover error.
+func normalizeAnthropicNonStreamingReadError(c *gin.Context, resp *http.Response, err error) error {
+	normalized := normalizeNonClientCancelError(err)
+	if errors.Is(normalized, ErrUpstreamContextCanceled) && (c == nil || c.Writer == nil || !c.Writer.Written()) {
+		var headers http.Header
+		if resp != nil {
+			headers = resp.Header
+		}
+		return &UpstreamFailoverError{
+			StatusCode:      http.StatusBadGateway,
+			ResponseBody:    anthropicTransportFailoverBody,
+			ResponseHeaders: headers,
+			Cause:           normalized,
+		}
+	}
+	return normalized
 }

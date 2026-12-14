@@ -5,7 +5,6 @@ import { createMockApi, PreviewError } from './mock-api'
 import type { AccountListItem, AdminGroup, AdminUsageLog, AdminUser, ApiKey, DashboardStats, PaginatedResponse, UsageLog } from '../src/types'
 import type { UserDashboardStats } from '../src/api/usage'
 import type { MonitorMatrixResponse } from '../src/api/channelMonitorV2'
-import type { UserMonitorListResponse } from '../src/api/channelMonitor'
 import type { UserAvailableChannel } from '../src/api/channels'
 import type { CheckoutInfoResponse, CreateOrderResult, PaymentOrder } from '../src/types/payment'
 import type { KeyRotationGateStatus } from '../src/api/keyRotationGate'
@@ -125,6 +124,12 @@ describe('local demo API contracts', () => {
     expect(snapshot.models).toEqual(expect.arrayContaining([expect.objectContaining({ model: 'gpt-5' })]))
     expect(api.handle('GET', '/api/v1/admin/dashboard/users-trend', query('limit=4'))).toMatchObject({ trend: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/dashboard/users-ranking', query('limit=5'))).toMatchObject({ ranking: expect.any(Array) })
+
+    const refreshed = api.handle('GET', '/api/v1/admin/dashboard/snapshot-v2', query('include_stats=true&include_trend=false&refresh=true')) as {
+      stats: DashboardStats; generated_at: string
+    }
+    expect(refreshed.stats.today_requests).toBe(snapshot.stats.today_requests + 1)
+    expect(refreshed.stats.stats_updated_at).not.toBe(snapshot.stats.stats_updated_at)
   })
 
   it('paginates and filters admin accounts, groups, users, keys and usage', () => {
@@ -155,12 +160,38 @@ describe('local demo API contracts', () => {
     expect(api.handle('GET', '/api/v1/admin/users/910002', query())).toMatchObject({ id: 910002, notes: expect.stringContaining('本地预览') })
     expect(api.handle('GET', '/api/v1/admin/users/910002/api-keys', query())).toMatchObject({ items: expect.any(Array) })
     expect(api.handle('GET', '/api/v1/admin/accounts/920001', query())).toMatchObject({ id: 920001, groups: expect.any(Array) })
+    const adminOrderDetail = api.handle('GET', '/api/v1/admin/payment/orders/51000', query()) as {
+      order: PaymentOrder
+      auditLogs: Array<{ action: string; detail: string; operator: string }>
+    }
+    expect(adminOrderDetail).toMatchObject({
+      order: { id: 51000, status: 'REFUND_REQUESTED', refund_amount: 10 },
+      auditLogs: expect.arrayContaining([
+        expect.objectContaining({
+          action: 'REFUND_REQUESTED',
+          operator: 'subsite_owner:101',
+        }),
+      ]),
+    })
+    const refundRequestedAudit = adminOrderDetail.auditLogs.find(log => log.action === 'REFUND_REQUESTED')
+    expect(refundRequestedAudit).toBeDefined()
+    expect(JSON.parse(refundRequestedAudit!.detail)).toMatchObject({
+      requestedAmount: 10,
+    })
+    expect(() => api.handle('GET', '/api/v1/payment/orders/51000', query())).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+    expect(api.handle('GET', '/api/v1/payment/orders/51005', query())).toMatchObject({
+      id: 51005,
+      user_id: api.user.id,
+    })
     for (const [method, path] of [
       ['POST', '/api/v1/admin/users/910002/balance'],
       ['DELETE', '/api/v1/admin/users/910002'],
       ['PUT', '/api/v1/admin/groups/1'],
       ['POST', '/api/v1/admin/accounts/batch-delete'],
       ['POST', '/api/v1/admin/payment/orders/1/refund'],
+      ['POST', '/api/v1/admin/payment/orders/1/refund/reject'],
     ]) expect(() => api.handle(method, path, query(), {})).toThrow('演示不支持')
   })
 
@@ -231,29 +262,18 @@ describe('local demo API contracts', () => {
     expect(() => api.handle('GET', '/api/v1/usage', query('cursor_mode=true&inflight_only=true'))).toThrow('cursor cannot be combined with inflight_only')
   })
 
-  it('enables preview navigation, defaults monitor to V3 and keeps V1 switching local', () => {
+  it('enables preview navigation with V2/V3 monitor enabled', () => {
     const api = createMockApi(date)
     expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
       channel_monitor_enabled: true,
-      channel_monitor_mode: 'v2',
       available_channels_enabled: true,
       payment_enabled: true,
       affiliate_enabled: true,
     })
-    expect(api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v1' })).toMatchObject({ channel_monitor_mode: 'v1' })
-    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ channel_monitor_mode: 'v1' })
-    expect(() => api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v3' })).toThrow('v1 或 v2')
-    api.handle('PUT', '/api/v1/settings/public', query(), { channel_monitor_mode: 'v2' })
   })
 
-  it('supplies realistic V1 and V2/V3 monitor states with filterable matrix data', () => {
+  it('supplies realistic V2/V3 monitor states with filterable matrix data', () => {
     const api = createMockApi(date)
-    const v1 = api.handle('GET', '/api/v1/channel-monitors', query()) as UserMonitorListResponse
-    expect(v1.items).toHaveLength(5)
-    expect(new Set(v1.items.map(item => item.primary_status))).toEqual(new Set(['operational', 'degraded', 'failed', 'error']))
-    expect(v1.items.every(item => item.name.includes('本地预览'))).toBe(true)
-    expect(api.handle('GET', `/api/v1/channel-monitors/${v1.items[0].id}/status`, query())).toMatchObject({ id: v1.items[0].id })
-
     const matrix = api.handle('GET', '/api/v1/channel-monitor-v2/matrix', query('range=90m&group_by=platform_group')) as MonitorMatrixResponse
     expect(matrix.items).toHaveLength(5)
     expect(matrix.items.map(item => item.health.overall)).toEqual(['healthy', 'healthy', 'warning', 'critical', 'unknown'])
@@ -439,16 +459,12 @@ describe('local demo API contracts', () => {
 
       // Remaining admin mount reads
       expect(api.handle('GET', '/api/v1/admin/excel-grants', query())).toEqual({ items: [] })
-      expect(api.handle('GET', '/api/v1/admin/system/mihomo', query())).toMatchObject({
-        installed: false, running: false, busy: false, supported: false, phase: 'idle', nodes: 0,
-      })
       expect(api.handle('GET', '/api/v1/admin/usage/connections', query('page=2&page_size=20'))).toEqual({
         items: [], has_more: false, page: 2, page_size: 20, retention_days: 7,
       })
       expect(api.handle('GET', '/api/v1/admin/affiliates/invites', query())).toMatchObject({ items: [], total: 0 })
       expect(api.handle('GET', '/api/v1/admin/affiliates/rebates', query())).toMatchObject({ items: [], total: 0 })
       expect(api.handle('GET', '/api/v1/admin/affiliates/transfers', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/channel-monitors', query())).toMatchObject({ items: [], total: 0 })
 
       expect(fetchSpy).not.toHaveBeenCalled()
     } finally {
@@ -570,6 +586,23 @@ describe('local custom usage fixtures', () => {
     expect(api.handle('PUT', '/api/v1/user/bark', query(), { device_key: 'demo-key', enabled: true })).toEqual({ data: { configured: true, enabled: true } })
     expect(api.handle('GET', '/api/v1/user/bark', query())).toEqual({ data: { configured: true, enabled: true } })
     expect(api.handle('PUT', '/api/v1/user/bark', query(), { device_key: '', enabled: false })).toEqual({ data: { configured: false, enabled: false } })
+    expect(api.handle('GET', '/api/v1/user/notify-channels', query())).toEqual({
+      data: {
+        channels: [
+          { channel_type: 'feishu', configured: false, secret_configured: false, enabled: false },
+          { channel_type: 'wecom', configured: false, secret_configured: false, enabled: false },
+        ],
+      },
+    })
+    expect(api.handle('PUT', '/api/v1/user/notify-channels/feishu', query(), {
+      webhook_url: 'https://open.feishu.cn/open-apis/bot/v2/hook/demo-token',
+      secret: 'demo-secret',
+      enabled: true,
+    })).toEqual({ data: { channel_type: 'feishu', configured: true, secret_configured: true, enabled: true } })
+    expect(api.handle('POST', '/api/v1/user/notify-channels/feishu/test', query(), {})).toEqual({ data: { sent: true } })
+    expect(api.handle('DELETE', '/api/v1/user/notify-channels/feishu', query())).toEqual({
+      data: { channel_type: 'feishu', configured: false, secret_configured: false, enabled: false },
+    })
     expect(api.handle('GET', '/api/v1/user/passkeys', query())).toEqual([])
   })
 
@@ -580,11 +613,16 @@ describe('local custom usage fixtures', () => {
       models: Array<{ name: string }>
       data: Array<{ id: string }>
     }
-    expect(models.data.map(m => m.id)).toEqual(['gemini-2.5-pro', 'gemini-2.5-flash'])
-    expect(models.models.map(m => m.name)).toEqual(['models/gemini-2.5-pro', 'models/gemini-2.5-flash'])
+    expect(models.data.map(m => m.id)).toEqual(['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'])
+    expect(models.models.map(m => m.name)).toEqual([
+      'models/gemini-4-neon',
+      'models/gemini-4-hydrogen',
+      'models/gemini-4-carbon',
+      'models/gemini-3.8-flash',
+    ])
   })
 
-  it('serves payment dashboard, plugins, traffic, security, prompt-audit, ip-risk, ip-audit and pending oauth exchange fixtures', () => {
+  it('serves payment dashboard, traffic, security, prompt-audit, ip-risk, ip-audit and pending oauth exchange fixtures', () => {
     const api = createMockApi(date)
 
     expect(api.handle('GET', '/api/v1/admin/payment/dashboard', query('days=7'))).toMatchObject({
@@ -595,11 +633,6 @@ describe('local custom usage fixtures', () => {
       payment_methods: expect.any(Array),
       top_users: expect.any(Object),
     })
-
-    const plugins = api.handle('GET', '/api/v1/admin/plugins', query()) as Array<{ compatibility: { status: string }; bindings: unknown[] }>
-    expect(Array.isArray(plugins)).toBe(true)
-    expect(plugins[0]?.compatibility?.status).toBe('compatible')
-    expect(Array.isArray(plugins[0]?.bindings)).toBe(true)
 
     expect(api.handle('GET', '/api/v1/usage/traffic', query('period=month'))).toMatchObject({
       requests: expect.any(Number),
@@ -706,7 +739,8 @@ describe('local custom usage fixtures', () => {
     })
     expect(() => api.handle('PUT', '/api/v1/admin/subsites/config', query(), { cname_target: '127.0.0.1' })).toThrow(PreviewError)
     expect(api.handle('GET', '/api/v1/subsite-admin/groups', query())).toMatchObject({ items: expect.any(Array) })
-    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 2 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 3 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query('balance_disabled=true'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query())).toMatchObject({ total: 1 })
     expect(
       api.handle('POST', '/api/v1/subsite-admin/tickets', query(), {
@@ -786,7 +820,18 @@ describe('local custom usage fixtures', () => {
 
     // Self-service subsite applications & config
     expect(api.handle('GET', '/api/v1/auth/me', query())).toMatchObject({ is_subsite_user: false })
-    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_self_apply_enabled: true })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
+      subsite_enabled: true,
+      subsite_self_apply_enabled: true,
+    })
+    expect(api.handle('PUT', '/api/v1/admin/settings', query(), { subsite_enabled: false })).toMatchObject({
+      subsite_enabled: false,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_enabled: false })
+    expect(api.handle('PUT', '/api/v1/admin/settings', query(), { subsite_enabled: true })).toMatchObject({
+      subsite_enabled: true,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({ subsite_enabled: true })
     expect(
       api.handle('PUT', '/api/v1/admin/subsites/config', query(), {
         self_apply_enabled: false,
@@ -1130,5 +1175,825 @@ describe('local custom usage fixtures', () => {
       status: 'disabled',
       reason: 'QA audit',
     })).toMatchObject({ status: 'disabled' })
+
+    const grpDetail = api.handle('GET', `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}`, query()) as {
+      bound_accounts: Array<{ account_id: number; rate_multiplier: number }>
+    }
+    expect(grpDetail.bound_accounts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ account_id: createdAcc.id, rate_multiplier: 1 })]),
+    )
+
+    const dupAcc = api.handle('POST', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`, query()) as {
+      id: number
+      status: string
+      schedulable: boolean
+      group_ids: number[]
+    }
+    expect(dupAcc.id).toBeGreaterThan(createdAcc.id)
+    expect(dupAcc.status).toBe('active')
+    expect(dupAcc.schedulable).toBe(false)
+    expect(dupAcc.group_ids).toEqual([createdGrp.id])
+
+    const idempotentAccFirst = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-acc-copy-1' },
+    ) as { id: number }
+    const idempotentAccSecond = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-acc-copy-1' },
+    ) as { id: number }
+    expect(idempotentAccSecond.id).toBe(idempotentAccFirst.id)
+
+    const idempotentGrpFirst = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-grp-copy-1' },
+    ) as { id: number; status: string }
+    const idempotentGrpSecond = api.handle(
+      'POST',
+      `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}/duplicate`,
+      query(),
+      {},
+      { 'idempotency-key': 'idem-grp-copy-1' },
+    ) as { id: number }
+    expect(idempotentGrpFirst.status).toBe('disabled')
+    expect(idempotentGrpSecond.id).toBe(idempotentGrpFirst.id)
+
+    const seededAccounts = api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts', query()) as {
+      items: Array<{ id: number; extra?: { upstream_billing_rate_sync_enabled?: boolean } }>
+    }
+    expect(seededAccounts.items.find((a) => a.id === 9101)?.extra?.upstream_billing_rate_sync_enabled).toBe(true)
+
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/batch', query(), {
+      ids: [dupAcc.id],
+      action: 'enable',
+    })).toMatchObject({ success_count: 1, failed_count: 0, success_ids: [dupAcc.id] })
+
+    const usagePage = api.handle('GET', '/api/v1/subsite-admin/usage', query()) as { items: unknown[]; total: number }
+    expect(usagePage.total).toBeGreaterThan(0)
+    const compactionUsage = api.handle('GET', '/api/v1/subsite-admin/usage', query('native_compaction_v2=true&billing_type=1')) as {
+      items: Array<{ id: number; native_compaction_v2?: boolean; billing_type?: number }>
+      total: number
+    }
+    expect(compactionUsage.total).toBe(1)
+    expect(compactionUsage.items[0]).toMatchObject({ native_compaction_v2: true, billing_type: 1 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/users', query('q=sub-user-2'))).toEqual([
+      expect.objectContaining({ id: 910002, email: 'sub-user-2@example.test', deleted: false }),
+    ])
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/api-keys', query('q=开发'))).toEqual([
+      expect.objectContaining({ id: 402, user_id: 910002 }),
+    ])
+    expect(api.handle('POST', '/api/v1/subsite-admin/announcements/batch', query(), {
+      ids: [301],
+      action: 'status',
+      status: 'archived',
+    })).toMatchObject({ success_count: 1, failed_count: 0, success_ids: [301] })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/announcements/batch', query(), {
+        ids: [301],
+        action: 'status',
+        status: 'disabled',
+      }),
+    ).toThrow('announcement status is invalid')
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/stats', query())).toMatchObject({
+      total_requests: usagePage.total,
+      total_account_cost: 0,
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/usage/groups', query())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: createdGrp.id })]),
+    )
+    const csv = api.exportSubsiteUsageCsv(query())
+    expect(csv.startsWith('\ufeffid,created_at,user_email')).toBe(true)
+
+    // R4 self-operated models, billing probe & anomaly override mocks
+    expect(api.handle('GET', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/models`, query())).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'claude-sonnet-4-6' })]),
+    )
+    expect(api.handle('POST', `/api/v1/subsite-admin/self-operated/accounts/${createdAcc.id}/models/sync-upstream`, query())).toEqual({
+      models: expect.arrayContaining(['claude-sonnet-4-6']),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+      platform: 'openai',
+      type: 'apikey',
+      api_key: 'test-key-must-not-leak',
+    })).toEqual({
+      models: expect.arrayContaining(['gpt-5']),
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+        platform: 'openai',
+        type: 'apikey',
+        api_key: 'test-key-must-not-leak',
+        base_url: 'http://127.0.0.1:8080',
+      }),
+    ).toThrow('安全策略拦截')
+    const pagedRates = api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates', query('platform=anthropic&page=1&page_size=1')) as {
+      items: unknown[]
+      total: number
+      page: number
+      page_size: number
+    }
+    expect(pagedRates.items).toHaveLength(1)
+    expect(pagedRates.page).toBe(1)
+    expect(pagedRates.page_size).toBe(1)
+    expect(pagedRates.total).toBeGreaterThanOrEqual(2)
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/accounts/upstream-billing-rates', query('platform=anthropic&search=异常倍率&page=1&page_size=10'))).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ account_id: 9103 })]),
+      total: 1,
+      page: 1,
+      page_size: 10,
+    })
+    expect(api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101/upstream-billing-probe', query(), {
+      enabled: true,
+      rate_sync_enabled: true,
+    })).toEqual({
+      account_id: 9101,
+      enabled: true,
+      rate_sync_enabled: true,
+    })
+    expect(() =>
+      api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101', query(), {
+        rate_multiplier: 2.5,
+      }),
+    ).toThrow('请先关闭后再手动修改倍率')
+    expect(
+      api.handle('PUT', '/api/v1/subsite-admin/self-operated/accounts/9101', query(), {
+        probe_enabled: true,
+        rate_sync_enabled: false,
+        rate_multiplier: 2.5,
+      }),
+    ).toMatchObject({
+      id: 9101,
+      rate_multiplier: 2.5,
+      extra: expect.objectContaining({
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+      }),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_override: true,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({
+        rate_sync_rejected_reason: expect.any(String),
+        synced_rate_multiplier: 1,
+      }),
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+        confirm_rate_anomaly: true,
+      }),
+    ).toThrow('预期倍率')
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 6.0,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({
+        rate_sync_rejected_reason: 'confirmed_rate_changed',
+        rate_sync_rejected_value: 8.5,
+        synced_rate_multiplier: 1,
+      }),
+    })
+    expect(api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/9103/upstream-billing-probe', query(), {
+      confirm_rate_anomaly: true,
+      expected_rate_multiplier: 8.5,
+    })).toMatchObject({
+      account_id: 9103,
+      snapshot: expect.objectContaining({ synced_rate_multiplier: 8.5 }),
+    })
+
+    // Non-canonical IPv4 / IPv6 / api_base_urls / custom_base_url SSRF rejection
+    for (const ssrfUrl of [
+      'http://127.1/v1',
+      'http://2130706433/v1',
+      'http://0xa9fea9fe/latest/meta-data/',
+      'http://0177.0.0.1/v1',
+      'http://[::1]:8080/v1',
+      'http://[::ffff:127.0.0.1]/v1',
+      'https://user:pass@api.anthropic.com',
+      'https://svc.internal/v1',
+      'http://127.0.0.1../v1',
+    ]) {
+      expect(() =>
+        api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts', query(), {
+          name: 'SSRF Test',
+          platform: 'openai',
+          type: 'apikey',
+          credentials: { api_base_urls: { default: ssrfUrl } },
+        }),
+      ).toThrow('安全策略拦截')
+    }
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/accounts/models/sync-upstream-preview', query(), {
+        platform: 'openai',
+        type: 'apikey',
+        api_base_urls: { default: 'http://10.0.0.5:8080' },
+      }),
+    ).toThrow('安全策略拦截')
+
+    // R5 self-operated channels & scoped monitor-v2 mocks
+    const selfChannels = api.handle('GET', '/api/v1/subsite-admin/self-operated/channels', query()) as {
+      items: Array<{ id: number; features_config?: unknown; model_pricing: Array<{ time_pricing: unknown }> }>
+    }
+    expect(selfChannels.items).toHaveLength(1)
+    expect(selfChannels.items[0].features_config).toBeUndefined()
+    expect(selfChannels.items[0].model_pricing[0].time_pricing).toBeTruthy()
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channels/model-pricing', query('model=claude-sonnet-4-6'))).toMatchObject({
+      found: true,
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channels/pricing/sync-models', query('platform=anthropic'))).toMatchObject({
+      models: expect.arrayContaining(['claude-sonnet-4-6']),
+    })
+    const createdChannel = api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+      name: 'Self Channel #2',
+      group_ids: [createdGrp.id],
+      features_config: { expose_response_model: true },
+    }) as { id: number; features_config?: unknown }
+    expect(createdChannel.id).toBeGreaterThan(0)
+    expect(createdChannel.id).not.toBe(8501)
+    expect(createdChannel.features_config).toBeUndefined()
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+        name: 'Conflict Channel',
+        group_ids: [createdGrp.id],
+      }),
+    ).toThrow('已绑定')
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/self-operated/channels', query(), {
+        name: 'Foreign Channel',
+        group_ids: [99999],
+      }),
+    ).toThrow('仅允许绑定本分站自营分组')
+
+    const subsiteMonitorMatrix = api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/matrix', query('range=90m&group_by=platform_group')) as MonitorMatrixResponse
+    expect(subsiteMonitorMatrix.items.length).toBeGreaterThan(0)
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/matrix', query('range=90m&group_id=999999'))).toMatchObject({
+      items: [],
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/snapshot', query('range=90m&group_id=999999'))).toMatchObject({
+      metrics: { request_count: 0 },
+      trend: [],
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/quality-events', query('group_id=8101'))).toMatchObject({
+      group_id: 8101,
+      events: expect.arrayContaining([expect.objectContaining({ id: 7001 })]),
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/quality-events/7001/artwork', query('group_id=8101'))).toMatchObject({
+      id: 7001,
+      group_id: 8101,
+      response_text: expect.stringContaining('<svg'),
+    })
+    expect(api.handle('GET', '/api/v1/subsite-admin/self-operated/channel-monitor-v2/users', query())).toMatchObject({
+      items: expect.arrayContaining([expect.objectContaining({ user_id: 910001 })]),
+    })
+
+    // R6 Channel C (request-only + 404 on legacy direct refund) & Channels A/B offline clawbacks
+    const allOrders = api.handle('GET', '/api/v1/subsite-admin/orders', query()) as {
+      items: Array<{ id: number; status: string }>
+    }
+    expect(allOrders.items.length).toBeGreaterThanOrEqual(5)
+    const filteredOrders = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/orders',
+      query('status=REFUND_REQUESTED&payment_type=stripe&search=002'),
+    ) as { items: Array<{ id: number; status: string }> }
+    expect(filteredOrders.items).toHaveLength(1)
+    expect(filteredOrders.items[0].id).toBe(702)
+
+    const firstOrder = allOrders.items[0] as { id: number; created_at?: string }
+    if (firstOrder?.created_at) {
+      const nextCursorOrders = api.handle(
+        'GET',
+        '/api/v1/subsite-admin/orders',
+        query(`before_created_at=${encodeURIComponent(firstOrder.created_at)}&before_id=${firstOrder.id}&page_size=2`),
+      ) as { items: Array<{ id: number }>; total: number }
+      expect(nextCursorOrders.total).toBeGreaterThanOrEqual(5)
+      expect(nextCursorOrders.items.every((row) => row.id !== firstOrder.id)).toBe(true)
+    }
+
+    const usageTrend = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/usage/dashboard/trend',
+      query('granularity=day'),
+    ) as { trend: Array<{ date: string; requests: number }> }
+    expect(Array.isArray(usageTrend.trend)).toBe(true)
+    const usageModels = api.handle(
+      'GET',
+      '/api/v1/subsite-admin/usage/dashboard/models',
+      query(),
+    ) as { models: Array<{ model: string; total_tokens: number }> }
+    expect(Array.isArray(usageModels.models)).toBe(true)
+
+    const order703Detail = api.handle('GET', '/api/v1/subsite-admin/orders/703', query()) as {
+      order: { id: number; status: string; settled_refund_amount?: number; refund_decision?: string }
+      user_balance: number
+      auditLogs: Array<{ action: string }>
+    }
+    expect(order703Detail.order.status).toBe('PARTIALLY_REFUNDED')
+    expect(order703Detail.order.settled_refund_amount).toBe(8)
+    expect(order703Detail.order.refund_decision).toBe('rejected')
+    expect(order703Detail.auditLogs.some((l) => l.action === 'REFUND_REJECTED')).toBe(true)
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund', query(), {
+        amount: 10,
+        reason: 'Legacy direct refund removed',
+      }),
+    ).toThrow('不支持直接发起支付网关退款')
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/704/refund/query', query(), {}),
+    ).toThrow('不支持直接发起支付网关退款')
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/703/refund-request', query(), {
+        amount: 25,
+        reason: 'Exceeds remaining 20',
+        idempotency_key: 'req-over-703',
+      }),
+    ).toThrow('超出剩余可退额度')
+
+    const reqRes = api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+      amount: 14,
+      reason: 'Customer requested full refund',
+      idempotency_key: 'req-701-key-1',
+    }) as { order: { status: string; refund_amount: number }; idempotent_replay?: boolean }
+    expect(reqRes.order).toMatchObject({ status: 'REFUND_REQUESTED', refund_amount: 14 })
+    expect(reqRes.idempotent_replay).toBe(false)
+
+    // Replay with same idempotency_key succeeds idempotently
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+        amount: 14,
+        reason: 'Customer requested full refund',
+        idempotency_key: 'req-701-key-1',
+      }),
+    ).toMatchObject({ idempotent_replay: true })
+
+    // Conflict on different parameters with same idempotency_key
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/orders/701/refund-request', query(), {
+        amount: 10,
+        reason: 'Tampered',
+        idempotency_key: 'req-701-key-1',
+      }),
+    ).toThrow('幂等')
+
+    // Channels A & B: two-tier clawback-preview, bonus-clawback, balance-clawback, balance-disabled & disable-and-reclaim
+    const preview910002 = api.handle('GET', '/api/v1/subsite-admin/users/910002/clawback-preview', query()) as {
+      bonus_balance: number
+      available_balance: number
+      owner_net_funded: number
+      max_refundable_clawback: number
+      forfeitable_balance: number
+      max_balance_clawback: number
+    }
+    expect(preview910002).toMatchObject({
+      bonus_balance: 12.5,
+      available_balance: 16.2,
+      owner_net_funded: 10,
+      max_refundable_clawback: 10,
+      forfeitable_balance: 6.2,
+      max_balance_clawback: 16.2,
+    })
+
+    const bonusCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/bonus-clawback', query(), {
+      zero_out: true,
+      reason: 'Reclaim promo bonus',
+      idempotency_key: 'cb-bonus-1',
+    }) as { deducted_amount: number; after_balance: number; zero_out: boolean }
+    expect(bonusCb).toMatchObject({ deducted_amount: 12.5, after_balance: 0, zero_out: true })
+
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
+        amount: 20,
+        reason: 'Exceeds available balance 16.2',
+        idempotency_key: 'cb-bal-over',
+      }),
+    ).toThrow('可用主余额')
+
+    const balCb = api.handle('POST', '/api/v1/subsite-admin/users/910002/balance-clawback', query(), {
+      amount: 12,
+      reason: 'Two-tier refund settlement',
+      idempotency_key: 'cb-bal-1',
+    }) as { deducted_amount: number; after_balance: number; owner_net_funded_remaining: number; forfeited_amount: number }
+    expect(balCb).toMatchObject({
+      deducted_amount: 12,
+      after_balance: 6.2,
+      owner_net_funded_remaining: 0,
+      forfeited_amount: 2,
+    })
+
+    expect(
+      api.handle('PUT', '/api/v1/subsite-admin/users/910002/balance-disabled', query(), {
+        balance_disabled: true,
+        reason: 'Risk freeze',
+      }),
+    ).toMatchObject({ id: 910002, balance_disabled: true })
+
+    expect(
+      api.handle('POST', '/api/v1/subsite-admin/users/910003/disable-and-reclaim', query(), {
+        reclaim_mode: 'owner_funded',
+        reason: 'Redeem code refund',
+        idempotency_key: 'dr-910003',
+      }),
+    ).toMatchObject({
+      user_id: 910003,
+      status: 'disabled',
+      balance_deducted: 1,
+      forfeited_amount: 0,
+    })
+  })
+
+  it('serves demo admin ops error list, detail and correlated upstream errors with request/upstream IDs', () => {
+    const api = createMockApi(date)
+    const list = api.handle('GET', '/api/v1/admin/ops/errors', query('page=1&page_size=20')) as PaginatedResponse<{
+      id: number
+      request_id: string
+      upstream_request_id: string
+    }>
+    expect(list.items.length).toBeGreaterThanOrEqual(3)
+    expect(list.items[0]).toMatchObject({
+      id: 8801,
+      request_id: 'req_550e8400e29b41d4a716446655448801',
+      upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+    })
+    const detail = api.handle('GET', '/api/v1/admin/ops/request-errors/8801', query()) as {
+      id: number
+      upstream_request_id: string
+    }
+    expect(detail).toMatchObject({
+      id: 8801,
+      upstream_request_id: '202612040343110636313488268d9d6hBPJEqUy',
+    })
+    const correlated = api.handle('GET', '/api/v1/admin/ops/request-errors/8801/upstream-errors', query()) as PaginatedResponse<{
+      upstream_request_id: string
+    }>
+    expect(correlated.items).toHaveLength(1)
+    expect(correlated.items[0].upstream_request_id).toBe('202612040343110636313488268d9d6hBPJEqUy')
+  })
+
+  it('serves invoice download, reject/cancel order release, sync progression, and clear API key parity', () => {
+    const api = createMockApi(date)
+
+    // 1. downloadInvoice: valid PDF for completed, 409 for non-downloadable, 404 for missing
+    const pdf = api.downloadInvoice(7101, false, 'pdf')
+    expect(pdf.contentType).toBe('application/pdf')
+    expect(pdf.filename).toBe('invoice-7101.pdf')
+    const pdfText = pdf.data.toString('utf8')
+    expect(pdfText.startsWith('%PDF-1.4')).toBe(true)
+    expect(pdfText).toContain('INV202612010001DEMO')
+
+    expect(() => api.downloadInvoice(7102, true, 'pdf')).toThrow(
+      expect.objectContaining({ status: 409, reason: 'INVOICE_NOT_DOWNLOADABLE' }),
+    )
+    expect(() => api.downloadInvoice(999999, false, 'pdf')).toThrow(
+      expect.objectContaining({ status: 404 }),
+    )
+
+    // 2. Submit invoice on eligible order 51005 -> reject releases order.invoice and refunds balance
+    const initialBalance = api.user.balance
+    const createdForReject = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005],
+      buyer_name: '测试退回释放有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number; status: string; fee_balance_amount: number } }
+    expect(createdForReject.invoice.status).toBe('PENDING_REVIEW')
+    expect(api.user.balance).toBeLessThan(initialBalance)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeDefined()
+
+    const rejected = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForReject.invoice.id}/reject`, query(), {
+      reason: '抬头不一致',
+    }) as { status: string; fee_refunded: boolean }
+    expect(rejected).toMatchObject({ status: 'REJECTED', fee_refunded: true })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+
+    // 3. Submit -> approve (QUEUED) -> cancel while QUEUED releases linked orders & refunds fee
+    const createdForCancel = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005, 51003],
+      buyer_name: '测试取消开票有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number } }
+
+    // Repeating reject on previously rejected invoice A must NOT clear order 51005's association with invoice B
+    api.handle('POST', `/api/v1/admin/payment/invoices/${createdForReject.invoice.id}/reject`, query(), {
+      reason: '重复点击拒绝',
+    })
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: { invoice_request_id: number } }).invoice?.invoice_request_id).toBe(createdForCancel.invoice.id)
+
+    const approvedForCancel = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForCancel.invoice.id}/approve`, query(), {}) as {
+      status: string
+      upstream_invoice_id: string
+    }
+    expect(approvedForCancel.status).toBe('QUEUED')
+    expect(approvedForCancel.upstream_invoice_id).toBe(`inv_demo_${createdForCancel.invoice.id}`)
+
+    const cancelled = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForCancel.invoice.id}/cancel`, query(), {
+      reason: '测试取消释放',
+    }) as { status: string; fee_refunded: boolean }
+    expect(cancelled).toMatchObject({ status: 'CANCELLED', fee_refunded: true })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+    expect((api.handle('GET', '/api/v1/payment/orders/51003', query()) as PaymentOrder & { invoice?: unknown }).invoice).toBeUndefined()
+
+    // 4. Submit -> approve (QUEUED) -> sync advances QUEUED -> COMPLETED (downloadable); cancelling COMPLETED rejects 409
+    const createdForSync = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005, 51003],
+      buyer_name: '测试同步开票有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as { invoice: { id: number } }
+    const approved = api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/approve`, query(), {}) as {
+      status: string
+      upstream_invoice_id: string
+    }
+    expect(approved.status).toBe('QUEUED')
+    expect(approved.upstream_invoice_id).toBe(`inv_demo_${createdForSync.invoice.id}`)
+
+    const synced = api.handle('POST', `/api/v1/payment/invoices/${createdForSync.invoice.id}/sync`, query(), {}) as {
+      status: string
+      downloadable: boolean
+      upstream_invoice_id: string
+    }
+    expect(synced).toMatchObject({
+      status: 'COMPLETED',
+      downloadable: true,
+      upstream_invoice_id: `inv_demo_${createdForSync.invoice.id}`,
+    })
+    expect(api.downloadInvoice(createdForSync.invoice.id, false, 'pdf').data.toString('utf8')).toContain('%PDF-1.4')
+
+    expect(() =>
+      api.handle('POST', `/api/v1/admin/payment/invoices/${createdForSync.invoice.id}/cancel`, query(), {
+        reason: '已完成不可取消',
+      })
+    ).toThrow(/cannot be cancelled/i)
+    expect((api.handle('GET', '/api/v1/payment/orders/51005', query()) as PaymentOrder & { invoice?: { invoice_request_id: number } }).invoice?.invoice_request_id).toBe(createdForSync.invoice.id)
+
+    // 5. invoice_clear_api_key clears configured status
+    const clearedSettings = api.handle('PUT', '/api/v1/admin/settings', query(), {
+      invoice_clear_api_key: true,
+    }) as { invoice_api_key_configured: boolean }
+    expect(clearedSettings.invoice_api_key_configured).toBe(false)
+    expect(api.handle('GET', '/api/v1/admin/settings', query())).toMatchObject({
+      invoice_api_key_configured: false,
+    })
+    expect(api.handle('GET', '/api/v1/admin/payment/invoices/upstream/status', query())).toMatchObject({
+      configured: false,
+      connected: false,
+    })
+  })
+
+  it('enriches /redeem/history with invoice eligibility, supports ?type=, enforces subsite/disabled gate, and invoices redeem_code_ids end-to-end', () => {
+    const api = createMockApi(date)
+
+    // 1. Non-paginated & paginated /redeem/history parity + ?type= filter
+    const allLegacy = api.handle('GET', '/api/v1/redeem/history', query()) as Array<{
+      id: number
+      type: string
+      value: number
+      invoice_eligible?: boolean
+      invoice_amount_cny?: number | null
+      invoice?: unknown
+    }>
+    const adminCredit = allLegacy.find(i => i.id === 9106)!
+    const positiveBalance = allLegacy.find(i => i.id === 9105)!
+    const legacyPayShadow = allLegacy.find(i => i.id === 9108)!
+    const legacyCryptoShadow = allLegacy.find(i => i.id === 9109)!
+    const paymentShadow = allLegacy.find(i => i.id === 9104)!
+    const subscriptionRow = allLegacy.find(i => i.id === 9103)!
+    const concurrencyRow = allLegacy.find(i => i.id === 9107)!
+    const negativeAdj = allLegacy.find(i => i.id === 9101)!
+
+    expect(adminCredit).toMatchObject({ type: 'admin_balance', value: 60 })
+    expect(adminCredit.invoice_eligible).toBeUndefined()
+    expect(adminCredit.invoice_amount_cny).toBeUndefined()
+    expect(positiveBalance).toMatchObject({ type: 'balance', value: 40, invoice_eligible: true, invoice_amount_cny: 40 })
+    expect(legacyPayShadow.invoice_eligible).toBeUndefined()
+    expect(legacyPayShadow.invoice_amount_cny).toBeUndefined()
+    expect(legacyCryptoShadow.invoice_eligible).toBeUndefined()
+    expect(legacyCryptoShadow.invoice_amount_cny).toBeUndefined()
+    expect(paymentShadow.invoice_eligible).toBeUndefined()
+    expect(subscriptionRow.invoice_eligible).toBeUndefined()
+    expect(concurrencyRow.invoice_eligible).toBeUndefined()
+    expect(negativeAdj.invoice_eligible).toBeUndefined()
+
+    const filteredBalance = api.handle('GET', '/api/v1/redeem/history', query('type=balance&page=1&page_size=10')) as PaginatedResponse<{ id: number; type: string; invoice_eligible?: boolean }>
+    expect(filteredBalance.items.every(i => i.type === 'balance')).toBe(true)
+    expect(filteredBalance.items.map(i => i.id)).toEqual([9105, 9108, 9109, 9102])
+    expect(filteredBalance.items.filter(i => i.invoice_eligible === true).map(i => i.id)).toEqual([9105, 9102])
+
+    expect(() => api.handle('GET', '/api/v1/redeem/history', query('type=invalid_unknown_type'))).toThrow(
+      expect.objectContaining({ status: 400 }),
+    )
+
+    // 2. Reject ineligible redeem types (including positive admin_balance), legacy PAY-/crypto- shadow codes & negative adjustments on preview/submit
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9106], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices', query(), {
+      redeem_code_ids: [9106],
+      buyer_name: '测试拦截管理员加款',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9104], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9108], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9109], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices', query(), {
+      redeem_code_ids: [9108],
+      buyer_name: '测试拦截历史影子',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9103], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9107], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9101], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'REDEEM_TYPE_UNSUPPORTED' }))
+
+    // 3. Pure redeem_code_ids preview + mixed order + redeem_code_ids submit -> reject -> release
+    const pureRedeemPreview = api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      payment_order_ids: [],
+      redeem_code_ids: [9105],
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+    }) as { order_count: number; invoice_amount_cny: number; user_fee_rate: number; fee_amount_cny: number; fee_balance_amount: number }
+    expect(pureRedeemPreview).toMatchObject({
+      order_count: 1,
+      invoice_amount_cny: 40,
+      user_fee_rate: 4,
+      fee_amount_cny: 1.6,
+      fee_balance_amount: 1.6,
+    })
+
+    const initialBalance = api.user.balance
+    const mixedCreated = api.handle('POST', '/api/v1/payment/invoices', query(), {
+      payment_order_ids: [51005],
+      redeem_code_ids: [9105, 9102],
+      buyer_name: '混合开票示例有限公司',
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      item_name: '技术服务费',
+    }) as {
+      invoice: {
+        id: number
+        order_count: number
+        invoice_amount_cny: number
+        orders?: Array<{ payment_order_id: number }>
+        redeem_items?: Array<{ redeem_code_id: number; redeem_type: string; item_pay_amount_cny: number }>
+      }
+    }
+    expect(mixedCreated.invoice.order_count).toBe(3)
+    expect(mixedCreated.invoice.invoice_amount_cny).toBeCloseTo(165.6, 2)
+    expect(mixedCreated.invoice.orders?.map(o => o.payment_order_id)).toEqual([51005])
+    expect(mixedCreated.invoice.redeem_items?.map(r => r.redeem_code_id)).toEqual([9105, 9102])
+
+    const afterSubmitHistory = api.handle('GET', '/api/v1/redeem/history', query('type=balance')) as Array<{ id: number; invoice_eligible?: boolean; invoice?: { invoice_request_id: number } }>
+    const locked9105 = afterSubmitHistory.find(i => i.id === 9105)!
+    expect(locked9105.invoice_eligible).toBe(false)
+    expect(locked9105.invoice?.invoice_request_id).toBe(mixedCreated.invoice.id)
+
+    // Reject releases both orders and redeem items and refunds fee
+    api.handle('POST', `/api/v1/admin/payment/invoices/${mixedCreated.invoice.id}/reject`, query(), { reason: '测试退回释放兑换记录' })
+    expect(api.user.balance).toBeCloseTo(initialBalance, 4)
+    const afterRejectHistory = api.handle('GET', '/api/v1/redeem/history', query('type=balance')) as Array<{ id: number; invoice_eligible?: boolean; invoice?: unknown }>
+    expect(afterRejectHistory.find(i => i.id === 9105)).toMatchObject({ invoice_eligible: true })
+    expect(afterRejectHistory.find(i => i.id === 9105)?.invoice).toBeUndefined()
+
+    // 4. Override rate precedence (invoice_cny_to_balance_rate = 2 => $40 = ¥20.00)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_cny_to_balance_rate: 2 })
+    const overrideHistory = api.handle('GET', '/api/v1/redeem/history', query('type=balance')) as Array<{ id: number; invoice_amount_cny?: number }>
+    expect(overrideHistory.find(i => i.id === 9105)?.invoice_amount_cny).toBe(20)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_cny_to_balance_rate: 0 })
+
+    // 5. Disabled invoice gate & subsite user gate omit all invoice metadata from /redeem/history
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_enabled: false })
+    const disabledHistory = api.handle('GET', '/api/v1/redeem/history', query()) as Array<Record<string, unknown>>
+    expect(disabledHistory.every(i => !('invoice_eligible' in i) && !('invoice_amount_cny' in i) && !('invoice' in i))).toBe(true)
+    api.handle('PUT', '/api/v1/admin/settings', query(), { invoice_enabled: true })
+
+    api.user.subsite_id = 101
+    const subsiteHistory = api.handle('GET', '/api/v1/redeem/history', query()) as Array<Record<string, unknown>>
+    expect(subsiteHistory.every(i => !('invoice_eligible' in i) && !('invoice_amount_cny' in i) && !('invoice' in i))).toBe(true)
+    expect(() => api.handle('POST', '/api/v1/payment/invoices/preview', query(), {
+      redeem_code_ids: [9105], category: 'normal', seller: 'default', tax_rate: 'EXEMPT',
+    })).toThrow(expect.objectContaining({ reason: 'INVOICE_DISABLED' }))
+  })
+
+  it('supports bare ID and #ID search with exact-ID-first ordering across admin users, usage search-users, and accounts', () => {
+    const api = createMockApi(date)
+    const allUsers = api.handle('GET', '/api/v1/admin/users', query('page=1&page_size=50')) as PaginatedResponse<{ id: number; email: string }>
+    expect(allUsers.items.length).toBeGreaterThan(1)
+    const targetUser = allUsers.items[allUsers.items.length - 1]
+
+    for (const search of [String(targetUser.id), `#${targetUser.id}`, `  #${targetUser.id}  `]) {
+      const usersPage = api.handle('GET', '/api/v1/admin/users', query(`search=${encodeURIComponent(search)}&sort_by=email&sort_order=asc`)) as PaginatedResponse<{ id: number }>
+      expect(usersPage.items.length).toBeGreaterThan(0)
+      expect(usersPage.items[0].id).toBe(targetUser.id)
+
+      const autocomplete = api.handle('GET', '/api/v1/admin/usage/search-users', query(`q=${encodeURIComponent(search)}`)) as Array<{ id: number }>
+      expect(autocomplete.length).toBeGreaterThan(0)
+      expect(autocomplete[0].id).toBe(targetUser.id)
+    }
+
+    const allAccounts = api.handle('GET', '/api/v1/admin/accounts', query('page=1&page_size=50')) as PaginatedResponse<{ id: number; name: string }>
+    expect(allAccounts.items.length).toBeGreaterThan(1)
+    const targetAccount = allAccounts.items[allAccounts.items.length - 1]
+
+    for (const search of [String(targetAccount.id), `#${targetAccount.id}`]) {
+      const accountsPage = api.handle('GET', '/api/v1/admin/accounts', query(`search=${encodeURIComponent(search)}&sort_by=name&sort_order=asc`)) as PaginatedResponse<{ id: number }>
+      expect(accountsPage.items.length).toBeGreaterThan(0)
+      expect(accountsPage.items[0].id).toBe(targetAccount.id)
+    }
+  })
+
+  it('serves zero-output profile, enriched diagnostic, ops correlation filters, and zero-output settings updates', () => {
+    const api = createMockApi(date)
+
+    const profile = api.handle('GET', '/api/v1/admin/accounts/920001/zero-output-profile', query('hours=24')) as {
+      account_id: number
+      effective_policy: string
+      vendor_fingerprint: string
+      buckets: Array<{ progress: string; sample_upstream_request_ids: string[] }>
+      recommendation: string
+    }
+    expect(profile.account_id).toBe(920001)
+    expect(profile.effective_policy).toBe('bill_after_accepted')
+    expect(profile.buckets.length).toBeGreaterThanOrEqual(2)
+    expect(profile.buckets[0].sample_upstream_request_ids[0]).toContain('demo-upstream-')
+
+    const diag = api.handle('GET', '/api/v1/admin/usage/950002/zero-output-diagnostic', query()) as {
+      found: boolean
+      diagnostic: {
+        upstream_progress: string
+        waive_reason: string
+        pre_waive_cost: number
+        raw_usage_json: Record<string, unknown>
+      }
+    }
+    expect(diag.found).toBe(true)
+    expect(diag.diagnostic.upstream_progress).toBe('none')
+    expect(diag.diagnostic.waive_reason).toBe('client_cancel_before_accepted')
+    expect(diag.diagnostic.pre_waive_cost).toBeGreaterThan(0)
+    expect(diag.diagnostic.raw_usage_json).toBeTruthy()
+
+    const filteredOps = api.handle('GET', '/api/v1/admin/ops/errors', query('client_request_id=cli_20261204_session_8801_alpha')) as PaginatedResponse<{
+      id: number
+      duration_ms?: number | null
+      provider_error_code?: string | null
+    }>
+    expect(filteredOps.items).toHaveLength(1)
+    expect(filteredOps.items[0]).toMatchObject({
+      id: 8801,
+      duration_ms: 1840,
+      provider_error_code: 'overloaded_error',
+    })
+
+    const updated = api.handle('PUT', '/api/v1/admin/settings', query(), {
+      zero_output_client_cancel_default_policy: 'waive_always',
+      zero_output_cancel_guard_enabled: false,
+      zero_output_cancel_guard_hourly_threshold: 150,
+      zero_output_cancel_guard_ratio_threshold: 0.75,
+    }) as Record<string, unknown>
+    expect(updated).toMatchObject({
+      zero_output_client_cancel_default_policy: 'waive_always',
+      zero_output_cancel_guard_enabled: false,
+      zero_output_cancel_guard_hourly_threshold: 150,
+      zero_output_cancel_guard_ratio_threshold: 0.75,
+    })
   })
 })

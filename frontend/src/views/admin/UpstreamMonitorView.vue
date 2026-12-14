@@ -216,7 +216,7 @@
       </section>
       <PageToolbar v-if="activeTab === 'overview'">
         <template #left>
-          <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称或备注', 'Search name or note')" :aria-label="text('搜索账号', 'Search accounts')" />
+          <UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称、备注或 ID', 'Search name, note, or ID')" :aria-label="text('搜索账号', 'Search accounts')" />
         </template>
         <template #right>
           <USelect v-model="statusFilter" :items="statusItems" class="min-w-36" :aria-label="text('余额状态', 'Balance status')" />
@@ -585,6 +585,7 @@ import {
   type UpstreamUsageSummary,
   type UpstreamUsageWindow,
 } from '@/api/admin/upstreamMonitor'
+import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 
 const { t, locale } = useI18n()
 const text = (zh: string, en: string) => (locale.value.startsWith('zh') ? zh : en)
@@ -659,7 +660,7 @@ const statusItems = computed(() => [
 ])
 const platformItems = computed(() => [
   { label: text('全部平台', 'All platforms'), value: 'all' },
-  ...['anthropic', 'openai', 'gemini', 'grok', 'deepseek', 'kimi', 'zhipu'].map(value => ({ label: value, value })),
+  ...CONCRETE_PLATFORM_OPTIONS.map(option => ({ label: option.label, value: option.value })),
 ])
 const sortItems = computed(() => [
   { label: text('按名称', 'By name'), value: 'name' },

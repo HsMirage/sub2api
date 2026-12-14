@@ -3,7 +3,11 @@ import { getAppRuntimeContext } from '@runtime/context'
 import { registerGlobalErrorTranslator } from '@/utils/ticketErrors'
 import { registerStepUpTranslator } from '@/utils/stepUpErrors'
 import { registerPasskeyTranslator } from '@/utils/passkeyErrors'
-import { registerLocaleScopeLoader, type LocaleScope } from './scopes'
+import {
+  registerLocaleScopeLoadedChecker,
+  registerLocaleScopeLoader,
+  type LocaleScope
+} from './scopes'
 
 export type { LocaleScope } from './scopes'
 
@@ -11,7 +15,7 @@ type LocaleCode = 'en' | 'zh'
 
 type LocaleMessages = Record<string, any>
 
-const LOCALE_KEY = 'sub2api_locale'
+const LOCALE_KEY = 'app_locale'
 const DEFAULT_LOCALE: LocaleCode = 'en'
 
 const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessages }>> = {
@@ -20,6 +24,22 @@ const coreLocaleLoaders: Record<LocaleCode, () => Promise<{ default: LocaleMessa
 }
 
 const scopeLocaleLoaders: Record<LocaleScope, Record<LocaleCode, () => Promise<{ default: LocaleMessages }>>> = {
+  console: {
+    en: () => import('./locales/en/consoleLazy'),
+    zh: () => import('./locales/zh/consoleLazy')
+  },
+  docs: {
+    en: () => import('./locales/en/docsLazy'),
+    zh: () => import('./locales/zh/docsLazy')
+  },
+  monitor: {
+    en: () => import('./locales/en/monitorLazy'),
+    zh: () => import('./locales/zh/monitorLazy')
+  },
+  partnerNav: {
+    en: () => import('./locales/en/partnerNavLazy'),
+    zh: () => import('./locales/zh/partnerNavLazy')
+  },
   admin: {
     en: () => import('./locales/en/adminLazy'),
     zh: () => import('./locales/zh/adminLazy')
@@ -27,6 +47,10 @@ const scopeLocaleLoaders: Record<LocaleScope, Record<LocaleCode, () => Promise<{
   subsiteAdmin: {
     en: () => import('./locales/en/subsiteAdminLazy'),
     zh: () => import('./locales/zh/subsiteAdminLazy')
+  },
+  setup: {
+    en: () => import('./locales/en/setup'),
+    zh: () => import('./locales/zh/setup')
   }
 }
 
@@ -141,6 +165,12 @@ function cloneLocaleMessages(value: unknown): unknown {
   return value
 }
 
+function prepareLocaleMessages(messages: LocaleMessages): LocaleMessages {
+  // vue-i18n's mergeLocaleMessage deep-copies into its internal store without mutating
+  // the source module object, so only SSR needs defensive per-request cloning.
+  return typeof window === 'undefined' ? (cloneLocaleMessages(messages) as LocaleMessages) : messages
+}
+
 async function loadCoreLocale(instance: typeof standaloneI18n, state: InstanceLocaleState, locale: LocaleCode): Promise<void> {
   if (state.loadedCore.has(locale)) return
   const inflightKey = `core:${locale}`
@@ -149,7 +179,7 @@ async function loadCoreLocale(instance: typeof standaloneI18n, state: InstanceLo
 
   const task = (async () => {
     const module = await coreLocaleLoaders[locale]()
-    instance.global.mergeLocaleMessage(locale, cloneLocaleMessages(module.default) as LocaleMessages)
+    instance.global.mergeLocaleMessage(locale, prepareLocaleMessages(module.default))
     state.loadedCore.add(locale)
   })()
 
@@ -182,7 +212,7 @@ async function loadSingleScope(
 
   const task = (async () => {
     const module = await scopeLocaleLoaders[scope][locale]()
-    instance.global.mergeLocaleMessage(locale, cloneLocaleMessages(module.default) as LocaleMessages)
+    instance.global.mergeLocaleMessage(locale, prepareLocaleMessages(module.default))
     loadedForLocale!.add(scope)
   })()
 
@@ -196,14 +226,32 @@ async function loadSingleScope(
   }
 }
 
+export function hasLoadedLocaleScopes(scopes: LocaleScope[], locale: LocaleCode = getLocale()): boolean {
+  if (scopes.length === 0) return true
+  const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
+  const state = getInstanceState(instance)
+  const loadedForLocale = state.loadedScopes.get(locale)
+  if (!loadedForLocale) return false
+  for (const scope of scopes) {
+    if (!loadedForLocale.has(scope)) return false
+  }
+  return true
+}
+
 export async function loadLocaleScopes(scopes: LocaleScope[], locale: LocaleCode = getLocale()): Promise<void> {
   if (scopes.length === 0) return
   const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
   const state = getInstanceState(instance)
+  const loadedForLocale = state.loadedScopes.get(locale)
+  const missing: LocaleScope[] = []
   for (const scope of scopes) {
     state.activeScopes.add(scope)
+    if (!loadedForLocale?.has(scope)) {
+      missing.push(scope)
+    }
   }
-  await Promise.all(scopes.map((scope) => loadSingleScope(instance, state, locale, scope)))
+  if (missing.length === 0) return
+  await Promise.all(missing.map((scope) => loadSingleScope(instance, state, locale, scope)))
 }
 
 export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
@@ -217,6 +265,7 @@ export async function loadLocaleMessages(locale: LocaleCode): Promise<void> {
 }
 
 registerLocaleScopeLoader((scopes) => loadLocaleScopes(scopes))
+registerLocaleScopeLoadedChecker((scopes) => hasLoadedLocaleScopes(scopes))
 
 export async function initI18n(): Promise<void> {
   const current = getLocale()
@@ -233,7 +282,7 @@ export async function setLocale(locale: string): Promise<void> {
   i18n.global.locale.value = locale
   if (typeof document === 'undefined') return
   localStorage.setItem(LOCALE_KEY, locale)
-  document.cookie = `sub2api_locale=${locale}; Path=/; SameSite=Lax; Max-Age=31536000`
+  document.cookie = `app_locale=${locale}; Path=/; SameSite=Lax; Max-Age=31536000`
   document.documentElement.setAttribute('lang', locale)
 
   // 同步更新浏览器页签标题，使其跟随语言切换

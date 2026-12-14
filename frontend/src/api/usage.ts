@@ -300,10 +300,13 @@ export async function getById(id: number): Promise<UsageLog> {
 
 /**
  * Get user dashboard statistics
+ * @param options - Pass `{ fresh: true }` to bypass the 60s backend cache for today's slice
  * @returns Dashboard statistics for current user
  */
-export async function getDashboardStats(): Promise<UserDashboardStats> {
-  const { data } = await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
+export async function getDashboardStats(options?: { fresh?: boolean }): Promise<UserDashboardStats> {
+  const { data } = options?.fresh
+    ? await apiClient.get<UserDashboardStats>('/usage/dashboard/stats', { params: { fresh: '1' } })
+    : await apiClient.get<UserDashboardStats>('/usage/dashboard/stats')
   return data
 }
 
@@ -420,6 +423,119 @@ export async function getMyErrorDetail(id: number): Promise<UserErrorRequestDeta
   return data
 }
 
+export interface UserUsageRankingItem {
+  rank: number
+  display_label: string
+  is_self: boolean
+  requests: number
+  input_tokens: number
+  output_tokens: number
+  cache_tokens: number
+  total_tokens: number
+  actual_cost: number
+}
+
+export interface UserUsageRankingParams {
+  start_date?: string
+  end_date?: string
+  group_id?: number
+  model?: string
+  sort_by?: 'total_tokens' | 'input_tokens' | 'output_tokens' | 'cache_tokens' | 'requests' | 'actual_cost'
+  limit?: number
+}
+
+export interface UserUsageRankingResponse {
+  users: UserUsageRankingItem[]
+  self_rank: number | null
+  start_date: string
+  end_date: string
+}
+
+export async function getDashboardRanking(
+  params: UserUsageRankingParams = {}
+): Promise<UserUsageRankingResponse> {
+  const { data } = await apiClient.get<UserUsageRankingResponse>('/usage/dashboard/ranking', {
+    params
+  })
+  return data
+}
+
+export type UsageExportFormat = 'csv' | 'xlsx'
+
+export type UsageExportStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'canceled'
+  | 'expired'
+
+export interface UsageExportJob {
+  id: number
+  scope: 'user' | 'admin'
+  actor_user_id: number
+  format: UsageExportFormat
+  locale: string
+  status: UsageExportStatus
+  total_rows: number
+  processed_rows: number
+  truncated: boolean
+  file_name: string
+  content_type: string
+  file_size_bytes: number
+  error_message?: string
+  started_at?: string | null
+  finished_at?: string | null
+  expires_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateUsageExportRequest {
+  format: UsageExportFormat
+  locale?: string
+  team_id?: number
+  user_id?: number
+  api_key_id?: number
+  group_id?: number
+  model?: string
+  request_type?: UsageRequestType
+  stream?: boolean
+  native_compaction_v2?: boolean
+  billing_type?: number
+  billing_mode?: string
+  request_id?: string
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
+}
+
+export async function createExportJob(payload: CreateUsageExportRequest): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>('/usage/exports', payload)
+  return data
+}
+
+export async function listExportJobs(limit: number = 20): Promise<UsageExportJob[]> {
+  const { data } = await apiClient.get<{ items: UsageExportJob[] }>('/usage/exports', {
+    params: { limit }
+  })
+  return Array.isArray(data?.items) ? data.items : []
+}
+
+export async function cancelExportJob(jobId: number): Promise<UsageExportJob> {
+  const { data } = await apiClient.post<UsageExportJob>(`/usage/exports/${jobId}/cancel`)
+  return data
+}
+
+export async function downloadExportJob(jobId: number): Promise<Blob> {
+  const { data } = await apiClient.get<Blob>(`/usage/exports/${jobId}/download`, {
+    responseType: 'blob'
+  })
+  return data
+}
+
 export const usageAPI = {
   list,
   query,
@@ -431,13 +547,19 @@ export const usageAPI = {
   getDashboardStats,
   getDashboardTrend,
   getDashboardModels,
+  getDashboardRanking,
   getMyApiKeyDailyUsage,
   getMyApiKeyUsage,
   getDashboardSnapshotV2,
   getDashboardApiKeysUsage,
   // Error requests
   listMyErrorRequests,
-  getMyErrorDetail
+  getMyErrorDetail,
+  // Async exports
+  createExportJob,
+  listExportJobs,
+  cancelExportJob,
+  downloadExportJob
 }
 
 export default usageAPI

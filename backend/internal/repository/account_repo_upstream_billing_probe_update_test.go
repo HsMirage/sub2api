@@ -550,3 +550,165 @@ func updatedAccountRows(id int64, extra string) *sqlmock.Rows {
 		nil, nil, nil, service.QuotaDimensionGlobal, nil,
 	)
 }
+
+func TestLockAndMergeAccountProbeExtraAlertStateOriginReset(t *testing.T) {
+	alertConfig := map[string]any{
+		"enabled":          true,
+		"threshold":        20.0,
+		"cooldown_minutes": 60,
+		"notify_email":     true,
+		"notify_bark":      true,
+	}
+	tests := []struct {
+		name              string
+		accountType       string
+		identityUnchanged bool
+		currentExtraJSON  []byte
+		inputExtra        map[string]any
+		wantState         bool
+		wantAlerting      bool
+		wantLastNotified  string
+		wantSnapshot      bool
+	}{
+		{
+			name:              "changing custom_base_url origin clears alerting and snapshot while preserving cooldown last_notified_at",
+			accountType:       service.AccountTypeAPIKey,
+			identityUnchanged: true,
+			currentExtraJSON:  []byte(`{"custom_base_url":"https://relay-a.example.com/v1","upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://relay-b.example.com/v1",
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:        true,
+			wantAlerting:     false,
+			wantLastNotified: "2026-12-06T10:00:00Z",
+			wantSnapshot:     false,
+		},
+		{
+			name:              "rotating api_key clears alerting and snapshot while preserving cooldown last_notified_at",
+			accountType:       service.AccountTypeAPIKey,
+			identityUnchanged: false,
+			currentExtraJSON:  []byte(`{"upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z","last_balance":2.5}}`),
+			inputExtra: map[string]any{
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:        true,
+			wantAlerting:     false,
+			wantLastNotified: "2026-12-06T10:00:00Z",
+			wantSnapshot:     false,
+		},
+		{
+			name:              "switching account type from apikey to non-probe oauth clears alert state completely",
+			accountType:       service.AccountTypeOAuth,
+			identityUnchanged: false,
+			currentExtraJSON:  []byte(`{"upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z","last_balance":2.5}}`),
+			inputExtra: map[string]any{
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    false,
+			wantSnapshot: false,
+		},
+		{
+			name:              "enabling custom_base_url_enabled clears alert state when no last_notified_at exists",
+			accountType:       service.AccountTypeAPIKey,
+			identityUnchanged: true,
+			currentExtraJSON:  []byte(`{"custom_base_url":"https://relay-a.example.com","custom_base_url_enabled":false,"upstream_balance_alert_state":{"alerting":true}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://relay-a.example.com",
+				"custom_base_url_enabled":            true,
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:    false,
+			wantSnapshot: false,
+		},
+		{
+			name:              "same normalized custom_base_url origin preserves alert state on ordinary edit",
+			accountType:       service.AccountTypeAPIKey,
+			identityUnchanged: true,
+			currentExtraJSON:  []byte(`{"custom_base_url":"https://relay-a.example.com/v1","upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"custom_base_url":                    "https://RELAY-A.EXAMPLE.COM:443/v2",
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:        true,
+			wantAlerting:     true,
+			wantLastNotified: "2026-12-06T10:00:00Z",
+			wantSnapshot:     true,
+		},
+		{
+			name:              "ordinary metadata edit without origin change preserves alert state",
+			accountType:       service.AccountTypeAPIKey,
+			identityUnchanged: true,
+			currentExtraJSON:  []byte(`{"upstream_balance_alert_state":{"alerting":true,"last_notified_at":"2026-12-06T10:00:00Z"}}`),
+			inputExtra: map[string]any{
+				"notes_flag":                         true,
+				service.UpstreamBalanceAlertExtraKey: alertConfig,
+			},
+			wantState:        true,
+			wantAlerting:     true,
+			wantLastNotified: "2026-12-06T10:00:00Z",
+			wantSnapshot:     true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+			t.Cleanup(func() { _ = client.Close() })
+
+			mock.ExpectQuery(`(?s)`+regexp.QuoteMeta("SELECT")+`.*`+regexp.QuoteMeta("FOR NO KEY UPDATE")).
+				WithArgs(int64(45), service.PlatformAnthropic, tt.accountType, mustCredentialsCASParam(t, map[string]any{"api_key": "test-key-must-not-leak"}), nil).
+				WillReturnRows(sqlmock.NewRows([]string{"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged", "enabled", "rate_sync_enabled", "snapshot", "ollama_session", "ollama_auto", "ollama_snapshot", "current_extra", "custom_usage_secrets", "sealed", "credentials_cipher"}).
+					AddRow(tt.identityUnchanged, false, true, []byte(`true`), nil, []byte(`{"status":"ok"}`), nil, nil, nil, tt.currentExtraJSON, nil, false, ""))
+
+			account := &service.Account{
+				ID:          45,
+				Platform:    service.PlatformAnthropic,
+				Type:        tt.accountType,
+				Credentials: map[string]any{"api_key": "test-key-must-not-leak"},
+				Extra:       tt.inputExtra,
+			}
+			got, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, nil, nil)
+			require.NoError(t, err)
+			if tt.wantState {
+				require.Contains(t, got, service.UpstreamBalanceAlertStateExtraKey)
+				state := service.UpstreamBalanceAlertStateFromExtra(got)
+				require.NotNil(t, state)
+				require.Equal(t, tt.wantAlerting, state.Alerting)
+				require.Equal(t, tt.wantLastNotified, state.LastNotifiedAt)
+			} else {
+				require.NotContains(t, got, service.UpstreamBalanceAlertStateExtraKey)
+			}
+			if tt.wantSnapshot {
+				require.Contains(t, got, service.UpstreamBillingProbeExtraKey)
+			} else {
+				require.NotContains(t, got, service.UpstreamBillingProbeExtraKey)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestBulkUpdateOpenAITierAddressChange(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		executor := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, executor, nil)
+		updates := service.AccountBulkUpdate{Credentials: map[string]any{"base_url": "https://relay.example"}}
+		if explicit {
+			updates.Extra = map[string]any{service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey: true}
+		}
+		_, err := repo.BulkUpdate(context.Background(), []int64{17}, updates)
+		require.NoError(t, err)
+		require.NotEmpty(t, executor.execQueries)
+		query := normalizeSQLWhitespace(executor.execQueries[0])
+		if explicit {
+			require.NotContains(t, query, "- '"+service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey+"'")
+		} else {
+			require.Contains(t, query, "platform = 'openai' AND (credentials ->> 'base_url') IS DISTINCT FROM ($1::jsonb ->> 'base_url')")
+			require.Contains(t, query, "- '"+service.OpenAIIgnoreDefaultServiceTierDowngradeExtraKey+"'")
+		}
+	}
+}

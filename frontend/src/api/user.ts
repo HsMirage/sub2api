@@ -250,6 +250,72 @@ export async function updateBarkSettings(deviceKey: string | undefined, enabled:
   await apiClient.put('/user/bark', { ...(deviceKey === undefined ? {} : { device_key: deviceKey }), enabled }, request)
 }
 
+export type UserNotifyChannelType = 'feishu' | 'wecom'
+
+export interface UserNotifyChannelStatus {
+  channel_type: UserNotifyChannelType
+  configured: boolean
+  secret_configured: boolean
+  enabled: boolean
+}
+
+export interface UpdateUserNotifyChannelRequest {
+  webhook_url?: string
+  secret?: string
+  clear_secret?: boolean
+  enabled: boolean
+}
+
+const noStoreRequestConfig = {
+  headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+}
+
+/**
+ * Read personal webhook notification channel statuses (Feishu / WeCom).
+ * Webhook URLs and signing secrets are never returned by the server.
+ */
+export async function getNotifyChannels(): Promise<UserNotifyChannelStatus[]> {
+  const { data } = await apiClient.get<{ data: { channels: UserNotifyChannelStatus[] } }>('/user/notify-channels', noStoreRequestConfig)
+  return data.data?.channels ?? []
+}
+
+/**
+ * Save or update one personal webhook notification channel.
+ */
+export async function updateNotifyChannel(
+  channel: UserNotifyChannelType,
+  payload: UpdateUserNotifyChannelRequest,
+): Promise<UserNotifyChannelStatus> {
+  const request = {
+    ...noStoreRequestConfig,
+    _retry: true,
+  }
+  const { data } = await apiClient.put<{ data: UserNotifyChannelStatus }>(
+    `/user/notify-channels/${encodeURIComponent(channel)}`,
+    payload,
+    request,
+  )
+  return data.data
+}
+
+/**
+ * Clear and remove one personal webhook notification channel.
+ */
+export async function deleteNotifyChannel(channel: UserNotifyChannelType): Promise<UserNotifyChannelStatus> {
+  const { data } = await apiClient.delete<{ data: UserNotifyChannelStatus }>(
+    `/user/notify-channels/${encodeURIComponent(channel)}`,
+    noStoreRequestConfig,
+  )
+  return data.data
+}
+
+/**
+ * Trigger a test notification to the user's saved webhook channel.
+ */
+export async function testNotifyChannel(channel: UserNotifyChannelType): Promise<void> {
+  await apiClient.post(`/user/notify-channels/${encodeURIComponent(channel)}/test`, {}, noStoreRequestConfig)
+}
+
 /**
  * Get current user's personal management API key status (masked prefix and metadata only; never plaintext).
  */
@@ -303,7 +369,7 @@ export async function deletePersonalApiKey(): Promise<{ deleted: boolean; messag
 
 export interface SubsiteBonusLedgerItem {
   id: number
-  subsite_id: number
+  subsite_id?: number
   user_id: number
   action: string
   amount: number
@@ -316,7 +382,7 @@ export interface SubsiteBonusLedgerItem {
 }
 
 export interface SubsiteBonusWalletSummary {
-  subsite_id: number
+  subsite_id?: number
   balance: number
   total_redeemed: number
   total_consumed: number
@@ -327,7 +393,7 @@ export async function getSubsiteBonusSummary(params?: {
   page?: number
   page_size?: number
 }): Promise<SubsiteBonusWalletSummary> {
-  const { data } = await apiClient.get<SubsiteBonusWalletSummary>('/user/subsite-bonus', { params })
+  const { data } = await apiClient.get<SubsiteBonusWalletSummary>('/user/bonus-wallet', { params })
   return data
 }
 
@@ -341,6 +407,10 @@ export const userAPI = {
   toggleNotifyEmail,
   getBarkSettings,
   updateBarkSettings,
+  getNotifyChannels,
+  updateNotifyChannel,
+  deleteNotifyChannel,
+  testNotifyChannel,
   sendEmailBindingCode,
   bindEmailIdentity,
   unbindAuthIdentity,

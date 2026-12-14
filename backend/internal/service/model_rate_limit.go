@@ -13,6 +13,7 @@ const (
 	antigravityGeminiModelRateLimitKey = "antigravity:gemini"
 	openAIImageGenerationRateLimitKey  = "openai:image_generation"
 	openAICodexSparkRateLimitReason    = "openai_codex_spark_rate_limit"
+	openAIAPIKeyRateLimitReason        = "openai_api_key_rate_limit"
 	// anthropicFableRateLimitKey 是 Anthropic 7d_oi（Fable 专属 7d 窗口）限流的
 	// 家族级 scope：命中后所有 Fable 变体（含 [1m] 等后缀）都不再调度到该账号。
 	anthropicFableRateLimitKey = "claude-fable-5"
@@ -108,6 +109,14 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 			keys = append(keys, antigravityGeminiModelRateLimitKey)
 		}
 	case PlatformOpenAI:
+		// Cooldowns written by Responses forwarding use the model sent upstream.
+		// Keep the mapped key for cooldowns already stored under that name.
+		if limits, _ := a.Extra[modelRateLimitsKey].(map[string]any); len(limits) > 0 {
+			upstreamModel := resolveOpenAIModelRateLimitUpstreamKey(ctx, a, requestedModel)
+			if upstreamModel != "" && upstreamModel != modelKey {
+				keys = append(keys, upstreamModel)
+			}
+		}
 		if openAIImageGenerationRateLimitApplies(ctx, requestedModel, modelKey) && modelKey != openAIImageGenerationRateLimitKey {
 			keys = append(keys, openAIImageGenerationRateLimitKey)
 		}
@@ -117,6 +126,42 @@ func (a *Account) modelRateLimitKeysForRequest(ctx context.Context, requestedMod
 		}
 	}
 	return keys
+}
+
+func resolveOpenAIModelRateLimitUpstreamKey(ctx context.Context, a *Account, requestedModel string) string {
+	lookupModel := strings.TrimSpace(requestedModel)
+	useCompact := false
+	compactFallback := ""
+	if cc, ok := openAICompactCooldownFromContext(ctx); ok {
+		useCompact = cc.requireCompact
+		compactFallback = cc.compactFallbackModel
+	}
+	if fwd, ok := openAIForwardModelFromContext(ctx); ok {
+		if m := strings.TrimSpace(fwd.model); m != "" {
+			lookupModel = m
+		}
+		// WithOpenAIForwardModel explicitly distinguishes legacy /responses/compact
+		// (useCompactModelMapping=true) from native remote compaction v2 (false).
+		useCompact = fwd.useCompactModelMapping
+	}
+	if a.IsCopilotSDKEnabled() {
+		// Copilot forwards the requested model unchanged, so compact mapping and fallback do not apply.
+		useCompact = false
+	}
+	if !useCompact {
+		return canonicalOpenAIAccountSchedulingModel(a, lookupModel)
+	}
+	if mapped, matched := a.ResolveCompactMappedModel(lookupModel); matched {
+		if mapped = strings.TrimSpace(mapped); mapped != "" {
+			return mapped
+		}
+	}
+	if compactFallback != "" {
+		if resolved := strings.TrimSpace(canonicalOpenAIAccountSchedulingModel(a, compactFallback)); resolved != "" {
+			return resolved
+		}
+	}
+	return canonicalOpenAIAccountSchedulingModelForRequest(a, lookupModel, true)
 }
 
 // isAnthropicFableModel 判断是否为 Fable 模型家族（claude-fable-5、claude-fable-5[1m] 等变体）
@@ -214,17 +259,41 @@ func (a *Account) modelRateLimitResetAt(scope string) *time.Time {
 	return &resetAt
 }
 
+func (a *Account) modelRateLimitReason(scope string) string {
+	if a == nil || a.Extra == nil || scope == "" {
+		return ""
+	}
+	rawLimits, ok := a.Extra[modelRateLimitsKey].(map[string]any)
+	if !ok {
+		return ""
+	}
+	rawLimit, ok := rawLimits[scope].(map[string]any)
+	if !ok {
+		return ""
+	}
+	reason, _ := rawLimit["reason"].(string)
+	return strings.TrimSpace(reason)
+}
+
 func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt time.Time, reason string, now time.Time) {
 	if account == nil || strings.TrimSpace(scope) == "" {
 		return
 	}
-	if account.Extra == nil {
-		account.Extra = make(map[string]any)
+	// Copy-on-write: request-path scheduler snapshots share Extra and nested
+	// model_rate_limits maps across concurrent requests, so never mutate them
+	// in place.
+	nextExtra := make(map[string]any, len(account.Extra)+1)
+	for k, v := range account.Extra {
+		nextExtra[k] = v
 	}
-	limits, ok := account.Extra[modelRateLimitsKey].(map[string]any)
-	if !ok {
-		limits = make(map[string]any)
-		account.Extra[modelRateLimitsKey] = limits
+	var nextLimits map[string]any
+	if existing, ok := account.Extra[modelRateLimitsKey].(map[string]any); ok && len(existing) > 0 {
+		nextLimits = make(map[string]any, len(existing)+1)
+		for k, v := range existing {
+			nextLimits[k] = v
+		}
+	} else {
+		nextLimits = make(map[string]any, 1)
 	}
 	payload := map[string]any{
 		"rate_limited_at":     now.UTC().Format(time.RFC3339),
@@ -233,5 +302,34 @@ func setAccountModelRateLimitSnapshot(account *Account, scope string, resetAt ti
 	if reason = strings.TrimSpace(reason); reason != "" {
 		payload["reason"] = reason
 	}
-	limits[scope] = payload
+	nextLimits[scope] = payload
+	nextExtra[modelRateLimitsKey] = nextLimits
+	account.Extra = nextExtra
+}
+
+// clearAccountModelRateLimitSnapshot 从本账号对象的 Extra 快照中删除指定 scope，
+// 采用写时复制，不修改可能共享的旧 map。
+func clearAccountModelRateLimitSnapshot(account *Account, scope string) {
+	if account == nil || strings.TrimSpace(scope) == "" {
+		return
+	}
+	oldLimits, ok := account.Extra[modelRateLimitsKey].(map[string]any)
+	if !ok {
+		return
+	}
+	if _, exists := oldLimits[scope]; !exists {
+		return
+	}
+	limits := make(map[string]any, len(oldLimits))
+	for k, v := range oldLimits {
+		if k != scope {
+			limits[k] = v
+		}
+	}
+	extra := make(map[string]any, len(account.Extra))
+	for k, v := range account.Extra {
+		extra[k] = v
+	}
+	extra[modelRateLimitsKey] = limits
+	account.Extra = extra
 }

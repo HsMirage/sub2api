@@ -9,7 +9,7 @@
 | 项目 | 说明 |
 |------|------|
 | **上游仓库** | Wei-Shaw/sub2api |
-| **Fork 仓库** | kiss-kedaya/sub2api（origin）；upstream 为 Wei-Shaw/sub2api |
+| **Fork 仓库** | HsMirage/sub2api（origin）；upstream 为 Wei-Shaw/sub2api |
 | **技术栈** | Go 后端 (Ent ORM + Gin + Wire) + Vue 3 SPA 前端 (Vite，Nuxt UI 只当组件库，pnpm；产物嵌入二进制，不跑 Nuxt/Node 服务) |
 | **数据库** | PostgreSQL（README 口径 15+）+ Redis（README 口径 7+）；集成测试容器用 PostgreSQL 18、Redis 8.4，CI 另有 15/16 的作业 |
 | **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
@@ -36,8 +36,8 @@
 ### 开发工具
 
 ```bash
-# golangci-lint（CI 用 v2.13，本地装同一版以免版本差异带来的噪音；scripts/prepush.sh 提示的也是这个版本）
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.0
+# golangci-lint（CI 用 v2.14.0，本地装同一版以免版本差异带来的噪音；scripts/prepush.sh 提示的也是这个版本）
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 
 # pnpm (前端包管理；Dockerfile 与 package.json 钉的是 9.15.5，CI 用 pnpm 9)
 npm install -g pnpm
@@ -57,15 +57,12 @@ npm install -g pnpm
 | **security-scan.yml**（`Security Scan`） | push、pull_request、每周一 03:00 UTC、手动 | govulncheck + 模块级漏洞清单 + pnpm audit（含豁免清单校验） |
 | **sensitive-check.yml**（`Sensitive Data Check`） | push、pull_request、手动 | 公开仓库敏感信息扫描（`tools/check_sensitive.py --all` + 新提交元数据） |
 | **release.yml**（`Release`） | 推送 `v*` tag、手动 | 构建前端、GoReleaser 出制品与 `checksums.txt`、同步 VERSION（PR 不触发） |
-| **navigation-ci.yml**（`Navigation CI`） | 改了导航相关前端路径的 PR / main 推送 | 导航回归 vitest |
 | **release-notes.yml**（`Release Notes`） | 手动 | 生成发版说明并上传 artifact（只读，不发布） |
-| **orm-codegen.yml**（`ORM code generation`） | 推送 `feat/ops-capabilities` 分支且改了 `backend/ent/schema/**` 或本工作流、手动 | 从 schema 生成 Ent 代码并上传 artifact |
 | **crypto-test-release.yml**（`Crypto Test Release`） | 推送 `feat/crypto-deposit` 分支（限定路径）、手动 | 打隔离的测试包并发 prerelease，不部署、不同步 VERSION |
-| **cla.yml**（`CLA Assistant`） | PR；只在 `Wei-Shaw/sub2api` 仓库生效 | 贡献者协议签署 |
 
 ### CI 要求
 
-- Go 版本由 `backend/go.mod` 指定；CI 里的版本断言（`go version | grep -q 'go1.26.11'`，在 `backend-ci.yml`、`release.yml`、`security-scan.yml`）、三个 Dockerfile（`Dockerfile`、`backend/Dockerfile`、`deploy/Dockerfile`）的 Go 构建镜像和 README 的 Go 徽章也必须同步更新。当前锁定 **1.26.11**，用于包含 `net/http` 安全修复（GO-2026-6859）。
+- Go 版本由 `backend/go.mod` 指定；CI 里的版本断言（`go version | grep -q 'go1.27.5'`，在 `backend-ci.yml`、`release.yml`、`security-scan.yml`）、两个 Dockerfile（`Dockerfile`、`backend/Dockerfile`）的 Go 构建镜像和 README 的 Go 徽章也必须同步更新。当前锁定 **1.27.5**，配合 `golang.org/x/net v0.64.0` 修复 `GO-2026-7052` 与 `GO-2026-7037/7038/7039`。
 - 前端使用 `pnpm install --frozen-lockfile`，必须提交 `pnpm-lock.yaml`
 
 ### 本地测试命令
@@ -261,7 +258,7 @@ git add ent/       # 生成的文件也要提交
 - [ ] `python tools/check_sensitive.py --all` 通过（公开仓库，CI 的 `Sensitive Data Check` 会再扫一遍）
 - [ ] `go test -tags=unit ./...` 通过（Windows 上的已知天然失败见 8.4）
 - [ ] `go test -tags=integration ./...` 通过（改了仓储/迁移/SQL 时必跑）
-- [ ] `golangci-lint run ./...` 无新增问题（CI 用 v2.13，以 CI 为准）；懒得全跑就 `bash scripts/prepush.sh`
+- [ ] `golangci-lint run ./...` 无新增问题（CI 用 v2.14.0，以 CI 为准）；懒得全跑就 `bash scripts/prepush.sh`
 - [ ] `pnpm-lock.yaml` 已同步（如果改了 package.json）
 - [ ] 所有 test stub 补全新接口方法（如果改了 interface）
 - [ ] Ent 生成的代码已提交（如果改了 schema）；Wire 生成物已更新（如果改了依赖装配，见第十章）
@@ -491,14 +488,14 @@ Redis 只放可重建的状态：缓存、计数、凭证窗口；账号、用�
 | `test-unit` | 全部单测（`make test-unit`），并断言 Go 版本 |
 | `test-integration` | 全部集成测试（`make test-integration`） |
 | `test-race-a` / `-b` / `-c` | `-race -p 1`，按 `-run` 名称前缀挑出的并发回归：a = 钱包与通知、采集与诊断；b = 缓存与运维安全、供应商与自动化、分层安全与隐私、流式交付与固定工具计费；c = Codex ticket、自定义用量、路由亲和、Anthropic 缓存转换、请求模型回显、DeepSeek、计费与媒体、支付校验授权、钱包 outbox、在途展示 |
-| `small-retention-integration`、`account-timer-integration`、`operator-storage-integration`、`crypto-sweep-integration` | 需要真 PostgreSQL 的专项集成（用 15、16 的镜像或测试 harness 默认的 18，部分走专用 DSN 环境变量） |
+| `account-timer-integration`、`operator-storage-integration`、`crypto-sweep-integration` | 需要真 PostgreSQL 的专项集成（用 15、16 的镜像或测试 harness 默认的 18，部分走专用 DSN 环境变量） |
 | `deepseek-native-replay`、`client-error-privacy` | 专项 `-race` 回归 |
 | `copilot-adapter` | `deploy/copilot-sdk` 适配器的租户与工具契约（pytest，禁网） |
 | `shell` | `deploy/` 下脚本的 shell 测试（在 macOS runner 上跑） |
 | `test` | 聚合门：上面所有 Go 测试作业都成功才算过；只改前端/文档时它们全部 skipped 也算过 |
 | `frontend` | `make test-frontend` → 运维功能 vitest 清单 → `pnpm run build` → SPA 契约校验（`deploy/spa/`）→ 上传 dist |
 | `build` | 取 `frontend` 的 dist：`go test -tags=embed ./internal/web` → `make build` 产出嵌入式二进制 |
-| `golangci-lint` | `golangci-lint-action`，`version: v2.13`，配置 `backend/.golangci.yml` |
+| `golangci-lint` | `golangci-lint-action`，`version: v2.14.0`，配置 `backend/.golangci.yml` |
 | `deepseek-search-probe` | 只在手动运行或指定分支：编译 opt-in 的真实搜索验证 |
 | `cache-prime`、`cache-gc` | 只在 main 的 push 上跑：预热并保存 Go 编译缓存、清旧缓存；PR 只读缓存、不写 |
 
@@ -566,7 +563,7 @@ go test -tags=unit $pkgs -skip '^(TestTrafficDelivery|TestExportAndPermissions|T
 - **生命周期测试**：用 `weak.Pointer` + `runtime.GC()` 断言大请求体在异步任务入队后可被回收（`service/content_moderation_lifecycle_test.go`）。
 - **变异检查**：关键的安全 / 计费分支写完测试后，手工把被测代码里对应的那一行改坏（去掉撤销、翻转前置条件、改掉上限常量），确认至少一个测试变红；活下来的变异就补用例。做法写在测试注释里（例：`service/twofa_admin_reset_hardening_test.go` 里的「变异：…」）和 PR 正文里（列出杀掉的和活下来的），不需要专门工具。
 - **假数据**：测试里像密钥的串必须明显是占位（含 `example`、`fake`、`dummy`、`placeholder` 等标记词），否则会被敏感扫描拦下；确需「像真的」的合成夹具，登记到 `.github/privacy-fixture-allowlist.json`（路径 + 整个文件的 SHA-256，文件一改就要重新审）。
-- **前端 vitest**：jsdom 环境，spec 放在被测文件旁的 `__tests__/`。CI 只跑固定清单：根 `Makefile` 的 `FRONTEND_CRITICAL_VITEST`、`dev/` 下的 spec、`backend-ci.yml` 里「Operator feature frontend regression」那一串，以及 `navigation-ci.yml` 的几个。其余 spec 只在本地 `pnpm --dir frontend run test:run` 才跑，**新 spec 要进 CI 就得加进清单**。
+- **前端 vitest**：jsdom 环境，spec 放在被测文件旁的 `__tests__/`。CI 通过 `backend-ci.yml` 的 `frontend-test` 3 分片矩阵（`vitest run --shard=N/3 --minWorkers=1 --maxWorkers=2 --pool=forks`）自动运行 `frontend/src/` 下 **100% 全量 spec**，`frontend-build` 负责 `lint:check`、`typecheck`、`dev/` 契约测试与生产构建，新 spec 无需再手动维护白名单。
 
 ## 九、变更规范
 
@@ -579,8 +576,7 @@ go test -tags=unit $pkgs -skip '^(TestTrafficDelivery|TestExportAndPermissions|T
 - **PR 正文**：写清修前 / 修后怎么变、怎么验；加一段 `## 验证`，生成器会摘取前两条。
 - **提交前**：`git config core.hooksPath .githooks` 启用钩子；`python tools/check_sensitive.py`；`bash scripts/prepush.sh`；再按第四章的坑 11 清单过一遍。
 - **并行会话 / 自动化**：只暂存本任务的 hunk（`git add -p`，或 `git apply --cached`），不要 `git add -A`；`.artifacts/` 和会话笔记（`plan.md`、`progress.md`、`findings.md`、`task_plan.md`、`HANDOFF_*.md`）已被 `.gitignore` 挡住，别用 `-f` 加进来。
-- **lint 以 CI 为准**：CI 的 `golangci-lint` 作业固定 `v2.13`，配置在 `backend/.golangci.yml`：errcheck 打开 `check-type-assertions` 并关掉默认排除项（`strings.Builder.WriteString` 之类的返回值也要处理），gofmt 带 `interface{}` → `any` 的改写规则。本地版本不同会漏报，红了按 CI 日志改。
-- **CLA**：`cla.yml` 只在上游 `Wei-Shaw/sub2api` 仓库生效。
+- **lint 以 CI 为准**：CI 的 `golangci-lint` 作业固定 `v2.14.0`，配置在 `backend/.golangci.yml`：errcheck 打开 `check-type-assertions` 并关掉默认排除项（`strings.Builder.WriteString` 之类的返回值也要处理），gofmt 带 `interface{}` → `any` 的改写规则。本地版本不同会漏报，红了按 CI 日志改。
 
 ### 9.2 公开仓库红线
 
@@ -633,7 +629,7 @@ go test -tags=unit $pkgs -skip '^(TestTrafficDelivery|TestExportAndPermissions|T
 ### 9.6 前端构建与嵌入 Go 二进制
 
 - 前端只有一种发布形态：Vite SPA 静态产物嵌进 Go 二进制。`pnpm run build` = `check:i18n` → `vue-tsc -b` → `vite build` → `dev/check-console-assets.mjs` → `build-manifest.mjs emit`，产物与 `frontend-build.json`（版本、commit、文件哈希）写进 `backend/internal/web/dist`。
-- 后端构建必须带 **`-tags=embed`**：`backend/Makefile` 的 `make build` 是 `CGO_ENABLED=0 go build -tags embed -ldflags="-s -w -X main.Version=…" -trimpath -o bin/server ./cmd/server`，根 `Dockerfile` 与 `deploy/Dockerfile` 先构建前端再带标签编译。**不带标签**时 `web.HasEmbeddedFrontend()` 恒为 false，路由里不挂前端，`/` 返回 404（`text/plain`），服务照常启动、API 可用，所以出过「根路径静默 404」；`backend/Dockerfile` 是不带前端的纯后端镜像。
+- 后端构建必须带 **`-tags=embed`**：`backend/Makefile` 的 `make build` 是 `CGO_ENABLED=0 go build -tags embed -ldflags="-s -w -X main.Version=…" -trimpath -o bin/server ./cmd/server`，根 `Dockerfile` 先构建前端再带标签编译。**不带标签**时 `web.HasEmbeddedFrontend()` 恒为 false，路由里不挂前端，`/` 返回 404（`text/plain`），服务照常启动、API 可用，所以出过「根路径静默 404」；`backend/Dockerfile` 是不带前端的纯后端镜像。
 - 校验：`make verify-embed`（清单必须来自当前 checkout）、`make verify-spa`（`deploy/spa/verify-spa-bundle.mjs`：入口 `index.html`、被引用的资源都在、没有混进 SSR 产物），`make release-spa` 把构建与两项校验串起来。
 - `frontend/src/legal` 构建时读取 `docs/legal/*.md`，所以只改 `docs/` 的 PR 也会跑前端与构建作业。
 

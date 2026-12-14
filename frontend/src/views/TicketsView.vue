@@ -43,19 +43,20 @@
           <div class="tickets-list-tools">
             <label class="tickets-search"><Icon name="search" size="sm" /><input v-model="filters.search" type="search" maxlength="160" :aria-label="t('tickets.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" /></label>
             <div class="tickets-list-filters">
-              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-26" />
+              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-[42px]" />
             </div>
           </div>
 
           <div class="tickets-list" :aria-busy="loading">
-            <div v-if="loading && !items.length" class="tickets-list-skeleton" role="status" :aria-label="t('tickets.loading')"><div v-for="i in 4" :key="i"><span></span><span></span><span></span></div></div>
+            <div v-if="showListSkeleton" class="tickets-list-skeleton" role="status" :aria-label="t('tickets.loading')"><div v-for="i in 4" :key="i"><span></span><span></span><span></span></div></div>
+            <div v-else-if="loading && !items.length && !hasLoadedTicketsOnce" class="min-h-40" />
             <div v-else-if="listError" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ listError }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
             <div v-else-if="!items.length" class="tickets-empty"><Icon name="inbox" size="xl" /><p>{{ t(emptyMessageKey) }}</p><button v-if="hasFilters" type="button" class="ticket-text-button" @click="resetFilters">{{ t('tickets.resetFilters') }}</button><button v-else-if="!admin && canCreateTicket" type="button" class="ticket-text-button" @click="openNewTicket">{{ t('tickets.newTicket') }}</button><router-link v-else-if="!admin && isBalanceInsufficient && rechargeRoute" :to="rechargeRoute" class="ticket-text-button">{{ t('tickets.goRecharge') }}</router-link></div>
             <template v-else>
               <button v-for="item in items" :key="item.id" type="button" class="ticket-list-item" :class="{ selected: selectedID === item.id, unread: item.unread_count > 0 }" :aria-current="selectedID === item.id ? 'true' : undefined" @click="select(item.id)">
                 <span class="ticket-item-top"><span class="ticket-number">#{{ item.id }}</span><time :datetime="item.last_message_at" :title="formatDate(item.last_message_at)">{{ shortDate(item.last_message_at) }}</time></span>
                 <span class="ticket-item-subject"><strong>{{ item.subject }}</strong><span v-if="item.unread_count" class="ticket-unread" :aria-label="t('tickets.unread')">{{ item.unread_count > 99 ? '99+' : item.unread_count }}</span></span>
-                <span class="ticket-item-preview">{{ item.last_message_preview }}</span>
+                <span class="ticket-item-preview">{{ formatMessagePreview(item.last_message_preview) }}</span>
                 <span class="ticket-item-bottom"><TicketStatusBadge :status="item.status" /><span class="ticket-item-category">{{ admin ? item.user_name || item.user_email : t(`tickets.categories.${item.category}`) }}</span></span>
               </button>
             </template>
@@ -69,7 +70,8 @@
 
         <section class="tickets-detail" :aria-label="t('tickets.selectDetail')" :aria-busy="detailLoading">
           <div v-if="!selectedID" class="tickets-welcome"><Icon name="chat" size="xl" /><h2>{{ t('tickets.selectTicket') }}</h2></div>
-          <div v-else-if="detailLoading" class="tickets-empty" role="status"><Icon name="refresh" size="lg" class="animate-spin motion-reduce:animate-none" /><p>{{ t('tickets.loading') }}</p></div>
+          <div v-else-if="showDetailLoading" class="tickets-empty" role="status"><Icon name="refresh" size="lg" class="animate-spin motion-reduce:animate-none" /><p>{{ t('tickets.loading') }}</p></div>
+          <div v-else-if="detailLoading && !detail" class="min-h-40" />
           <div v-else-if="!detail" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ detailError || t('tickets.loadFailed') }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button><button type="button" class="ticket-text-button" @click="back">{{ t('tickets.back') }}</button></div>
           <template v-else>
             <header class="ticket-detail-header">
@@ -80,6 +82,35 @@
               </div>
               <div class="ticket-detail-meta"><span>{{ t(`tickets.categories.${detail.ticket.category}`) }}</span><time :datetime="detail.ticket.created_at">{{ formatDate(detail.ticket.created_at) }}</time></div>
               <template v-if="admin && detail.requester">
+              <button
+                type="button"
+                class="ticket-requester-summary-toggle"
+                :aria-expanded="requesterExpanded"
+                data-testid="ticket-requester-toggle"
+                @click="requesterExpanded = !requesterExpanded"
+              >
+                <span class="ticket-requester-summary-main">
+                  <strong>{{ detail.requester.username || detail.ticket.user_name || '#' + detail.requester.id }}</strong>
+                  <span class="ticket-requester-id ticket-requester-summary-extra">#{{ detail.requester.id }}</span>
+                  <span class="ticket-requester-summary-sep" aria-hidden="true">·</span>
+                  <span class="ticket-user-balance">{{ formatCurrency(detail.requester.balance) }}</span>
+                  <template v-if="detail.requester.usage_stats_available">
+                    <span class="ticket-requester-summary-sep ticket-requester-summary-extra" aria-hidden="true">·</span>
+                    <span class="ticket-requester-summary-extra">{{ t('tickets.todayCost') }} <strong class="ticket-user-balance">{{ formatCurrency(detail.requester.today_cost ?? 0) }}</strong></span>
+                  </template>
+                  <template v-if="detail.requester.recharge_stats_available">
+                    <span class="ticket-requester-summary-sep ticket-requester-summary-extra" aria-hidden="true">·</span>
+                    <span class="ticket-requester-summary-extra">{{ t('tickets.recharged14d') }} <strong class="ticket-user-balance">{{ formatCurrency(detail.requester.recharged_14d ?? 0) }}</strong></span>
+                  </template>
+                  <span class="ticket-requester-summary-sep" aria-hidden="true">·</span>
+                  <span>{{ detail.requester.status === 'active' ? t('tickets.active') : detail.requester.status === 'disabled' ? t('tickets.disabled') : detail.requester.status }}</span>
+                </span>
+                <span class="ticket-requester-summary-action">
+                  <span>{{ t(requesterExpanded ? 'tickets.hideDetails' : 'tickets.requesterDetails') }}</span>
+                  <Icon :name="requesterExpanded ? 'chevronUp' : 'chevronDown'" size="xs" />
+                </span>
+              </button>
+              <div class="ticket-requester-panel" :class="{ 'is-expanded': requesterExpanded }">
               <dl class="ticket-requester-stats">
                 <div><dt>{{ t('tickets.todayTokens') }}</dt><dd :title="detail.requester.usage_stats_available ? undefined : t('tickets.statsUnavailable')">{{ detail.requester.usage_stats_available ? formatTokensK(detail.requester.today_tokens ?? 0) : '—' }}</dd></div>
                 <div><dt>{{ t('tickets.todayCost') }}</dt><dd class="ticket-user-balance" :title="detail.requester.usage_stats_available ? undefined : t('tickets.statsUnavailable')">{{ detail.requester.usage_stats_available ? formatCurrency(detail.requester.today_cost ?? 0) : '—' }}</dd></div>
@@ -93,6 +124,7 @@
                 <div class="ticket-requester-email"><dt>{{ t('common.email') }}</dt><dd>{{ detail.requester.email }}</dd></div>
                 <div class="ticket-requester-registered"><dt>{{ t('tickets.registered') }}</dt><dd>{{ shortDate(detail.requester.created_at) }}</dd></div>
               </dl>
+              </div>
               </template>
               <div v-else-if="!admin && detail.ticket.contact" class="ticket-user-contact"><Icon name="userCircle" size="sm" /><span>{{ t('tickets.contact') }}: {{ detail.ticket.contact }}</span></div>
             </header>
@@ -101,7 +133,7 @@
             <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" @older="loadOlder" @bottom="onBottom" />
             <div v-if="!atBottom && hasNewMessages" class="ticket-new-message-bar"><button type="button" class="ticket-button" @click="jumpToLatest"><Icon name="arrowDown" size="sm" />{{ t('tickets.newMessages') }}</button></div>
 
-            <footer v-if="detail.ticket.status === 'closed'" class="ticket-closed-bar"><span><Icon name="lock" size="sm" />{{ t('tickets.closed') }}</span><button type="button" class="ticket-button" :disabled="mutating" @click="update({ status: 'open' })"><Icon name="refresh" size="sm" />{{ t('tickets.reopen') }}</button></footer>
+            <footer v-if="detail.ticket.status === 'closed'" class="ticket-closed-bar"><span><Icon name="lock" size="sm" />{{ t('tickets.closed') }}</span><button type="button" class="ticket-button" :disabled="mutating" @click="reopenTicket"><Icon name="refresh" size="sm" />{{ t('tickets.reopen') }}</button></footer>
             <form
               v-else
               class="ticket-composer"
@@ -123,7 +155,7 @@
                 @remove="removeDraftImage"
               />
               <label class="sr-only" for="ticket-reply">{{ t('tickets.reply') }}</label>
-              <textarea id="ticket-reply" ref="replyInput" v-model="draft" maxlength="10000" :disabled="mutating" :placeholder="t('tickets.replyPlaceholder')" rows="3" @paste="onReplyPaste"></textarea>
+              <textarea id="ticket-reply" ref="replyInput" v-model="draft" maxlength="10000" :disabled="mutating" :placeholder="t('tickets.replyPlaceholder')" rows="2" @paste="onReplyPaste"></textarea>
               <div class="ticket-composer-actions">
                 <div class="ticket-composer-tools">
                   <button
@@ -307,7 +339,15 @@ import {
   type PendingTicketImage
 } from '@/components/tickets/ticketImages'
 import { useTicketWorkspace } from '@/composables/useTicketWorkspace'
-import { newClientID, ticketsAPI, ticketCategories, type CreateTicket } from '@/api/tickets'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
+import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketStats } from '@/api/tickets'
 import { usersAPI } from '@/api/admin/users'
 import type { AdminUser } from '@/types'
 import {
@@ -319,6 +359,7 @@ import {
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
 import { formatCurrency, formatTokensK } from '@/utils/format'
 import { isComposerSendKey } from '@/utils/ticketComposer'
+import { stripTicketMarkdownPreview } from '@/utils/ticketMarkdown'
 import '@/styles/tickets.css'
 
 const props = defineProps<{ admin: boolean }>()
@@ -332,10 +373,64 @@ function tryUseAuthStore() {
   }
 }
 const auth = tryUseAuthStore()
-const { filters, items, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
+const { filters, items, total, pages, stats, detail, selectedID, loading, detailLoading, loadingOlder, refreshing, mutating,
   listError, detailError, syncFailed, revision, draft, draftAttachments, uploadingImages, canSend,
   refresh, older, markRead, addDraftImages, removeDraftImage, send, update, create, resetFilters, select, back, changePage,
   syncBalanceGateFromError } = useTicketWorkspace(toRef(props, 'admin'))
+
+const USER_TICKETS_CACHE_KEY = 'user:tickets:init'
+interface CachedTicketsInit {
+  items: Ticket[]
+  total: number
+  page_size: number
+  stats: TicketStats
+}
+const cachedUserTickets = !props.admin ? getViewCache<CachedTicketsInit>(USER_TICKETS_CACHE_KEY) : undefined
+if (cachedUserTickets) {
+  items.value = cachedUserTickets.items
+  total.value = cachedUserTickets.total
+  if (cachedUserTickets.page_size > 0) filters.page_size = cachedUserTickets.page_size
+  stats.value = cachedUserTickets.stats
+  loading.value = false
+}
+const hasLoadedTicketsOnce = ref(Boolean(cachedUserTickets))
+const showListSkeleton = useDelayedLoading(loading, {
+  delayMs: 180,
+  hasData: () => items.value.length > 0 || hasLoadedTicketsOnce.value,
+})
+const showDetailLoading = useDelayedLoading(detailLoading, {
+  delayMs: 180,
+  hasData: () => detail.value !== null && detail.value.ticket.id === selectedID.value,
+})
+
+let listCacheGen = getViewCacheGeneration()
+watch(loading, (next) => {
+  if (next) {
+    listCacheGen = getViewCacheGeneration()
+    return
+  }
+  if (!listError.value && isViewCacheGenerationCurrent(listCacheGen)) {
+    hasLoadedTicketsOnce.value = true
+    if (
+      !props.admin &&
+      filters.page === 1 &&
+      !filters.search &&
+      !filters.status &&
+      !filters.category
+    ) {
+      setViewCache(
+        USER_TICKETS_CACHE_KEY,
+        {
+          items: items.value,
+          total: total.value,
+          page_size: filters.page_size,
+          stats: stats.value,
+        },
+        { generation: listCacheGen },
+      )
+    }
+  }
+}, { flush: 'sync' })
 
 const minCreateBalance = computed(() => {
   const raw = stats.value.min_create_balance
@@ -445,6 +540,8 @@ const proactiveSending = ref(false)
 const proactiveImages = reactive<PendingTicketImage[]>([])
 let proactiveSearchTimer: number | undefined
 const closeDialogOpen = ref(false)
+const requesterExpanded = ref(false)
+const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
 const replyInput = ref<HTMLTextAreaElement | null>(null)
 const replyImagePicker = ref<InstanceType<typeof TicketImagePicker> | null>(null)
 const composerDragging = ref(false)
@@ -478,9 +575,18 @@ const canSubmitProactive = computed(() =>
 )
 
 const dateLocale = computed(() => locale.value === 'zh' ? 'zh-CN' : 'en-GB')
-const formatDate = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
-const shortDate = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit' }).format(new Date(value))
-const quotaTime = (value: string) => new Intl.DateTimeFormat(dateLocale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
+const formatDate = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+}
+const shortDate = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { month: '2-digit', day: '2-digit' }).format(d)
+}
+const quotaTime = (value: string) => {
+  const d = new Date(value)
+  return Number.isNaN(d.getTime()) ? '—' : new Intl.DateTimeFormat(dateLocale.value, { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d)
+}
 
 watch(revision, async () => {
   if (!detail.value) return
@@ -494,7 +600,7 @@ watch(revision, async () => {
   await nextTick()
   if (shouldScroll) { await timeline.value?.scrollToBottom(); void markRead() }
 })
-watch(selectedID, () => { closeDialogOpen.value = false; atBottom.value = true; hasNewMessages.value = false; composerDragging.value = false; composerDragDepth = 0 })
+watch(selectedID, () => { closeDialogOpen.value = false; requesterExpanded.value = false; atBottom.value = true; hasNewMessages.value = false; composerDragging.value = false; composerDragDepth = 0 })
 
 function onBottom(bottom: boolean) {
   atBottom.value = bottom
@@ -510,6 +616,7 @@ async function loadOlder() {
 async function sendReply() {
   const id = selectedID.value
   if (await send()) {
+    if (!props.admin) invalidateViewCache('user:tickets')
     if (id === selectedID.value) { await timeline.value?.scrollToBottom(true); replyInput.value?.focus() }
   }
 }
@@ -789,7 +896,14 @@ async function submitProactiveTicket() {
 }
 async function closeTicket() {
   closeDialogOpen.value = false
-  await update({ status: 'closed' })
+  if (await update({ status: 'closed' }) && !props.admin) {
+    invalidateViewCache('user:tickets')
+  }
+}
+async function reopenTicket() {
+  if (await update({ status: 'open' }) && !props.admin) {
+    invalidateViewCache('user:tickets')
+  }
 }
 async function submitTicket() {
   if (!canCreateTicket.value) {
@@ -821,6 +935,7 @@ async function submitTicket() {
     ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {})
   }
   if (await create(payload)) {
+    invalidateViewCache('user:tickets')
     newTicketOpen.value = false
     Object.assign(newTicket, { subject: '', content: '', contact: '', category: 'api', priority: 'normal', client_id: newClientID() })
     clearPendingImages(newTicketImages)

@@ -74,7 +74,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
@@ -83,7 +83,6 @@ import { useAppStore, useAuthStore, useOnboardingStore } from '@/stores'
 import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { THEME_MODE_OPTIONS, useSiteColorMode, type ThemeMode } from '@/composables/useSiteTheme'
 import { availableLocales, setLocale } from '@/i18n'
-import { PROJECT_GITHUB_URL } from '@/constants/project'
 import { sanitizeHttpsUrl } from '@/utils/url'
 
 // One menu for the signed-in user: the sidebar footer on desktop, the navbar on phones.
@@ -111,18 +110,47 @@ const avatar = computed(() => ({
   src: user.value?.avatar_url?.trim() || undefined,
   alt: displayName.value,
   text: userInitials.value,
-  class: 'bg-accented/75 ring-1 ring-inset ring-default'
+  size: props.variant === 'header' ? ('sm' as const) : undefined,
+  class: 'bg-elevated text-highlighted ring-1 ring-inset ring-accented/70',
+  ui: { fallback: 'text-[10px] leading-none font-semibold text-highlighted' }
 }))
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
-const isSubsite = computed(() => appStore.subsiteId > 0)
-const contactInfo = computed(() => (appStore.contactInfo || '').trim())
-const contactUrl = computed(() =>
-  sanitizeHttpsUrl(appStore.subsiteContactUrl) || sanitizeHttpsUrl(contactInfo.value)
-)
+const isHostSubsite = computed(() => appStore.isSubsite)
+const isSubsite = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
+const contactInfo = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) return ''
+  return (appStore.effectiveContactInfo ?? appStore.contactInfo ?? '').trim()
+})
+const contactUrl = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return sanitizeHttpsUrl(authStore.user?.tenant_profile?.contact_url ?? appStore.effectiveContactUrl ?? '')
+  }
+  return (
+    sanitizeHttpsUrl(appStore.effectiveContactUrl ?? appStore.subsiteContactUrl ?? '') ||
+    sanitizeHttpsUrl(contactInfo.value)
+  )
+})
 const contactDisplayLabel = computed(() => contactInfo.value || contactUrl.value)
 // The onboarding tour exists for admins in standard mode only.
 const showOnboardingButton = computed(() => !authStore.isSimpleMode && user.value?.role === 'admin')
+const githubUrl = ref('')
+watch(
+  () => authStore.isAdmin && appStore.publicSettingsLoaded && !isSubsite.value,
+  (showMainSiteGithub) => {
+    if (!showMainSiteGithub) {
+      githubUrl.value = ''
+      return
+    }
+    if (githubUrl.value) return
+    void import('@/constants/project').then(({ PROJECT_GITHUB_URL }) => {
+      if (authStore.isAdmin && appStore.publicSettingsLoaded && !isSubsite.value) {
+        githubUrl.value = PROJECT_GITHUB_URL
+      }
+    })
+  },
+  { immediate: true },
+)
 
 const MODE_ICONS: Record<ThemeMode, string> = {
   system: 'i-lucide-monitor',
@@ -180,8 +208,14 @@ const items = computed<DropdownMenuItem[][]>(() => {
   ]
 
   const extras: DropdownMenuItem[] = []
-  if (authStore.isAdmin && !isSubsite.value) {
-    extras.push({ label: t('nav.github'), icon: 'i-lucide-github', to: PROJECT_GITHUB_URL, target: '_blank' })
+  if (authStore.isAdmin && !isSubsite.value && githubUrl.value) {
+    extras.push({
+      label: t('nav.github'),
+      icon: 'i-lucide-github',
+      to: githubUrl.value,
+      target: '_blank',
+      rel: 'noopener noreferrer'
+    })
   }
   if (contactUrl.value || contactInfo.value) extras.push({ type: 'label', slot: 'contact' })
   if (showOnboardingButton.value) {
@@ -216,6 +250,13 @@ function formatMoney(value: number) {
 <style>
 /* Phones: the avatar is the only account entry in the navbar, so it gets a finger-sized
    hit area instead of the desktop 32px. */
+@media (max-width: 639px) {
+  .header-user-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
 @media (pointer: coarse) {
   .header-user-button {
     min-width: 44px;

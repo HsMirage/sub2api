@@ -63,12 +63,22 @@ type User struct {
 	// SubsiteID 用户注册归属分站 ID（NULL 为主站用户；一旦非空不可变）。
 	SubsiteID *int64
 
+	// SubsiteBoundAt 分站归属绑定时间（NULL 表示原始归属/无需截断；非空时分站用量统计仅计入此时间及之后记录）。
+	SubsiteBoundAt *time.Time
+
+	// SubsitePreMigrationBalance 迁入分站前受保护的主站存量余额上限（禁止分站长通过 Tier 2 作废清零）。
+	SubsitePreMigrationBalance float64
+
+	// BalanceDisabled 独立余额禁用开关：为 true 时用户仍可登录看账单/提工单，
+	// 但个人余额与赠金消费、购买订阅与余额划转全部拦截。
+	BalanceDisabled bool
+
 	// UserGroupRPMOverride 来自 auth cache snapshot 的 (user, group) RPM 覆盖值。
-	// nil = 该 API Key 对应的 (user, group) 无 override；非 nil 时 checkRPM 直接使用。
-	// UserGroupRPMOverrideLoaded 为 true 时，nil 也表示已确认没有 override，
-	// 避免每请求查 DB。字段不持久化到数据库。
-	UserGroupRPMOverride       *int
-	UserGroupRPMOverrideLoaded bool
+	// 仅当 UserGroupRPMOverrideGroupID > 0 且等于目标 group.ID 时才对应该分组生效；
+	// 其余分组（或未确认时 GroupID == 0）由 checkRPM 回源查询 DB，防止跨分组串用。
+	// 字段不持久化到数据库。
+	UserGroupRPMOverride        *int
+	UserGroupRPMOverrideGroupID int64
 
 	APIKeys       []APIKey
 	Subscriptions []UserSubscription
@@ -80,6 +90,10 @@ func (u *User) IsAdmin() bool {
 
 func (u *User) IsActive() bool {
 	return u.Status == StatusActive
+}
+
+func (u *User) IsBalanceDisabled() bool {
+	return u != nil && u.BalanceDisabled
 }
 
 // CanBindGroup checks whether a user can bind to a given group.

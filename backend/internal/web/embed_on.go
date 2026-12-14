@@ -53,10 +53,18 @@ type SettingsInjectionCacheTTLProvider interface {
 	SettingsInjectionCacheTTL() time.Duration
 }
 
+// MainSiteURLsProvider is an optional extension implemented by SettingService
+// so fallback HTML and SEO injection can strip subsite logo URLs pointing to
+// main-site hosts.
+type MainSiteURLsProvider interface {
+	MainSiteURLs(ctx context.Context) []string
+}
+
 // FrontendServer serves the embedded frontend with settings injection
 type FrontendServer struct {
 	distFS      fs.FS
 	fileServer  http.Handler
+	staticCache *embeddedStaticAssetCache
 	baseHTML    []byte
 	cache       *HTMLCache
 	settings    PublicSettingsProvider
@@ -104,6 +112,7 @@ func NewFrontendServer(settingsProvider PublicSettingsProvider) (*FrontendServer
 	return &FrontendServer{
 		distFS:      distFS,
 		fileServer:  http.FileServer(http.FS(distFS)),
+		staticCache: newEmbeddedStaticAssetCache(distFS),
 		baseHTML:    baseHTML,
 		cache:       cache,
 		settings:    settingsProvider,
@@ -133,6 +142,20 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
+		if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead {
+			if path == "/robots.txt" {
+				s.serveRobotsTxt(c)
+				return
+			}
+			if path == "/sitemap.xml" {
+				s.serveSitemapXML(c)
+				return
+			}
+			if s.tryServeIndexNowKey(c, path) {
+				return
+			}
+		}
+
 		// Skip API routes
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
@@ -142,6 +165,18 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		cleanPath := strings.TrimPrefix(path, "/")
 		if cleanPath == "" {
 			cleanPath = "index.html"
+		}
+
+		subsiteTenant, isSubsite := activeSubsiteTenant(c.Request.Context())
+
+		// Hide internal build metadata on subsite hosts so visitors cannot
+		// correlate commit/build metadata with the main deployment.
+		if cleanPath == "frontend-build.json" {
+			middleware.AppendVaryHeader(c, "Host")
+			if isSubsite {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
 		}
 
 		// For index.html or SPA routes, serve with injected settings.
@@ -157,8 +192,6 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		subsiteTenant, isSubsite := activeSubsiteTenant(c.Request.Context())
-
 		if cleanPath == "logo.svg" {
 			middleware.AppendVaryHeader(c, "Host")
 			if isSubsite {
@@ -173,7 +206,13 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
-		// Serve static files normally (hashed assets get long-lived cache headers)
+		// Serve static files with in-memory gzip & ETag/304 caching
+		// (hashed assets also receive long-lived immutable Cache-Control headers;
+		// index.html is handled earlier by serveIndexHTML and never enters staticCache).
+		if s.staticCache != nil && s.staticCache.ServeHTTP(c.Writer, c.Request, cleanPath) {
+			c.Abort()
+			return
+		}
 		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
 		s.fileServer.ServeHTTP(c.Writer, c.Request)
 		c.Abort()
@@ -254,18 +293,23 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 	version := s.settingsInjectionVersion()
 	cached := s.cache.GetForKeyAndVersion(tenantKey, version)
 	if cached != nil {
-		// Check If-None-Match for 304 response
-		if match := c.GetHeader("If-None-Match"); match == cached.ETag {
-			c.Status(http.StatusNotModified)
-			c.Abort()
-			return
+		// Apply per-route SEO metadata, canonical/robots tags, and per-request CSP nonce.
+		// Settings-injected HTML carries per-request CSP nonces and tenant
+		// branding, so never emit ETag or return 304 Not Modified.
+		siteMeta := cached.SEOMeta
+		if !siteMeta.IsSubsite && siteMeta.ConfiguredOrigin == "" {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			s.enrichConfiguredOrigin(ctx, &siteMeta)
 		}
+		spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
+		if !spec.Indexable {
+			c.Header("X-Robots-Tag", "noindex, nofollow")
+		}
+		origin := resolveCanonicalOrigin(c, siteMeta)
+		content := applyRouteSEO(cached.Content, spec, siteMeta, origin, nonce)
 
-		// Replace nonce placeholder with actual nonce before serving
-		content := replaceNoncePlaceholder(cached.Content, nonce)
-
-		c.Header("ETag", cached.ETag)
-		c.Header("Cache-Control", "no-cache") // Must revalidate
+		applyHTMLNoCacheHeaders(c.Writer.Header())
 		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 		c.Abort()
 		return
@@ -277,32 +321,72 @@ func (s *FrontendServer) serveIndexHTML(c *gin.Context) {
 
 	settings, err := s.settings.GetPublicSettingsForInjection(ctx)
 	if err != nil {
-		// Fallback: serve without injection, still neutralizing subsite branding.
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
-		c.Abort()
+		// Fallback: serve without injection, still neutralizing subsite branding and applying route SEO.
+		s.serveFallbackIndexHTML(c, nonce)
 		return
 	}
 
 	settingsJSON, err := json.Marshal(settings)
 	if err != nil {
-		// Fallback: serve without injection, still neutralizing subsite branding.
-		c.Data(http.StatusOK, "text/html; charset=utf-8", s.fallbackIndexHTML(c.Request.Context()))
-		c.Abort()
+		// Fallback: serve without injection, still neutralizing subsite branding and applying route SEO.
+		s.serveFallbackIndexHTML(c, nonce)
 		return
 	}
 
 	rendered := s.injectSettings(settingsJSON)
-	etag := s.cache.SetForKeyAndVersion(tenantKey, rendered, settingsJSON, version)
-
-	// Replace nonce placeholder with actual nonce before serving
-	content := replaceNoncePlaceholder(rendered, nonce)
-
-	if etag != "" {
-		c.Header("ETag", etag)
+	_ = s.cache.SetForKeyAndVersion(tenantKey, rendered, settingsJSON, version)
+	siteMeta := extractSEOSiteMeta(settingsJSON)
+	s.enrichConfiguredOrigin(ctx, &siteMeta)
+	if siteMeta.IsSubsite && siteMeta.SiteLogo != "" {
+		siteMeta.SiteLogo = service.SanitizeSubsiteLogoURL(siteMeta.SiteLogo, s.mainSiteURLs(ctx)...)
 	}
-	c.Header("Cache-Control", "no-cache")
+	spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
+	if !spec.Indexable {
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+	}
+	origin := resolveCanonicalOrigin(c, siteMeta)
+	content := applyRouteSEO(rendered, spec, siteMeta, origin, nonce)
+
+	applyHTMLNoCacheHeaders(c.Writer.Header())
 	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
 	c.Abort()
+}
+
+func (s *FrontendServer) serveFallbackIndexHTML(c *gin.Context, nonce string) {
+	siteMeta := seoSiteMeta{SiteName: seoDefaultSiteName}
+	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok {
+		siteName := strings.TrimSpace(tenant.SiteName)
+		if siteName == "" || strings.EqualFold(siteName, "Sub2API") {
+			siteName = strings.TrimSpace(tenant.Domain)
+		}
+		if siteName == "" {
+			siteName = seoDefaultSiteName
+		}
+		siteMeta.SiteName = siteName
+		siteMeta.IsSubsite = true
+		if domain := sanitizeHostForCanonical(tenant.Domain); domain != "" {
+			siteMeta.ConfiguredOrigin = "https://" + domain
+		}
+	}
+	spec := resolveRouteSEO(c.Request.URL.Path, c.Request.URL.Query(), siteMeta)
+	if !spec.Indexable {
+		c.Header("X-Robots-Tag", "noindex, nofollow")
+	}
+	origin := resolveCanonicalOrigin(c, siteMeta)
+	content := applyRouteSEO(s.fallbackIndexHTML(c.Request.Context()), spec, siteMeta, origin, nonce)
+	applyHTMLNoCacheHeaders(c.Writer.Header())
+	c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+	c.Abort()
+}
+
+func (s *FrontendServer) mainSiteURLs(ctx context.Context) []string {
+	if s == nil || s.settings == nil {
+		return nil
+	}
+	if p, ok := s.settings.(MainSiteURLsProvider); ok {
+		return p.MainSiteURLs(ctx)
+	}
+	return nil
 }
 
 // fallbackIndexHTML renders a safe fallback index.html when settings injection
@@ -313,17 +397,38 @@ func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
 	if !isSubsite {
 		return s.baseHTML
 	}
-	logo := strings.TrimSpace(tenant.LogoURL)
-	if strings.HasPrefix(strings.ToLower(logo), "data:image/") {
+	rawLogo := strings.TrimSpace(tenant.LogoURL)
+	var logo string
+	if strings.HasPrefix(strings.ToLower(rawLogo), "data:image/") {
 		logo = "/site-logo"
-	} else {
-		logo = safeImageURL(logo)
+	} else if rawLogo != "" {
+		// Bound any fallback settings lookup to a short deadline so a stalled DB never
+		// blocks fallback HTML rendering; fail closed to neutral logo if the lookup fails or times out.
+		if _, hasProvider := s.settings.(MainSiteURLsProvider); hasProvider {
+			lookupCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+			mainURLs := s.mainSiteURLs(lookupCtx)
+			lookupErr := lookupCtx.Err()
+			cancel()
+			if lookupErr != nil || len(mainURLs) == 0 {
+				logo = ""
+			} else {
+				logo = safeImageURL(service.SanitizeSubsiteLogoURL(rawLogo, mainURLs...))
+			}
+		} else {
+			logo = safeImageURL(rawLogo)
+		}
+	}
+	siteName := strings.TrimSpace(tenant.SiteName)
+	if siteName == "" || strings.EqualFold(siteName, "Sub2API") {
+		siteName = strings.TrimSpace(tenant.Domain)
+	}
+	if siteName == "" {
+		siteName = "AI API Gateway"
 	}
 	fallbackCfg, err := json.Marshal(map[string]any{
-		"site_name":      strings.TrimSpace(tenant.SiteName),
-		"site_logo":      logo,
-		"subsite_id":     tenant.ID,
-		"subsite_domain": strings.TrimSpace(tenant.Domain),
+		"site_name":       siteName,
+		"site_logo":       logo,
+		"tenant_isolated": true,
 	})
 	if err != nil {
 		return s.baseHTML
@@ -375,6 +480,10 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 		}
 	}
 
+	var tenantIsolated bool
+	if raw, ok := settings["tenant_isolated"]; ok {
+		_ = json.Unmarshal(raw, &tenantIsolated)
+	}
 	var subsiteID int64
 	if raw, ok := settings["subsite_id"]; ok {
 		_ = json.Unmarshal(raw, &subsiteID)
@@ -384,8 +493,27 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 		_ = json.Unmarshal(raw, &subsiteDomain)
 		subsiteDomain = strings.TrimSpace(subsiteDomain)
 	}
-	isSubsite := subsiteID > 0 || subsiteDomain != ""
+	isSubsite := tenantIsolated || subsiteID > 0 || subsiteDomain != ""
 	if isSubsite {
+		if !tenantIsolated {
+			settings["tenant_isolated"] = json.RawMessage(`true`)
+			changed = true
+		}
+		// Migrate any legacy subsite-prefixed keys into neutral keys before stripping.
+		for _, pair := range [][2]string{
+			{"subsite_footer_text", "site_footer_text"},
+			{"subsite_contact_url", "site_contact_url"},
+			{"oauth_custom_providers", "oauth_providers"},
+		} {
+			if raw, ok := settings[pair[0]]; ok {
+				if _, hasNeutral := settings[pair[1]]; !hasNeutral {
+					trimmed := bytes.TrimSpace(raw)
+					if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte(`""`)) && !bytes.Equal(trimmed, []byte(`null`)) && !bytes.Equal(trimmed, []byte(`[]`)) {
+						settings[pair[1]] = raw
+					}
+				}
+			}
+		}
 		var siteName string
 		if raw, ok := settings["site_name"]; ok {
 			_ = json.Unmarshal(raw, &siteName)
@@ -398,6 +526,30 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 			}
 			if encoded, err := json.Marshal(fallbackName); err == nil {
 				settings["site_name"] = encoded
+				changed = true
+			}
+		}
+
+		// Defense-in-depth: strip all subsite_* / oauth_custom_providers / platform version keys.
+		for _, stripKey := range []string{
+			"subsite_id",
+			"subsite_domain",
+			"subsite_footer_text",
+			"subsite_contact_url",
+			"subsite_enabled",
+			"subsite_self_apply_enabled",
+			"oauth_custom_providers",
+			"version",
+		} {
+			if _, ok := settings[stripKey]; ok {
+				delete(settings, stripKey)
+				changed = true
+			}
+		}
+		if raw, ok := settings["oauth_broker_origin"]; ok {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte(`""`)) || bytes.Equal(trimmed, []byte(`null`)) {
+				delete(settings, "oauth_broker_origin")
 				changed = true
 			}
 		}
@@ -416,7 +568,6 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 		}
 		for _, boolKey := range []string{
 			"purchase_subscription_enabled",
-			"subsite_self_apply_enabled",
 		} {
 			if raw, ok := settings[boolKey]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte(`false`)) {
 				settings[boolKey] = json.RawMessage(`false`)
@@ -574,7 +725,7 @@ func (s *FrontendServer) cachedSiteLogo(reqCtx context.Context) *siteLogoAsset {
 }
 
 func decodeSiteLogoDataURL(value string) (string, []byte, bool) {
-	contentType, content, err := service.DecodeAndValidateRasterDataURL(value, 2*1024*1024)
+	contentType, content, err := service.DecodeAndValidateRasterDataURLCanonical(value, 2*1024*1024)
 	if err != nil {
 		return "", nil, false
 	}
@@ -586,16 +737,17 @@ func decodeSiteLogoDataURL(value string) (string, []byte, bool) {
 // neutral white-label SVG data URI so main-site branding never appears in the browser tab.
 func injectSiteFavicon(html, settingsJSON []byte) []byte {
 	var cfg struct {
-		SiteLogo      string `json:"site_logo"`
-		SiteName      string `json:"site_name"`
-		SubsiteID     *int64 `json:"subsite_id"`
-		SubsiteDomain string `json:"subsite_domain"`
+		SiteLogo       string `json:"site_logo"`
+		SiteName       string `json:"site_name"`
+		TenantIsolated bool   `json:"tenant_isolated"`
+		SubsiteID      *int64 `json:"subsite_id"`
+		SubsiteDomain  string `json:"subsite_domain"`
 	}
 	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
 		return html
 	}
 
-	isSubsite := (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
+	isSubsite := cfg.TenantIsolated || (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
 	logoURL := safeImageURL(cfg.SiteLogo)
 	var replacement []byte
 	switch {
@@ -651,15 +803,16 @@ func safeImageURL(value string) string {
 // On subsites, it never allows a "Sub2API" fallback title to survive.
 func injectSiteTitle(html, settingsJSON []byte) []byte {
 	var cfg struct {
-		SiteName      string `json:"site_name"`
-		SubsiteID     *int64 `json:"subsite_id"`
-		SubsiteDomain string `json:"subsite_domain"`
+		SiteName       string `json:"site_name"`
+		TenantIsolated bool   `json:"tenant_isolated"`
+		SubsiteID      *int64 `json:"subsite_id"`
+		SubsiteDomain  string `json:"subsite_domain"`
 	}
 	if err := json.Unmarshal(settingsJSON, &cfg); err != nil {
 		return html
 	}
 
-	isSubsite := (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
+	isSubsite := cfg.TenantIsolated || (cfg.SubsiteID != nil && *cfg.SubsiteID > 0) || strings.TrimSpace(cfg.SubsiteDomain) != ""
 	siteName := strings.TrimSpace(cfg.SiteName)
 	if isSubsite && (siteName == "" || strings.EqualFold(siteName, "Sub2API")) {
 		siteName = strings.TrimSpace(cfg.SubsiteDomain)
@@ -767,11 +920,14 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/v1/") ||
 		strings.HasPrefix(trimmed, "/v1beta/") ||
 		strings.HasPrefix(trimmed, "/backend-api/") ||
+		strings.HasPrefix(trimmed, "/anthropic/") ||
 		strings.HasPrefix(trimmed, "/antigravity/") ||
 		strings.HasPrefix(trimmed, "/setup/") ||
 		trimmed == "/health" ||
 		trimmed == "/readyz" ||
 		trimmed == "/models" ||
+		strings.HasPrefix(trimmed, "/models/") ||
+		strings.HasPrefix(trimmed, "/openai/") ||
 		trimmed == "/responses" ||
 		strings.HasPrefix(trimmed, "/responses/") ||
 		trimmed == "/alpha/search" ||
@@ -781,7 +937,8 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		strings.HasPrefix(trimmed, "/images/") ||
 		strings.HasPrefix(trimmed, "/videos/") ||
 		trimmed == "/canvas" ||
-		strings.HasPrefix(trimmed, "/canvas/")
+		strings.HasPrefix(trimmed, "/canvas/") ||
+		trimmed == "/agent-setup/prompt.md"
 }
 
 func serveIndexHTML(c *gin.Context, fsys fs.FS) {

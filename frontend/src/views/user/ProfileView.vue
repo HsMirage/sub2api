@@ -20,7 +20,7 @@
           size="sm"
           class="min-w-0 flex-1"
           :ui="{
-            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 pe-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] sm:pe-0',
             trigger: 'shrink-0 py-3',
             indicator: 'bottom-0',
           }"
@@ -52,7 +52,7 @@
           :wechat-mp-enabled="wechatOAuthMPEnabled"
         />
 
-        <ProfilePersonalApiKeyCard />
+        <ProfilePersonalApiKeyCard v-if="personalApiKeyEnabled" />
 
         <UAlert
           v-if="contactInfo"
@@ -94,14 +94,23 @@
         class="space-y-6"
       >
         <ProfilePasswordForm />
-        <TwoFactorSuggestionBanner storage-key="profile" />
-        <ProfileTotpCard />
-        <ProfilePasskeyCard :enabled="passkeyEnabled" />
-        <ProfileKeyVerificationCard />
+        <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
+        <ProfileTotpCard
+          :hide-when-disabled="!totpEnabled"
+          @status-change="onTotpStatusChange"
+        />
+        <ProfilePasskeyCard
+          v-if="passkeyEnabled"
+          :enabled="passkeyEnabled"
+          :require-totp-before-add="isSubsiteUserOnMainHost"
+          :totp-refresh-key="totpStatusVersion"
+        />
+        <ProfileKeyVerificationCard v-if="apiKeyCreateVerificationEnabled" />
       </div>
 
       <!-- Tab: Notifications -->
       <div
+        v-if="hasNotificationsTab"
         v-show="activeTab === 'notifications'"
         data-testid="profile-tab-panel-notifications"
         class="space-y-6"
@@ -114,7 +123,12 @@
           :system-default-threshold="systemDefaultThreshold"
           :user-email="user.email"
         />
-        <ProfileBarkCard />
+        <ProfileBarkCard v-if="barkNotifyEnabled" />
+        <ProfileWebhookChannelsSection
+          v-if="feishuNotifyEnabled || wecomNotifyEnabled"
+          :feishu-enabled="feishuNotifyEnabled"
+          :wecom-enabled="wecomNotifyEnabled"
+        />
       </div>
     </div>
   </AppLayout>
@@ -135,6 +149,7 @@ import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue
 import ProfileKeyVerificationCard from '@/components/user/profile/ProfileKeyVerificationCard.vue'
 import ProfilePersonalApiKeyCard from '@/components/user/profile/ProfilePersonalApiKeyCard.vue'
 import ProfileBarkCard from '@/components/user/profile/ProfileBarkCard.vue'
+import ProfileWebhookChannelsSection from '@/components/user/profile/ProfileWebhookChannelsSection.vue'
 import { isWeChatWebOAuthEnabled } from '@/api/auth'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -153,6 +168,13 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const user = computed(() => authStore.user)
+const isSubsiteUserOnMainHost = computed(
+  () => !appStore.isSubsite && Boolean(authStore.isSubsiteUser),
+)
+const totpStatusVersion = ref(0)
+function onTotpStatusChange(): void {
+  totpStatusVersion.value += 1
+}
 const activeTab = ref<ProfileTab>('profile')
 const tabsToolbarRef = ref<HTMLElement | null>(null)
 
@@ -165,12 +187,94 @@ function scrollActiveTabIntoView(): void {
   }
 }
 
+const rawContactInfo = ref('')
+const contactInfo = computed(() => {
+  if (isSubsiteUserOnMainHost.value) {
+    return ''
+  }
+  return (appStore.effectiveContactInfo || rawContactInfo.value || '').trim()
+})
+const balanceLowNotifyEnabled = ref(false)
+const systemDefaultThreshold = ref(0)
+const rawGithubOAuthEnabled = ref(false)
+const rawGoogleOAuthEnabled = ref(false)
+const rawLinuxdoOAuthEnabled = ref(false)
+const rawDingtalkOAuthEnabled = ref(false)
+const rawWechatOAuthEnabled = ref(false)
+const rawWechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
+const rawWechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
+const rawOidcOAuthEnabled = ref(false)
+const githubOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawGithubOAuthEnabled.value)
+const googleOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawGoogleOAuthEnabled.value)
+const linuxdoOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawLinuxdoOAuthEnabled.value)
+const dingtalkOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawDingtalkOAuthEnabled.value)
+const wechatOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawWechatOAuthEnabled.value)
+const wechatOAuthOpenEnabled = computed(() =>
+  isSubsiteUserOnMainHost.value ? false : rawWechatOAuthOpenEnabled.value,
+)
+const wechatOAuthMPEnabled = computed(() =>
+  isSubsiteUserOnMainHost.value ? false : rawWechatOAuthMPEnabled.value,
+)
+const oidcOAuthEnabled = computed(() => !isSubsiteUserOnMainHost.value && rawOidcOAuthEnabled.value)
+const oidcOAuthProviderName = ref('OIDC')
+const totpEnabled = ref(false)
+const passkeyEnabled = ref(false)
+const personalApiKeyEnabled = ref(true)
+const apiKeyCreateVerificationEnabled = ref(true)
+const barkNotifyEnabled = ref(true)
+const feishuNotifyEnabled = ref(true)
+const wecomNotifyEnabled = ref(true)
+
+const hasNotificationsTab = computed(() =>
+  balanceLowNotifyEnabled.value || barkNotifyEnabled.value || feishuNotifyEnabled.value || wecomNotifyEnabled.value
+)
+
+function isTabAvailable(tab: ProfileTab): boolean {
+  if (tab === 'notifications') return hasNotificationsTab.value
+  return knownProfileTabs.has(tab)
+}
+
+function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): void {
+  if (!settings) {
+    return
+  }
+  rawContactInfo.value = settings.contact_info || ''
+  balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
+  systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
+  rawGithubOAuthEnabled.value = settings.github_oauth_enabled ?? false
+  rawGoogleOAuthEnabled.value = settings.google_oauth_enabled ?? false
+  rawLinuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
+  rawDingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
+  rawWechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
+  rawWechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
+    ? settings.wechat_oauth_open_enabled
+    : undefined
+  rawWechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
+    ? settings.wechat_oauth_mp_enabled
+    : undefined
+  rawOidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
+  oidcOAuthProviderName.value = settings.oidc_oauth_provider_name || 'OIDC'
+  totpEnabled.value = settings.totp_enabled === true
+  passkeyEnabled.value = settings.passkey_enabled === true
+  personalApiKeyEnabled.value = settings.personal_api_key_enabled !== false
+  apiKeyCreateVerificationEnabled.value = settings.api_key_create_verification_enabled !== false
+  barkNotifyEnabled.value = settings.bark_notify_enabled !== false
+  feishuNotifyEnabled.value = settings.feishu_notify_enabled !== false
+  wecomNotifyEnabled.value = settings.wecom_notify_enabled !== false
+}
+
+// Hydrate synchronously from cachedPublicSettings so OAuth/passkey/notify cards
+// render immediately on 0ms revisits without late pop-in.
+applyPublicSettings(appStore.cachedPublicSettings)
+
 const profileTabItems = computed<TabsItem[]>(() =>
-  profileTabs.map((tab) => ({
-    label: t(`profile.tabs.${tab.key}`),
-    icon: tab.icon,
-    value: tab.key,
-  })),
+  profileTabs
+    .filter((tab) => isTabAvailable(tab.key))
+    .map((tab) => ({
+      label: t(`profile.tabs.${tab.key}`),
+      icon: tab.icon,
+      value: tab.key,
+    })),
 )
 
 // Deep links (/profile?tab=security) and query sync; stays a no-op when tests mount without vue-router.
@@ -201,13 +305,13 @@ function syncTabFromRoute(): void {
     : Array.isArray(queryTab) && typeof queryTab[0] === 'string'
       ? queryTab[0]
       : ''
-  activeTab.value = knownProfileTabs.has(rawTab as ProfileTab)
+  activeTab.value = isTabAvailable(rawTab as ProfileTab)
     ? (rawTab as ProfileTab)
     : 'profile'
 }
 
 function selectProfileTab(tab: ProfileTab): void {
-  if (!knownProfileTabs.has(tab)) return
+  if (!isTabAvailable(tab)) return
   activeTab.value = tab
   const route = currentRoute()
   const router = currentRouter()
@@ -230,6 +334,17 @@ watch(
   () => currentRoute()?.fullPath,
   () => syncTabFromRoute(),
 )
+watch(hasNotificationsTab, (available) => {
+  if (!available && activeTab.value === 'notifications') {
+    selectProfileTab('profile')
+  }
+})
+watch(
+  () => appStore.cachedPublicSettings,
+  (settings) => {
+    applyPublicSettings(settings)
+  },
+)
 watch(
   activeTab,
   async () => {
@@ -238,20 +353,6 @@ watch(
   },
   { flush: 'post' },
 )
-
-const contactInfo = ref('')
-const balanceLowNotifyEnabled = ref(false)
-const systemDefaultThreshold = ref(0)
-const githubOAuthEnabled = ref(false)
-const googleOAuthEnabled = ref(false)
-const linuxdoOAuthEnabled = ref(false)
-const dingtalkOAuthEnabled = ref(false)
-const wechatOAuthEnabled = ref(false)
-const wechatOAuthOpenEnabled = ref<boolean | undefined>(undefined)
-const wechatOAuthMPEnabled = ref<boolean | undefined>(undefined)
-const oidcOAuthEnabled = ref(false)
-const oidcOAuthProviderName = ref('OIDC')
-const passkeyEnabled = ref(false)
 
 onMounted(async () => {
   syncTabFromRoute()
@@ -264,26 +365,7 @@ onMounted(async () => {
 
   const settingsLoad = appStore.fetchPublicSettings()
     .then((settings) => {
-      if (!settings) {
-        return
-      }
-      contactInfo.value = settings.contact_info || ''
-      balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
-      systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
-      githubOAuthEnabled.value = settings.github_oauth_enabled ?? false
-      googleOAuthEnabled.value = settings.google_oauth_enabled ?? false
-      linuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false
-      dingtalkOAuthEnabled.value = settings.dingtalk_oauth_enabled ?? false
-      wechatOAuthEnabled.value = isWeChatWebOAuthEnabled(settings)
-      wechatOAuthOpenEnabled.value = typeof settings.wechat_oauth_open_enabled === 'boolean'
-        ? settings.wechat_oauth_open_enabled
-        : undefined
-      wechatOAuthMPEnabled.value = typeof settings.wechat_oauth_mp_enabled === 'boolean'
-        ? settings.wechat_oauth_mp_enabled
-        : undefined
-      oidcOAuthEnabled.value = settings.oidc_oauth_enabled ?? false
-      oidcOAuthProviderName.value = settings.oidc_oauth_provider_name || 'OIDC'
-      passkeyEnabled.value = settings.passkey_enabled === true
+      applyPublicSettings(settings)
     })
     .catch((error) => {
       console.error('Failed to load settings:', error)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -65,7 +66,30 @@ func buildOpenAIResponsesURLForPlatform(platform string, base string) string {
 	return buildOpenAIResponsesURL(base)
 }
 
-func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account) bool {
+func isOpenAIResponsesReasoningModelPreservingNone(model string) bool {
+	raw := strings.ToLower(strings.TrimSpace(codexProviderQualifiedModelID(model)))
+	if raw == "" || strings.HasPrefix(raw, "gpt-image") || strings.Contains(raw, "-chat") {
+		return false
+	}
+	if strings.HasPrefix(raw, "codex-") {
+		return true
+	}
+	for _, prefix := range []string{"o1", "o3", "o4"} {
+		if raw == prefix || strings.HasPrefix(raw, prefix+"-") {
+			return true
+		}
+	}
+	normalized := canonicalizeOpenAIModelAliasSpelling(raw)
+	if normalized == "" || strings.HasPrefix(normalized, "gpt-image") || strings.Contains(normalized, "-chat") {
+		return false
+	}
+	if isOpenAICodexReasoningGPTModel(normalized) {
+		return true
+	}
+	return normalized == "gpt-6" || strings.HasPrefix(normalized, "gpt-6.") || strings.HasPrefix(normalized, "gpt-6-")
+}
+
+func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, requestedModel string) bool {
 	if account == nil {
 		return false
 	}
@@ -84,14 +108,38 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account) bool {
 		return false
 	}
 	baseURL := strings.TrimSpace(account.GetCredential("base_url"))
-	return baseURL == "" || isOfficialOpenAIModelsBaseURL(baseURL)
+	if baseURL == "" || isOfficialOpenAIModelsBaseURL(baseURL) {
+		return true
+	}
+	// Third-party OpenAI-compatible relays serving OpenAI reasoning models
+	// (gpt-5*, gpt-6*, o1/o3/o4, codex-*) follow OpenAI reasoning semantics:
+	// stripping "none" turns it into omission, which can silently escalate
+	// reasoning to a heavy upstream default (e.g. gpt-6.2-sol defaults omitted
+	// reasoning to "max" instead of returning 400 or disabling reasoning).
+	// Keep stripping Codex's catalog-only "none" placeholder only for
+	// non-reasoning and non-OpenAI compatible models (e.g. gpt-4o, k3.1-pro).
+	if account.Platform == PlatformOpenAI {
+		if reqModel := strings.TrimSpace(requestedModel); reqModel != "" {
+			effectiveModel := strings.TrimSpace(account.GetMappedModel(reqModel))
+			if effectiveModel == "" {
+				effectiveModel = reqModel
+			}
+			return isOpenAIResponsesReasoningModelPreservingNone(effectiveModel)
+		}
+	}
+	return false
 }
 
 // Codex 0.149.0 needs a single advertised effort to directly select a visible
 // non-reasoning model. Treat that catalog-only "none" value as omission for
-// compatible upstreams, while preserving official OpenAI request semantics.
+// compatible upstreams on non-reasoning models, while preserving official
+// OpenAI reasoning semantics (including OpenAI reasoning models via relays).
 func filterOpenAIResponsesNoneReasoningEffortForAccount(c *gin.Context, account *Account, body []byte) ([]byte, error) {
-	if len(body) == 0 || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
+	if len(body) == 0 {
+		return body, nil
+	}
+	model := RequestBodyTop(c, body).Get("model").String()
+	if shouldPreserveOpenAIResponsesNoneReasoningEffort(account, model) {
 		return body, nil
 	}
 
@@ -120,7 +168,11 @@ func filterOpenAIResponsesNoneReasoningEffortForAccount(c *gin.Context, account 
 }
 
 func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body map[string]any) {
-	if body == nil || shouldPreserveOpenAIResponsesNoneReasoningEffort(account) {
+	if body == nil {
+		return
+	}
+	model, _ := body["model"].(string)
+	if shouldPreserveOpenAIResponsesNoneReasoningEffort(account, model) {
 		return
 	}
 	if effort, ok := body["reasoning_effort"].(string); ok && strings.EqualFold(strings.TrimSpace(effort), "none") {
@@ -385,15 +437,42 @@ func legacyStripDeepSeekReasoningSummarySwitches(body []byte) []byte {
 	return body
 }
 
+func liftDeepSeekResponsesToolOutputMedia(body []byte) []byte {
+	if len(body) == 0 || !responsesBodyMayHaveToolOutputMedia(body) {
+		return body
+	}
+	var requestBody map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &requestBody); err != nil {
+		return body
+	}
+	input, exists := requestBody["input"]
+	if !exists {
+		return body
+	}
+	lifted, changed := apicompat.LiftResponsesToolOutputMedia(input)
+	if !changed {
+		return body
+	}
+	requestBody["input"] = lifted
+	rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
+	if err != nil {
+		return body
+	}
+	return rebuilt
+}
+
 func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte {
 	if account != nil && account.Platform == PlatformDeepseek {
 		body = stripUnsupportedDeepSeekResponseFormat(body)
 	}
-	// Native DeepSeek accepts these fields itself (including reasoning.summary).
-	// Do not apply assumptions learned from older third-party Chat relays to a
-	// native Responses request: retain state intent, opaque ids and tool media.
+	// Native DeepSeek accepts stateful fields, reasoning.summary, and opaque
+	// call IDs itself, so preserve those intact. Only lift image parts out of
+	// tool outputs (zero-alloc no-op when absent): NewAPI-based DeepSeek
+	// /v1/responses relays serialize function_call_output.output arrays as plain
+	// text, inflating base64 data URIs into hundreds of thousands of tokens
+	// while leaving the model blind to the image.
 	if account != nil && account.Platform == PlatformDeepseek && account.UsesNativeCNResponses() {
-		return body
+		return liftDeepSeekResponsesToolOutputMedia(body)
 	}
 	native := account != nil && account.UsesNativeCNResponses()
 	dedupe := deepSeekDuplicateCallIDRewrite(account, body)
@@ -433,6 +512,7 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 	if !native && !responsesBodyMayRewrite(normalized, responsesRewriteScope{
 		dedupe:          dedupe,
 		reasoning:       true,
+		toolOutputMedia: true,
 		deepSeekAccount: account != nil && account.Platform == PlatformDeepseek,
 	}) {
 		return normalized
@@ -471,6 +551,13 @@ func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte
 	// account's platform: DeepSeek is very often reached through an openai-type
 	// relay, and gating on PlatformDeepseek left exactly those accounts failing.
 	if input, exists := requestBody["input"]; exists && servedByDeepSeek(account, requestBody) {
+		if !native {
+			if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
+				input = lifted
+				requestBody["input"] = input
+				changed = true
+			}
+		}
 		if fixed, did := apicompat.NormalizeResponsesReasoningForDeepSeek(input); did {
 			input = fixed
 			requestBody["input"] = input
@@ -1300,21 +1387,74 @@ func normalizeOpenAIParallelToolCallsWithoutTools(c *gin.Context, body []byte, r
 	return normalized, true, nil
 }
 
-// openAIRequestBodyHasTools 同时识别顶层 tools 和 input[].additional_tools。
+func gjsonArrayNonEmpty(arr gjson.Result) bool {
+	if !arr.IsArray() {
+		return false
+	}
+	nonEmpty := false
+	arr.ForEach(func(_, _ gjson.Result) bool {
+		nonEmpty = true
+		return false
+	})
+	return nonEmpty
+}
+
+// openAIRequestBodyHasTools 同时识别顶层 tools 和 input[].additional_tools（含单对象 input 兼容）。
 func openAIRequestBodyHasTools(c *gin.Context, body []byte) bool {
 	top := RequestBodyTop(c, body)
-	if tools := top.Get("tools"); tools.IsArray() && len(tools.Array()) > 0 {
+	if gjsonArrayNonEmpty(top.Get("tools")) {
 		return true
 	}
-	for _, item := range top.Get("input").Array() {
-		if strings.TrimSpace(item.Get("type").String()) != "additional_tools" {
-			continue
-		}
-		if tools := item.Get("tools"); tools.IsArray() && len(tools.Array()) > 0 {
-			return true
-		}
+	input := top.Get("input")
+	if !input.Exists() || !jsonMayContainText(input.Raw, "additional_tools") {
+		return false
 	}
-	return false
+	checkItem := func(item gjson.Result) bool {
+		if strings.TrimSpace(item.Get("type").String()) != "additional_tools" {
+			return false
+		}
+		return gjsonArrayNonEmpty(item.Get("tools"))
+	}
+	if !input.IsArray() {
+		return checkItem(input)
+	}
+	found := false
+	input.ForEach(func(_, item gjson.Result) bool {
+		if checkItem(item) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// accountResolvesToOfficialOpenAIEndpoint reports whether the account's resolved
+// OpenAI upstream is OpenAI's own endpoint. Replayed visible reasoning content
+// must be stripped only there: compatible providers may require the raw
+// reasoning_text content that OpenAI rejects.
+//
+// GetOpenAIBaseURL never returns "" for a PlatformOpenAI API Key account: it
+// falls back to the official domain. An empty result only occurs for
+// multi-protocol accounts without a provider profile, and every call site runs
+// after the account.IsOpenAI() check, so nil, empty, and unparsable base URLs
+// are conservatively treated as official to preserve the legacy behavior.
+func accountResolvesToOfficialOpenAIEndpoint(account *Account) bool {
+	if account == nil {
+		return true
+	}
+	if account.IsOpenAIOAuthLike() {
+		return true
+	}
+	base := strings.TrimSpace(account.GetOpenAIBaseURL())
+	if base == "" {
+		return true
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSuffix(parsed.Hostname(), "."), "api.openai.com")
 }
 
 // normalizeOpenAIResponsesReasoningContentReplay removes non-portable
@@ -2224,8 +2364,19 @@ func normalizeOpenAIOAuthResponsesCompatibilityBody(body []byte) ([]byte, bool, 
 	return normalized, changed, nil
 }
 
+func normalizeGPT63ResponsesRequest(body []byte, model string) ([]byte, error) {
+	if openai.GPT63ModelID(model) == "" {
+		return body, nil
+	}
+	if err := validateGPT61RawEffort(body, model); err != nil {
+		return body, err
+	}
+	normalized, _, err := normalizeGPT6ResponsesSampling(body, model)
+	return normalized, err
+}
+
 func normalizeGPT6ResponsesSampling(body []byte, model string) ([]byte, bool, error) {
-	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model)) || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
+	if (!openai.IsGPT6SolOrLunaModelSpelling(model) && !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "") || gjson.GetBytes(body, "reasoning.effort").String() == "none" {
 		return body, false, nil
 	}
 	out := body
@@ -2269,7 +2420,7 @@ func normalizeOpenAIResponsesReasoningMode(body []byte, model string) ([]byte, b
 	if strings.TrimSpace(target) == "" {
 		target = gjson.GetBytes(body, "model").String()
 	}
-	if openai.IsGPT6SolOrLunaModelSpelling(target) || openai.IsGPT61SolModelSpelling(target) || openai.IsGPT61TerraModelSpelling(target) {
+	if openai.IsGPT6SolOrLunaModelSpelling(target) || openai.IsGPT61SolModelSpelling(target) || openai.IsGPT61TerraModelSpelling(target) || openai.GPT62ModelID(target) != "" || openai.GPT63ModelID(target) != "" {
 		return normalizeGPT6ResponsesSampling(body, target)
 	}
 	// Astra 走请求体里的模型名判断，mode 原样保留。
@@ -2343,11 +2494,13 @@ func normalizeOpenAIResponsesCompatibilityBody(body []byte, account *Account, re
 			return body, false, err
 		}
 	}
-	if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
-		return body, false, err
-	} else if normalizedReasoningContent {
-		normalized = next
-		changed = true
+	if accountResolvesToOfficialOpenAIEndpoint(account) {
+		if next, normalizedReasoningContent, err := normalizeOpenAIResponsesReasoningContentReplay(normalized); err != nil {
+			return body, false, err
+		} else if normalizedReasoningContent {
+			normalized = next
+			changed = true
+		}
 	}
 	if account.IsOpenAIApiKey() {
 		if next, normalizedParallel, err := normalizeOpenAIParallelToolCallsWithoutTools(nil, normalized, responsesLite); err != nil {
@@ -2615,11 +2768,27 @@ func extractOpenAIReasoningEffortFromBody(c *gin.Context, body []byte, modelCand
 		reasoningEffort = strings.TrimSpace(top.Get("reasoning_effort").String())
 	}
 	if reasoningEffort != "" {
+		if strings.EqualFold(reasoningEffort, "disabled") {
+			for _, candidate := range modelCandidates {
+				if openai.GPT63ModelID(candidate) != "" {
+					persistent := "persistent"
+					return &persistent
+				}
+			}
+			if openai.GPT63ModelID(top.Get("model").String()) != "" {
+				persistent := "persistent"
+				return &persistent
+			}
+		}
 		normalized := normalizeOpenAIReasoningEffortForModel(reasoningEffort, firstNonEmpty(modelCandidates...))
 		if normalized == "" {
 			return nil
 		}
 		return &normalized
+	}
+	if isOpenAIPersistentExperimentalField(top) {
+		persistent := "persistent"
+		return &persistent
 	}
 
 	value := deriveOpenAIReasoningEffortFromModelCandidates(modelCandidates)
@@ -2643,8 +2812,14 @@ func explicitRequestedReasoningEffortFromBody(c *gin.Context, body []byte) strin
 			continue
 		}
 		if raw := strings.TrimSpace(top.Get(probe.path).String()); raw != "" {
+			if probe.path == "reasoning.effort" && strings.EqualFold(raw, "disabled") && openai.GPT63ModelID(top.Get("model").String()) != "" {
+				return "persistent"
+			}
 			return raw
 		}
+	}
+	if (hasEscape || bytes.Contains(body, []byte(`"persistent"`))) && isOpenAIPersistentExperimentalField(top) {
+		return "persistent"
 	}
 	return ""
 }
@@ -3094,8 +3269,8 @@ func (s *OpenAIGatewayService) applyOpenAIFastPolicyToWSResponseCreate(
 	if len(frame) == 0 {
 		return frame, nil, nil
 	}
-	if !gjson.ValidBytes(frame) {
-		return frame, nil, nil
+	if conflictErr := validateOpenAIWSFrameConflicts(frame); conflictErr != nil {
+		return frame, nil, conflictErr
 	}
 	frameType := strings.TrimSpace(gjson.GetBytes(frame, "type").String())
 	// Strict match: only response.create is policy-checked. Empty / other
@@ -3577,7 +3752,14 @@ func normalizeOpenAIReasoningEffort(raw string) string {
 }
 
 func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), "max") && supportsOpenAIReasoningEffortMax(model) {
+	trimmed := strings.TrimSpace(raw)
+	if strings.EqualFold(trimmed, "persistent") {
+		return "persistent"
+	}
+	if strings.EqualFold(trimmed, "disabled") && openai.GPT63ModelID(model) != "" {
+		return "persistent"
+	}
+	if strings.EqualFold(trimmed, "max") && supportsOpenAIReasoningEffortMax(model) {
 		return "max"
 	}
 	return normalizeOpenAIReasoningEffort(raw)
@@ -3586,13 +3768,15 @@ func normalizeOpenAIReasoningEffortForModel(raw, model string) string {
 // supportsOpenAIReasoningEffortMax reports model families whose upstream scale
 // has a distinct max level. Other models keep the legacy max -> xhigh behavior.
 func supportsOpenAIReasoningEffortMax(model string) bool {
-	if isOpenAIGPT6AstraModel(model) || isOpenAIGPT56Model(model) || openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) {
+	if isOpenAIGPT6Model(model) || isOpenAIGPT56Model(model) {
 		return true
 	}
 
 	normalized := strings.ToLower(lastOpenAIModelSegment(model))
 	normalized = strings.ReplaceAll(normalized, "_", "-")
 	switch {
+	case normalized == "minimax-m4":
+		return true
 	case strings.HasPrefix(normalized, "deepseek-v4"), strings.HasPrefix(normalized, "deepseek-flash"):
 		// deepseek-flash（DeepSeek-V4.1-Flash）与 v4 系同用 low/high/max。官方 #6783 把 flash 丢掉了，二开要留。
 		return true
@@ -3600,7 +3784,7 @@ func supportsOpenAIReasoningEffortMax(model string) bool {
 		return true
 	case strings.HasPrefix(normalized, "kimi-"), strings.HasPrefix(normalized, "moonshot-"):
 		return true
-	case normalized == "k3" || strings.HasPrefix(normalized, "k3-"):
+	case normalized == "k3" || strings.HasPrefix(normalized, "k3-") || isKimiK31Model(normalized):
 		return true
 	default:
 		return false
@@ -3610,21 +3794,25 @@ func supportsOpenAIReasoningEffortMax(model string) bool {
 // validateGPT61SolCompatRequest runs after model mapping, before conversion can
 // discard unsupported explicit effort selections or disabled thinking.
 func validateGPT61SolCompatRequest(body []byte, model string) error {
-	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) {
+	return validateGPT61RawEffort(body, model)
+}
+
+func validateGPT61RawEffort(body []byte, model string) error {
+	if !openai.IsGPT61SolModelSpelling(model) && !openai.IsGPT61TerraModelSpelling(model) && openai.GPT62ModelID(model) == "" && openai.GPT63ModelID(model) == "" {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-		if err := openai.ValidateGPT61SolReasoningEffort(model, gjson.GetBytes(body, path).String()); err != nil {
+		if err := openai.ValidateGPT61ReasoningEffort(model, gjson.GetBytes(body, path).String()); err != nil {
 			return err
 		}
 	}
 	if gjson.GetBytes(body, "thinking.type").String() == "disabled" {
-		return openai.ValidateGPT61SolReasoningEffort(model, "none")
+		return openai.ValidateGPT61ReasoningEffort(model, "none")
 	}
 	requestedModel := gjson.GetBytes(body, "model").String()
 	for _, effort := range []string{"none", "minimal"} {
 		if strings.HasSuffix(strings.ToLower(requestedModel), "-"+effort) {
-			return openai.ValidateGPT61SolReasoningEffort(model, effort)
+			return openai.ValidateGPT61ReasoningEffort(model, effort)
 		}
 	}
 	return nil

@@ -61,24 +61,30 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { marked } from 'marked'
 import { useI18n } from 'vue-i18n'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
 import { getLocale } from '@/i18n'
-import { LEGAL_UPDATED_AT, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
+import { LEGAL_UPDATED_AT, interpolateLegalMarkdown, mergeLegalDocuments, resolveLegalDocumentId } from '@/legal/catalog'
+import { applyRouteSeoMeta, expandSeoDescription } from '@/router/seo'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import type { LoginAgreementDocument } from '@/types'
-import zhAdminCompliance from '../../../../docs/legal/admin-compliance.zh.md?raw'
-import enAdminCompliance from '../../../../docs/legal/admin-compliance.en.md?raw'
 
 const route = useRoute()
 const { t } = useI18n()
 const appStore = useAppStore()
+let authStore: ReturnType<typeof useAuthStore> | null = null
+try {
+  authStore = useAuthStore()
+} catch {
+  authStore = null
+}
 const settings = computed(() => appStore.cachedPublicSettings)
 const loading = ref(!settings.value)
 const currentYear = computed(() => new Date().getFullYear())
@@ -89,29 +95,90 @@ marked.setOptions({
 })
 
 const documentId = computed(() => String(route.params.documentId || ''))
-const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
+const isHostSubsite = computed(() =>
+  Boolean(settings.value?.tenant_isolated) ||
+  (settings.value?.subsite_id ?? 0) > 0 ||
+  Boolean(appStore.isSubsite) ||
+  (appStore.subsiteId ?? 0) > 0,
+)
+const isSubsiteUser = computed(() => Boolean(authStore?.isSubsiteUser))
+const isSubsite = computed(() => isHostSubsite.value || isSubsiteUser.value)
 const isAdminComplianceDocument = computed(() => !isSubsite.value && documentId.value === 'admin-compliance')
 const locale = computed(() => getLocale())
-const siteName = computed(() =>
-  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
-  }),
+const adminComplianceContent = ref('')
+let adminComplianceLoadSeq = 0
+
+watch(
+  [isAdminComplianceDocument, locale],
+  ([isCompliance, activeLocale]) => {
+    const seq = ++adminComplianceLoadSeq
+    if (!isCompliance) {
+      adminComplianceContent.value = ''
+      return
+    }
+    const loader =
+      activeLocale === 'zh'
+        ? () => import('../../../../docs/legal/admin-compliance.zh.md?raw')
+        : () => import('../../../../docs/legal/admin-compliance.en.md?raw')
+    void loader()
+      .then((mod) => {
+        if (seq !== adminComplianceLoadSeq || !isAdminComplianceDocument.value) return
+        adminComplianceContent.value = mod.default
+      })
+      .catch(() => {
+        if (seq !== adminComplianceLoadSeq) return
+        adminComplianceContent.value = ''
+      })
+  },
+  { immediate: true },
 )
-const siteLogo = computed(() => sanitizeUrl(settings.value?.site_logo || '', {
-  allowRelative: true,
-  allowDataUrl: true,
-}))
+const activeDomain = computed(() => {
+  const configured = (settings.value?.subsite_domain || appStore.subsiteDomain || '').trim()
+  if (configured) return configured
+  if (typeof window !== 'undefined' && window.location?.hostname) {
+    return window.location.hostname.trim()
+  }
+  return ''
+})
+const siteName = computed(() => {
+  if (!isHostSubsite.value && isSubsiteUser.value) {
+    return resolveSiteDisplayName(
+      authStore?.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || settings.value?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: activeDomain.value,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && isSubsiteUser.value
+      ? (authStore?.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? settings.value?.site_logo ?? '')
+  return sanitizeUrl(rawLogo, {
+    allowRelative: true,
+    allowDataUrl: true,
+    forbidSvg: true,
+  })
+})
 
 const sidebarDocuments = computed(() => {
   if (isAdminComplianceDocument.value) {
     return [{
       id: 'admin-compliance',
       title: t('legal.adminCompliance'),
-      content_md: locale.value === 'zh' ? zhAdminCompliance : enAdminCompliance,
+      content_md: adminComplianceContent.value,
     }]
   }
-  return mergeLegalDocuments(locale.value, settings.value?.login_agreement_documents)
+  return mergeLegalDocuments(
+    locale.value,
+    !isHostSubsite.value && isSubsiteUser.value ? undefined : settings.value?.login_agreement_documents,
+  )
 })
 
 const activeId = computed(() => {
@@ -124,7 +191,7 @@ const currentDocument = computed<LoginAgreementDocument | null>(() => {
     return {
       id: 'admin-compliance',
       title: t('adminCompliance.title'),
-      content_md: locale.value === 'zh' ? zhAdminCompliance : enAdminCompliance,
+      content_md: adminComplianceContent.value,
     }
   }
   const canonical = resolveLegalDocumentId(documentId.value) || documentId.value
@@ -133,17 +200,40 @@ const currentDocument = computed<LoginAgreementDocument | null>(() => {
 
 const updatedAt = computed(() => {
   if (isAdminComplianceDocument.value) return ''
+  if (!isHostSubsite.value && isSubsiteUser.value) return LEGAL_UPDATED_AT
   return settings.value?.login_agreement_updated_at || LEGAL_UPDATED_AT
 })
 
 const hasContent = computed(() => Boolean(currentDocument.value?.content_md?.trim()))
 
 const renderedHtml = computed(() => {
-  const content = currentDocument.value?.content_md?.trim() || ''
-  if (!content) return ''
+  const rawContent = currentDocument.value?.content_md?.trim() || ''
+  if (!rawContent) return ''
+  const content = interpolateLegalMarkdown(rawContent, {
+    siteName: siteName.value,
+    siteDomain: activeDomain.value,
+    locale: locale.value,
+  })
   const html = marked.parse(content) as string
   return sanitizeMarkdownHtml(html)
 })
+
+watch([currentDocument, activeId, siteName, isAdminComplianceDocument], () => {
+  if (typeof document === 'undefined') return
+  const docTitle = currentDocument.value?.title?.trim() || t('legal.notFound')
+  const title = `${docTitle} - ${siteName.value}`
+  document.title = title
+  const canonicalDocId = resolveLegalDocumentId(documentId.value)
+  const indexable = Boolean(currentDocument.value && canonicalDocId && !isAdminComplianceDocument.value)
+  applyRouteSeoMeta({
+    title,
+    description: expandSeoDescription('', docTitle, siteName.value),
+    canonicalPath: indexable && canonicalDocId ? `/legal/${canonicalDocId}` : undefined,
+    indexable,
+    siteName: siteName.value,
+    ogType: 'website',
+  })
+}, { immediate: true })
 
 onMounted(async () => {
   try {

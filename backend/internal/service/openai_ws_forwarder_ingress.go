@@ -13,7 +13,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
-	openaiwsv2 "github.com/Wei-Shaw/sub2api/internal/service/openai_ws_v2"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
@@ -24,6 +24,26 @@ import (
 type openAIWSRejectedFieldRetryError struct {
 	body   []byte
 	reason string
+}
+
+// validateOpenAIWSFrameConflicts verifies that a Responses WebSocket JSON frame
+// is syntactically valid and does not redeclare framing, model, tool, session,
+// or billing-tier keys (which would split first-key-wins gjson checks from
+// last-key-wins JSON unmarshal / upstream parsers).
+func validateOpenAIWSFrameConflicts(frame []byte) error {
+	if !gjson.ValidBytes(frame) {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+	}
+	if field, conflict := requestmodel.ConflictingWSBillingField(frame); conflict {
+		reason := fmt.Sprintf("request payload declares field %.64q more than once", field)
+		var wrapped error
+		if field == "model" {
+			reason = ErrDuplicateModelField.Error()
+			wrapped = ErrDuplicateModelField
+		}
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, reason, wrapped)
+	}
+	return nil
 }
 
 func (e *openAIWSRejectedFieldRetryError) Error() string {
@@ -118,8 +138,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	}
 
 	wsDecision := s.getOpenAIWSProtocolResolver().Resolve(account)
-	forceHTTPBridge := account.Platform == PlatformGrok ||
-		(s.pluginManager != nil && s.pluginManager.ShouldRouteOpenAIOAuth(account))
+	forceHTTPBridge := account.Platform == PlatformGrok
 	modeRouterV2Enabled := s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled
 	ingressMode := OpenAIWSIngressModeCtxPool
 	if modeRouterV2Enabled && !forceHTTPBridge {
@@ -242,8 +261,8 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		if len(trimmed) == 0 {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "empty websocket request payload", nil)
 		}
-		if !gjson.ValidBytes(trimmed) {
-			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket request payload", errors.New("invalid json"))
+		if conflictErr := validateOpenAIWSFrameConflicts(trimmed); conflictErr != nil {
+			return openAIWSClientPayload{}, conflictErr
 		}
 
 		values := gjson.GetManyBytes(trimmed, "type", "model", "prompt_cache_key", "previous_response_id")
@@ -474,6 +493,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			)
 		}
 		normalized = policyApplied
+		normalized = s.prepareDeepSeekNativeReasoningReplay(c, account, normalized)
 		ingressSessionOriginalModel = originalModel
 
 		return openAIWSClientPayload{
@@ -1045,7 +1065,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		replayCollector := &openAIWSToolCallReplayCollector{}
 		// What the upstream produced for this turn, kept in case the client leaves before
 		// the terminal event and the turn has to be billed from an estimate.
-		turnOutput := apicompat.NewBufferedResponseAccumulator()
+		var turnOutput apicompat.ResponsesOutputMeter
 		guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)
 		firstEventType := ""
 		lastEventType := ""
@@ -1102,22 +1122,23 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// the rest of the upstream stream and the caller has already taken the connection out of
 		// the pool; what is left is to bill what the upstream had produced from an estimate.
 		abandonTurn := func(atEvent string) (*OpenAIForwardResult, error) {
-			if atEvent == "error" && !turnOutput.HasContent() {
+			if atEvent == "error" && !turnOutput.HasOutput() {
 				// The upstream rejected the request and produced nothing. That is not billable
 				// whether or not the client was still there to see it, and the client leaving
 				// is not a fault of the account.
 				return nil, wrapOpenAIWSIngressTurnError(
 					"write_client",
-					fmt.Errorf("client left after an upstream error event: %w", context.Canceled),
+					fmt.Errorf("client left after an upstream error event: %w", errors.Join(ErrOpenAIWSClientDisconnected, context.Canceled)),
 					wroteDownstream,
 				)
 			}
 			result := buildTurnResult("")
 			result.ClientDisconnect = true
-			if atEvent != "error" || turnOutput.HasContent() {
+			if atEvent != "error" || turnOutput.HasOutput() {
 				result.NonBillableUpstreamError = false
 			}
-			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
+			result.IncompleteStream = !result.NonBillableUpstreamError
+			applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
 				mode:       "ctx_pool",
 				model:      mappedModel,
 				responseID: responseID,
@@ -1128,6 +1149,23 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			upstreamMessage, readErr := lease.ReadMessageWithContextTimeout(ctx, s.openAIWSReadTimeout())
 			if readErr != nil {
 				lease.MarkBroken()
+				if ctx != nil && errors.Is(context.Cause(ctx), ErrOpenAIWSIngressLeaseLost) {
+					abandonedResult, abandonErr := abandonTurn(lastEventType)
+					if abandonErr != nil {
+						return nil, ErrOpenAIWSIngressLeaseLost
+					}
+					return abandonedResult, ErrOpenAIWSIngressLeaseLost
+				}
+				if isOpenAIWSSessionPreempted(ctx) {
+					abandonedResult, abandonErr := abandonTurn(lastEventType)
+					if abandonErr != nil {
+						return nil, errOpenAIWSSessionPreempted
+					}
+					return abandonedResult, errOpenAIWSSessionPreempted
+				}
+				if (ctx != nil && ctx.Err() != nil) || (c != nil && c.Request != nil && c.Request.Context().Err() != nil) {
+					return abandonTurn(lastEventType)
+				}
 				return nil, wrapOpenAIWSIngressTurnError(
 					"read_upstream",
 					fmt.Errorf("read upstream websocket event: %w", readErr),
@@ -1140,7 +1178,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 
 			eventType, eventResponseID, _ := parseOpenAIWSEventEnvelope(upstreamMessage)
 			responseModelObserver.ObserveOpenAI(upstreamMessage, eventType)
-			openaiwsv2.ObserveOutputEvent(turnOutput, eventType, upstreamMessage)
+			turnOutput.ObserveEvent(eventType, upstreamMessage)
 			if responseID == "" && eventResponseID != "" {
 				responseID = eventResponseID
 			}
@@ -1354,18 +1392,21 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					markOpenAIWSClientVisibleFailure(c, eventType, upstreamMessage)
 				}
 			}
-			if n := responsesSSEDataOutputBytes(eventType, upstreamMessage); n > 0 {
-				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
-					lease.MarkBroken()
-					s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
-					nonBillableUpstreamError = false
-					result := buildTurnResult("")
-					applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput, payload, incompleteOpenAIWSTurn{
-						mode:       "ctx_pool",
-						model:      mappedModel,
-						responseID: responseID,
-					})
-					return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
+			if streamBalanceGuard != nil {
+				if n := responsesSSEDataOutputBytes(eventType, upstreamMessage); n > 0 {
+					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, n); topUpErr != nil {
+						lease.MarkBroken()
+						s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, "OpenAI WS ingress", topUpErr)
+						nonBillableUpstreamError = false
+						result := buildTurnResult("")
+						result.IncompleteStream = true
+						applyIncompleteOpenAIWSTurnUsage(account, &result.Usage, turnOutput.Tokens(), payload, incompleteOpenAIWSTurn{
+							mode:       "ctx_pool",
+							model:      mappedModel,
+							responseID: responseID,
+						})
+						return result, wrapStreamOutputHoldTopUpFailure(topUpErr)
+					}
 				}
 			}
 			if isTerminalEvent {
@@ -1610,7 +1651,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return true
 	}
 	retryIngressTurn := func(relayErr error, turn int, connID string) bool {
-		if !isOpenAIWSIngressTurnRetryable(relayErr) {
+		if !isOpenAIWSIngressTurnRetryable(ctx, relayErr) {
 			return false
 		}
 		return retryIngressFailure(openAIWSIngressTurnRetryReason(relayErr), turn, connID)
@@ -1949,7 +1990,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		result, relayErr := sendAndRelay(turn, sessionLease, currentPayload, currentPayloadBytes, currentOriginalModel, currentImageBillingModel, currentImageSizeTier, currentImageInputSize)
 		if relayErr != nil {
 			lastTurnClean = false
-			if isBalanceHoldTopUpError(relayErr) {
+			if isBalanceHoldTopUpError(relayErr) || errors.Is(relayErr, ErrOpenAIWSIngressLeaseLost) || errors.Is(relayErr, errOpenAIWSSessionPreempted) {
 				if hooks != nil && hooks.AfterTurn != nil {
 					hooks.AfterTurn(turn, result, relayErr)
 				}
@@ -1971,6 +2012,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 			}
 			if isOpenAIWSSessionPreempted(ctx) {
+				if hooks != nil && hooks.AfterTurn != nil {
+					hooks.AfterTurn(turn, result, errOpenAIWSSessionPreempted)
+				}
 				sessionLease.MarkBroken()
 				return errOpenAIWSSessionPreempted
 			}

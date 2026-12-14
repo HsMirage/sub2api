@@ -73,11 +73,12 @@ func (h *GatewayHandler) geminiCachedContentsPreamble(c *gin.Context, component 
 func readGeminiCachedContentBody(c *gin.Context) ([]byte, bool) {
 	body, err := pkghttputil.ReadRequestBodyWithPrealloc(c.Request)
 	if err != nil {
-		if maxErr, ok := extractMaxBytesError(err); ok {
-			googleError(c, http.StatusRequestEntityTooLarge, buildBodyTooLargeMessage(maxErr.Limit))
+		bodyLog := requestLogger(c, "handler.gemini_cached_contents")
+		if handleRequestBodyReadError(c, bodyLog, err) {
 			return nil, false
 		}
-		googleError(c, http.StatusBadRequest, "Failed to read request body")
+		status, message := requestBodyReadFailure(bodyLog, c.Request, err)
+		googleError(c, status, message)
 		return nil, false
 	}
 	if len(body) == 0 {
@@ -893,7 +894,7 @@ func (h *GatewayHandler) acquireGeminiCachedContentAccountSlot(c *gin.Context, r
 	}
 	if acquireErr != nil {
 		reqLog.Warn("gemini.cached_content.account_slot_acquire_failed", zap.Int64("account_id", account.ID), zap.Error(acquireErr))
-		if !failoverClientGone(c) && !errors.Is(acquireErr, context.Canceled) && lastUpstreamErr != nil {
+		if !failoverClientGone(c) && !service.IsGinClientContextErrorMatch(c, acquireErr) && lastUpstreamErr != nil {
 			h.writeGeminiCachedContentUpstreamError(c, lastUpstreamErr)
 			return nil, false
 		}
@@ -1244,7 +1245,7 @@ func (h *GatewayHandler) handleGeminiCachedContentFailoverExhausted(c *gin.Conte
 }
 
 func geminiCachedContentConcurrencyError(c *gin.Context, err error, slot string) {
-	status, _, _, message := concurrencyErrorResponse(err, slot)
+	status, _, _, message := concurrencyErrorResponse(c, err, slot)
 	googleError(c, status, message)
 }
 

@@ -53,6 +53,11 @@ func IsSonnet55(model string) bool {
 	return normalizeEffortModelID(model) == "claude-sonnet-5-5"
 }
 
+// IsHaiku55 identifies the fixed Haiku 5.5 ID after provider/local suffix normalization.
+func IsHaiku55(model string) bool {
+	return normalizeEffortModelID(model) == "claude-haiku-5-5"
+}
+
 // IsFable52 identifies Fable 5.2 after provider/local suffix normalization.
 // 5.2 与 5.0/5.1 不同价（$8/$40 vs $10/$50），调用方必须在本系列匹配之前精确拦截，
 // 否则会落进 "fable-5" 前缀按旧价多收 25%。
@@ -103,11 +108,18 @@ func normalizeEffortModelID(model string) string {
 // DottedVersionToHyphen 把夹在数字之间的点替换成连字符（5.5 -> 5-5）。
 // 供计费侧复用：目录键用连字符，用户会打点号写法。
 func DottedVersionToHyphen(id string) string {
-	if !strings.Contains(id, ".") {
+	first := -1
+	for i := 1; i < len(id)-1; i++ {
+		if id[i] == '.' && id[i-1] >= '0' && id[i-1] <= '9' && id[i+1] >= '0' && id[i+1] <= '9' {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
 		return id
 	}
 	b := []byte(id)
-	for i := 1; i < len(b)-1; i++ {
+	for i := first; i < len(b)-1; i++ {
 		if b[i] == '.' && b[i-1] >= '0' && b[i-1] <= '9' && b[i+1] >= '0' && b[i+1] <= '9' {
 			b[i] = '-'
 		}

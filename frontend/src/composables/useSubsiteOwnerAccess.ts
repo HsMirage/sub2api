@@ -1,5 +1,4 @@
 import { computed, ref } from 'vue'
-import { subsiteAdminAPI } from '@/api/subsiteAdmin'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorCode } from '@/utils/apiError'
@@ -42,9 +41,12 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
     requestId += 1
   }
 
-  if (userId === null || appStore.subsiteId > 0 || authStore.isSubsiteUser) {
+  if (userId === null || appStore.isSubsite || authStore.isSubsiteUser) {
     loaded.value = true
     probedOwnsSubsite.value = false
+    return false
+  }
+  if (appStore.cachedPublicSettings?.subsite_enabled !== true) {
     return false
   }
 
@@ -73,8 +75,8 @@ async function loadSubsiteOwnerAccess(force = false): Promise<boolean> {
     loadId === requestId && authStore.isAuthenticated && authStore.user?.id === userId
 
   loading.value = true
-  pendingLoad = subsiteAdminAPI
-    .getOverview({ silentStepUp: true })
+  pendingLoad = import('@/api/subsiteAdmin')
+    .then(({ subsiteAdminAPI }) => subsiteAdminAPI.getOverview({ silentStepUp: true }))
     .then((overview) => {
       if (!isCurrentLoad()) return false
       const owns = Boolean(overview?.subsite?.id)
@@ -108,7 +110,8 @@ export function useSubsiteOwnerAccess() {
 
   const ownsSubsite = computed(() => {
     if (!authStore.isAuthenticated) return false
-    if (appStore.subsiteId > 0 || authStore.isSubsiteUser) return false
+    if (appStore.isSubsite || authStore.isSubsiteUser) return false
+    if (appStore.cachedPublicSettings?.subsite_enabled !== true) return false
     if (authStore.ownsSubsite) return true
     if (isCurrentUser.value && loaded.value) return probedOwnsSubsite.value
     if (authStore.user?.owns_subsite === false) return false

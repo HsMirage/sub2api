@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -341,13 +344,21 @@ type UpdateSettingsRequest struct {
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	PaymentAlipayMobilePrecreateDeepLink *bool `json:"payment_alipay_mobile_precreate_deep_link"`
 
+	// Invoice integration configuration (default disabled; main-site only).
+	InvoiceEnabled             *bool    `json:"invoice_enabled"`
+	InvoiceAPIBaseURL          *string  `json:"invoice_api_base_url"`
+	InvoiceAPIKey              *string  `json:"invoice_api_key"`
+	InvoiceClearAPIKey         *bool    `json:"invoice_clear_api_key"`
+	InvoiceFeeSurchargePercent *float64 `json:"invoice_fee_surcharge_percent"`
+	InvoiceCNYToBalanceRate    *float64 `json:"invoice_cny_to_balance_rate"`
+	InvoiceDefaultItem         *string  `json:"invoice_default_item"`
+	InvoiceMinAmountCNY        *float64 `json:"invoice_min_amount_cny"`
+	InvoiceWebhookSecret       *string  `json:"invoice_webhook_secret"`
+
 	// Channel Monitor feature switch
-	ChannelMonitorEnabled                *bool   `json:"channel_monitor_enabled"`
-	ChannelMonitorMode                   *string `json:"channel_monitor_mode"`
-	ChannelMonitorDefaultIntervalSeconds *int    `json:"channel_monitor_default_interval_seconds"`
-	ChannelMonitorHideThroughput         *bool   `json:"channel_monitor_hide_throughput"`
-	ChannelMonitorShowQuota              *bool   `json:"channel_monitor_show_quota"`
-	ChannelMonitorHideUserRanking        *bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorEnabled         *bool `json:"channel_monitor_enabled"`
+	ChannelMonitorHideThroughput  *bool `json:"channel_monitor_hide_throughput"`
+	ChannelMonitorHideUserRanking *bool `json:"channel_monitor_hide_user_ranking"`
 
 	// Grok model mapping policy
 	GrokDefaultTextModel           *string `json:"grok_default_text_model"`
@@ -361,9 +372,6 @@ type UpdateSettingsRequest struct {
 	ModelPlazaEnabled     *bool   `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth *bool   `json:"model_plaza_require_auth"`
 	ModelPlazaDescription *string `json:"model_plaza_description"`
-
-	// Plugin management menu visibility switch; plugin runtime is unaffected.
-	PluginManagementEnabled *bool `json:"plugin_management_enabled"`
 
 	// Affiliate (邀请返利) feature switch
 	AffiliateEnabled *bool `json:"affiliate_enabled"`
@@ -393,8 +401,21 @@ type UpdateSettingsRequest struct {
 	AuthSourceGooglePlatformQuotas   map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_google_platform_quotas"`
 	AuthSourceDingTalkPlatformQuotas map[string]*service.DefaultPlatformQuotaSetting `json:"auth_source_default_dingtalk_platform_quotas"`
 
-	AllowUserViewErrorRequests *bool `json:"allow_user_view_error_requests"`
-	TeamsEnabled               *bool `json:"teams_enabled"`
+	AllowUserViewErrorRequests      *bool `json:"allow_user_view_error_requests"`
+	UsageUserRankingEnabled         *bool `json:"usage_user_ranking_enabled"`
+	TeamsEnabled                    *bool `json:"teams_enabled"`
+	SubsiteEnabled                  *bool `json:"subsite_enabled"`
+	AIToolsEnabled                  *bool `json:"ai_tools_enabled"`
+	PersonalAPIKeyEnabled           *bool `json:"personal_api_key_enabled"`
+	APIKeyCreateVerificationEnabled *bool `json:"api_key_create_verification_enabled"`
+	BarkNotifyEnabled               *bool `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             *bool `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              *bool `json:"wecom_notify_enabled"`
+
+	ZeroOutputClientCancelDefaultPolicy  *string  `json:"zero_output_client_cancel_default_policy"`
+	ZeroOutputCancelGuardEnabled         *bool    `json:"zero_output_cancel_guard_enabled"`
+	ZeroOutputCancelGuardHourlyThreshold *int     `json:"zero_output_cancel_guard_hourly_threshold"`
+	ZeroOutputCancelGuardRatioThreshold  *float64 `json:"zero_output_cancel_guard_ratio_threshold"`
 }
 
 // UpdateSettings 更新系统设置
@@ -491,7 +512,7 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	return omitted
 }
 
-func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.SMTPRelayConfig) ([]service.SMTPRelayConfig, string) {
+func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.SMTPRelayConfig, fallbackFrom string) ([]service.SMTPRelayConfig, string) {
 	if len(inputs) > 20 {
 		return nil, "smtp_relays cannot exceed 20 relays"
 	}
@@ -515,21 +536,42 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		}
 		seenIDs[idKey] = struct{}{}
 
+		if !service.IsValidEmailRelayProvider(in.Provider) {
+			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].provider must be 'smtp' or 'cloudflare'"
+		}
+		provider := service.NormalizeEmailRelayProvider(in.Provider)
+		accountID := strings.TrimSpace(in.AccountID)
 		host := strings.TrimSpace(in.Host)
-		if host == "" {
-			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].host is required"
-		}
 		port := in.Port
-		if port == 0 {
-			port = 587
-		}
-		if port < 1 || port > 65535 {
-			return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
-		}
 		name := strings.TrimSpace(in.Name)
 		username := strings.TrimSpace(in.Username)
 		from := strings.TrimSpace(in.From)
 		fromName := strings.TrimSpace(in.FromName)
+		useTLS := in.UseTLS
+
+		if provider == service.EmailRelayProviderCloudflare {
+			if !service.IsValidCloudflareAccountID(accountID) {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].account_id must be a valid Cloudflare account ID"
+			}
+			if in.Enabled && from == "" && strings.TrimSpace(fallbackFrom) == "" {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].from is required when Cloudflare relay is enabled and primary SMTP from is empty"
+			}
+			host = "api.cloudflare.com"
+			port = 443
+			username = ""
+			useTLS = true
+		} else {
+			accountID = ""
+			if host == "" {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].host is required"
+			}
+			if port == 0 {
+				port = 587
+			}
+			if port < 1 || port > 65535 {
+				return nil, "smtp_relays[" + strconv.Itoa(idx) + "].port must be between 1 and 65535"
+			}
+		}
 		if err := service.ValidateSMTPNoCRLF(host, username, from, fromName, id, name); err != nil {
 			return nil, "smtp_relays[" + strconv.Itoa(idx) + "] contains invalid control characters"
 		}
@@ -568,12 +610,18 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			maxPerHour = 100000
 		}
 
-		// 凭据-源绑定：仅当未传新密码且同 ID 中继的 (host, port) 未变更时，才保留已有密码
-		// （含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
+		// 凭据-源绑定：仅当未传新密码/Token 且同 ID 通道的 (provider, host/port 或 account_id) 未变更时，
+		// 才保留已有密文（含未能解密的不透明密文，避免管理员改其它设置时静默丢失原有中继密文）。
+		candidate := service.SMTPRelayConfig{
+			Provider:  provider,
+			AccountID: accountID,
+			Host:      host,
+			Port:      port,
+		}
 		password := strings.TrimSpace(in.Password)
 		opaquePassword := ""
 		if password == "" {
-			if prev, ok := prevByID[idKey]; ok && service.SameSMTPOrigin(host, port, prev.Host, prev.Port) {
+			if prev, ok := prevByID[idKey]; ok && service.SameSMTPRelayOrigin(candidate, prev) {
 				if prev.Password != "" {
 					password = prev.Password
 				} else if prev.EncryptedPasswordOpaque != "" {
@@ -585,6 +633,8 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 		out = append(out, service.SMTPRelayConfig{
 			ID:                      id,
 			Name:                    name,
+			Provider:                provider,
+			AccountID:               accountID,
 			Enabled:                 in.Enabled,
 			Priority:                priority,
 			Weight:                  weight,
@@ -596,7 +646,7 @@ func mergeAndValidateSMTPRelays(inputs []dto.SMTPRelayInput, previous []service.
 			EncryptedPasswordOpaque: opaquePassword,
 			From:                    from,
 			FromName:                fromName,
-			UseTLS:                  in.UseTLS,
+			UseTLS:                  useTLS,
 			MaxPerMinute:            maxPerMinute,
 			MaxPerHour:              maxPerHour,
 		})
@@ -665,6 +715,48 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if req.TeamsEnabled == nil {
 		omitted[service.SettingKeyTeamsEnabled] = struct{}{}
+	}
+	if req.SubsiteEnabled == nil {
+		omitted[service.SettingKeySubsiteEnabled] = struct{}{}
+	}
+	if req.AIToolsEnabled == nil {
+		omitted[service.SettingKeyAIToolsEnabled] = struct{}{}
+	}
+	if req.PersonalAPIKeyEnabled == nil {
+		omitted[service.SettingKeyPersonalAPIKeyEnabled] = struct{}{}
+	}
+	if req.APIKeyCreateVerificationEnabled == nil {
+		omitted[service.SettingKeyAPIKeyCreateVerificationEnabled] = struct{}{}
+	}
+	if req.BarkNotifyEnabled == nil {
+		omitted[service.SettingKeyBarkNotifyEnabled] = struct{}{}
+	}
+	if req.FeishuNotifyEnabled == nil {
+		omitted[service.SettingKeyFeishuNotifyEnabled] = struct{}{}
+	}
+	if req.WeComNotifyEnabled == nil {
+		omitted[service.SettingKeyWeComNotifyEnabled] = struct{}{}
+	}
+	if req.ZeroOutputClientCancelDefaultPolicy == nil {
+		omitted[service.SettingKeyZeroOutputClientCancelDefaultPolicy] = struct{}{}
+	} else if _, valid := service.NormalizeGlobalZeroOutputClientCancelPolicy(*req.ZeroOutputClientCancelDefaultPolicy); !valid {
+		response.BadRequest(c, "zero_output_client_cancel_default_policy must be one of: waive_always, bill_after_accepted, bill_always")
+		return
+	}
+	if req.ZeroOutputCancelGuardEnabled == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardEnabled] = struct{}{}
+	}
+	if req.ZeroOutputCancelGuardHourlyThreshold == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardHourlyThreshold] = struct{}{}
+	} else if *req.ZeroOutputCancelGuardHourlyThreshold < 1 || *req.ZeroOutputCancelGuardHourlyThreshold > service.MaxZeroOutputCancelGuardHourlyLimit {
+		response.BadRequest(c, fmt.Sprintf("zero_output_cancel_guard_hourly_threshold must be between 1 and %d", service.MaxZeroOutputCancelGuardHourlyLimit))
+		return
+	}
+	if req.ZeroOutputCancelGuardRatioThreshold == nil {
+		omitted[service.SettingKeyZeroOutputCancelGuardRatioThreshold] = struct{}{}
+	} else if math.IsNaN(*req.ZeroOutputCancelGuardRatioThreshold) || math.IsInf(*req.ZeroOutputCancelGuardRatioThreshold, 0) || *req.ZeroOutputCancelGuardRatioThreshold <= 0 || *req.ZeroOutputCancelGuardRatioThreshold > 1.0 {
+		response.BadRequest(c, "zero_output_cancel_guard_ratio_threshold must be > 0 and <= 1")
+		return
 	}
 	passkeyEnabled := previousSettings.PasskeyEnabled
 	if req.PasskeyEnabled != nil {
@@ -859,7 +951,17 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if req.SMTPRelays == nil {
 		omitted[service.SettingKeySMTPRelays] = struct{}{}
 	} else {
-		mergedRelays, errMsg := mergeAndValidateSMTPRelays(*req.SMTPRelays, previousSettings.SMTPRelays)
+		fallbackFrom := ""
+		if strings.TrimSpace(req.SMTPHost) != "" {
+			_, fromEmailSent := sentFields["smtp_from_email"]
+			_, fromKeySent := sentFields[service.SettingKeySMTPFrom]
+			if fromEmailSent || fromKeySent {
+				fallbackFrom = strings.TrimSpace(req.SMTPFrom)
+			} else {
+				fallbackFrom = strings.TrimSpace(previousSettings.SMTPFrom)
+			}
+		}
+		mergedRelays, errMsg := mergeAndValidateSMTPRelays(*req.SMTPRelays, previousSettings.SMTPRelays, fallbackFrom)
 		if errMsg != "" {
 			response.BadRequest(c, errMsg)
 			return
@@ -1442,14 +1544,44 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
+		// 凭据-源绑定：ClientID 或任一 OIDC 端点 origin 变更且未提交新 secret 时，
+		// 严禁复用已保存的旧 OIDCClientSecret，防止密钥明文发往新目标地址。
+		oidcOriginChanged := req.OIDCConnectClientID != strings.TrimSpace(previousSettings.OIDCConnectClientID) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectIssuerURL, req.OIDCConnectIssuerURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectDiscoveryURL, req.OIDCConnectDiscoveryURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectAuthorizeURL, req.OIDCConnectAuthorizeURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectTokenURL, req.OIDCConnectTokenURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectUserInfoURL, req.OIDCConnectUserInfoURL) ||
+			!sameOIDCOrigin(previousSettings.OIDCConnectJWKSURL, req.OIDCConnectJWKSURL)
 		if req.OIDCConnectTokenAuthMethod == "" || req.OIDCConnectTokenAuthMethod == "client_secret_post" || req.OIDCConnectTokenAuthMethod == "client_secret_basic" {
 			if req.OIDCConnectClientSecret == "" {
+				if oidcOriginChanged {
+					response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+					return
+				}
 				if previousSettings.OIDCConnectClientSecret == "" {
 					response.BadRequest(c, "OIDC Client Secret is required when enabled")
 					return
 				}
 				req.OIDCConnectClientSecret = previousSettings.OIDCConnectClientSecret
 			}
+		} else if oidcOriginChanged && req.OIDCConnectClientSecret == "" && previousSettings.OIDCConnectClientSecret != "" {
+			response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+			return
+		}
+	} else if previousSettings.OIDCConnectClientSecret != "" && strings.TrimSpace(req.OIDCConnectClientSecret) == "" {
+		// 防止两步绕过：先在 disabled 状态下把 OIDC ClientID/URL 改成外部地址同时留空 secret，
+		// 下一次再启用时因 previousSettings 与新地址一致而复用旧 secret。
+		disabledOriginChanged := (sentFieldPresent(sentFields, service.SettingKeyOIDCConnectClientID) && strings.TrimSpace(req.OIDCConnectClientID) != strings.TrimSpace(previousSettings.OIDCConnectClientID)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectIssuerURL) && !sameOIDCOrigin(previousSettings.OIDCConnectIssuerURL, req.OIDCConnectIssuerURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectDiscoveryURL) && !sameOIDCOrigin(previousSettings.OIDCConnectDiscoveryURL, req.OIDCConnectDiscoveryURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectAuthorizeURL) && !sameOIDCOrigin(previousSettings.OIDCConnectAuthorizeURL, req.OIDCConnectAuthorizeURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectTokenURL) && !sameOIDCOrigin(previousSettings.OIDCConnectTokenURL, req.OIDCConnectTokenURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectUserInfoURL) && !sameOIDCOrigin(previousSettings.OIDCConnectUserInfoURL, req.OIDCConnectUserInfoURL)) ||
+			(sentFieldPresent(sentFields, service.SettingKeyOIDCConnectJWKSURL) && !sameOIDCOrigin(previousSettings.OIDCConnectJWKSURL, req.OIDCConnectJWKSURL))
+		if disabledOriginChanged {
+			response.BadRequest(c, "OIDC Client Secret is required when changing OIDC Client ID or endpoint origin")
+			return
 		}
 	}
 
@@ -1909,11 +2041,84 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AllowUserViewErrorRequests
 		}(),
+		UsageUserRankingEnabled: func() bool {
+			if req.UsageUserRankingEnabled != nil {
+				return *req.UsageUserRankingEnabled
+			}
+			return previousSettings.UsageUserRankingEnabled
+		}(),
 		TeamsEnabled: func() bool {
 			if req.TeamsEnabled != nil {
 				return *req.TeamsEnabled
 			}
 			return previousSettings.TeamsEnabled
+		}(),
+		SubsiteEnabled: func() bool {
+			if req.SubsiteEnabled != nil {
+				return *req.SubsiteEnabled
+			}
+			return previousSettings.SubsiteEnabled
+		}(),
+		AIToolsEnabled: func() bool {
+			if req.AIToolsEnabled != nil {
+				return *req.AIToolsEnabled
+			}
+			return previousSettings.AIToolsEnabled
+		}(),
+		PersonalAPIKeyEnabled: func() bool {
+			if req.PersonalAPIKeyEnabled != nil {
+				return *req.PersonalAPIKeyEnabled
+			}
+			return previousSettings.PersonalAPIKeyEnabled
+		}(),
+		APIKeyCreateVerificationEnabled: func() bool {
+			if req.APIKeyCreateVerificationEnabled != nil {
+				return *req.APIKeyCreateVerificationEnabled
+			}
+			return previousSettings.APIKeyCreateVerificationEnabled
+		}(),
+		BarkNotifyEnabled: func() bool {
+			if req.BarkNotifyEnabled != nil {
+				return *req.BarkNotifyEnabled
+			}
+			return previousSettings.BarkNotifyEnabled
+		}(),
+		FeishuNotifyEnabled: func() bool {
+			if req.FeishuNotifyEnabled != nil {
+				return *req.FeishuNotifyEnabled
+			}
+			return previousSettings.FeishuNotifyEnabled
+		}(),
+		WeComNotifyEnabled: func() bool {
+			if req.WeComNotifyEnabled != nil {
+				return *req.WeComNotifyEnabled
+			}
+			return previousSettings.WeComNotifyEnabled
+		}(),
+		ZeroOutputClientCancelDefaultPolicy: func() string {
+			if req.ZeroOutputClientCancelDefaultPolicy != nil {
+				normalized, _ := service.NormalizeGlobalZeroOutputClientCancelPolicy(*req.ZeroOutputClientCancelDefaultPolicy)
+				return string(normalized)
+			}
+			return previousSettings.ZeroOutputClientCancelDefaultPolicy
+		}(),
+		ZeroOutputCancelGuardEnabled: func() bool {
+			if req.ZeroOutputCancelGuardEnabled != nil {
+				return *req.ZeroOutputCancelGuardEnabled
+			}
+			return previousSettings.ZeroOutputCancelGuardEnabled
+		}(),
+		ZeroOutputCancelGuardHourlyThreshold: func() int {
+			if req.ZeroOutputCancelGuardHourlyThreshold != nil {
+				return *req.ZeroOutputCancelGuardHourlyThreshold
+			}
+			return previousSettings.ZeroOutputCancelGuardHourlyThreshold
+		}(),
+		ZeroOutputCancelGuardRatioThreshold: func() float64 {
+			if req.ZeroOutputCancelGuardRatioThreshold != nil {
+				return *req.ZeroOutputCancelGuardRatioThreshold
+			}
+			return previousSettings.ZeroOutputCancelGuardRatioThreshold
 		}(),
 		OpsMonitoringEnabled: func() bool {
 			if req.OpsMonitoringEnabled != nil {
@@ -2183,29 +2388,11 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.ChannelMonitorEnabled
 		}(),
-		ChannelMonitorMode: func() string {
-			if req.ChannelMonitorMode != nil {
-				return *req.ChannelMonitorMode
-			}
-			return previousSettings.ChannelMonitorMode
-		}(),
-		ChannelMonitorDefaultIntervalSeconds: func() int {
-			if req.ChannelMonitorDefaultIntervalSeconds != nil {
-				return *req.ChannelMonitorDefaultIntervalSeconds
-			}
-			return previousSettings.ChannelMonitorDefaultIntervalSeconds
-		}(),
 		ChannelMonitorHideThroughput: func() bool {
 			if req.ChannelMonitorHideThroughput != nil {
 				return *req.ChannelMonitorHideThroughput
 			}
 			return previousSettings.ChannelMonitorHideThroughput
-		}(),
-		ChannelMonitorShowQuota: func() bool {
-			if req.ChannelMonitorShowQuota != nil {
-				return *req.ChannelMonitorShowQuota
-			}
-			return previousSettings.ChannelMonitorShowQuota
 		}(),
 		ChannelMonitorHideUserRanking: func() bool {
 			if req.ChannelMonitorHideUserRanking != nil {
@@ -2254,12 +2441,6 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return *req.ModelPlazaDescription
 			}
 			return previousSettings.ModelPlazaDescription
-		}(),
-		PluginManagementEnabled: func() bool {
-			if req.PluginManagementEnabled != nil {
-				return *req.PluginManagementEnabled
-			}
-			return previousSettings.PluginManagementEnabled
 		}(),
 		AffiliateEnabled: func() bool {
 			if req.AffiliateEnabled != nil {
@@ -2348,6 +2529,30 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		},
 		ForceEmailOnThirdPartySignup: boolValueOrDefault(req.ForceEmailOnThirdPartySignup, previousAuthSourceDefaults.ForceEmailOnThirdPartySignup),
 	}
+	// Pre-validate invoice configuration BEFORE committing general/payment settings
+	// so invalid invoice fields (including upstream continuity probes) fail fast before partial writes.
+	var (
+		invoicePatchReq service.UpdateInvoiceConfigRequest
+		hasInvoicePatch = h.invoiceService != nil && hasInvoiceFields(req)
+	)
+	if hasInvoicePatch {
+		invoicePatchReq = service.UpdateInvoiceConfigRequest{
+			Enabled:             req.InvoiceEnabled,
+			APIBaseURL:          req.InvoiceAPIBaseURL,
+			APIKey:              req.InvoiceAPIKey,
+			ClearAPIKey:         req.InvoiceClearAPIKey,
+			FeeSurchargePercent: req.InvoiceFeeSurchargePercent,
+			CNYToBalanceRate:    req.InvoiceCNYToBalanceRate,
+			DefaultItem:         req.InvoiceDefaultItem,
+			MinAmountCNY:        req.InvoiceMinAmountCNY,
+			WebhookSecret:       req.InvoiceWebhookSecret,
+		}
+		if valErr := h.invoiceService.ValidateConfigUpdate(c.Request.Context(), invoicePatchReq); valErr != nil {
+			response.ErrorFrom(c, valErr)
+			return
+		}
+	}
+
 	if err := h.settingService.UpdateSettingsWithAuthSourceDefaultsOmitting(c.Request.Context(), settings, authSourceDefaults, omitted); err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -2406,7 +2611,31 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
+	// Update invoice integration settings when explicitly included in request,
+	// using lock-consistent before/after snapshots for audit logging.
+	var updatedInvoiceCfg *service.InvoiceConfig
+	if hasInvoicePatch {
+		beforeInvoiceCfg, afterInvoiceCfg, err := h.invoiceService.UpdateConfigWithAuditSnapshot(c.Request.Context(), invoicePatchReq)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+		h.auditInvoiceSettingsUpdate(c, beforeInvoiceCfg, afterInvoiceCfg, req)
+		updatedInvoiceCfg = afterInvoiceCfg
+	}
+
 	h.auditSettingsUpdate(c, previousSettings, settings, previousAuthSourceDefaults, authSourceDefaults, auditReq)
+
+	// Load response-only invoice configuration after auditing committed settings
+	// so a transient invoice config read error never skips auditing general/payment writes.
+	if !hasInvoicePatch && h.invoiceService != nil {
+		invoiceCfg, invReadErr := h.invoiceService.GetConfig(c.Request.Context())
+		if invReadErr != nil {
+			response.ErrorFrom(c, invReadErr)
+			return
+		}
+		updatedInvoiceCfg = invoiceCfg
+	}
 
 	// 重新获取设置返回
 	updatedSettings, err := h.settingService.GetAllSettings(c.Request.Context())
@@ -2435,6 +2664,13 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 	if updatedPaymentCfg == nil {
 		updatedPaymentCfg = &service.PaymentConfig{}
+	}
+	if updatedInvoiceCfg == nil {
+		updatedInvoiceCfg = &service.InvoiceConfig{
+			FeeSurchargePercent: service.DefaultInvoiceFeeSurchargePercent,
+			DefaultItem:         service.DefaultInvoiceItem,
+			MinAmountCNY:        service.DefaultInvoiceMinAmountCNY,
+		}
 	}
 	passkeyConfigured, passkeyRPID, passkeyRPOrigins := h.settingService.PasskeyConfiguration()
 
@@ -2685,13 +2921,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             updatedPaymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               updatedPaymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   updatedPaymentCfg.AlipayMobilePrecreateDeepLink,
+		InvoiceEnabled:                                         updatedInvoiceCfg.Enabled,
+		InvoiceAPIBaseURL:                                      updatedInvoiceCfg.APIBaseURL,
+		InvoiceAPIKeyConfigured:                                updatedInvoiceCfg.APIKeyConfigured,
+		InvoiceFeeSurchargePercent:                             updatedInvoiceCfg.FeeSurchargePercent,
+		InvoiceCNYToBalanceRate:                                updatedInvoiceCfg.CNYToBalanceRate,
+		InvoiceDefaultItem:                                     updatedInvoiceCfg.DefaultItem,
+		InvoiceMinAmountCNY:                                    updatedInvoiceCfg.MinAmountCNY,
+		InvoiceWebhookURL:                                      updatedInvoiceCfg.WebhookURL,
+		InvoiceWebhookSecretConfigured:                         updatedInvoiceCfg.WebhookSecretConfigured,
 
-		ChannelMonitorEnabled:                updatedSettings.ChannelMonitorEnabled,
-		ChannelMonitorMode:                   updatedSettings.ChannelMonitorMode,
-		ChannelMonitorDefaultIntervalSeconds: updatedSettings.ChannelMonitorDefaultIntervalSeconds,
-		ChannelMonitorHideThroughput:         updatedSettings.ChannelMonitorHideThroughput,
-		ChannelMonitorShowQuota:              updatedSettings.ChannelMonitorShowQuota,
-		ChannelMonitorHideUserRanking:        updatedSettings.ChannelMonitorHideUserRanking,
+		ChannelMonitorEnabled:         updatedSettings.ChannelMonitorEnabled,
+		ChannelMonitorHideThroughput:  updatedSettings.ChannelMonitorHideThroughput,
+		ChannelMonitorHideUserRanking: updatedSettings.ChannelMonitorHideUserRanking,
 
 		GrokDefaultTextModel:           updatedSettings.GrokDefaultTextModel,
 		GrokCrossClientModelMapEnabled: updatedSettings.GrokCrossClientModelMapEnabled,
@@ -2699,19 +2941,31 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 
 		AvailableChannelsEnabled: updatedSettings.AvailableChannelsEnabled,
 
-		ModelPlazaEnabled:       updatedSettings.ModelPlazaEnabled,
-		ModelPlazaRequireAuth:   updatedSettings.ModelPlazaRequireAuth,
-		ModelPlazaDescription:   updatedSettings.ModelPlazaDescription,
-		PluginManagementEnabled: updatedSettings.PluginManagementEnabled,
+		ModelPlazaEnabled:     updatedSettings.ModelPlazaEnabled,
+		ModelPlazaRequireAuth: updatedSettings.ModelPlazaRequireAuth,
+		ModelPlazaDescription: updatedSettings.ModelPlazaDescription,
 
 		AffiliateEnabled: updatedSettings.AffiliateEnabled,
 
-		RiskControlEnabled:          updatedSettings.RiskControlEnabled,
-		CyberSessionBlockEnabled:    updatedSettings.CyberSessionBlockEnabled,
-		CyberSessionBlockTTLSeconds: updatedSettings.CyberSessionBlockTTLSeconds,
-		AccountSchedulingThresholds: updatedSettings.AccountSchedulingThresholds,
-		AllowUserViewErrorRequests:  updatedSettings.AllowUserViewErrorRequests,
-		TeamsEnabled:                updatedSettings.TeamsEnabled,
+		RiskControlEnabled:              updatedSettings.RiskControlEnabled,
+		CyberSessionBlockEnabled:        updatedSettings.CyberSessionBlockEnabled,
+		CyberSessionBlockTTLSeconds:     updatedSettings.CyberSessionBlockTTLSeconds,
+		AccountSchedulingThresholds:     updatedSettings.AccountSchedulingThresholds,
+		AllowUserViewErrorRequests:      updatedSettings.AllowUserViewErrorRequests,
+		UsageUserRankingEnabled:         updatedSettings.UsageUserRankingEnabled,
+		TeamsEnabled:                    updatedSettings.TeamsEnabled,
+		SubsiteEnabled:                  updatedSettings.SubsiteEnabled,
+		AIToolsEnabled:                  updatedSettings.AIToolsEnabled,
+		PersonalAPIKeyEnabled:           updatedSettings.PersonalAPIKeyEnabled,
+		APIKeyCreateVerificationEnabled: updatedSettings.APIKeyCreateVerificationEnabled,
+		BarkNotifyEnabled:               updatedSettings.BarkNotifyEnabled,
+		FeishuNotifyEnabled:             updatedSettings.FeishuNotifyEnabled,
+		WeComNotifyEnabled:              updatedSettings.WeComNotifyEnabled,
+
+		ZeroOutputClientCancelDefaultPolicy:  updatedSettings.ZeroOutputClientCancelDefaultPolicy,
+		ZeroOutputCancelGuardEnabled:         updatedSettings.ZeroOutputCancelGuardEnabled,
+		ZeroOutputCancelGuardHourlyThreshold: updatedSettings.ZeroOutputCancelGuardHourlyThreshold,
+		ZeroOutputCancelGuardRatioThreshold:  updatedSettings.ZeroOutputCancelGuardRatioThreshold,
 	}
 	if fastPolicy, err := h.settingService.GetOpenAIFastPolicySettings(c.Request.Context()); err != nil {
 		slog.Error("openai_fast_policy_settings_get_failed", "error", err)
@@ -2754,6 +3008,13 @@ func hasPaymentFields(req UpdateSettingsRequest) bool {
 		req.PaymentCancelRateLimitMax != nil || req.PaymentCancelRateLimitWindow != nil ||
 		req.PaymentCancelRateLimitUnit != nil || req.PaymentCancelRateLimitMode != nil ||
 		req.PaymentAlipayForceQRCode != nil || req.PaymentAlipayMobilePrecreateDeepLink != nil
+}
+
+func hasInvoiceFields(req UpdateSettingsRequest) bool {
+	return req.InvoiceEnabled != nil || req.InvoiceAPIBaseURL != nil || req.InvoiceAPIKey != nil ||
+		req.InvoiceClearAPIKey != nil || req.InvoiceFeeSurchargePercent != nil ||
+		req.InvoiceCNYToBalanceRate != nil || req.InvoiceDefaultItem != nil ||
+		req.InvoiceMinAmountCNY != nil || req.InvoiceWebhookSecret != nil
 }
 
 // ensureDingTalkSyncAttributes 在保存 settings 后，按 admin 配置的 (attr key, attr name)
@@ -2807,4 +3068,45 @@ func (h *SettingHandler) ensureUserAttributeDefinition(ctx context.Context, key,
 		return
 	}
 	slog.Info("dingtalk: created user attribute definition", "key", key, "name", name, "type", attrType)
+}
+
+func sentFieldPresent(sentFields map[string]json.RawMessage, key string) bool {
+	if len(sentFields) == 0 {
+		return false
+	}
+	_, ok := sentFields[key]
+	return ok
+}
+
+func normalizeOIDCOrigin(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	port := parsed.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port, true
+	}
+	return scheme + "://" + host, true
+}
+
+func sameOIDCOrigin(prevRaw, nextRaw string) bool {
+	prevOrigin, prevOK := normalizeOIDCOrigin(prevRaw)
+	nextOrigin, nextOK := normalizeOIDCOrigin(nextRaw)
+	if !prevOK || !nextOK {
+		return strings.TrimSpace(prevRaw) == strings.TrimSpace(nextRaw)
+	}
+	return prevOrigin == nextOrigin
 }

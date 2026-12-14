@@ -7,10 +7,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 	"go.uber.org/zap"
 )
 
@@ -41,196 +43,126 @@ func geminiClientGoneCtx(ctx context.Context, c *gin.Context) bool {
 	return (ctx != nil && ctx.Err() != nil) || geminiClientGone(c)
 }
 
+func extractSSEDataPayloadView(line string) ([]byte, bool) {
+	if len(line) > 7 && line[0] == 'd' && line[5] == ' ' && line[6] == '{' && line[len(line)-1] == '}' && line[:6] == "data: " {
+		payload := line[6:]
+		return unsafe.Slice(unsafe.StringData(payload), len(payload)), true
+	}
+	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !ok {
+		return nil, false
+	}
+	payload = strings.TrimSpace(payload)
+	if payload == "" || payload == "[DONE]" {
+		return nil, false
+	}
+	return unsafe.Slice(unsafe.StringData(payload), len(payload)), true
+}
+
 // geminiOutputMeter accumulates the content a Gemini upstream really produced
 // (visible text, thought summaries, function call name and arguments, code and code
-// results) so the output can be estimated when no usage figure arrives. It counts
-// characters and rounds once at the end, the same way estimateTokensForText does for
-// a whole string, instead of rounding every chunk up. Hidden thinking tokens are not
-// streamed, so the result is a lower bound.
+// results, or opaque thought signatures when no visible content accompanied them)
+// in O(1) memory via the shared single-pass SWAR extractor in apicompat.
 type geminiOutputMeter struct {
-	runes int
-	ascii int
+	meter           apicompat.TextTokenMeter
+	encryptedTokens int
 }
 
 func (m *geminiOutputMeter) addText(s string) {
 	if m == nil {
 		return
 	}
-	for _, r := range s {
-		m.runes++
-		if r <= 0x7f {
-			m.ascii++
-		}
-	}
+	m.meter.AddString(s)
 }
 
 // observe adds the content of one raw Gemini response chunk (already unwrapped from
 // the Code Assist envelope) and returns the number of billable output bytes added.
-// Use it only for upstreams that stream deltas; a path that has to cope with
-// cumulative text feeds addText with its computed delta instead.
 func (m *geminiOutputMeter) observe(chunk []byte) int {
 	if m == nil || len(chunk) == 0 {
 		return 0
 	}
-	added := 0
-	gjson.GetBytes(chunk, "candidates").ForEach(func(_, candidate gjson.Result) bool {
-		candidate.Get("content.parts").ForEach(func(_, part gjson.Result) bool {
-			if s := part.Get("text").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			if thought := part.Get("thought"); thought.Type == gjson.String && thought.String() != "" {
-				s := thought.String()
-				m.addText(s)
-				added += len(s)
-			}
-			if call := part.Get("functionCall"); call.Exists() {
-				if s := call.Get("name").String(); s != "" {
-					m.addText(s)
-					added += len(s)
-				}
-				if args := call.Get("args"); args.Exists() && args.Raw != "" {
-					m.addText(args.Raw)
-					added += len(args.Raw)
-				}
-			}
-			if s := part.Get("executableCode.code").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			if s := part.Get("codeExecutionResult.output").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-			return true
-		})
-		return true
-	})
-	return added
+	return apicompat.ObserveGeminiChunk(&m.meter, &m.encryptedTokens, chunk, false, antigravity.DummyThoughtSignature)
 }
 
 // observeSSELine adds the content of one raw upstream SSE line ("data: {...}"), reading
 // through the Code Assist {"response": ...} envelope when there is one, and returns the
 // number of billable output bytes added.
 func (m *geminiOutputMeter) observeSSELine(line string) int {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if m == nil {
+		return 0
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return 0
 	}
-	payload = strings.TrimSpace(payload)
-	if inner := gjson.Get(payload, "response"); inner.Type == gjson.JSON {
-		payload = inner.Raw
-	}
-	return m.observe([]byte(payload))
+	return apicompat.ObserveGeminiChunk(&m.meter, &m.encryptedTokens, payload, true, antigravity.DummyThoughtSignature)
 }
 
 // observeAnthropicSSELine adds the content of one raw Anthropic SSE line (the Antigravity
 // upstream passthrough relays an Anthropic compatible /v1/messages stream): text and
-// thinking deltas, tool input deltas and the tool name, returning billable output bytes added.
+// thinking deltas, tool input deltas, tool name, compaction, and redacted_thinking,
+// returning billable output bytes added.
 func (m *geminiOutputMeter) observeAnthropicSSELine(line string) int {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if m == nil {
+		return 0
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return 0
 	}
-	event := gjson.Parse(strings.TrimSpace(payload))
-	added := 0
-	switch event.Get("type").String() {
-	case "content_block_start":
-		block := event.Get("content_block")
-		switch block.Get("type").String() {
-		case "text":
-			if s := block.Get("text").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		case "thinking":
-			if s := block.Get("thinking").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		case "tool_use", "server_tool_use":
-			if s := block.Get("name").String(); s != "" {
-				m.addText(s)
-				added += len(s)
-			}
-		}
-	case "content_block_delta":
-		if s := event.Get("delta.text").String(); s != "" {
-			m.addText(s)
-			added += len(s)
-		}
-		if s := event.Get("delta.thinking").String(); s != "" {
-			m.addText(s)
-			added += len(s)
-		}
-		if s := event.Get("delta.partial_json").String(); s != "" {
-			m.addText(s)
-			added += len(s)
+	obs := apicompat.ObserveAnthropicSSEPayload(payload)
+	switch obs.Kind {
+	case apicompat.AnthropicOutputText, apicompat.AnthropicOutputThinking, apicompat.AnthropicOutputTool:
+		return m.meter.AddAnthropicObservation(obs)
+	case apicompat.AnthropicOutputEncrypted:
+		if toks := obs.EncryptedTokens(); toks > 0 {
+			m.encryptedTokens += toks
+			return toks * 4
 		}
 	}
-	return added
+	return 0
 }
 
 func (m *geminiOutputMeter) tokens() int {
-	if m == nil || m.runes == 0 {
+	if m == nil {
 		return 0
 	}
-	if float64(m.ascii)/float64(m.runes) >= 0.8 {
-		return (m.runes + 3) / 4
-	}
-	return m.runes
+	return m.meter.Tokens() + m.encryptedTokens
 }
 
 // geminiChunkHasFinishReason reports whether a raw (unwrapped) Gemini chunk
 // carries a non-empty finishReason, indicating that accompanying or subsequent
 // usageMetadata is authoritative final usage rather than a provisional count.
 func geminiChunkHasFinishReason(chunk []byte) bool {
-	if len(chunk) == 0 {
-		return false
-	}
-	found := false
-	gjson.GetBytes(chunk, "candidates").ForEach(func(_, candidate gjson.Result) bool {
-		if fr := strings.TrimSpace(candidate.Get("finishReason").String()); fr != "" {
-			found = true
-			return false
-		}
-		return true
-	})
-	return found
+	return apicompat.GeminiChunkHasFinishReason(chunk, false)
 }
 
 // geminiSSELineHasFinishReason reports whether one raw Gemini SSE data line
 // (with or without a Code Assist {"response":...} envelope) carries a non-empty
 // finishReason.
 func geminiSSELineHasFinishReason(line string) bool {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !strings.Contains(line, "finishReason") && !strings.Contains(line, `\u`) {
+		return false
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return false
 	}
-	payload = strings.TrimSpace(payload)
-	if payload == "" || payload == "[DONE]" {
-		return false
-	}
-	if inner := gjson.Get(payload, "response"); inner.Type == gjson.JSON {
-		payload = inner.Raw
-	}
-	return geminiChunkHasFinishReason([]byte(payload))
+	return apicompat.GeminiChunkHasFinishReason(payload, true)
 }
 
 // anthropicSSELineHasFinalOutput reports whether an Anthropic SSE data line is
-// a message_delta event carrying a numeric usage.output_tokens count (as opposed
-// to message_start's provisional placeholder).
+// a message_delta event carrying a numeric positive usage.output_tokens count
+// (as opposed to message_start's provisional placeholder).
 func anthropicSSELineHasFinalOutput(line string) bool {
-	payload, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+	if !strings.Contains(line, "message_delta") && !strings.Contains(line, `\u`) {
+		return false
+	}
+	payload, ok := extractSSEDataPayloadView(line)
 	if !ok {
 		return false
 	}
-	event := gjson.Parse(strings.TrimSpace(payload))
-	if event.Get("type").String() != "message_delta" {
-		return false
-	}
-	out := event.Get("usage.output_tokens")
-	return out.Exists() && out.Type == gjson.Number && out.Int() > 0
+	return apicompat.AnthropicSSEPayloadHasFinalOutput(payload)
 }
 
 // geminiUsageReported reports whether the upstream gave any usage figure at all.
@@ -239,36 +171,57 @@ func geminiUsageReported(usage *ClaudeUsage) bool {
 		usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 || usage.ImageOutputTokens > 0)
 }
 
-// fillIncompleteGeminiUsage applies the estimates field by field and returns what it
-// filled in (0 when untouched). When hasFinalOutput is true, a positive upstream
-// OutputTokens is authoritative and preserved verbatim (even if the client leaves
-// afterward); when hasFinalOutput is false (no output reported yet, or only
-// provisional counts like message_start output_tokens=1 or interim
+// fillIncompleteGeminiUsageWithCapForProtocol applies the estimates field by field
+// and returns what it filled in (0 when untouched). When hasFinalOutput is true, a
+// positive upstream OutputTokens is authoritative and preserved verbatim (even if
+// the client leaves afterward); when hasFinalOutput is false (no output reported
+// yet, or only provisional counts like message_start output_tokens=1 or interim
 // candidatesTokenCount before finishReason), OutputTokens is raised to outputTokens
-// whenever outputTokens is larger. Input is filled from the request only when the
-// upstream reported no input side at all: InputTokens takes the normal share and
-// CacheReadInputTokens the cache share, flagged as an estimate so a model without a
-// cache price bills it at the input price.
-func fillIncompleteGeminiUsage(usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool) (filledOutput, filledInput int) {
-	return fillIncompleteGeminiUsageWithEstimate(usage, outputTokens, requestBody, 0, false, hasFinalOutput)
+// (bounded by outputCap or model/default limits) whenever larger. Input is filled
+// from the request only when the upstream reported no input side at all: InputTokens
+// takes the normal share and CacheReadInputTokens the cache share, flagged as an
+// estimate so a model without a cache price bills it at the input price.
+func fillIncompleteGeminiOutputWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap int) {
+	if usage == nil {
+		return 0, 0, 0
+	}
+	if usage.ImageOutputTokens == 0 && (outputTokens > 0 || (!hasFinalOutput && usage.OutputTokens > 0)) {
+		effectiveCap = outputCap
+		if effectiveCap <= 0 {
+			modelMax := resolveModelMaxOutputTokens(nil, nil, models...)
+			if modelMax <= 0 && len(requestBody) > 0 {
+				modelMax = resolveModelMaxOutputTokens(nil, nil, extractJSONModelFromBody(requestBody))
+			}
+			effectiveCap = resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), modelMax)
+		}
+		if !hasFinalOutput && usage.OutputTokens > effectiveCap {
+			rawOutput = usage.OutputTokens
+			usage.OutputTokens = effectiveCap
+			filledOutput = effectiveCap
+		}
+		if outputTokens > 0 {
+			if outputTokens > rawOutput {
+				rawOutput = outputTokens
+			}
+			clamped, _ := clampIncompleteOutputTokens(outputTokens, effectiveCap)
+			if usage.OutputTokens == 0 || (!hasFinalOutput && clamped > usage.OutputTokens) {
+				usage.OutputTokens = clamped
+				filledOutput = clamped
+			}
+		}
+	}
+	return filledOutput, rawOutput, effectiveCap
 }
 
-// fillIncompleteGeminiUsageWithEstimate behaves like fillIncompleteGeminiUsage while
-// allowing callers that released requestBody mid-stream to pass a precomputed input
-// token estimate.
-func fillIncompleteGeminiUsageWithEstimate(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, hasFinalOutput bool) (filledOutput, filledInput int) {
+func fillIncompleteGeminiUsageWithCapForProtocol(usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
-		return 0, 0
+		return 0, 0, 0, 0
 	}
-	if outputTokens > 0 && usage.ImageOutputTokens == 0 &&
-		(usage.OutputTokens == 0 || (!hasFinalOutput && outputTokens > usage.OutputTokens)) {
-		usage.OutputTokens = outputTokens
-		filledOutput = outputTokens
-	}
+	filledOutput, rawOutput, effectiveCap = fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, protocol, models...)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 && usage.CacheCreationInputTokens == 0 {
 		total := precomputedInputTokens
 		if !hasPrecomputed {
-			total = estimateRequestInputTokens(requestBody)
+			total = estimateRequestInputTokensForProtocol(requestBody, protocol, models...)
 		}
 		if total > 0 {
 			split := splitGeminiIncompleteInput(total)
@@ -278,27 +231,55 @@ func fillIncompleteGeminiUsageWithEstimate(usage *ClaudeUsage, outputTokens int,
 			filledInput = split.Total
 		}
 	}
-	return filledOutput, filledInput
+	return filledOutput, rawOutput, effectiveCap, filledInput
 }
 
-// applyIncompleteGeminiUsage fills the missing usage of a request whose client left
-// or whose balance hold aborted after the upstream accepted it, and logs the estimate.
-// event names the log line.
-func applyIncompleteGeminiUsage(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool) {
-	filledOutput, filledInput := fillIncompleteGeminiUsage(usage, outputTokens, requestBody, hasFinalOutput)
-	logIncompleteGeminiUsage(event, account, model, filledOutput, filledInput)
+// applyIncompleteGeminiOutputOnlyWithCapForProtocol bills already-delivered
+// metered output when a non-client upstream cancellation interrupts a stream
+// mid-response, using the same output cap as the disconnect path while omitting
+// any input estimate. Zero-output interruptions remain unbilled.
+func applyIncompleteGeminiOutputOnlyWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
+	if usage == nil || outputTokens <= 0 {
+		return
+	}
+	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(requestBody, protocol)
+	}
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap := fillIncompleteGeminiOutputWithCapForProtocol(usage, outputTokens, requestBody, outputCap, hasFinalOutput, protocol, models...)
+	logIncompleteGeminiUsageWithDisconnect(event, account, model, false, filledOutput, rawOutput, effectiveCap, 0)
 }
 
-// applyIncompleteGeminiUsageWithEstimate fills the missing usage of a request whose
-// client left or whose balance hold aborted after the upstream accepted it (using a
-// precomputed input token estimate when requestBody was released mid-stream), and logs
-// the estimate. event names the log line.
-func applyIncompleteGeminiUsageWithEstimate(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, hasFinalOutput bool) {
-	filledOutput, filledInput := fillIncompleteGeminiUsageWithEstimate(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, hasFinalOutput)
-	logIncompleteGeminiUsage(event, account, model, filledOutput, filledInput)
+// applyIncompleteGeminiUsageForProtocol fills the missing usage of a request
+// whose client left or whose balance hold aborted after the upstream accepted
+// it, and logs the estimate. event names the log line.
+func applyIncompleteGeminiUsageForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(requestBody, protocol), resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, 0, false, outputCap, hasFinalOutput, protocol, models...)
+	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
 }
 
-func logIncompleteGeminiUsage(event string, account *Account, model string, filledOutput, filledInput int) {
+// applyIncompleteGeminiUsageWithCapForProtocol fills the missing usage of a
+// request whose client left or whose balance hold aborted after the upstream
+// accepted it (using a precomputed input token estimate and requested output
+// limit when requestBody was released mid-stream), and logs the estimate.
+func applyIncompleteGeminiUsageWithCapForProtocol(event string, account *Account, model string, usage *ClaudeUsage, outputTokens int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, requestedMaxOutputTokens int, hasFinalOutput bool, protocol incompleteRequestProtocol, fallbackModels ...string) {
+	if requestedMaxOutputTokens <= 0 && len(requestBody) > 0 {
+		requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(requestBody, protocol)
+	}
+	models := append([]string{model}, fallbackModels...)
+	outputCap := resolveIncompleteOutputTokenCap(requestedMaxOutputTokens, resolveModelMaxOutputTokens(nil, account, models...))
+	filledOutput, rawOutput, effectiveCap, filledInput := fillIncompleteGeminiUsageWithCapForProtocol(usage, outputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, protocol, models...)
+	logIncompleteGeminiUsage(event, account, model, filledOutput, rawOutput, effectiveCap, filledInput)
+}
+
+func logIncompleteGeminiUsage(event string, account *Account, model string, filledOutput, rawOutput, outputCap, filledInput int) {
+	logIncompleteGeminiUsageWithDisconnect(event, account, model, true, filledOutput, rawOutput, outputCap, filledInput)
+}
+
+func logIncompleteGeminiUsageWithDisconnect(event string, account *Account, model string, clientDisconnect bool, filledOutput, rawOutput, outputCap, filledInput int) {
 	if filledOutput == 0 && filledInput == 0 {
 		return
 	}
@@ -306,15 +287,22 @@ func logIncompleteGeminiUsage(event string, account *Account, model string, fill
 	if account != nil {
 		accountID = account.ID
 	}
-	logger.L().With(
+	fields := []zap.Field{
 		zap.String("component", "service.gemini_family"),
 		zap.Int64("account_id", accountID),
 		zap.String("model", strings.TrimSpace(model)),
-		zap.Bool("client_disconnect", true),
+		zap.Bool("client_disconnect", clientDisconnect),
 		zap.Int("estimated_output_tokens", filledOutput),
 		zap.Int("estimated_input_tokens", filledInput),
 		zap.Int("estimated_cache_read_tokens", geminiIncompleteCacheReadTokens(filledInput)),
-	).Warn(event)
+	}
+	if filledOutput > 0 && rawOutput > filledOutput && outputCap > 0 {
+		fields = append(fields,
+			zap.Int("estimated_output_tokens_raw", rawOutput),
+			zap.Int("estimated_output_tokens_cap", outputCap),
+		)
+	}
+	logger.L().With(fields...).Warn(event)
 }
 
 // geminiUpstreamAttempt tracks whether a single Gemini/Antigravity upstream try
@@ -353,6 +341,24 @@ func (a *geminiUpstreamAttempt) dispatched() bool {
 	return true
 }
 
+// geminiClientCancelError reports whether err is a cancellation caused by the
+// departed client (as opposed to an upstream timeout or transport fault such as
+// ResponseHeaderTimeout, dial/read i/o timeout, EOF, or connection reset that
+// raced with client cancellation).
+func geminiClientCancelError(ctx context.Context, c *gin.Context, err error) bool {
+	if err == nil || !geminiClientGoneCtx(ctx, c) {
+		return false
+	}
+	return isClientContextErrorMatch(ctx, c, err)
+}
+
+// geminiClientCancelDispatched reports whether attempt was dispatched to the
+// upstream and failed specifically because the client context ended (never for
+// an upstream timeout or transport error that raced with client cancellation).
+func geminiClientCancelDispatched(ctx context.Context, c *gin.Context, err error, attempt *geminiUpstreamAttempt) bool {
+	return geminiClientCancelError(ctx, c, err) && attempt.dispatched()
+}
+
 // geminiClientErr resolves a non-nil cancellation error when geminiClientGoneCtx
 // reported the client is gone (handling cases where ctx is detached/alive while
 // c.Request.Context() was canceled).
@@ -369,19 +375,21 @@ func geminiClientErr(ctx context.Context, c *gin.Context, fallback error) error 
 	return context.Canceled
 }
 
-// geminiClientGoneForwardResult builds a billable ForwardResult for a Gemini/Antigravity
-// request whose client disconnected after the request was dispatched to the upstream.
-// Returns nil when the request body cannot be estimated so nothing is invented.
-func geminiClientGoneForwardResult(
+// geminiClientGoneForwardResultForProtocol builds a billable ForwardResult for a
+// Gemini/Antigravity request whose client disconnected after the request was
+// dispatched to the upstream. Returns nil when the request body cannot be
+// estimated so nothing is invented.
+func geminiClientGoneForwardResultForProtocol(
 	event string,
 	account *Account,
 	requestBody []byte,
 	originalModel, upstreamModel string,
 	stream bool,
 	startTime time.Time,
+	protocol incompleteRequestProtocol,
 ) *ForwardResult {
 	var usage ClaudeUsage
-	applyIncompleteGeminiUsage(event, account, upstreamModel, &usage, 0, requestBody, false)
+	applyIncompleteGeminiUsageForProtocol(event, account, upstreamModel, &usage, 0, requestBody, false, protocol, originalModel)
 	if usage.InputTokens == 0 && usage.CacheReadInputTokens == 0 {
 		return nil
 	}

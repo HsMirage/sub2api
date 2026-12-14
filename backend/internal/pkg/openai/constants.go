@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 )
 
 // Model represents an OpenAI model
@@ -29,6 +30,7 @@ var DefaultModels = []Model{
 	{ID: "gpt-6.1-sol", Object: "model", Created: 1790640000, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.1 Sol"},
 	{ID: "gpt-6.2-sol", Object: "model", Created: 1794873600, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Sol"},
 	{ID: "gpt-6.2-astra", Object: "model", Created: 1794873600, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Astra"},
+	{ID: "gpt-6.3-astra", Object: "model", Created: 1796947200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.3 Astra"},
 	{ID: "gpt-6-sol", Object: "model", Created: 1790035200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Sol"},
 	{ID: "gpt-6-luna", Object: "model", Created: 1790035200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Luna"},
 	{ID: "gpt-6-astra", Object: "model", Created: 1788480000, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Astra"},
@@ -92,6 +94,71 @@ var instructionsGPT6Astra string
 //go:embed codex_gpt61_sol.json
 var CodexGPT61SolMetadata []byte
 
+// CodexGPT62SolMetadata is the complete official descriptor from openai/codex
+// rust-v0.174.0, codex-rs/models-manager/models.json.
+//
+//go:embed codex_gpt62_sol.json
+var CodexGPT62SolMetadata []byte
+
+// CodexGPT63AstraMetadata is the official descriptor synced from openai/codex
+// rust-v0.177.3, codex-rs/models-manager/models.json.
+//
+//go:embed codex_gpt63_astra.json
+var CodexGPT63AstraMetadata []byte
+
+// CodexGPT62AstraMetadata is the complete official descriptor from openai/codex
+// rust-v0.174.0, codex-rs/models-manager/models.json.
+//
+//go:embed codex_gpt62_astra.json
+var CodexGPT62AstraMetadata []byte
+
+var (
+	codexOfficialInstructionsOnce     sync.Once
+	codexGPT61SolInstructionsTemplate string
+	codexGPT62SolInstructionsTemplate string
+	codexGPT62AstraInstructionsTmpl   string
+	codexGPT63AstraInstructionsTmpl   string
+)
+
+func extractOfficialInstructionsTemplate(raw []byte) string {
+	var metadata struct {
+		ModelMessages struct {
+			InstructionsTemplate string `json:"instructions_template"`
+		} `json:"model_messages"`
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		panic(err)
+	}
+	return metadata.ModelMessages.InstructionsTemplate
+}
+
+func initCodexOfficialInstructions() {
+	codexOfficialInstructionsOnce.Do(func() {
+		codexGPT61SolInstructionsTemplate = extractOfficialInstructionsTemplate(CodexGPT61SolMetadata)
+		codexGPT62SolInstructionsTemplate = extractOfficialInstructionsTemplate(CodexGPT62SolMetadata)
+		codexGPT62AstraInstructionsTmpl = extractOfficialInstructionsTemplate(CodexGPT62AstraMetadata)
+		codexGPT63AstraInstructionsTmpl = extractOfficialInstructionsTemplate(CodexGPT63AstraMetadata)
+	})
+}
+
+// CodexOfficialModelMetadata returns the embedded official Codex model manifest
+// descriptor for models whose complete 0.174.0+ metadata is bundled.
+func CodexOfficialModelMetadata(model string) []byte {
+	if GPT63ModelID(model) == "gpt-6.3-astra" {
+		return CodexGPT63AstraMetadata
+	}
+	switch GPT62ModelID(model) {
+	case "gpt-6.2-sol":
+		return CodexGPT62SolMetadata
+	case "gpt-6.2-astra":
+		return CodexGPT62AstraMetadata
+	}
+	if IsGPT61SolModelSpelling(model) {
+		return CodexGPT61SolMetadata
+	}
+	return nil
+}
+
 // latestCodexInstructions 返回当前已知最新版本的 Codex base instructions，
 // 当前为 GPT-5.5；若 5.5 prompt 意外为空则回退到 DefaultInstructions 保证非空。
 func latestCodexInstructions() string {
@@ -101,22 +168,67 @@ func latestCodexInstructions() string {
 	return DefaultInstructions
 }
 
+var openAIModelAliasCompactReplacements = [5]struct {
+	from string
+	to   string
+}{
+	{"gpt-5.4mini", "gpt-5.4-mini"},
+	{"gpt-5.4nano", "gpt-5.4-nano"},
+	{"gpt-5.3-codexspark", "gpt-5.3-codex-spark"},
+	{"gpt-5.3codexspark", "gpt-5.3-codex-spark"},
+	{"gpt-5.3codex", "gpt-5.3-codex"},
+}
+
 // CanonicalizeOpenAIModelAliasSpelling normalizes provider prefixes, case,
 // separators, and known compact spellings used by OpenAI model aliases.
 func CanonicalizeOpenAIModelAliasSpelling(model string) string {
-	model = strings.TrimSpace(model)
-	if slash := strings.LastIndexByte(model, '/'); slash >= 0 {
-		model = strings.TrimSpace(model[slash+1:])
-	}
-	model = strings.ToLower(model)
 	if model == "" {
 		return ""
 	}
 
-	normalized := strings.ReplaceAll(model, "_", "-")
-	normalized = strings.Join(strings.Fields(normalized), "-")
-	for strings.Contains(normalized, "--") {
-		normalized = strings.ReplaceAll(normalized, "--", "-")
+	// Fast path for clean lowercase ASCII model IDs (99.9%+ of calls): avoids
+	// strings.ToLower, strings.ReplaceAll, and strings.Fields slice allocations.
+	clean := true
+	prevDash := false
+	for i := 0; i < len(model); i++ {
+		c := model[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' {
+			prevDash = false
+			continue
+		}
+		if c == '-' {
+			if prevDash {
+				clean = false
+				break
+			}
+			prevDash = true
+			continue
+		}
+		if c > ' ' && c < 0x7f && (c < 'A' || c > 'Z') && c != '/' && c != '_' {
+			prevDash = false
+			continue
+		}
+		clean = false
+		break
+	}
+
+	var normalized string
+	if clean {
+		normalized = model
+	} else {
+		trimmed := strings.TrimSpace(model)
+		if slash := strings.LastIndexByte(trimmed, '/'); slash >= 0 {
+			trimmed = strings.TrimSpace(trimmed[slash+1:])
+		}
+		trimmed = strings.ToLower(trimmed)
+		if trimmed == "" {
+			return ""
+		}
+		normalized = strings.ReplaceAll(trimmed, "_", "-")
+		normalized = strings.Join(strings.Fields(normalized), "-")
+		for strings.Contains(normalized, "--") {
+			normalized = strings.ReplaceAll(normalized, "--", "-")
+		}
 	}
 
 	if strings.HasPrefix(normalized, "gpt5") {
@@ -126,18 +238,14 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 		return ""
 	}
 
-	replacements := []struct {
-		from string
-		to   string
-	}{
-		{"gpt-5.4mini", "gpt-5.4-mini"},
-		{"gpt-5.4nano", "gpt-5.4-nano"},
-		{"gpt-5.3-codexspark", "gpt-5.3-codex-spark"},
-		{"gpt-5.3codexspark", "gpt-5.3-codex-spark"},
-		{"gpt-5.3codex", "gpt-5.3-codex"},
-	}
-	for _, replacement := range replacements {
-		normalized = strings.ReplaceAll(normalized, replacement.from, replacement.to)
+	// All compact spelling fixes require at least 11 bytes ("gpt-5.4mini") and
+	// contain either "5.3" or "5.4"; skip replacement scans for all other IDs.
+	if len(normalized) >= len("gpt-5.4mini") && (strings.Contains(normalized, "5.3") || strings.Contains(normalized, "5.4")) {
+		for _, replacement := range openAIModelAliasCompactReplacements {
+			if strings.Contains(normalized, replacement.from) {
+				normalized = strings.ReplaceAll(normalized, replacement.from, replacement.to)
+			}
+		}
 	}
 	return normalized
 }
@@ -154,16 +262,24 @@ func CanonicalizeOpenAIModelAliasSpelling(model string) string {
 func CodexBaseInstructionsForModel(model string) string {
 	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
 	switch {
+	case GPT63ModelID(canonical) == "gpt-6.3-astra":
+		initCodexOfficialInstructions()
+		if strings.TrimSpace(codexGPT63AstraInstructionsTmpl) != "" {
+			return codexGPT63AstraInstructionsTmpl
+		}
+	case GPT62ModelID(canonical) == "gpt-6.2-sol":
+		initCodexOfficialInstructions()
+		if strings.TrimSpace(codexGPT62SolInstructionsTemplate) != "" {
+			return codexGPT62SolInstructionsTemplate
+		}
+	case GPT62ModelID(canonical) == "gpt-6.2-astra":
+		initCodexOfficialInstructions()
+		if strings.TrimSpace(codexGPT62AstraInstructionsTmpl) != "" {
+			return codexGPT62AstraInstructionsTmpl
+		}
 	case IsGPT61SolModelSpelling(canonical):
-		var metadata struct {
-			ModelMessages struct {
-				InstructionsTemplate string `json:"instructions_template"`
-			} `json:"model_messages"`
-		}
-		if err := json.Unmarshal(CodexGPT61SolMetadata, &metadata); err != nil {
-			panic(err)
-		}
-		return metadata.ModelMessages.InstructionsTemplate
+		initCodexOfficialInstructions()
+		return codexGPT61SolInstructionsTemplate
 	case canonical == "gpt-6" || canonical == "gpt-6-astra" || strings.HasPrefix(canonical, "gpt-6-astra-"):
 		if v := strings.TrimSpace(instructionsGPT6Astra); v != "" {
 			return instructionsGPT6Astra
@@ -202,6 +318,49 @@ func IsGPT6SolOrLunaModelSpelling(model string) bool {
 	return false
 }
 
+// GPT63ModelID returns the published model ID for dated snapshots and local
+// effort/compact spellings. Keep disabled effort suffixes identifiable for
+// request validation. Codex CLI UI aliases ("ultra", "persistent") are
+// intentionally excluded from raw API model/effort spellings because Codex
+// resolves them client-side.
+func GPT63ModelID(model string) string {
+	canonical := CanonicalizeOpenAIModelAliasSpelling(model)
+	if canonical == "gpt-6.3-astra" {
+		return "gpt-6.3-astra"
+	}
+	suffix, ok := strings.CutPrefix(canonical, "gpt-6.3-astra-")
+	if ok {
+		switch suffix {
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+			return "gpt-6.3-astra"
+		}
+		if isGPT6DateSuffix(suffix) {
+			return "gpt-6.3-astra"
+		}
+	}
+	return ""
+}
+
+func isGPT6DateSuffix(suffix string) bool {
+	if len(suffix) != 10 || suffix[4] != '-' || suffix[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// IsGPT63AstraModelSpelling reports whether model resolves to gpt-6.3-astra.
+func IsGPT63AstraModelSpelling(model string) bool {
+	return GPT63ModelID(model) != ""
+}
+
 // GPT62ModelID returns the published model ID for local effort and compact
 // spellings of the GPT-6.2 family. An empty result means the model is not 6.2.
 func GPT62ModelID(model string) string {
@@ -215,7 +374,7 @@ func GPT62ModelID(model string) string {
 			continue
 		}
 		switch suffix {
-		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "openai-compact":
 			return base
 		}
 	}
@@ -259,7 +418,7 @@ func IsGPT61TerraModelSpelling(model string) bool {
 }
 
 func RequiresResponsesForToolCalls(model string) bool {
-	return IsGPT61SolModelSpelling(model) || IsGPT61TerraModelSpelling(model)
+	return GPT63ModelID(model) != "" || GPT62ModelID(model) != "" || IsGPT61SolModelSpelling(model) || IsGPT61TerraModelSpelling(model)
 }
 
 // ValidateGPT61SolReasoningEffort rejects disabled reasoning instead of silently
@@ -272,4 +431,38 @@ func ValidateGPT61SolReasoningEffort(model, effort string) error {
 		}
 	}
 	return nil
+}
+
+// ValidateGPT63ReasoningEffort rejects disabled and minimal reasoning on GPT-6.3.
+func ValidateGPT63ReasoningEffort(model, effort string) error {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none", "minimal":
+		if base := GPT63ModelID(model); base != "" {
+			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh or max", base, effort)
+		}
+	}
+	return nil
+}
+
+// ValidateGPT62ReasoningEffort rejects disabled and minimal reasoning on GPT-6.2.
+func ValidateGPT62ReasoningEffort(model, effort string) error {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "none", "minimal":
+		if base := GPT62ModelID(model); base != "" {
+			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh or max", base, effort)
+		}
+	}
+	return nil
+}
+
+// ValidateGPT61ReasoningEffort applies the published effort scale of each
+// GPT-6.1, GPT-6.2, and GPT-6.3 model.
+func ValidateGPT61ReasoningEffort(model, effort string) error {
+	if err := ValidateGPT63ReasoningEffort(model, effort); err != nil {
+		return err
+	}
+	if err := ValidateGPT62ReasoningEffort(model, effort); err != nil {
+		return err
+	}
+	return ValidateGPT61SolReasoningEffort(model, effort)
 }

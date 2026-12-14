@@ -1,5 +1,8 @@
 <template>
-  <div class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none">
+  <div
+    v-if="!hiddenWhenDisabled"
+    class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
+  >
     <div class="border-b border-default px-5 py-4 sm:px-6">
       <h2 class="text-base font-semibold text-highlighted">
         {{ t('profile.totp.title') }}
@@ -103,12 +106,20 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { totpAPI } from '@/api'
 import type { TotpStatus } from '@/types'
 import TotpSetupModal from './TotpSetupModal.vue'
 import TotpDisableDialog from './TotpDisableDialog.vue'
+
+const props = withDefaults(defineProps<{ hideWhenDisabled?: boolean }>(), {
+  hideWhenDisabled: false,
+})
+
+const emit = defineEmits<{
+  'status-change': [enabled: boolean]
+}>()
 
 const { t } = useI18n()
 
@@ -117,10 +128,15 @@ const status = ref<TotpStatus | null>(null)
 const showSetupModal = ref(false)
 const showDisableDialog = ref(false)
 
+const hiddenWhenDisabled = computed(
+  () => Boolean(props.hideWhenDisabled) && (!status.value || (!status.value.enabled && !status.value.feature_enabled)),
+)
+
 const loadStatus = async () => {
   loading.value = true
   try {
     status.value = await totpAPI.getStatus()
+    emit('status-change', status.value?.enabled === true)
   } catch (error) {
     console.error('Failed to load TOTP status:', error)
   } finally {

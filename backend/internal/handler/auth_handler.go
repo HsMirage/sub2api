@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,7 +89,7 @@ func (h *AuthHandler) PersonalAPIKeyRevoker() service.PersonalAPIKeyRevoker {
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
-	Password              string `json:"password" binding:"required,min=6"`
+	Password              string `json:"password" binding:"required,min=8"`
 	VerifyCode            string `json:"verify_code"`
 	TurnstileToken        string `json:"turnstile_token"`
 	TencentCaptchaTicket  string `json:"tencent_captcha_ticket"`
@@ -177,6 +179,31 @@ func (h *AuthHandler) SetBindLoginRateLimiter(limiter OAuthBindLoginRateLimitFun
 		return
 	}
 	h.bindLoginLimiter = limiter
+}
+
+// SetLoginLockoutStore wires the per-email failed-login lockout store
+// (configured from routes/auth.go using the repository Redis cache).
+func (h *AuthHandler) SetLoginLockoutStore(store service.LoginLockoutStore) {
+	if h == nil || h.authService == nil {
+		return
+	}
+	h.authService.SetLoginLockoutStore(store)
+}
+
+// LoginLockoutUnlocker exposes the email lockout unlocker for admin user unlock routes.
+func (h *AuthHandler) LoginLockoutUnlocker() service.LoginLockoutUnlocker {
+	if h == nil || h.authService == nil {
+		return nil
+	}
+	return h.authService
+}
+
+func setLoginLockoutRetryAfterHeader(c *gin.Context, retryAfter time.Duration) {
+	secs := int64((retryAfter + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	c.Header("Retry-After", strconv.FormatInt(secs, 10))
 }
 
 // respondWithTokenPair 生成 Token 对并返回认证响应。
@@ -433,10 +460,29 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
+	if locked, retryAfter := h.authService.CheckLoginLockout(c.Request.Context(), req.Email); locked {
+		markAuthAuditEmail(c, req.Email)
+		markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+		setLoginLockoutRetryAfterHeader(c, retryAfter)
+		response.ErrorFrom(c, service.ErrLoginLocked)
+		return
+	}
+
 	token, user, err := h.authService.Login(c.Request.Context(), req.Email, req.Password)
 	if err != nil {
 		// 审计：失败也登记被尝试账号的邮箱指纹（不含明文），便于反查撞库。
 		markAuthAuditEmail(c, req.Email)
+		if service.IsSubsiteLoginForbiddenError(err) {
+			err = service.ErrInvalidCredentials
+		}
+		if errors.Is(err, service.ErrInvalidCredentials) {
+			if lockedNow, retryAfter := h.authService.RecordFailedLogin(c.Request.Context(), req.Email); lockedNow {
+				markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+				setLoginLockoutRetryAfterHeader(c, retryAfter)
+				response.ErrorFrom(c, service.ErrLoginLocked)
+				return
+			}
+		}
 		markAuthAuditFailureFromError(c, err)
 		// 默认行为（login_shape_disguise_enabled 关闭）：
 		// 「账号不存在」与「密码错误（无论账号是否绑定 2FA）」统一返回 401 INVALID_CREDENTIALS，
@@ -456,8 +502,28 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	_ = token // token 由 authService.Login 返回但此处由 respondWithTokenPair 重新生成
 
 	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {
+		if service.IsSubsiteLoginForbiddenError(err) {
+			markAuthAuditEmail(c, req.Email)
+			if lockedNow, retryAfter := h.authService.RecordFailedLogin(c.Request.Context(), req.Email); lockedNow {
+				markAuthAuditFailureFromError(c, service.ErrLoginLocked)
+				setLoginLockoutRetryAfterHeader(c, retryAfter)
+				response.ErrorFrom(c, service.ErrLoginLocked)
+				return
+			}
+			markAuthAuditFailureFromError(c, service.ErrInvalidCredentials)
+			response.ErrorFrom(c, service.ErrInvalidCredentials)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
+	}
+
+	// Clear failed-login lockout only after BOTH credential verification and
+	// login policy checks accept the user, so policy-rejected attempts (e.g.
+	// cross-subsite logins) still accumulate lockout counters.
+	_ = h.authService.ClearLoginLockout(c.Request.Context(), req.Email)
+	if user.Email != "" && !strings.EqualFold(user.Email, req.Email) {
+		_ = h.authService.ClearLoginLockout(c.Request.Context(), user.Email)
 	}
 
 	// 双因子因子策略（唯一入口：TotpService.LoginRequiredFactors）：
@@ -565,6 +631,10 @@ func (h *AuthHandler) respondLoginFactorChallenge(
 		"two_factor_next_factor":      next.String(),
 	})
 	if next == service.FactorPasskey {
+		if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+			response.ErrorFrom(c, service.ErrTwoFactorPasskeyUnavailable)
+			return
+		}
 		if user == nil || h.passkeys == nil {
 			response.ErrorFrom(c, service.ErrTwoFactorPasskeyUnavailable)
 			return
@@ -1056,16 +1126,154 @@ func (h *AuthHandler) recordSuccessfulLogin(c *gin.Context, userID int64) {
 	h.authService.RecordSuccessfulLogin(c.Request.Context(), userID)
 }
 
+// CurrentUserTenantProfile carries brand-neutral console configuration for a
+// subsite-attributed user logged in on the main host (isolatedHost == false).
+// On active subsite hosts (isolatedHost == true), TenantProfile MUST remain nil.
+type CurrentUserTenantProfile struct {
+	SiteName                string `json:"site_name"`
+	SiteSubtitle            string `json:"site_subtitle"`
+	SiteLogo                string `json:"site_logo"`
+	ContactURL              string `json:"contact_url"`
+	FooterText              string `json:"footer_text"`
+	AffiliateEnabled        bool   `json:"affiliate_enabled"`
+	UsageUserRankingEnabled bool   `json:"usage_user_ranking_enabled"`
+	TenantActive            bool   `json:"tenant_active"`
+	ModelPlazaDescription   string `json:"model_plaza_description,omitempty"`
+	ProfileRevision         string `json:"profile_revision,omitempty"`
+}
+
 // currentUserResponse is the /auth/me payload. It is a named type so the short
 // reuse window can cache it without re-marshalling on every poll.
 type currentUserResponse struct {
 	userProfileResponse
-	RunMode             string   `json:"run_mode"`
-	SubsiteID           *int64   `json:"subsite_id,omitempty"`
-	IsSubsiteUser       bool     `json:"is_subsite_user"`
-	OwnsSubsite         *bool    `json:"owns_subsite,omitempty"`
-	OwnedSubsiteID      *int64   `json:"owned_subsite_id,omitempty"`
-	SubsiteBonusBalance *float64 `json:"subsite_bonus_balance,omitempty"`
+	RunMode             string                    `json:"run_mode"`
+	TenantIsolated      bool                      `json:"tenant_isolated,omitempty"`
+	TenantProfile       *CurrentUserTenantProfile `json:"tenant_profile,omitempty"`
+	BonusBalance        *float64                  `json:"bonus_balance,omitempty"`
+	SubsiteID           *int64                    `json:"subsite_id,omitempty"`
+	IsSubsiteUser       *bool                     `json:"is_subsite_user,omitempty"`
+	OwnsSubsite         *bool                     `json:"owns_subsite,omitempty"`
+	OwnedSubsiteID      *int64                    `json:"owned_subsite_id,omitempty"`
+	SubsiteBonusBalance *float64                  `json:"subsite_bonus_balance,omitempty"`
+
+	// cachedSubsiteID keeps the user's tenant binding for cache refresh without
+	// exposing subsite_id on isolated tenant responses.
+	cachedSubsiteID int64
+}
+
+func isActiveSubsiteHost(ctx context.Context) bool {
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	return ok && tenant != nil && tenant.IsActive()
+}
+
+func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *CurrentUserTenantProfile) string {
+	if p == nil {
+		return ""
+	}
+	raw, err := json.Marshal([]any{
+		subsiteID,
+		strings.TrimSpace(status),
+		p.SiteName,
+		p.SiteSubtitle,
+		p.SiteLogo,
+		p.ContactURL,
+		p.FooterText,
+		p.AffiliateEnabled,
+		p.UsageUserRankingEnabled,
+		p.TenantActive,
+		p.ModelPlazaDescription,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsiteID int64) *CurrentUserTenantProfile {
+	if h == nil || h.subsiteService == nil || subsiteID <= 0 {
+		return nil
+	}
+	sub, activeDomain, ok := h.subsiteService.GetSubsiteForUserProfile(ctx, subsiteID)
+	if !ok || sub == nil {
+		return nil
+	}
+	tenantActive := sub.Status == service.SubsiteStatusActive
+	siteName := strings.TrimSpace(sub.SiteName)
+	if siteName == "" && activeDomain != "" {
+		siteName = activeDomain
+	}
+	var frontendURL, cfgFrontendURL, apiBaseURL string
+	if h.cfg != nil {
+		cfgFrontendURL = h.cfg.Server.FrontendURL
+	}
+	platformAffiliateEnabled := false
+	if h.settingSvc != nil {
+		baseCtx := service.WithoutSubsiteTenant(ctx)
+		frontendURL = h.settingSvc.GetFrontendURL(baseCtx)
+		apiBaseURL = h.settingSvc.GetAPIBaseURL(baseCtx)
+		platformAffiliateEnabled = h.settingSvc.IsAffiliateEnabled(baseCtx)
+	}
+	profile := &CurrentUserTenantProfile{
+		SiteName:                siteName,
+		SiteSubtitle:            strings.TrimSpace(sub.SiteSubtitle),
+		SiteLogo:                service.SanitizeSubsiteLogoURL(sub.LogoURL, frontendURL, cfgFrontendURL, apiBaseURL),
+		ContactURL:              strings.TrimSpace(sub.ContactURL),
+		FooterText:              sub.FooterText,
+		AffiliateEnabled:        platformAffiliateEnabled && tenantActive && sub.IsInviteRebateEnabled(),
+		UsageUserRankingEnabled: tenantActive && sub.UsageRankingPublicEnabled,
+		TenantActive:            tenantActive,
+		ModelPlazaDescription:   strings.TrimSpace(sub.ModelPlazaDescription),
+	}
+	profile.ProfileRevision = computeCurrentUserTenantProfileRevision(sub.ID, sub.Status, profile)
+	return profile
+}
+
+func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, freshBonus *float64, tenantProfile *CurrentUserTenantProfile) *currentUserResponse {
+	if base == nil {
+		return nil
+	}
+	resp := *base
+	if isolatedHost || base.cachedSubsiteID > 0 {
+		resp.TenantIsolated = true
+		resp.SubsiteID = nil
+		resp.IsSubsiteUser = nil
+		resp.OwnsSubsite = nil
+		resp.OwnedSubsiteID = nil
+		resp.SubsiteBonusBalance = nil
+		// White-label invariant: active subsite hosts already project branding via
+		// host-scoped /api/v1/settings/public; TenantProfile is ONLY populated for
+		// subsite-attributed users accessing the main host (!isolatedHost).
+		if isolatedHost {
+			resp.TenantProfile = nil
+		} else if tenantProfile != nil {
+			cp := *tenantProfile
+			resp.TenantProfile = &cp
+		} else if base.TenantProfile != nil {
+			cp := *base.TenantProfile
+			resp.TenantProfile = &cp
+		} else {
+			resp.TenantProfile = nil
+		}
+		bonus := freshBonus
+		if bonus == nil {
+			bonus = base.BonusBalance
+		}
+		if bonus != nil && *bonus > 0 {
+			val := *bonus
+			resp.BonusBalance = &val
+		} else {
+			resp.BonusBalance = nil
+		}
+		return &resp
+	}
+	isSub := false
+	resp.IsSubsiteUser = &isSub
+	resp.TenantIsolated = false
+	resp.TenantProfile = nil
+	resp.BonusBalance = nil
+	resp.SubsiteBonusBalance = nil
+	return &resp
 }
 
 func shouldBypassCurrentUserCache(c *gin.Context) bool {
@@ -1083,39 +1291,105 @@ func shouldBypassCurrentUserCache(c *gin.Context) bool {
 // GetCurrentUser handles getting current authenticated user
 // GET /api/v1/auth/me
 func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Vary", "Host, Authorization")
+
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
 		return
 	}
 
+	reqCtx := c.Request.Context()
+	isolatedHost := isActiveSubsiteHost(reqCtx)
+
 	if !shouldBypassCurrentUserCache(c) {
 		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
-			if cached.IsSubsiteUser && cached.SubsiteID != nil && *cached.SubsiteID > 0 && h.subsiteService != nil {
+			var freshBonus *float64
+			if cached.cachedSubsiteID > 0 && h.subsiteService != nil {
 				if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
-					if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), *cached.SubsiteID, subject.UserID); bErr == nil {
+					if balDec, bErr := bonusRepo.GetBalance(reqCtx, cached.cachedSubsiteID, subject.UserID); bErr == nil {
 						bal, _ := balDec.Float64()
-						respCopy := *cached
-						respCopy.SubsiteBonusBalance = &bal
-						response.Success(c, &respCopy)
-						return
+						freshBonus = &bal
 					}
 				}
 			}
-			response.Success(c, cached)
+			var tenantProfile *CurrentUserTenantProfile
+			if !isolatedHost && cached.cachedSubsiteID > 0 {
+				tenantProfile = h.buildCurrentUserTenantProfile(reqCtx, cached.cachedSubsiteID)
+			}
+			response.Success(c, projectCurrentUserResponse(cached, isolatedHost, freshBonus, tenantProfile))
 			return
 		}
 	}
 
-	user, err := h.userService.GetByID(c.Request.Context(), subject.UserID)
+	user, err := h.userService.GetByID(reqCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 
-	identities, err := h.userService.GetProfileIdentitySummaries(c.Request.Context(), subject.UserID, user)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	var (
+		wg             sync.WaitGroup
+		identities     service.UserIdentitySummarySet
+		identitiesErr  error
+		bonusBalance   *float64
+		ownedSubsiteID *int64
+		ownedSubsiteOK bool
+	)
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				slog.Error("auth.me_profile_identities_panic", "user_id", subject.UserID, "panic", recovered)
+				identitiesErr = infraerrors.InternalServer("INTERNAL_ERROR", "failed to load user profile")
+			}
+		}()
+		identities, identitiesErr = h.userService.GetProfileIdentitySummaries(reqCtx, subject.UserID, user)
+	}()
+
+	isSubsiteUser := user != nil && user.SubsiteID != nil && *user.SubsiteID > 0
+	if isSubsiteUser && h.subsiteService != nil {
+		if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
+			sid := *user.SubsiteID
+			uid := user.ID
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						slog.Error("auth.me_subsite_bonus_panic", "user_id", uid, "subsite_id", sid, "panic", recovered)
+					}
+				}()
+				if balDec, bErr := bonusRepo.GetBalance(reqCtx, sid, uid); bErr == nil {
+					bal, _ := balDec.Float64()
+					bonusBalance = &bal
+				}
+			}()
+		}
+	}
+
+	if !isolatedHost && !isSubsiteUser && h.subsiteService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					slog.Error("auth.me_owned_subsite_panic", "user_id", subject.UserID, "panic", recovered)
+				}
+			}()
+			if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(reqCtx, subject.UserID); subErr == nil {
+				ownedSubsiteID = ownedID
+				ownedSubsiteOK = true
+			}
+		}()
+	}
+
+	wg.Wait()
+	if identitiesErr != nil {
+		response.ErrorFrom(c, identitiesErr)
 		return
 	}
 
@@ -1128,31 +1402,28 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
 	}
-	if user != nil && user.SubsiteID != nil && *user.SubsiteID > 0 {
-		sid := *user.SubsiteID
-		payload.SubsiteID = &sid
-		payload.IsSubsiteUser = true
-		if h.subsiteService != nil {
-			if bonusRepo := h.subsiteService.BonusRepository(); bonusRepo != nil {
-				if balDec, bErr := bonusRepo.GetBalance(c.Request.Context(), sid, user.ID); bErr == nil {
-					bal, _ := balDec.Float64()
-					payload.SubsiteBonusBalance = &bal
-				}
-			}
+	var tenantProfile *CurrentUserTenantProfile
+	if isSubsiteUser {
+		payload.cachedSubsiteID = *user.SubsiteID
+		if bonusBalance != nil && *bonusBalance > 0 {
+			val := *bonusBalance
+			payload.BonusBalance = &val
+		}
+		if !isolatedHost {
+			tenantProfile = h.buildCurrentUserTenantProfile(reqCtx, *user.SubsiteID)
+			payload.TenantProfile = tenantProfile
 		}
 	}
-	if h.subsiteService != nil {
-		if ownedID, subErr := h.subsiteService.GetOwnedSubsiteIDCached(c.Request.Context(), subject.UserID); subErr == nil {
-			owns := ownedID != nil && *ownedID > 0
-			payload.OwnsSubsite = &owns
-			if owns {
-				idCopy := *ownedID
-				payload.OwnedSubsiteID = &idCopy
-			}
+	if ownedSubsiteOK {
+		owns := ownedSubsiteID != nil && *ownedSubsiteID > 0
+		payload.OwnsSubsite = &owns
+		if owns {
+			idCopy := *ownedSubsiteID
+			payload.OwnedSubsiteID = &idCopy
 		}
 	}
 	h.currentUserCache.put(subject.UserID, payload)
-	response.Success(c, payload)
+	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
 }
 
 // ValidatePromoCodeRequest 验证优惠码请求
@@ -1171,6 +1442,13 @@ type ValidatePromoCodeResponse struct {
 // ValidatePromoCode 验证优惠码（公开接口，注册前调用）
 // POST /api/v1/auth/validate-promo-code
 func (h *AuthHandler) ValidatePromoCode(c *gin.Context) {
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.Success(c, ValidatePromoCodeResponse{
+			Valid:     false,
+			ErrorCode: "PROMO_CODE_DISABLED",
+		})
+		return
+	}
 	// 检查优惠码功能是否启用
 	if h.settingSvc != nil && !h.settingSvc.IsPromoCodeEnabled(c.Request.Context()) {
 		response.Success(c, ValidatePromoCodeResponse{
@@ -1238,6 +1516,13 @@ type ValidateInvitationCodeResponse struct {
 // ValidateInvitationCode 验证邀请码（公开接口，注册前调用）
 // POST /api/v1/auth/validate-invitation-code
 func (h *AuthHandler) ValidateInvitationCode(c *gin.Context) {
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.Success(c, ValidateInvitationCodeResponse{
+			Valid:     false,
+			ErrorCode: "INVITATION_CODE_DISABLED",
+		})
+		return
+	}
 	// 检查邀请码功能是否启用
 	if h.settingSvc == nil || !h.settingSvc.IsInvitationCodeEnabled(c.Request.Context()) {
 		response.Success(c, ValidateInvitationCodeResponse{
@@ -1336,7 +1621,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 type ResetPasswordRequest struct {
 	Email       string `json:"email" binding:"required,email"`
 	Token       string `json:"token" binding:"required"`
-	NewPassword string `json:"new_password" binding:"required,min=6"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
 }
 
 // ResetPasswordResponse 重置密码响应

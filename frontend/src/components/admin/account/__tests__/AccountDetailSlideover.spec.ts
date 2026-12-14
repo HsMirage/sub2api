@@ -74,4 +74,44 @@ describe('AccountDetailSlideover', () => {
     await mountDetail({ account: null })
     expect(tab('admin.accounts.accountDetail.overview')).toBeUndefined()
   })
+
+  it('reserves header trailing space for the close button with a single close trigger', async () => {
+    await mountDetail()
+    const header = document.body.querySelector('[data-slot="header"]')
+    expect(header?.className).toContain('pe-14')
+    expect(document.body.querySelectorAll('[data-slot="close"]')).toHaveLength(1)
+  })
+
+  it('renders both lastNotified and lastRecovered timestamps independently and falls back to probe unit', async () => {
+    const recoveredAccount = {
+      ...account,
+      extra: {
+        upstream_billing_probe: {
+          status: 'ok',
+          balance: { status: 'ok', data: { remaining: 100, unit: 'CNY' } }
+        },
+        upstream_balance_alert: {
+          enabled: true,
+          threshold: 20,
+          cooldown_minutes: 60,
+          notify_email: true,
+          notify_bark: true
+        },
+        upstream_balance_alert_state: {
+          alerting: false,
+          last_notified_at: '2026-12-06T10:00:00Z',
+          last_recovered_at: '2026-12-06T10:05:00Z'
+        }
+      }
+    } as unknown as Account
+
+    await mountDetail({ account: recoveredAccount })
+    tab('admin.accounts.accountDetail.usage')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    await flushPromises()
+
+    const alertSection = document.body.querySelector('[data-testid="account-detail-upstream-balance-alert"]')
+    expect(alertSection).not.toBeNull()
+    expect(alertSection?.textContent).toContain('admin.accounts.upstreamBalanceAlert.lastNotified')
+    expect(alertSection?.textContent).toContain('admin.accounts.upstreamBalanceAlert.lastRecovered')
+  })
 })

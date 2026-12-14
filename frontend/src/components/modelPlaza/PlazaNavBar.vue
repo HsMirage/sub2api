@@ -55,16 +55,31 @@ const appStore = useAppStore()
 const authStore = useAuthStore()
 
 const settings = computed(() => appStore.cachedPublicSettings)
-const isSubsite = computed(() => (settings.value?.subsite_id ?? appStore.subsiteId ?? 0) > 0)
-const siteName = computed(() =>
-  resolveSiteDisplayName(settings.value?.site_name || appStore.siteName, {
-    isSubsite: isSubsite.value,
-    subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
-  }),
+const isHostSubsite = computed(
+  () => Boolean(settings.value?.tenant_isolated) || (settings.value?.subsite_id ?? 0) > 0 || appStore.isSubsite
 )
-const siteLogo = computed(() =>
-  sanitizeUrl(settings.value?.site_logo || '', { allowRelative: true, allowDataUrl: true })
-)
+const siteName = computed(() => {
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return resolveSiteDisplayName(
+      authStore.user?.tenant_profile?.site_name || appStore.effectiveSiteName || '',
+      { isSubsite: true },
+    )
+  }
+  return resolveSiteDisplayName(
+    appStore.effectiveSiteName || settings.value?.site_name || appStore.siteName,
+    {
+      isSubsite: isHostSubsite.value,
+      subsiteDomain: settings.value?.subsite_domain || appStore.subsiteDomain,
+    },
+  )
+})
+const siteLogo = computed(() => {
+  const rawLogo =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.site_logo ?? appStore.effectiveSiteLogo ?? '')
+      : (appStore.effectiveSiteLogo ?? settings.value?.site_logo ?? '')
+  return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
+})
 const isAuthenticated = computed(() => authStore.isAuthenticated)
 const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/dashboard'))
 </script>
@@ -83,10 +98,10 @@ const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/da
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
   max-width: 80rem;
   margin-inline: auto;
-  padding: 12px 16px;
+  padding: 8px 14px;
 }
 
 .plaza-public-logo {
@@ -109,7 +124,8 @@ const backTarget = computed(() => (authStore.isAdmin ? '/admin/dashboard' : '/da
 
 @media (min-width: 640px) {
   .plaza-public-nav-inner {
-    padding-inline: 24px;
+    gap: 16px;
+    padding: 12px 24px;
   }
 }
 </style>

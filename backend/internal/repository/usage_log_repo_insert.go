@@ -93,6 +93,10 @@ var usageLogInsertArgTypes = [...]string{
 	"bigint",      // subsite_id
 	"text",        // subsite_funding_mode
 	"numeric",     // subsite_bonus_deducted
+	"smallint",    // diag_flags
+	"smallint",    // upstream_status_code
+	"smallint",    // failover_attempts
+	"text",        // stop_reason
 	"timestamptz", // created_at
 }
 
@@ -121,10 +125,22 @@ type usageLogCreateResult struct {
 }
 
 type usageLogBestEffortRequest struct {
+	log      *service.UsageLog
 	prepared usageLogInsertPrepared
 	apiKeyID int64
+	shared   *usageLogBestEffortShared
 	resultCh chan error
 }
+
+type usageLogBestEffortShared struct {
+	state atomic.Int32
+}
+
+const (
+	usageLogBestEffortStateWaiting int32 = iota
+	usageLogBestEffortStateCompleting
+	usageLogBestEffortStateCanceled
+)
 
 type usageLogInsertPrepared struct {
 	createdAt      time.Time
@@ -164,11 +180,19 @@ func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) 
 	}
 
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		return r.createSingle(ctx, tx.Client(), log)
+		inserted, err := r.createSingle(ctx, tx.Client(), log)
+		if err == nil && inserted {
+			r.scheduleLateUsageInvalidationAfterTx(tx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 	requestID := strings.TrimSpace(log.RequestID)
 	if requestID == "" {
-		return r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 	log.RequestID = requestID
 	return r.createBatched(ctx, log)
@@ -180,7 +204,10 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	}
 
 	if tx := dbent.TxFromContext(ctx); tx != nil {
-		_, err := r.createSingle(ctx, tx.Client(), log)
+		inserted, err := r.createSingle(ctx, tx.Client(), log)
+		if err == nil && inserted {
+			r.scheduleLateUsageInvalidationAfterTx(tx, log.CreatedAt)
+		}
 		return err
 	}
 	if r.db == nil {
@@ -190,17 +217,25 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 
 	r.ensureBestEffortBatcher()
 	if r.bestEffortBatchCh == nil {
-		_, err := r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
 		return err
 	}
 
 	req := usageLogBestEffortRequest{
+		log:      log,
 		prepared: prepareUsageLogInsert(log),
 		apiKeyID: log.APIKeyID,
+		shared:   &usageLogBestEffortShared{},
 		resultCh: make(chan error, 1),
 	}
 	if key, ok := r.bestEffortRecentKey(req.prepared.requestID, req.apiKeyID); ok {
-		if _, exists := r.bestEffortRecent.Get(key); exists {
+		if cached, exists := r.bestEffortRecent.Get(key); exists {
+			if cachedID, ok := cached.(int64); ok && cachedID > 0 {
+				log.ID = cachedID
+			}
 			return nil
 		}
 	}
@@ -218,7 +253,13 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	case err := <-req.resultCh:
 		return err
 	case <-ctx.Done():
-		return service.MarkUsageLogCreateDropped(ctx.Err())
+		if req.shared.state.CompareAndSwap(usageLogBestEffortStateWaiting, usageLogBestEffortStateCanceled) {
+			return service.MarkUsageLogCreateDropped(ctx.Err())
+		}
+		// Batcher already won CAS and is finalizing req.log.ID before sending on
+		// req.resultCh; wait for the channel edge so caller and batcher never race
+		// on req.log.ID.
+		return <-req.resultCh
 	}
 }
 
@@ -302,6 +343,10 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
@@ -309,7 +354,7 @@ func (r *usageLogRepository) createSingle(ctx context.Context, sqlq sqlExecutor,
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
 		RETURNING id, created_at
@@ -337,7 +382,11 @@ func (r *usageLogRepository) createBatched(ctx context.Context, log *service.Usa
 	}
 	r.ensureCreateBatcher()
 	if r.createBatchCh == nil {
-		return r.createSingle(ctx, r.sql, log)
+		inserted, err := r.createSingle(ctx, r.sql, log)
+		if err == nil && inserted {
+			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
+		}
+		return inserted, err
 	}
 
 	req := usageLogCreateRequest{
@@ -512,6 +561,18 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 					fallback = append(fallback, requestsByKey[key]...)
 				}
 			} else {
+				var lateInserted []time.Time
+				now := r.dashboardNow().UTC()
+				for _, key := range uniqueOrder {
+					if insertedMap[key] {
+						if state, hasState := stateMap[key]; hasState && r.isLateUsageTimestamp(now, state.CreatedAt) {
+							lateInserted = append(lateInserted, state.CreatedAt)
+						}
+					}
+				}
+				if len(lateInserted) > 0 {
+					r.invalidateLateUsageRollupsBatch(context.Background(), db, lateInserted)
+				}
 				for _, key := range uniqueOrder {
 					reqs := requestsByKey[key]
 					state, hasState := stateMap[key]
@@ -538,6 +599,18 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 				}
 			}
 		} else {
+			var lateInserted []time.Time
+			now := r.dashboardNow().UTC()
+			for _, key := range uniqueOrder {
+				if insertedMap[key] {
+					if state, ok := stateMap[key]; ok && r.isLateUsageTimestamp(now, state.CreatedAt) {
+						lateInserted = append(lateInserted, state.CreatedAt)
+					}
+				}
+			}
+			if len(lateInserted) > 0 {
+				r.invalidateLateUsageRollupsBatch(context.Background(), db, lateInserted)
+			}
 			for _, key := range uniqueOrder {
 				reqs := requestsByKey[key]
 				state, ok := stateMap[key]
@@ -571,6 +644,9 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 		fallbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		inserted, err := r.createSingle(fallbackCtx, db, req.log)
 		cancel()
+		if err == nil && inserted {
+			r.invalidateLateUsageRollupsBatch(context.Background(), db, []time.Time{req.log.CreatedAt})
+		}
 		completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: inserted, err: err})
 	}
 }
@@ -613,7 +689,7 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 
 	if len(preparedList) == 0 {
 		for _, req := range batch {
-			sendUsageLogBestEffortResult(req.resultCh, nil)
+			completeUsageLogBestEffortRequest(req, 0, nil)
 		}
 		return
 	}
@@ -622,29 +698,103 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 	defer cancel()
 
 	query, args := buildUsageLogBestEffortInsertQuery(preparedList)
-	if _, err := db.ExecContext(ctx, query, args...); err != nil {
-		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed: %v", err)
+	rows, err := db.QueryContext(ctx, query, args...)
+	var returnedIDs map[string]int64
+	var nullRequestIDs map[int64][]int64
+	scannedAny := false
+	if err == nil {
+		returnedIDs = make(map[string]int64, len(groupOrder))
+		for rows.Next() {
+			var (
+				id        int64
+				requestID sql.NullString
+				apiKeyID  int64
+			)
+			if scanErr := rows.Scan(&id, &requestID, &apiKeyID); scanErr != nil {
+				err = scanErr
+				break
+			}
+			scannedAny = true
+			if requestID.Valid && requestID.String != "" {
+				returnedIDs[usageLogBatchKey(requestID.String, apiKeyID)] = id
+			} else {
+				if nullRequestIDs == nil {
+					nullRequestIDs = make(map[int64][]int64)
+				}
+				nullRequestIDs[apiKeyID] = append(nullRequestIDs[apiKeyID], id)
+			}
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		if closeErr := rows.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}
+	if err != nil {
+		logger.LegacyPrintf("repository.usage_log", "best-effort batch insert failed (scanned_any=%t): %v", scannedAny, err)
 		for _, group := range groupOrder {
-			singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
+			if scannedAny && group.prepared.requestID == "" {
+				// A RETURNING row arrived before the scan/transport error, so the
+				// batch may have inserted this NULL-request_id row. Do not replay a
+				// non-idempotent NULL-request_id insert and do not report success.
+				for _, req := range group.reqs {
+					completeUsageLogBestEffortRequest(req, 0, err)
+				}
+				continue
+			}
+			insertedID, singleErr := execUsageLogInsertNoResult(ctx, db, group.prepared)
 			if singleErr != nil {
 				logger.LegacyPrintf("repository.usage_log", "best-effort single fallback insert failed: %v", singleErr)
-			} else if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-				r.bestEffortRecent.SetDefault(group.key, struct{}{})
+			} else {
+				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+					r.bestEffortRecent.SetDefault(group.key, insertedID)
+				}
+				r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
 			}
 			for _, req := range group.reqs {
-				sendUsageLogBestEffortResult(req.resultCh, singleErr)
+				completeUsageLogBestEffortRequest(req, insertedID, singleErr)
 			}
 		}
 		return
 	}
+	var lateTimes []time.Time
+	now := r.dashboardNow().UTC()
 	for _, group := range groupOrder {
-		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
-			r.bestEffortRecent.SetDefault(group.key, struct{}{})
-		}
-		for _, req := range group.reqs {
-			sendUsageLogBestEffortResult(req.resultCh, nil)
+		if r.isLateUsageTimestamp(now, group.prepared.createdAt) {
+			lateTimes = append(lateTimes, group.prepared.createdAt)
 		}
 	}
+	if len(lateTimes) > 0 {
+		r.invalidateLateUsageRollupsBatch(ctx, db, lateTimes)
+	}
+	for _, group := range groupOrder {
+		var insertedID int64
+		if group.prepared.requestID != "" {
+			insertedID = returnedIDs[group.key]
+		} else if ids := nullRequestIDs[group.apiKeyID]; len(ids) > 0 {
+			insertedID = ids[0]
+			nullRequestIDs[group.apiKeyID] = ids[1:]
+		}
+		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
+			r.bestEffortRecent.SetDefault(group.key, insertedID)
+		}
+		for _, req := range group.reqs {
+			completeUsageLogBestEffortRequest(req, insertedID, nil)
+		}
+	}
+}
+
+func completeUsageLogBestEffortRequest(req usageLogBestEffortRequest, id int64, err error) {
+	if req.shared != nil {
+		if !req.shared.state.CompareAndSwap(usageLogBestEffortStateWaiting, usageLogBestEffortStateCompleting) {
+			return
+		}
+	}
+	if err == nil && id > 0 && req.log != nil {
+		req.log.ID = id
+	}
+	sendUsageLogBestEffortResult(req.resultCh, err)
 }
 
 func sendUsageLogBestEffortResult(ch chan error, err error) {
@@ -770,12 +920,16 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		) AS (VALUES `)
 
-	// Each batch row prepends the synthetic input_index before the 69
-	// usage-log column values.
-	args := make([]any, 0, len(keys)*70)
+	// Each batch row prepends the synthetic input_index before the usage-log
+	// column values.
+	args := make([]any, 0, len(keys)*(len(usageLogInsertArgTypes)+1))
 	argPos := 1
 	for idx, key := range keys {
 		if idx > 0 {
@@ -873,6 +1027,10 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				subsite_id,
 				subsite_funding_mode,
 				subsite_bonus_deducted,
+				diag_flags,
+				upstream_status_code,
+				failover_attempts,
+				stop_reason,
 				created_at
 			)
 			SELECT
@@ -945,6 +1103,10 @@ func buildUsageLogBatchInsertQuery(keys []string, preparedByKey map[string]usage
 				subsite_id,
 				subsite_funding_mode,
 				subsite_bonus_deducted,
+				diag_flags,
+				upstream_status_code,
+				failover_attempts,
+				stop_reason,
 				created_at
 			FROM input
 			ON CONFLICT (request_id, api_key_id) DO NOTHING
@@ -1057,10 +1219,14 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		) AS (VALUES `)
 
-	args := make([]any, 0, len(preparedList)*70)
+	args := make([]any, 0, len(preparedList)*len(usageLogInsertArgTypes))
 	argPos := 1
 	for idx, prepared := range preparedList {
 		if idx > 0 {
@@ -1155,6 +1321,10 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		)
 		SELECT
@@ -1227,16 +1397,22 @@ func buildUsageLogBestEffortInsertQuery(preparedList []usageLogInsertPrepared) (
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		FROM input
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
+		RETURNING id, request_id, api_key_id
 	`)
 
 	return query.String(), args
 }
 
-func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) error {
-	_, err := sqlq.ExecContext(ctx, `
+func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared usageLogInsertPrepared) (int64, error) {
+	var id int64
+	err := scanSingleRow(ctx, sqlq, `
 		INSERT INTO usage_logs (
 			user_id,
 			api_key_id,
@@ -1307,6 +1483,10 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			subsite_id,
 			subsite_funding_mode,
 			subsite_bonus_deducted,
+			diag_flags,
+			upstream_status_code,
+			failover_attempts,
+			stop_reason,
 			created_at
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9,
@@ -1314,11 +1494,18 @@ func execUsageLogInsertNoResult(ctx context.Context, sqlq sqlExecutor, prepared 
 			$12, $13, $14, $15,
 			$16, $17, $18, $19,
 			$20, $21, $22, $23, $24, $25,
-			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70
+			$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74
 		)
 		ON CONFLICT (request_id, api_key_id) DO NOTHING
-	`, prepared.args...)
-	return err
+		RETURNING id
+	`, prepared.args, &id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
@@ -1369,6 +1556,9 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 	upstreamModel := nullString(log.UpstreamModel)
 	upstreamResponseModel := nullString(log.UpstreamResponseModel)
 	upstreamModelMismatch := nullBool(log.UpstreamModelMismatch)
+	upstreamStatusCode := nullInt16(log.UpstreamStatusCode)
+	failoverAttempts := nullInt16(log.FailoverAttempts)
+	stopReason := nullTruncatedString(log.StopReason, 48)
 
 	var requestIDArg any
 	if requestID != "" {
@@ -1450,6 +1640,10 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 			log.SubsiteID,             // subsite_id
 			log.SubsiteFundingMode,    // subsite_funding_mode
 			log.SubsiteBonusDeducted,  // subsite_bonus_deducted
+			log.DiagFlags,             // diag_flags
+			upstreamStatusCode,        // upstream_status_code
+			failoverAttempts,          // failover_attempts
+			stopReason,                // stop_reason
 			createdAt,
 		},
 	}

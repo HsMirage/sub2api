@@ -18,6 +18,21 @@ func RegisterUserRoutes(
 	settingService *service.SettingService,
 	panelRateLimiter *middleware.PanelRateLimiter,
 ) {
+	// Main-site-only user routes: mount NewMainSiteOnlyMiddleware BEFORE jwtAuth so
+	// unauthenticated requests on subsite hosts return a neutral 404 instead of 401.
+	if h.Subsite != nil {
+		mainSiteUser := v1.Group("/user")
+		mainSiteUser.Use(middleware.NewMainSiteOnlyMiddleware())
+		mainSiteUser.Use(gin.HandlerFunc(jwtAuth))
+		mainSiteUser.Use(middleware.BackendModeUserGuard(settingService))
+		mainSiteUser.Use(panelRateLimiter.Global())
+		mainSiteUser.Use(middleware.TablePagination(settingService))
+		mainSiteUser.Use(gin.HandlerFunc(auditLog))
+		mainSiteUser.GET("/subsite-application", h.Subsite.GetMyApplication)
+		mainSiteUser.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
+		mainSiteUser.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
+	}
+
 	authenticated := v1.Group("")
 	authenticated.Use(gin.HandlerFunc(jwtAuth))
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
@@ -106,6 +121,19 @@ func RegisterUserRoutes(
 					bark.PUT("", h.Bark.UpdateBarkSettings)
 				}
 			}
+			if h.WebhookNotify != nil {
+				notifyChannels := user.Group("/notify-channels")
+				{
+					notifyChannels.GET("", h.WebhookNotify.ListChannels)
+					notifyChannels.PUT("/:channel", h.WebhookNotify.UpdateChannel)
+					notifyChannels.DELETE("/:channel", h.WebhookNotify.DeleteChannel)
+					if panelRateLimiter != nil {
+						notifyChannels.POST("/:channel/test", panelRateLimiter.UserWebhookTest(), h.WebhookNotify.TestChannel)
+					} else {
+						notifyChannels.POST("/:channel/test", h.WebhookNotify.TestChannel)
+					}
+				}
+			}
 
 			// TOTP 双因素认证
 			totp := user.Group("/totp")
@@ -133,16 +161,14 @@ func RegisterUserRoutes(
 			passkeys := user.Group("/passkeys")
 			{
 				passkeys.GET("", h.Passkey.List)
-				passkeys.POST("/register/begin", h.Passkey.BeginRegistration)
+				passkeys.POST("/register/begin", panelRateLimiter.KeyVerification(), h.Passkey.BeginRegistration)
 				passkeys.POST("/register/finish", h.Passkey.FinishRegistration)
 				passkeys.PATCH("/:id", h.Passkey.Rename)
-				passkeys.DELETE("/:id", h.Passkey.Delete)
+				passkeys.DELETE("/:id", panelRateLimiter.KeyVerification(), h.Passkey.Delete)
 			}
 
 			if h.Subsite != nil {
-				user.GET("/subsite-application", h.Subsite.GetMyApplication)
-				user.POST("/subsite-application", panelRateLimiter.KeyVerification(), h.Subsite.SubmitMyApplication)
-				user.GET("/subsite-bonus", h.Subsite.GetMySubsiteBonus)
+				user.GET("/bonus-wallet", h.Subsite.GetMySubsiteBonus)
 			}
 		}
 
@@ -184,6 +210,11 @@ func RegisterUserRoutes(
 		usage := authenticated.Group("/usage")
 		usage.GET("/traffic", h.Usage.Traffic)
 		usage.GET("/traffic/keys", h.Usage.TrafficKeys)
+		// 异步导出任务置于 Heavy() 之前，避免用户轮询进度或下载文件时触发重查询限流
+		usage.POST("/exports", h.Usage.CreateExportJob)
+		usage.GET("/exports", h.Usage.ListExportJobs)
+		usage.POST("/exports/:id/cancel", h.Usage.CancelExportJob)
+		usage.GET("/exports/:id/download", h.Usage.DownloadExportJob)
 		usage.Use(panelRateLimiter.Heavy())
 		{
 			usage.GET("", h.Usage.List)
@@ -195,6 +226,7 @@ func RegisterUserRoutes(
 			usage.GET("/dashboard/stats", h.Usage.DashboardStats)
 			usage.GET("/dashboard/trend", h.Usage.DashboardTrend)
 			usage.GET("/dashboard/models", h.Usage.DashboardModels)
+			usage.GET("/dashboard/ranking", h.Usage.DashboardRanking)
 			usage.GET("/dashboard/snapshot-v2", h.Usage.DashboardSnapshotV2)
 			usage.POST("/dashboard/api-keys-usage", h.Usage.DashboardAPIKeysUsage)
 		}
@@ -224,12 +256,11 @@ func RegisterUserRoutes(
 		}
 
 		// 卡密兑换
-		// 密钥轮换门禁：未完成「更换 Key / 设置 IP 白名单」的用户禁止兑换，
-		// 兑换历史查询同样拦截，避免绕过前端直接读兑换面数据。
+		// 密钥轮换门禁：未完成「更换 Key / 设置 IP 白名单」的用户禁止兑换写操作；
+		// 历史兑换与余额流水查询（GET /history）保持只读可查，避免账单页空白。
 		redeem := authenticated.Group("/redeem")
-		applyKeyRotationGate(redeem, keyRotationGate)
 		{
-			redeem.POST("", h.Redeem.Redeem)
+			redeem.POST("", withKeyRotationGate(keyRotationGate, h.Redeem.Redeem)...)
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 
@@ -242,19 +273,12 @@ func RegisterUserRoutes(
 			subscriptions.GET("/summary", h.Subscription.GetSummary)
 		}
 
-		// 渠道监控（用户只读）
-		monitors := authenticated.Group("/channel-monitors")
-		{
-			monitors.GET("", h.ChannelMonitor.List)
-			monitors.GET("/:id/status", h.ChannelMonitor.GetStatus)
-		}
-
 		// 模型厂商官方状态聚合（用户只读，含受限流保护的 ?refresh=1 强制刷新）
 		if h.VendorStatus != nil {
 			authenticated.GET("/vendor-status", h.VendorStatus.Get)
 		}
 
-		// V2 passive views require feature on + mode=v2.
+		// V2 passive views require channel monitor feature enabled.
 		monitorV2 := authenticated.Group("/channel-monitor-v2")
 		monitorV2.Use(panelRateLimiter.Heavy())
 		monitorV2.Use(channelMonitorModeV2Guard(settingService))

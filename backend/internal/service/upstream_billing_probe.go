@@ -49,6 +49,7 @@ const (
 	upstreamBillingProbeAccountRateScale         = 10000.0
 	upstreamBillingProbeLeaderLockKey            = "upstream:billing:probe:leader"
 	upstreamBillingProbeLeaderLockTTL            = 2 * time.Minute
+	upstreamRateGuardLeaderLockKey               = "upstream:rate:guard:leader"
 	// upstreamProbeMaxRedirects bounds the manual hop-following done by
 	// fetchUpstreamProbeBodyFollowingRedirects. new-api answers a trailing-slash
 	// mismatch with one redirect; anything longer is not a usable balance path.
@@ -71,7 +72,50 @@ const UpstreamBillingProbeMaxBatchSize = upstreamBillingProbeMaxPerCycle
 // upstream resale markup, so no legitimate declaration is rejected while an
 // absurd or hostile one cannot reach the quota control plane unattended.
 // It only constrains the automatic path; manual edits keep their old range.
-const upstreamBillingRateSyncMaxMultiplier = 100.0
+const (
+	upstreamBillingRateSyncMaxMultiplier          = 100.0
+	upstreamBillingRateSyncMinDeltaRatio          = 0.25
+	upstreamBillingRateSyncMaxDeltaRatio          = 3.0
+	upstreamBillingRateSyncConfirmTolerance       = 1e-6
+	upstreamBillingRateSyncRejectConfirmedChanged = "confirmed_rate_changed"
+)
+
+type UpstreamBillingProbeOptions struct {
+	ConfirmRateAnomaly     bool
+	ExpectedRateMultiplier *float64
+}
+
+type upstreamBillingRateSyncConfirmContextKey struct{}
+
+type upstreamBillingRateSyncConfirmation struct {
+	confirmed    bool
+	expectedRate *float64
+}
+
+// WithUpstreamBillingRateSyncConfirmAnomaly marks an explicit manual probe as
+// having operator confirmation for expectedRate to bypass the relative delta
+// anomaly guard (never bypassing the hard legal (0, 100.0] bounds).
+func WithUpstreamBillingRateSyncConfirmAnomaly(ctx context.Context, expectedRate float64) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rate := expectedRate
+	return context.WithValue(ctx, upstreamBillingRateSyncConfirmContextKey{}, upstreamBillingRateSyncConfirmation{
+		confirmed:    true,
+		expectedRate: &rate,
+	})
+}
+
+func upstreamBillingRateSyncConfirmAnomaly(ctx context.Context) (bool, *float64) {
+	if ctx == nil {
+		return false, nil
+	}
+	state, ok := ctx.Value(upstreamBillingRateSyncConfirmContextKey{}).(upstreamBillingRateSyncConfirmation)
+	if !ok || !state.confirmed {
+		return false, nil
+	}
+	return true, state.expectedRate
+}
 
 var (
 	ErrUpstreamBillingProbeUnavailable = infraerrors.ServiceUnavailable(
@@ -106,29 +150,34 @@ const (
 
 // UpstreamBillingProbeSettings controls the periodic probe runner.
 type UpstreamBillingProbeSettings struct {
-	Enabled         bool `json:"enabled"`
-	IntervalMinutes int  `json:"interval_minutes"`
+	Enabled                bool `json:"enabled"`
+	IntervalMinutes        int  `json:"interval_minutes"`
+	BalanceIntervalMinutes int  `json:"balance_interval_minutes"`
 }
 
 // UpstreamBillingProbeSnapshot is persisted in accounts.extra. Data is kept as
 // a sanitized map so future response fields do not require a database change.
 type UpstreamBillingProbeSnapshot struct {
-	Status        string         `json:"status"`
-	Data          map[string]any `json:"data,omitempty"`
-	ReceivedAt    *time.Time     `json:"received_at,omitempty"`
-	FreshUntil    *time.Time     `json:"fresh_until,omitempty"`
-	LastAttemptAt time.Time      `json:"last_attempt_at"`
-	NextProbeAt   time.Time      `json:"next_probe_at"`
-	FailureCount  int            `json:"failure_count,omitempty"`
-	HTTPStatus    int            `json:"http_status,omitempty"`
-	LastError     string         `json:"last_error,omitempty"`
+	Status          string         `json:"status"`
+	Data            map[string]any `json:"data,omitempty"`
+	ReceivedAt      *time.Time     `json:"received_at,omitempty"`
+	FreshUntil      *time.Time     `json:"fresh_until,omitempty"`
+	LastAttemptAt   time.Time      `json:"last_attempt_at"`
+	NextProbeAt     time.Time      `json:"next_probe_at"`
+	RateNextProbeAt *time.Time     `json:"rate_next_probe_at,omitempty"`
+	FailureCount    int            `json:"failure_count,omitempty"`
+	HTTPStatus      int            `json:"http_status,omitempty"`
+	LastError       string         `json:"last_error,omitempty"`
 	// SyncedRateMultiplier records the value this probe wrote into
 	// accounts.rate_multiplier. It is only set when the account opted into rate
 	// sync and the declared value passed the write-back range check, so the
 	// stored snapshot always answers "did this probe move the account rate, and
 	// to what" without a separate history table.
-	SyncedRateMultiplier *float64                 `json:"synced_rate_multiplier,omitempty"`
-	Balance              *UpstreamBalanceSnapshot `json:"balance,omitempty"`
+	SyncedRateMultiplier   *float64                 `json:"synced_rate_multiplier,omitempty"`
+	RateSyncRejectedReason string                   `json:"rate_sync_rejected_reason,omitempty"`
+	RateSyncRejectedValue  *float64                 `json:"rate_sync_rejected_value,omitempty"`
+	RateSyncRejectedAt     *time.Time               `json:"rate_sync_rejected_at,omitempty"`
+	Balance                *UpstreamBalanceSnapshot `json:"balance,omitempty"`
 	// UpstreamKind is what the probe recognised the upstream as (see the
 	// UpstreamKind* constants). It is kept across failed probes, because a
 	// timeout says nothing about which software the upstream runs.
@@ -146,8 +195,9 @@ type UpstreamBillingProbeResult struct {
 // account table's background refresh. It intentionally excludes credentials,
 // runtime counters, and usage data from the response.
 type UpstreamBillingRateSnapshotItem struct {
-	AccountID int64                         `json:"account_id"`
-	Snapshot  *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	AccountID         int64                         `json:"account_id"`
+	Snapshot          *UpstreamBillingProbeSnapshot `json:"snapshot"`
+	BalanceAlertState *UpstreamBalanceAlertState    `json:"balance_alert_state,omitempty"`
 }
 
 // BuildUpstreamBillingRateSnapshotItems projects account rows into the
@@ -157,35 +207,40 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 	items := make([]UpstreamBillingRateSnapshotItem, 0, len(accounts))
 	for _, account := range accounts {
 		var snapshot *UpstreamBillingProbeSnapshot
+		var alertState *UpstreamBalanceAlertState
 		// The billing endpoint is supported by every API-key platform; limiting
 		// this projection to OpenAI would make the background refresh erase the
 		// other platforms' persisted snapshots from the table.
 		if account.Type == AccountTypeAPIKey {
 			snapshot = decodeUpstreamBillingProbeSnapshot(account.Extra)
+			alertState = UpstreamBalanceAlertStateFromExtra(account.Extra)
 		}
 		items = append(items, UpstreamBillingRateSnapshotItem{
-			AccountID: account.ID,
-			Snapshot:  snapshot,
+			AccountID:         account.ID,
+			Snapshot:          snapshot,
+			BalanceAlertState: alertState,
 		})
 	}
 	return items
 }
 
 type upstreamBillingProbeResponse struct {
-	Object                  string   `json:"object"`
-	SchemaVersion           int      `json:"schema_version"`
-	BillingScope            string   `json:"billing_scope"`
-	GroupRateMultiplier     *float64 `json:"group_rate_multiplier"`
-	UserRateMultiplier      *float64 `json:"user_rate_multiplier"`
-	ResolvedRateMultiplier  *float64 `json:"resolved_rate_multiplier"`
-	PeakRateEnabled         *bool    `json:"peak_rate_enabled"`
-	PeakStart               *string  `json:"peak_start"`
-	PeakEnd                 *string  `json:"peak_end"`
-	PeakRateMultiplier      *float64 `json:"peak_rate_multiplier"`
-	AppliedPeakMultiplier   *float64 `json:"applied_peak_multiplier"`
-	EffectiveRateMultiplier *float64 `json:"effective_rate_multiplier"`
-	Timezone                *string  `json:"timezone"`
-	ObservedAt              string   `json:"observed_at"`
+	Object                  string          `json:"object"`
+	SchemaVersion           int             `json:"schema_version"`
+	BillingScope            string          `json:"billing_scope"`
+	GroupRateMultiplier     *float64        `json:"group_rate_multiplier"`
+	UserRateMultiplier      *float64        `json:"user_rate_multiplier"`
+	ResolvedRateMultiplier  *float64        `json:"resolved_rate_multiplier"`
+	PeakRateEnabled         *bool           `json:"peak_rate_enabled"`
+	PeakStart               *string         `json:"peak_start"`
+	PeakEnd                 *string         `json:"peak_end"`
+	PeakRateMultiplier      *float64        `json:"peak_rate_multiplier"`
+	AppliedPeakMultiplier   *float64        `json:"applied_peak_multiplier"`
+	EffectiveRateMultiplier *float64        `json:"effective_rate_multiplier"`
+	Timezone                *string         `json:"timezone"`
+	ModelTimePricing        json.RawMessage `json:"model_time_pricing,omitempty"`
+	UnscheduledModels       json.RawMessage `json:"unscheduled_time_pricing_models,omitempty"`
+	ObservedAt              string          `json:"observed_at"`
 }
 
 // GetUpstreamBillingProbeSettings returns defaults when the setting is absent.
@@ -204,12 +259,15 @@ func (s *SettingService) GetUpstreamBillingProbeSettings(ctx context.Context) (*
 	if strings.TrimSpace(value) == "" {
 		return defaults, nil
 	}
-	settings := *defaults
+	settings := UpstreamBillingProbeSettings{Enabled: defaults.Enabled}
 	if err := json.Unmarshal([]byte(value), &settings); err != nil {
 		return nil, fmt.Errorf("parse upstream billing probe settings: %w", err)
 	}
 	if settings.IntervalMinutes == 0 {
 		settings.IntervalMinutes = defaults.IntervalMinutes
+	}
+	if settings.BalanceIntervalMinutes == 0 {
+		settings.BalanceIntervalMinutes = settings.IntervalMinutes
 	}
 	normalizeUpstreamBillingProbeSettings(&settings)
 	return &settings, nil
@@ -229,6 +287,14 @@ func (s *SettingService) SetUpstreamBillingProbeSettings(ctx context.Context, se
 			fmt.Sprintf("interval_minutes must be between %d and %d", upstreamBillingProbeMinIntervalMinutes, upstreamBillingProbeMaxIntervalMinutes),
 		)
 	}
+	if settings.BalanceIntervalMinutes == 0 {
+		settings.BalanceIntervalMinutes = settings.IntervalMinutes
+	} else if settings.BalanceIntervalMinutes < upstreamBillingProbeMinIntervalMinutes || settings.BalanceIntervalMinutes > upstreamBillingProbeMaxIntervalMinutes {
+		return infraerrors.BadRequest(
+			"INVALID_UPSTREAM_BILLING_PROBE_BALANCE_INTERVAL",
+			fmt.Sprintf("balance_interval_minutes must be between %d and %d", upstreamBillingProbeMinIntervalMinutes, upstreamBillingProbeMaxIntervalMinutes),
+		)
+	}
 	normalizeUpstreamBillingProbeSettings(settings)
 	data, err := json.Marshal(settings)
 	if err != nil {
@@ -238,7 +304,11 @@ func (s *SettingService) SetUpstreamBillingProbeSettings(ctx context.Context, se
 }
 
 func defaultUpstreamBillingProbeSettings() *UpstreamBillingProbeSettings {
-	return &UpstreamBillingProbeSettings{Enabled: true, IntervalMinutes: upstreamBillingProbeDefaultIntervalMinutes}
+	return &UpstreamBillingProbeSettings{
+		Enabled:                true,
+		IntervalMinutes:        upstreamBillingProbeDefaultIntervalMinutes,
+		BalanceIntervalMinutes: upstreamBillingProbeDefaultIntervalMinutes,
+	}
 }
 
 func normalizeUpstreamBillingProbeSettings(settings *UpstreamBillingProbeSettings) {
@@ -248,30 +318,69 @@ func normalizeUpstreamBillingProbeSettings(settings *UpstreamBillingProbeSetting
 	if settings.IntervalMinutes > upstreamBillingProbeMaxIntervalMinutes {
 		settings.IntervalMinutes = upstreamBillingProbeMaxIntervalMinutes
 	}
+	if settings.BalanceIntervalMinutes == 0 {
+		settings.BalanceIntervalMinutes = settings.IntervalMinutes
+	}
+	if settings.BalanceIntervalMinutes < upstreamBillingProbeMinIntervalMinutes {
+		settings.BalanceIntervalMinutes = upstreamBillingProbeMinIntervalMinutes
+	}
+	if settings.BalanceIntervalMinutes > upstreamBillingProbeMaxIntervalMinutes {
+		settings.BalanceIntervalMinutes = upstreamBillingProbeMaxIntervalMinutes
+	}
+}
+
+func probeIntervalsFromSettings(settings *UpstreamBillingProbeSettings) (rateMinutes, balanceMinutes int) {
+	if settings == nil {
+		return upstreamBillingProbeDefaultIntervalMinutes, upstreamBillingProbeDefaultIntervalMinutes
+	}
+	copySettings := *settings
+	if copySettings.IntervalMinutes == 0 {
+		copySettings.IntervalMinutes = upstreamBillingProbeDefaultIntervalMinutes
+	}
+	normalizeUpstreamBillingProbeSettings(&copySettings)
+	return copySettings.IntervalMinutes, copySettings.BalanceIntervalMinutes
 }
 
 // UpstreamBillingProbeService discovers a remote Sub2API billing snapshot.
 type UpstreamBillingProbeService struct {
 	accountOps         *AccountOpsService
 	accountRepo        AccountRepository
+	groupRepo          GroupRepository
 	accountTestService *AccountTestService
 	settingService     *SettingService
 
-	parentCtx    context.Context
-	parentCancel context.CancelFunc
-	wg           sync.WaitGroup
-	mu           sync.Mutex
-	started      bool
-	stopped      bool
-	cycleMu      sync.Mutex
-	probeGroup   singleflight.Group
-	balanceCache sync.Map
-	statusCache  sync.Map
-	probeSlots   chan struct{}
-	now          func() time.Time
-	lockCache    LeaderLockCache
-	db           *sql.DB
-	instanceID   string
+	parentCtx            context.Context
+	parentCancel         context.CancelFunc
+	wg                   sync.WaitGroup
+	mu                   sync.Mutex
+	started              bool
+	stopped              bool
+	cycleMu              sync.Mutex
+	probeGroup           singleflight.Group
+	balanceCache         boundedNewAPIBalanceCache
+	statusCache          boundedNewAPIStatusCache
+	sharedWalletCache    boundedSharedBalanceCache
+	sameKeyBalanceCache  boundedSharedBalanceCache
+	siteGates            boundedSiteGatePool
+	accountInvalidations boundedAccountInvalidationTracker
+	probeSlots           chan struct{}
+	now                  func() time.Time
+	lockCache            LeaderLockCache
+	db                   *sql.DB
+	instanceID           string
+
+	rateGuardMu       sync.Mutex
+	rateGuardCursorID int64
+
+	pushNotifierMu sync.RWMutex
+	pushNotifier   PushNotifier
+	cooldownMu     sync.RWMutex
+	cooldownCache  BalanceNotifyCooldownCache
+	emailSenderMu  sync.RWMutex
+	emailSender    upstreamBalanceAlertEmailSender
+	subsiteRepo    SubsiteRepository
+	subsiteService *SubsiteService
+	userRepo       UserRepository
 }
 
 type upstreamBillingProbeSnapshotWriter interface {
@@ -308,18 +417,126 @@ func (s *UpstreamBillingProbeService) SetLeaderLock(lockCache LeaderLockCache, d
 	s.db = db
 }
 
+// SetGroupRepository wires optional GroupRepository so the rate-guard evaluator
+// can compare upstream multipliers against bound group selling prices.
+func (s *UpstreamBillingProbeService) SetGroupRepository(groupRepo GroupRepository) {
+	if s == nil {
+		return
+	}
+	s.groupRepo = groupRepo
+}
+
+// SetPushNotifier wires the optional Bark push channel for per-account upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetPushNotifier(n PushNotifier) {
+	if s == nil {
+		return
+	}
+	s.pushNotifierMu.Lock()
+	s.pushNotifier = n
+	s.pushNotifierMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getPushNotifier() PushNotifier {
+	if s == nil {
+		return nil
+	}
+	s.pushNotifierMu.RLock()
+	n := s.pushNotifier
+	s.pushNotifierMu.RUnlock()
+	return n
+}
+
+// SetCooldownCache wires the cluster Redis cooldown cache used to deduplicate upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetCooldownCache(cache BalanceNotifyCooldownCache) {
+	if s == nil {
+		return
+	}
+	s.cooldownMu.Lock()
+	s.cooldownCache = cache
+	s.cooldownMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getCooldownCache() BalanceNotifyCooldownCache {
+	if s == nil {
+		return nil
+	}
+	s.cooldownMu.RLock()
+	cache := s.cooldownCache
+	s.cooldownMu.RUnlock()
+	return cache
+}
+
+// SetEmailService wires the outbound email transport for upstream balance alerts.
+func (s *UpstreamBillingProbeService) SetEmailService(emailService *EmailService) {
+	if s == nil {
+		return
+	}
+	s.emailSenderMu.Lock()
+	if emailService == nil {
+		s.emailSender = nil
+	} else {
+		s.emailSender = emailService
+	}
+	s.emailSenderMu.Unlock()
+}
+
+func (s *UpstreamBillingProbeService) getEmailSender() upstreamBalanceAlertEmailSender {
+	if s == nil {
+		return nil
+	}
+	s.emailSenderMu.RLock()
+	sender := s.emailSender
+	s.emailSenderMu.RUnlock()
+	return sender
+}
+
+// SetSubsiteRepository wires optional SubsiteRepository for strict tenant resolution on subsite accounts.
+func (s *UpstreamBillingProbeService) SetSubsiteRepository(repo SubsiteRepository) {
+	if s == nil {
+		return
+	}
+	s.subsiteRepo = repo
+}
+
+// SetSubsiteService wires optional SubsiteService for active subsite tenant branding lookup.
+func (s *UpstreamBillingProbeService) SetSubsiteService(subsiteService *SubsiteService) {
+	if s == nil {
+		return
+	}
+	s.subsiteService = subsiteService
+}
+
+// SetUserRepository wires optional UserRepository for resolving subsite owner / primary admin emails.
+func (s *UpstreamBillingProbeService) SetUserRepository(userRepo UserRepository) {
+	if s == nil {
+		return
+	}
+	s.userRepo = userRepo
+}
+
 // ProvideUpstreamBillingProbeService starts the process-wide periodic runner.
 func ProvideUpstreamBillingProbeService(
 	accountRepo AccountRepository,
+	groupRepo GroupRepository,
 	accountTestService *AccountTestService,
 	settingService *SettingService,
 	lockCache LeaderLockCache,
 	db *sql.DB,
 	accountOps *AccountOpsService,
+	emailService *EmailService,
+	subsiteService *SubsiteService,
+	userRepo UserRepository,
 ) *UpstreamBillingProbeService {
 	svc := NewUpstreamBillingProbeService(accountRepo, accountTestService, settingService)
+	svc.SetGroupRepository(groupRepo)
 	svc.SetLeaderLock(lockCache, db)
 	svc.SetAccountOpsService(accountOps)
+	svc.SetEmailService(emailService)
+	svc.SetSubsiteService(subsiteService)
+	if subsiteService != nil {
+		svc.SetSubsiteRepository(subsiteService.Repository())
+	}
+	svc.SetUserRepository(userRepo)
 	startBackgroundJob(svc.Start)
 	return svc
 }
@@ -360,6 +577,7 @@ func (s *UpstreamBillingProbeService) Stop() {
 func (s *UpstreamBillingProbeService) runLoop() {
 	defer s.wg.Done()
 	_ = s.RunDue(s.parentCtx)
+	_ = s.EvaluateDueRateGuards(s.parentCtx)
 	ticker := time.NewTicker(upstreamBillingProbeCycleInterval)
 	defer ticker.Stop()
 	for {
@@ -370,8 +588,82 @@ func (s *UpstreamBillingProbeService) runLoop() {
 			if err := s.RunDue(s.parentCtx); err != nil {
 				logger.LegacyPrintf("service.upstream_billing_probe", "run_due_failed: err=%v", err)
 			}
+			if err := s.EvaluateDueRateGuards(s.parentCtx); err != nil {
+				logger.LegacyPrintf("service.upstream_billing_probe", "evaluate_rate_guards_failed: err=%v", err)
+			}
 		}
 	}
+}
+
+// EvaluateDueRateGuards re-evaluates bounded opt-in rate-guarded accounts on a
+// periodic cadence so peak/valley transitions (upstream or group selling price)
+// and manual rate adjustments are enforced even between HTTP billing probes.
+func (s *UpstreamBillingProbeService) EvaluateDueRateGuards(ctx context.Context) error {
+	if s == nil || s.accountRepo == nil {
+		return nil
+	}
+	lister, ok := s.accountRepo.(upstreamRateGuardLister)
+	if !ok {
+		return nil
+	}
+	guardRepo, ok := s.accountRepo.(upstreamRateGuardRepository)
+	if !ok {
+		return nil
+	}
+	release, acquired, err := s.tryAcquireLeaderLock(ctx, upstreamRateGuardLeaderLockKey)
+	if err != nil {
+		return fmt.Errorf("acquire upstream rate guard leader lock: %w", err)
+	}
+	if !acquired {
+		return nil
+	}
+	defer release()
+
+	s.rateGuardMu.Lock()
+	afterID := s.rateGuardCursorID
+	s.rateGuardMu.Unlock()
+
+	now := s.currentTime()
+	evaluated := 0
+	for evaluated < upstreamRateGuardMaxPerCycle {
+		if ctx.Err() != nil {
+			s.rateGuardMu.Lock()
+			s.rateGuardCursorID = afterID
+			s.rateGuardMu.Unlock()
+			return ctx.Err()
+		}
+		batchLimit := upstreamRateGuardCycleLimit
+		if remaining := upstreamRateGuardMaxPerCycle - evaluated; remaining < batchLimit {
+			batchLimit = remaining
+		}
+		accounts, err := lister.ListUpstreamRateGuardAccounts(ctx, afterID, batchLimit)
+		if err != nil {
+			return fmt.Errorf("list upstream rate guard accounts: %w", err)
+		}
+		if len(accounts) == 0 {
+			afterID = 0
+			break
+		}
+		for i := range accounts {
+			if ctx.Err() != nil {
+				s.rateGuardMu.Lock()
+				s.rateGuardCursorID = afterID
+				s.rateGuardMu.Unlock()
+				return ctx.Err()
+			}
+			evaluateAndApplyLoadedAccountUpstreamRateGuard(ctx, s.accountRepo, guardRepo, s.groupRepo, &accounts[i], now, true)
+			afterID = accounts[i].ID
+			evaluated++
+		}
+		if len(accounts) < batchLimit {
+			afterID = 0
+			break
+		}
+	}
+	s.rateGuardMu.Lock()
+	s.rateGuardCursorID = afterID
+	s.rateGuardMu.Unlock()
+	return nil
 }
 
 // RunDue executes at most one bounded batch of due accounts.
@@ -409,6 +701,7 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	defer releaseUpstreamBillingProbeLeaderLock(cadenceRelease, lockNow.Truncate(upstreamBillingProbeCycleInterval).Add(upstreamBillingProbeCycleInterval))
 
 	now := s.currentTime()
+	s.sweepDedupCaches(now)
 	accounts, err := s.listDueAccounts(ctx, now)
 	if err != nil {
 		return fmt.Errorf("list enabled upstream billing probes: %w", err)
@@ -445,12 +738,41 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 		due = due[:upstreamBillingProbeMaxPerCycle]
 	}
 
-	var group errgroup.Group
+	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
+	// Partition due accounts by canonical upstream site so different upstreams
+	// proceed concurrently (bounded by probeSlots), while multiple keys on the
+	// same upstream run sequentially: the first proven key reads the shared
+	// wallet once and siblings reuse it without firing concurrent bursts.
+	siteOrder := make([]string, 0, len(due))
+	dueBySite := make(map[string][]Account, len(due))
 	for i := range due {
-		accountID := due[i].ID
+		siteKey := upstreamProbeSiteKey(&due[i])
+		if _, exists := dueBySite[siteKey]; !exists {
+			siteOrder = append(siteOrder, siteKey)
+		}
+		dueBySite[siteKey] = append(dueBySite[siteKey], due[i])
+	}
+
+	var group errgroup.Group
+	for _, siteKey := range siteOrder {
+		siteAccounts := dueBySite[siteKey]
 		group.Go(func() error {
-			if _, probeErr := s.probeScheduledAccount(ctx, accountID, settings.IntervalMinutes); probeErr != nil {
-				logger.LegacyPrintf("service.upstream_billing_probe", "probe_due_failed: account_id=%d err=%v", accountID, probeErr)
+			madeNetworkCall := false
+			for i := range siteAccounts {
+				if ctx.Err() != nil {
+					return nil
+				}
+				if i > 0 && madeNetworkCall && upstreamSameHostProbeStaggerDelay > 0 {
+					if !upstreamBalanceWait(ctx, upstreamSameHostProbeStaggerDelay) {
+						return nil
+					}
+				}
+				accountID := siteAccounts[i].ID
+				probeCtx, netCalls := withUpstreamProbeNetworkCounter(ctx)
+				if _, probeErr := s.probeScheduledAccountWithIntervals(probeCtx, accountID, rateInterval, balanceInterval); probeErr != nil {
+					logger.LegacyPrintf("service.upstream_billing_probe", "probe_due_failed: account_id=%d err=%v", accountID, probeErr)
+				}
+				madeNetworkCall = netCalls.Load() > 0
 			}
 			return nil
 		})
@@ -494,7 +816,26 @@ func (s *UpstreamBillingProbeService) ProbeAccount(ctx context.Context, accountI
 	if err != nil {
 		return nil, err
 	}
-	return s.probeAccount(ctx, accountID, settings.IntervalMinutes)
+	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
+	return s.probeAccountWithModeAndIntervals(ctx, accountID, rateInterval, balanceInterval, false)
+}
+
+// ProbeAccountWithOptions performs a manual probe with explicit options such as
+// anomaly-rate confirmation.
+func (s *UpstreamBillingProbeService) ProbeAccountWithOptions(ctx context.Context, accountID int64, opts UpstreamBillingProbeOptions) (*UpstreamBillingProbeSnapshot, error) {
+	if opts.ConfirmRateAnomaly {
+		if opts.ExpectedRateMultiplier == nil ||
+			math.IsNaN(*opts.ExpectedRateMultiplier) ||
+			math.IsInf(*opts.ExpectedRateMultiplier, 0) ||
+			*opts.ExpectedRateMultiplier <= 0 {
+			return nil, infraerrors.BadRequest(
+				"EXPECTED_RATE_MULTIPLIER_REQUIRED",
+				"expected_rate_multiplier must be a positive number when confirm_rate_anomaly is true",
+			)
+		}
+		ctx = WithUpstreamBillingRateSyncConfirmAnomaly(ctx, *opts.ExpectedRateMultiplier)
+	}
+	return s.ProbeAccount(ctx, accountID)
 }
 
 type upstreamProbeAutomatedContextKey struct{}
@@ -517,26 +858,27 @@ func (s *UpstreamBillingProbeService) probeAutomatedAccount(ctx context.Context,
 	return s.ProbeAccount(withUpstreamProbeAutomated(ctx), accountID)
 }
 
-func (s *UpstreamBillingProbeService) probeAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
-	return s.probeAccountWithMode(ctx, accountID, intervalMinutes, false)
+func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
+	return s.probeScheduledAccountWithIntervals(ctx, accountID, intervalMinutes, intervalMinutes)
 }
 
-func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
+func (s *UpstreamBillingProbeService) probeScheduledAccountWithIntervals(ctx context.Context, accountID int64, rateIntervalMinutes, balanceIntervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
 	// Scheduled rounds are allowed to sleep between balance read attempts.
 	// Manual probes (ProbeAccount) run on the admin request path and are not
 	// marked, so they never block on a retry.
-	return s.probeAccountWithMode(withUpstreamProbeAutomated(withUpstreamBalanceRetry(ctx)), accountID, intervalMinutes, true)
+	return s.probeAccountWithModeAndIntervals(withUpstreamProbeAutomated(withUpstreamBalanceRetry(ctx)), accountID, rateIntervalMinutes, balanceIntervalMinutes, true)
 }
 
 func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, accountID int64, intervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
+	return s.probeAccountWithModeAndIntervals(ctx, accountID, intervalMinutes, intervalMinutes, requireEnabled)
+}
+
+func (s *UpstreamBillingProbeService) probeAccountWithModeAndIntervals(ctx context.Context, accountID int64, rateIntervalMinutes, balanceIntervalMinutes int, requireEnabled bool) (*UpstreamBillingProbeSnapshot, error) {
 	key := strconv.FormatInt(accountID, 10)
+	if confirmed, expectedRate := upstreamBillingRateSyncConfirmAnomaly(ctx); confirmed && expectedRate != nil {
+		key = fmt.Sprintf("%d:confirm:%.6f", accountID, *expectedRate)
+	}
 	value, err, _ := s.probeGroup.Do(key, func() (any, error) {
-		select {
-		case s.probeSlots <- struct{}{}:
-			defer func() { <-s.probeSlots }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 		account, loadErr := s.accountRepo.GetByID(ctx, accountID)
 		if loadErr != nil {
 			return nil, loadErr
@@ -552,7 +894,49 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 				return nil, nil
 			}
 		}
-		return s.probeLoadedAccount(ctx, account, intervalMinutes)
+		// Acquire the per-site gate BEFORE waiting for a global probe slot so
+		// multiple concurrent single-account probes for the same upstream host
+		// cannot consume all global slots and starve probes for other hosts.
+		releaseSiteGate, waitedSiteGate, acquiredSiteGate := s.acquireSiteGate(ctx, upstreamProbeSiteKey(account))
+		if !acquiredSiteGate {
+			return nil, ctx.Err()
+		}
+		defer releaseSiteGate()
+		waitedSlot := false
+		select {
+		case s.probeSlots <- struct{}{}:
+			defer func() { <-s.probeSlots }()
+		default:
+			waitedSlot = true
+			select {
+			case s.probeSlots <- struct{}{}:
+				defer func() { <-s.probeSlots }()
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		// Re-load and re-check only when we actually queued on the site gate or
+		// global slot so a scheduled probe never runs if the account was
+		// disabled or refreshed while waiting, without issuing an extra DB read
+		// on the uncontended path.
+		if waitedSiteGate || waitedSlot {
+			account, loadErr = s.accountRepo.GetByID(ctx, accountID)
+			if loadErr != nil {
+				return nil, loadErr
+			}
+			if !isUpstreamBillingProbeAccount(account) {
+				return nil, ErrUpstreamBillingProbeAccountInvalid
+			}
+			if requireEnabled {
+				if !account.IsActive() || !upstreamBillingProbeScheduled(account) {
+					return nil, nil
+				}
+				if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); upstreamBillingProbeNotDueYet(snapshot, s.currentTime()) {
+					return nil, nil
+				}
+			}
+		}
+		return s.probeLoadedAccountWithIntervals(ctx, account, rateIntervalMinutes, balanceIntervalMinutes)
 	})
 	if err != nil {
 		return nil, err
@@ -568,6 +952,8 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 }
 
 // ProbeAccounts performs a bounded manual batch with the same concurrency limit as the runner.
+// Accounts targeting the same upstream site are serialized within the batch so
+// shared wallets are read once and siblings do not fire concurrent requests.
 func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, accountIDs []int64) []UpstreamBillingProbeResult {
 	if len(accountIDs) > upstreamBillingProbeMaxPerCycle {
 		accountIDs = accountIDs[:upstreamBillingProbeMaxPerCycle]
@@ -586,17 +972,49 @@ func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, account
 		}
 		return results
 	}
-	var group errgroup.Group
-	for i, accountID := range accountIDs {
-		i, accountID := i, accountID
-		results[i].AccountID = accountID
-		group.Go(func() error {
-			snapshot, err := s.probeAccount(ctx, accountID, settings.IntervalMinutes)
-			if err != nil {
-				results[i].Error = safeProbeError(err)
-				return nil
+	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
+	batchCtx := withUpstreamProbeBatchDedup(ctx, uuid.NewString())
+
+	type batchItem struct {
+		index     int
+		accountID int64
+	}
+	accountsByID := make(map[int64]*Account, len(accountIDs))
+	if len(accountIDs) > 0 {
+		if loaded, err := s.accountRepo.GetByIDs(batchCtx, accountIDs); err == nil {
+			for _, acc := range loaded {
+				if acc != nil {
+					accountsByID[acc.ID] = acc
+				}
 			}
-			results[i].Snapshot = snapshot
+		}
+	}
+	siteOrder := make([]string, 0, len(accountIDs))
+	siteBuckets := make(map[string][]batchItem, len(accountIDs))
+	for i, accountID := range accountIDs {
+		results[i].AccountID = accountID
+		siteKey := fmt.Sprintf("account:%d", accountID)
+		if acc := accountsByID[accountID]; acc != nil {
+			siteKey = upstreamProbeSiteKey(acc)
+		}
+		if _, exists := siteBuckets[siteKey]; !exists {
+			siteOrder = append(siteOrder, siteKey)
+		}
+		siteBuckets[siteKey] = append(siteBuckets[siteKey], batchItem{index: i, accountID: accountID})
+	}
+
+	var group errgroup.Group
+	for _, siteKey := range siteOrder {
+		items := siteBuckets[siteKey]
+		group.Go(func() error {
+			for _, item := range items {
+				snapshot, err := s.probeAccountWithModeAndIntervals(batchCtx, item.accountID, rateInterval, balanceInterval, false)
+				if err != nil {
+					results[item.index].Error = safeProbeError(err)
+					continue
+				}
+				results[item.index].Snapshot = snapshot
+			}
 			return nil
 		})
 	}
@@ -641,8 +1059,18 @@ func releaseUpstreamBillingProbeLeaderLock(release func(), releaseAt time.Time) 
 }
 
 func (s *UpstreamBillingProbeService) SetAccountEnabled(ctx context.Context, accountID int64, enabled bool) error {
+	return s.SetAccountProbeSettings(ctx, accountID, enabled, nil)
+}
+
+func (s *UpstreamBillingProbeService) SetAccountProbeSettings(ctx context.Context, accountID int64, enabled bool, rateSyncEnabled *bool) error {
 	if s == nil || s.accountRepo == nil {
 		return ErrUpstreamBillingProbeUnavailable
+	}
+	if rateSyncEnabled != nil && *rateSyncEnabled && !enabled {
+		return infraerrors.BadRequest(
+			"UPSTREAM_BILLING_RATE_SYNC_REQUIRES_PROBE",
+			"upstream billing rate sync requires upstream billing probe",
+		)
 	}
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
@@ -654,20 +1082,23 @@ func (s *UpstreamBillingProbeService) SetAccountEnabled(ctx context.Context, acc
 	updates := map[string]any{UpstreamBillingProbeEnabledExtraKey: enabled}
 	if !enabled {
 		updates[UpstreamBillingRateSyncEnabledExtraKey] = false
+	} else if rateSyncEnabled != nil {
+		updates[UpstreamBillingRateSyncEnabledExtraKey] = *rateSyncEnabled
 	}
 	return s.accountRepo.UpdateExtra(ctx, accountID, updates)
 }
 
-func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, account *Account, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
+func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx context.Context, account *Account, rateIntervalMinutes, balanceIntervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
+	probeStartSeq := s.accountInvalidations.SnapshotSeq()
 	now := s.currentTime().UTC()
 	if s.accountTestService == nil || s.accountTestService.httpUpstream == nil {
-		return s.persistProbeFailure(ctx, account, intervalMinutes, now, 0, "transport_unavailable", 0)
+		return s.persistProbeFailure(ctx, account, rateIntervalMinutes, now, 0, "transport_unavailable", 0)
 	}
 	// 平台放宽后取数直读 credentials：所有 API-key 平台的密钥与自定义上游
 	// 统一存放在 credentials.api_key / credentials.base_url。
 	apiKey := account.GetCredential("api_key")
 	if apiKey == "" {
-		return s.persistProbeFailure(ctx, account, intervalMinutes, now, 0, "missing_api_key", 0)
+		return s.persistProbeFailure(ctx, account, rateIntervalMinutes, now, 0, "missing_api_key", 0)
 	}
 	baseURL := account.GetCredential("base_url")
 	if account.IsCNProvider() && account.IsAdaptiveAPIProtocol() {
@@ -683,53 +1114,178 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 		// 填成官方默认域，且提供 us-east-1.api.x.ai 等官方区域预设）⇒
 		// 必无 /v1/sub2api/billing；不发请求，直接记 unsupported，避免
 		// 拿账号 Key 周期性请求官方域的不存在路径。
-		snapshot := upstreamBillingProbeFailureSnapshot(account, intervalMinutes, now, 0, "unsupported", 0)
+		snapshot := upstreamBillingProbeFailureSnapshot(account, rateIntervalMinutes, now, 0, "unsupported", 0)
 		snapshot.UpstreamKind = UpstreamKindOfficial
 		if err := s.updateSnapshot(ctx, account, snapshot, nil); err != nil {
 			return nil, err
 		}
 		return snapshot, nil
 	}
-	normalizedBaseURL, err := s.accountTestService.validateUpstreamBaseURL(baseURL)
+	normalizedBaseURL, err := s.accountTestService.validateUpstreamBaseURLForAccount(account, baseURL)
 	if err != nil {
-		return s.persistProbeFailure(ctx, account, intervalMinutes, now, 0, "invalid_base_url", 0)
+		return s.persistProbeFailure(ctx, account, rateIntervalMinutes, now, 0, "invalid_base_url", 0)
 	}
 	proxyURL := ""
 	if account.ProxyID != nil {
 		if account.Proxy == nil {
-			return s.persistProbeFailure(ctx, account, intervalMinutes, now, 0, "proxy_unavailable", 0)
+			return s.persistProbeFailure(ctx, account, rateIntervalMinutes, now, 0, "proxy_unavailable", 0)
 		}
 		if account.Proxy.ID != *account.ProxyID {
 			return nil, ErrUpstreamBillingProbeIdentityChanged
 		}
 		proxyURL = account.Proxy.URL()
 	}
+
 	target := upstreamBillingProbeTarget{apiKey: apiKey, proxyURL: proxyURL}
 	rateResult := upstreamBillingProbeHTTPResult{statusCode: http.StatusNotFound}
 	previous := decodeUpstreamBillingProbeSnapshot(account.Extra)
-	if previous == nil || previous.UpstreamKind != UpstreamKindNewAPI {
-		rateResult = s.fetchUpstreamProbeBody(ctx, account, target,
-			buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing"), upstreamBillingProbeMaxBodyBytes)
-	}
+	automated := upstreamProbeIsAutomated(ctx)
 	previousRate := account.BillingRateMultiplier()
-	snapshot, syncRate := upstreamBillingRateSnapshotFromResult(account, intervalMinutes, now, rateResult, previousRate)
-	if previous != nil {
-		snapshot.UpstreamKind = normalizeUpstreamKind(previous.UpstreamKind)
+
+	skipRateAsNewAPI := previous != nil && previous.UpstreamKind == UpstreamKindNewAPI
+	rateDeadlineNotDue := automated &&
+		!skipRateAsNewAPI &&
+		previous != nil &&
+		previous.RateNextProbeAt != nil &&
+		now.Before(*previous.RateNextProbeAt)
+	skipRateFresh := rateDeadlineNotDue &&
+		previous.Status == UpstreamBillingProbeStatusOK &&
+		previous.Data != nil
+	skipRateBackoff := rateDeadlineNotDue && !skipRateFresh
+	skipRate := skipRateFresh || skipRateBackoff
+
+	var (
+		snapshot     *UpstreamBillingProbeSnapshot
+		syncRate     *float64
+		rateProbedOK bool
+	)
+	if skipRate {
+		lastAttemptAt := now
+		if skipRateBackoff && !previous.LastAttemptAt.IsZero() {
+			lastAttemptAt = previous.LastAttemptAt
+		}
+		snapshot = &UpstreamBillingProbeSnapshot{
+			Status:                 previous.Status,
+			Data:                   cloneBalanceData(previous.Data),
+			ReceivedAt:             previous.ReceivedAt,
+			FreshUntil:             previous.FreshUntil,
+			LastAttemptAt:          lastAttemptAt,
+			NextProbeAt:            *previous.RateNextProbeAt,
+			RateNextProbeAt:        probeTimePtr(*previous.RateNextProbeAt),
+			FailureCount:           previous.FailureCount,
+			HTTPStatus:             previous.HTTPStatus,
+			LastError:              previous.LastError,
+			SyncedRateMultiplier:   previous.SyncedRateMultiplier,
+			RateSyncRejectedReason: previous.RateSyncRejectedReason,
+			RateSyncRejectedValue:  previous.RateSyncRejectedValue,
+			RateSyncRejectedAt:     previous.RateSyncRejectedAt,
+			Balance:                previous.Balance,
+			UpstreamKind:           normalizeUpstreamKind(previous.UpstreamKind),
+		}
+	} else {
+		if !skipRateAsNewAPI {
+			rateResult = s.fetchUpstreamProbeBody(ctx, account, target,
+				buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing"), upstreamBillingProbeMaxBodyBytes)
+		}
+		allowAnomalyOverride, expectedRate := upstreamBillingRateSyncConfirmAnomaly(ctx)
+		snapshot, syncRate = upstreamBillingRateSnapshotFromResultWithOptions(
+			account, rateIntervalMinutes, now, rateResult, previousRate, allowAnomalyOverride, expectedRate,
+		)
+		if previous != nil {
+			snapshot.UpstreamKind = normalizeUpstreamKind(previous.UpstreamKind)
+		}
+		if snapshot.Status == UpstreamBillingProbeStatusOK {
+			snapshot.UpstreamKind = UpstreamKindSub2API
+			snapshot.RateNextProbeAt = probeTimePtr(snapshot.NextProbeAt)
+			rateProbedOK = true
+		} else if !skipRateAsNewAPI && snapshot.Status == UpstreamBillingProbeStatusFailed {
+			// Preserve the failed rate probe's retry deadline so a longer balance
+			// interval (or shared-wallet reuse) never postpones rate recovery.
+			snapshot.RateNextProbeAt = probeTimePtr(snapshot.NextProbeAt)
+		}
 	}
-	if snapshot.Status == UpstreamBillingProbeStatusOK {
-		snapshot.UpstreamKind = UpstreamKindSub2API
+
+	rateAuthRejected := !skipRate && !skipRateAsNewAPI &&
+		(rateResult.statusCode == http.StatusUnauthorized || rateResult.statusCode == http.StatusForbidden)
+	if rateAuthRejected {
+		s.evictSharedBalanceOnAuthFailure(account, target, normalizedBaseURL)
 	}
-	if upstreamBalanceProbeAllowedForSnapshot(normalizedBaseURL, rateResult, previous) {
-		s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, intervalMinutes, now, rateResult, previous, snapshot)
-	} else if upstreamProbeRejectedKey(rateResult) {
-		snapshot.Balance = upstreamBalanceSnapshotFromResult(rateResult, snapshot.Balance, intervalMinutes, now)
+
+	balanceAllowed := upstreamBalanceProbeAllowedForSnapshot(normalizedBaseURL, rateResult, previous)
+	if skipRate {
+		// Honor an active upstream rejection backoff (401/403/429) on a known
+		// Sub2API account across both rate and balance reads until the backoff
+		// deadline elapses; otherwise allow the balance-only wake to proceed.
+		priorRateBlockedBoth := skipRateBackoff &&
+			previous != nil &&
+			upstreamSnapshotIsKnownSub2API(previous) &&
+			(previous.HTTPStatus == http.StatusUnauthorized ||
+				previous.HTTPStatus == http.StatusForbidden ||
+				previous.HTTPStatus == http.StatusTooManyRequests)
+		balanceAllowed = !priorRateBlockedBoth && !upstreamBillingProbeTargetIsOfficialAPI(normalizedBaseURL)
 	}
+	skipBalanceFresh := automated &&
+		previous != nil &&
+		previous.Balance != nil &&
+		previous.Balance.Status == UpstreamBillingProbeStatusOK &&
+		previous.Balance.LastError == "" &&
+		previous.Balance.RetryCount == 0 &&
+		upstreamBalanceSnapshotNotDueYet(previous.Balance, now)
+
+	observedNewBalance := false
+	if balanceAllowed && !skipBalanceFresh {
+		if !rateAuthRejected && s.tryReuseSharedBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, previous, snapshot) {
+			if snapshot.Status != UpstreamBillingProbeStatusOK && !skipRateBackoff {
+				snapshot.Status = UpstreamBillingProbeStatusOK
+				snapshot.LastError = ""
+				snapshot.FailureCount = 0
+			}
+			if snapshot.Balance != nil && snapshot.Balance.NextProbeAt != nil {
+				snapshot.NextProbeAt = *snapshot.Balance.NextProbeAt
+			}
+		} else {
+			observedNewBalance = s.identifyUpstreamAndReadBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, rateResult, previous, snapshot)
+			if snapshot.Balance != nil && (snapshot.Balance.LastError == "invalid_key" || snapshot.Balance.LastError == "ip_forbidden") {
+				s.evictSharedBalanceOnAuthFailure(account, target, normalizedBaseURL)
+			}
+		}
+	} else if !balanceAllowed && !skipRate && upstreamProbeRejectedKey(rateResult) {
+		snapshot.Balance = upstreamBalanceSnapshotFromResult(rateResult, snapshot.Balance, balanceIntervalMinutes, now)
+		if !snapshot.NextProbeAt.IsZero() {
+			snapshot.Balance.NextProbeAt = probeTimePtr(snapshot.NextProbeAt)
+		}
+	}
+
+	// Only align balance & rate deadlines when THIS probe performed a live
+	// balance read; reused observations keep their donor-based deadline.
+	balanceLiveOK := observedNewBalance &&
+		snapshot.Balance != nil &&
+		snapshot.Balance.Status == UpstreamBillingProbeStatusOK &&
+		snapshot.Balance.LastError == "" &&
+		snapshot.Balance.RetryCount == 0
+
+	reconcileUpstreamBillingProbeSchedule(
+		snapshot,
+		now,
+		rateIntervalMinutes,
+		balanceIntervalMinutes,
+		rateProbedOK,
+		balanceLiveOK,
+		retryAfter(rateResult.header, now),
+	)
+
 	if err := s.updateSnapshot(ctx, account, snapshot, syncRate); err != nil {
 		return nil, err
 	}
+	if balanceLiveOK {
+		// Publish into shared dedup caches only AFTER the donor snapshot has
+		// been persisted successfully, guarded by the per-account invalidation
+		// generation captured before the probe started.
+		s.publishSharedBalanceIfCurrent(ctx, account, target, normalizedBaseURL, snapshot, probeStartSeq)
+	}
 	if syncRate != nil && previousRate != *syncRate {
 		// 写回是后台任务的裸 SQL，不经过管理端路由，因此不会产生 audit_logs 行。
-		// old_rate_multiplier 是本次探测开始时读到的值（写回的 CAS 不比对该列）。
+		// old_rate_multiplier 是本次探测开始时读到的值，并已纳入写回 SQL 的 CAS 校验。
 		slog.Info("upstream_billing_rate_sync_applied",
 			"source", "upstream_billing_probe",
 			"account_id", account.ID,
@@ -737,7 +1293,60 @@ func (s *UpstreamBillingProbeService) probeLoadedAccount(ctx context.Context, ac
 			"new_rate_multiplier", *syncRate,
 		)
 	}
+	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, now)
+	s.evaluateUpstreamBalanceAlert(ctx, account, snapshot, s.currentTime().UTC())
 	return snapshot, nil
+}
+
+// reconcileUpstreamBillingProbeSchedule keeps snapshot.NextProbeAt equal to
+// the earliest next wake-up needed by either the rate probe or the balance
+// probe, while aligning both when they share the same interval and ran in the
+// same round so they never drift into double wakes.
+func reconcileUpstreamBillingProbeSchedule(
+	snapshot *UpstreamBillingProbeSnapshot,
+	now time.Time,
+	rateIntervalMinutes int,
+	balanceIntervalMinutes int,
+	rateProbedOK bool,
+	balanceOK bool,
+	rateRetryAfter time.Duration,
+) {
+	if snapshot == nil {
+		return
+	}
+	if snapshot.UpstreamKind == UpstreamKindNewAPI {
+		snapshot.RateNextProbeAt = nil
+		return
+	}
+	if rateProbedOK && balanceOK &&
+		rateIntervalMinutes == balanceIntervalMinutes &&
+		rateRetryAfter == 0 &&
+		snapshot.RateNextProbeAt != nil &&
+		snapshot.Balance != nil {
+		aligned := *snapshot.RateNextProbeAt
+		snapshot.Balance.NextProbeAt = probeTimePtr(aligned)
+		snapshot.NextProbeAt = aligned
+		return
+	}
+	earliest := snapshot.NextProbeAt
+	consider := func(candidate *time.Time) {
+		if candidate == nil || candidate.IsZero() || !candidate.After(now) {
+			return
+		}
+		if earliest.IsZero() || candidate.Before(earliest) {
+			earliest = *candidate
+		}
+	}
+	consider(snapshot.RateNextProbeAt)
+	if snapshot.Balance != nil &&
+		snapshot.Balance.Status == UpstreamBillingProbeStatusOK &&
+		snapshot.Balance.LastError == "" &&
+		snapshot.Balance.RetryCount == 0 {
+		consider(snapshot.Balance.NextProbeAt)
+	}
+	if !earliest.IsZero() {
+		snapshot.NextProbeAt = earliest
+	}
 }
 
 // identifyUpstreamAndReadBalance works out which software the upstream runs
@@ -783,7 +1392,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	rateResult upstreamBillingProbeHTTPResult,
 	previous *UpstreamBillingProbeSnapshot,
 	snapshot *UpstreamBillingProbeSnapshot,
-) {
+) (observedNewBalance bool) {
 	previousBalance := snapshot.Balance
 	manualProbe := !upstreamProbeIsAutomated(ctx)
 	// Status of the first balance endpoint asked, kept for the "custom" verdict.
@@ -806,17 +1415,29 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	// "unsupported" delay is for upstreams that return nothing useful; applying
 	// it to one with a readable balance would leave that balance stale.
 	readable := func() {
+		observedNewBalance = true
 		// Reading a balance is proof the upstream answers balance queries, so the
 		// snapshot must not stay "unsupported". Status comes from
 		// /v1/sub2api/billing, which every new-api site answers with 404: without
 		// this the account page showed "unsupported" and hid a balance that had
 		// just been read successfully from /api/usage/token/.
-		if snapshot.Status != UpstreamBillingProbeStatusOK {
+		// When rate is currently in backoff (Status == Failed with a future
+		// RateNextProbeAt), preserve the failed rate status so balance-only wakes
+		// do not mask a real rate-probe error.
+		rateInBackoff := snapshot.UpstreamKind != UpstreamKindNewAPI &&
+			snapshot.Status == UpstreamBillingProbeStatusFailed &&
+			snapshot.RateNextProbeAt != nil &&
+			now.Before(*snapshot.RateNextProbeAt)
+		if snapshot.Status != UpstreamBillingProbeStatusOK && !rateInBackoff {
 			snapshot.Status = UpstreamBillingProbeStatusOK
 			snapshot.LastError = ""
 			snapshot.FailureCount = 0
 		}
-		snapshot.NextProbeAt = now.Add(nextProbeDelay(intervalMinutes, retryAfter(rateResult.header, now)))
+		nextAt := now.Add(nextProbeDelay(intervalMinutes, retryAfter(rateResult.header, now)))
+		if snapshot.Balance != nil {
+			snapshot.Balance.NextProbeAt = probeTimePtr(nextAt)
+		}
+		snapshot.NextProbeAt = nextAt
 	}
 	// deferNewAPILocalPacing handles the in-process 61s per-site pacing lock:
 	// never overwrite a healthy balance snapshot with failed/rate_limited or
@@ -1079,8 +1700,15 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		fetchBalance := func() upstreamBillingProbeHTTPResult {
 			return s.fetchUpstreamProbeBody(ctx, account, target, upstreamBalanceProbeURL(baseURL, now), upstreamBalanceProbeMaxBodyBytes)
 		}
+		parseSub2APIBalance := func(body []byte) (map[string]any, error) {
+			data, err := parseUpstreamBalanceResponse(body)
+			if err == nil {
+				data["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+			}
+			return data, err
+		}
 		if snapshot.UpstreamKind == UpstreamKindSub2API {
-			readRecognisedBalance(UpstreamKindSub2API, UpstreamBalanceSourceSub2APIUsage, fetchBalance, parseUpstreamBalanceResponse)
+			readRecognisedBalance(UpstreamKindSub2API, UpstreamBalanceSourceSub2APIUsage, fetchBalance, parseSub2APIBalance)
 			return true
 		}
 		if rejectedSub2APIResult != nil {
@@ -1092,7 +1720,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		noteResponse(result)
 		lastStatusCode = result.statusCode
 		if upstreamProbeAnswered(result) {
-			if data, err := parseUpstreamBalanceResponse(result.body); err == nil {
+			if data, err := parseSub2APIBalance(result.body); err == nil {
 				snapshot.UpstreamKind = UpstreamKindSub2API
 				snapshot.Balance = fresh(data, UpstreamBalanceSourceSub2APIUsage, result.statusCode)
 				readable()
@@ -1278,13 +1906,15 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		HTTPStatus:    lastStatusCode,
 		LastError:     "unsupported",
 	}
+	return false
 }
 
 // upstreamBillingProbeTarget is the credential and route one probe uses for
 // both of its upstream requests.
 type upstreamBillingProbeTarget struct {
-	apiKey   string
-	proxyURL string
+	apiKey              string
+	proxyURL            string
+	skipHeaderOverrides bool
 }
 
 // upstreamBillingProbeHTTPResult is one upstream GET. failure is set when no
@@ -1322,7 +1952,9 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 	if target.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+target.apiKey)
 	}
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	if !target.skipHeaderOverrides {
+		account.ApplyHeaderOverrides(req.Context(), req.Header)
+	}
 	if target.apiKey == "" {
 		req.Header.Del("Authorization")
 	}
@@ -1330,6 +1962,7 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 	if s.accountTestService.tlsFPProfileService != nil {
 		tlsProfile = s.accountTestService.tlsFPProfileService.ResolveTLSProfile(account)
 	}
+	recordUpstreamProbeNetworkCall(ctx)
 	resp, err := s.accountTestService.httpUpstream.DoWithTLS(req, target.proxyURL, account.ID, account.Concurrency, tlsProfile)
 	if err != nil {
 		return upstreamBillingProbeHTTPResult{failure: "request_failed"}
@@ -1486,16 +2119,18 @@ func customUsageBalanceData(result CustomUsageResult) (map[string]any, bool) {
 	return data, usable
 }
 
-// upstreamBillingRateSnapshotFromResult turns one /v1/sub2api/billing response
+// upstreamBillingRateSnapshotFromResultWithOptions turns one /v1/sub2api/billing response
 // into the snapshot to store, plus the rate to write back when the account
 // opted into rate sync. The previous balance is carried over; the caller
 // replaces it when the same probe also reads the balance.
-func upstreamBillingRateSnapshotFromResult(
+func upstreamBillingRateSnapshotFromResultWithOptions(
 	account *Account,
 	intervalMinutes int,
 	now time.Time,
 	result upstreamBillingProbeHTTPResult,
 	previousRate float64,
+	allowAnomalyOverride bool,
+	expectedRateMultiplier *float64,
 ) (*UpstreamBillingProbeSnapshot, *float64) {
 	reason := result.failure
 	if reason == "" {
@@ -1533,15 +2168,29 @@ func upstreamBillingRateSnapshotFromResult(
 	// 指数退避——探测本身成功了，原始声明照常存进快照供展示。
 	var syncRate *float64
 	if upstreamBillingRateSyncEnabled(account) {
-		if value, valid := upstreamBillingProbeSyncRate(data); valid {
+		if value, rejectReason, declaredRounded, valid := validateUpstreamBillingProbeSyncRate(data, previousRate, allowAnomalyOverride, expectedRateMultiplier); valid {
 			syncRate = &value
 			snapshot.SyncedRateMultiplier = &value
 		} else {
-			declared, _ := resolveAccountExtraNumber(data, "resolved_rate_multiplier")
+			snapshot.RateSyncRejectedReason = rejectReason
+			if declaredRounded != nil && !math.IsNaN(*declaredRounded) && !math.IsInf(*declaredRounded, 0) {
+				snapshot.RateSyncRejectedValue = declaredRounded
+			}
+			snapshot.RateSyncRejectedAt = probeTimePtr(now)
+			var declaredLog float64
+			if snapshot.RateSyncRejectedValue != nil {
+				declaredLog = *snapshot.RateSyncRejectedValue
+			}
+			var subsiteID int64
+			if account.SubsiteID != nil {
+				subsiteID = *account.SubsiteID
+			}
 			slog.Warn("upstream_billing_rate_sync_rejected",
 				"source", "upstream_billing_probe",
 				"account_id", account.ID,
-				"declared_resolved_rate_multiplier", declared,
+				"subsite_id", subsiteID,
+				"reason", rejectReason,
+				"declared_resolved_rate_multiplier", declaredLog,
 				"max_rate_multiplier", upstreamBillingRateSyncMaxMultiplier,
 				"current_rate_multiplier", previousRate,
 			)
@@ -1696,6 +2345,16 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	if !equalBillingMultiplier(*response.EffectiveRateMultiplier, *response.ResolvedRateMultiplier*appliedPeak) {
 		return nil, fmt.Errorf("inconsistent effective billing multiplier")
 	}
+	sanitizedTP, ambiguousTP := sanitizeUpstreamModelTimePricingRawWithConflicts(response.ModelTimePricing)
+	if len(sanitizedTP) > 0 {
+		data["model_time_pricing"] = sanitizedTP
+	}
+	if len(ambiguousTP) > 0 {
+		data["ambiguous_time_pricing_models"] = ambiguousTP
+	}
+	if unscheduled := sanitizeUpstreamUnscheduledModelsRaw(response.UnscheduledModels); len(unscheduled) > 0 {
+		data["unscheduled_time_pricing_models"] = unscheduled
+	}
 	return data, nil
 }
 
@@ -1743,10 +2402,52 @@ func upstreamBillingProbeSyncRate(data map[string]any) (float64, bool) {
 		return 0, false
 	}
 	rounded := math.Round(value*upstreamBillingProbeAccountRateScale) / upstreamBillingProbeAccountRateScale
-	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) || rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
 		return 0, false
 	}
 	return rounded, true
+}
+
+func validateUpstreamBillingProbeSyncRate(
+	data map[string]any,
+	previousRate float64,
+	allowAnomalyOverride bool,
+	expectedRateMultiplier *float64,
+) (float64, string, *float64, bool) {
+	value, ok := resolveAccountExtraNumber(data, "resolved_rate_multiplier")
+	if !ok || math.IsNaN(value) || math.IsInf(value, 0) {
+		return 0, "invalid_value", nil, false
+	}
+	rounded := math.Round(value*upstreamBillingProbeAccountRateScale) / upstreamBillingProbeAccountRateScale
+	if math.IsNaN(rounded) || math.IsInf(rounded, 0) {
+		declared := value
+		return 0, "out_of_range", &declared, false
+	}
+	declared := rounded
+	if rounded <= 0 || rounded > upstreamBillingRateSyncMaxMultiplier {
+		return 0, "out_of_range", &declared, false
+	}
+	if allowAnomalyOverride {
+		if expectedRateMultiplier == nil ||
+			math.IsNaN(*expectedRateMultiplier) ||
+			math.IsInf(*expectedRateMultiplier, 0) ||
+			*expectedRateMultiplier <= 0 ||
+			math.Abs(rounded-*expectedRateMultiplier) > upstreamBillingRateSyncConfirmTolerance {
+			return 0, upstreamBillingRateSyncRejectConfirmedChanged, &declared, false
+		}
+		return rounded, "", &declared, true
+	}
+	baseline := previousRate
+	if baseline <= 0 {
+		baseline = 1.0
+	}
+	if rounded > baseline*upstreamBillingRateSyncMaxDeltaRatio+1e-9 {
+		return 0, "spike_too_high", &declared, false
+	}
+	if rounded < baseline*upstreamBillingRateSyncMinDeltaRatio-1e-9 {
+		return 0, "drop_too_steep", &declared, false
+	}
+	return rounded, "", &declared, true
 }
 
 func upstreamBillingPeakMultiplierAt(data map[string]any, now time.Time) (float64, bool) {

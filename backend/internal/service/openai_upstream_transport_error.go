@@ -115,7 +115,9 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 
 	// Client disconnected: do NOT fail over to another account and do NOT evict
 	// this one — the upstream never had a chance to exhibit a fault.
-	if errors.Is(err, context.Canceled) || (errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+	// Require a confirmed client context match so an upstream/transport-side
+	// context.Canceled while the client is still alive stays failover-eligible.
+	if isClientContextErrorMatch(ctx, c, err) {
 		return err
 	}
 
@@ -124,20 +126,20 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 	}
 
-	// 插件已把请求交给上游时，自动切换账号可能造成重复扣费或重复执行。
-	var pluginErr *PluginTransportError
-	if errors.As(err, &pluginErr) && pluginErr.RequestSent {
-		return err
-	}
-
 	switch classifyUpstreamTransportError(err) {
 	case upstreamTransportReachability:
-		if account != nil && account.Platform == PlatformDeepseek && account.Type == AccountTypeAPIKey &&
-			account.ProxyID == nil && account.Proxy == nil &&
-			(errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused")) {
-			s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, deepSeekDirectConnectionRefusedCooldown)
-		} else {
-			s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportReachabilityCooldown)
+		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
+		// to come back on its own, so reachability failures only fail the attempt
+		// over instead of cooling the whole pool account down. Rejected proxy
+		// credentials are a local configuration fault and still cool down below.
+		if !account.IsPoolMode() {
+			if account != nil && account.Platform == PlatformDeepseek && account.Type == AccountTypeAPIKey &&
+				account.ProxyID == nil && account.Proxy == nil &&
+				(errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused")) {
+				s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, deepSeekDirectConnectionRefusedCooldown)
+			} else {
+				s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportReachabilityCooldown)
+			}
 		}
 	case upstreamTransportProxyAuth:
 		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)

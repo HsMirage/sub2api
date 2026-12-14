@@ -14,8 +14,35 @@ import (
 	"github.com/lib/pq"
 )
 
+type opsSQLQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 type opsRepository struct {
 	db *sql.DB
+	q  opsSQLQuerier
+}
+
+func (r *opsRepository) querier() opsSQLQuerier {
+	if r == nil {
+		return nil
+	}
+	if r.q != nil {
+		return r.q
+	}
+	if r.db != nil {
+		return r.db
+	}
+	return nil
+}
+
+func (r *opsRepository) snapshotTx() (*sql.Tx, bool) {
+	if r == nil || r.q == nil {
+		return nil, false
+	}
+	tx, ok := r.q.(*sql.Tx)
+	return tx, ok && tx != nil
 }
 
 const insertOpsErrorLogSQL = `
@@ -60,10 +87,14 @@ INSERT INTO ops_error_logs (
   api_key_prefix,
   request_headers,
   upstream_request_headers,
-  upstream_response_headers
+  upstream_response_headers,
+  upstream_request_id,
+  duration_ms,
+  provider_error_code,
+  network_error_type
 )`
 
-const opsErrorLogInsertColumnCount = 41
+const opsErrorLogInsertColumnCount = 45
 const opsErrorLogInsertChunkSize = 128
 
 func opsErrorLogValuePlaceholders(base int) string {
@@ -139,17 +170,20 @@ func (r *opsRepository) BatchInsertErrorLogs(ctx context.Context, inputs []*serv
 }
 
 const (
-	opsErrorLogMaxRequestIDLen    = 64
-	opsErrorLogMaxPlatformLen     = 32
-	opsErrorLogMaxModelLen        = 100
-	opsErrorLogMaxPathLen         = 256
-	opsErrorLogMaxErrorPhaseLen   = 32
-	opsErrorLogMaxErrorTypeLen    = 64
-	opsErrorLogMaxSeverityLen     = 8
-	opsErrorLogDefaultSeverity    = "P2"
-	opsErrorLogMaxErrorSourceLen  = 64
-	opsErrorLogMaxErrorOwnerLen   = 32
-	opsErrorLogMaxAPIKeyPrefixLen = 32
+	opsErrorLogMaxRequestIDLen         = 64
+	opsErrorLogMaxPlatformLen          = 32
+	opsErrorLogMaxModelLen             = 100
+	opsErrorLogMaxPathLen              = 256
+	opsErrorLogMaxErrorPhaseLen        = 32
+	opsErrorLogMaxErrorTypeLen         = 64
+	opsErrorLogMaxSeverityLen          = 8
+	opsErrorLogDefaultSeverity         = "P2"
+	opsErrorLogMaxErrorSourceLen       = 64
+	opsErrorLogMaxErrorOwnerLen        = 32
+	opsErrorLogMaxAPIKeyPrefixLen      = 32
+	opsErrorLogMaxUpstreamRequestIDLen = 128
+	opsErrorLogMaxProviderErrorCodeLen = 64
+	opsErrorLogMaxNetworkErrorTypeLen  = 50
 
 	opsSystemLogMaxHostLen      = 255
 	opsSystemLogMaxLevelLen     = 16
@@ -202,6 +236,10 @@ func opsInsertErrorLogArgs(input *service.OpsInsertErrorLogInput) []any {
 		opsNullJSONBHeaderSnapshot(input.RequestHeaders),
 		opsNullJSONBHeaderSnapshot(input.UpstreamRequestHeaders),
 		opsNullJSONBHeaderSnapshot(input.UpstreamResponseHeaders),
+		opsNullStringMax(input.UpstreamRequestID, opsErrorLogMaxUpstreamRequestIDLen),
+		opsNullableIntPointer(input.DurationMs),
+		opsNullStringMax(input.ProviderErrorCode, opsErrorLogMaxProviderErrorCodeLen),
+		opsNullStringMax(input.NetworkErrorType, opsErrorLogMaxNetworkErrorTypeLen),
 	}
 }
 
@@ -289,6 +327,17 @@ func opsErrorLogsOrderBy(filter *service.OpsErrorLogFilter) string {
 	return fmt.Sprintf("%s %s, e.id %s", column, dir, dir)
 }
 
+// opsUpstreamRequestIDSelectExpr 统一列表与详情查询的上游请求 ID 提取口径，
+// 避免列表可见上游 ID 而点进错误详情丢失。
+const opsUpstreamRequestIDSelectExpr = `COALESCE(
+    NULLIF(e.upstream_request_id, ''),
+    NULLIF(e.upstream_response_headers->>'x-request-id', ''),
+    NULLIF(e.upstream_response_headers->>'x-oneapi-request-id', ''),
+    NULLIF(e.upstream_response_headers->>'request-id', ''),
+    NULLIF(e.upstream_request_headers->>'x-request-id', ''),
+    ''
+  )`
+
 func (r *opsRepository) ListErrorLogs(ctx context.Context, filter *service.OpsErrorLogFilter) (*service.OpsErrorLogList, error) {
 	if r == nil || r.db == nil {
 		return nil, fmt.Errorf("nil ops repository")
@@ -346,12 +395,7 @@ SELECT
   COALESCE(u2.email, ''),
   COALESCE(e.client_request_id, ''),
   COALESCE(e.request_id, ''),
-  COALESCE(
-    NULLIF(e.upstream_response_headers->>'x-request-id', ''),
-    NULLIF(e.upstream_response_headers->>'x-oneapi-request-id', ''),
-    NULLIF(e.upstream_request_headers->>'x-request-id', ''),
-    ''
-  ),
+  ` + opsUpstreamRequestIDSelectExpr + `,
   COALESCE(e.error_message, ''),
   e.user_id,
   COALESCE(u.email, ''),
@@ -370,7 +414,10 @@ SELECT
   COALESCE(e.user_agent, ''),
   e.request_type,
   COALESCE(ak.name, ''),
-  ak.deleted_at
+  ak.deleted_at,
+  e.duration_ms,
+  COALESCE(e.provider_error_code, ''),
+  COALESCE(e.network_error_type, '')
 FROM (
   SELECT e.id
   FROM ops_error_logs e
@@ -411,6 +458,7 @@ ORDER BY ` + orderBy
 		var requestType sql.NullInt64
 		var apiKeyName string
 		var apiKeyDeletedAt sql.NullTime
+		var durationMs sql.NullInt64
 		if err := rows.Scan(
 			&item.ID,
 			&item.CreatedAt,
@@ -448,6 +496,9 @@ ORDER BY ` + orderBy
 			&requestType,
 			&apiKeyName,
 			&apiKeyDeletedAt,
+			&durationMs,
+			&item.ProviderErrorCode,
+			&item.NetworkErrorType,
 		); err != nil {
 			return nil, err
 		}
@@ -490,6 +541,10 @@ ORDER BY ` + orderBy
 		}
 		item.APIKeyName = apiKeyName
 		item.APIKeyDeleted = apiKeyDeletedAt.Valid
+		if durationMs.Valid {
+			v := int(durationMs.Int64)
+			item.DurationMs = &v
+		}
 		out = append(out, &item)
 	}
 	if err := rows.Err(); err != nil {
@@ -535,6 +590,7 @@ SELECT
   e.resolved_by_user_id,
   COALESCE(e.client_request_id, ''),
   COALESCE(e.request_id, ''),
+  ` + opsUpstreamRequestIDSelectExpr + `,
   COALESCE(e.error_message, ''),
   COALESCE(e.error_body, ''),
   e.upstream_status_code,
@@ -568,7 +624,10 @@ SELECT
   ak.deleted_at,
   COALESCE(e.request_headers::text, ''),
   COALESCE(e.upstream_request_headers::text, ''),
-  COALESCE(e.upstream_response_headers::text, '')
+  COALESCE(e.upstream_response_headers::text, ''),
+  e.duration_ms,
+  COALESCE(e.provider_error_code, ''),
+  COALESCE(e.network_error_type, '')
 FROM ops_error_logs e
 LEFT JOIN users u ON e.user_id = u.id
 LEFT JOIN accounts a ON e.account_id = a.id
@@ -598,6 +657,7 @@ LIMIT 1`
 	var requestHeadersJSON string
 	var upstreamRequestHeadersJSON string
 	var upstreamResponseHeadersJSON string
+	var detailDurationMs sql.NullInt64
 
 	err := r.db.QueryRowContext(ctx, q, id).Scan(
 		&out.ID,
@@ -615,6 +675,7 @@ LIMIT 1`
 		&resolvedBy,
 		&out.ClientRequestID,
 		&out.RequestID,
+		&out.UpstreamRequestID,
 		&out.Message,
 		&out.ErrorBody,
 		&upstreamStatusCode,
@@ -649,6 +710,9 @@ LIMIT 1`
 		&requestHeadersJSON,
 		&upstreamRequestHeadersJSON,
 		&upstreamResponseHeadersJSON,
+		&detailDurationMs,
+		&out.ProviderErrorCode,
+		&out.NetworkErrorType,
 	)
 	if err != nil {
 		return nil, err
@@ -716,6 +780,10 @@ LIMIT 1`
 	}
 	out.APIKeyName = detailAPIKeyName
 	out.APIKeyDeleted = detailAPIKeyDeletedAt.Valid
+	if detailDurationMs.Valid {
+		v := int(detailDurationMs.Int64)
+		out.DurationMs = &v
+	}
 
 	// Normalize upstream_errors to empty string when stored as JSON null.
 	out.UpstreamErrors = strings.TrimSpace(out.UpstreamErrors)
@@ -1173,6 +1241,10 @@ func buildOpsErrorLogsWhere(filter *service.OpsErrorLogFilter) (string, []any) {
 	if crid := strings.TrimSpace(filter.ClientRequestID); crid != "" {
 		args = append(args, crid)
 		clauses = append(clauses, "COALESCE(e.client_request_id,'') = $"+itoa(len(args)))
+	}
+	if urid := strings.TrimSpace(filter.UpstreamRequestID); urid != "" {
+		args = append(args, urid)
+		clauses = append(clauses, "e.upstream_request_id = $"+itoa(len(args)))
 	}
 
 	if q := strings.TrimSpace(filter.Query); q != "" {

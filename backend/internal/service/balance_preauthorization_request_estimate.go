@@ -112,16 +112,22 @@ func estimateBalancePreauthorizationInputTokens(body []byte) int {
 	if len(body) == 0 {
 		return 0
 	}
-	// The shape-based estimator is shared with the incomplete-request billing
-	// (incomplete_request_usage.go); it returns 0 for a shape it cannot estimate.
-	// The raw variant is kept on purpose: a reserve is a conservative upper bound and
-	// the billing variant folds base64 payloads, which would shrink it.
-	if estimated := estimateRequestInputTokensRaw(body); estimated > 0 {
+	// Use the single-pass structural estimator that folds inline base64 blobs
+	// (screenshots, files, encrypted reasoning payloads) and clamps estimates
+	// against the model's physical context ceiling. Counting raw base64 bytes
+	// via tiktoken BPE both burns seconds of CPU on multimodal requests and
+	// inflates preauthorization holds by 1000x+, causing spurious 429
+	// insufficient_quota rejections for funded accounts.
+	if estimated := estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto); estimated > 0 {
 		return estimated
 	}
 
-	// One token cannot encode fewer than one source byte, so this fallback is
-	// conservative even for an unfamiliar or newly introduced request shape.
+	// Unrecognized request shape fallback: bound oversized opaque payloads by
+	// the model's physical context ceiling while preserving exact byte length
+	// for small unfamiliar shapes.
+	if len(body) >= maxIncompleteInputTokens {
+		return resolveIncompleteInputCapFallback(extractJSONModelFromBody(body))
+	}
 	return len(body)
 }
 

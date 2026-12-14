@@ -24,6 +24,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/repository"
+	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/Wei-Shaw/sub2api/internal/setup"
@@ -58,14 +59,9 @@ func fmtStartup(v any) string {
 	}
 }
 
-func startOptionalBackgroundServices(startPluginManager, startPromptAudit func(context.Context) error) {
+func startOptionalBackgroundServices(startPromptAudit func(context.Context) error) {
 	if service.BackgroundJobsDisabled() {
 		return
-	}
-	if startPluginManager != nil {
-		if err := startPluginManager(context.Background()); err != nil {
-			log.Printf("Plugin manager started in degraded state: %v", err)
-		}
 	}
 	if startPromptAudit != nil {
 		if err := startPromptAudit(context.Background()); err != nil {
@@ -306,15 +302,11 @@ func runMainServer() {
 			}
 		}()
 	}
-	var startPluginManager func(context.Context) error
-	if app.PluginManager != nil {
-		startPluginManager = app.PluginManager.Start
-	}
 	var startPromptAudit func(context.Context) error
 	if app.PromptAudit != nil {
 		startPromptAudit = app.PromptAudit.Start
 	}
-	startOptionalBackgroundServices(startPluginManager, startPromptAudit)
+	startOptionalBackgroundServices(startPromptAudit)
 
 	// 启动服务器
 	go func() {
@@ -340,6 +332,9 @@ func runMainServer() {
 	if err := app.Server.Shutdown(ctx); err != nil {
 		log.Printf("Server forced to shutdown: %v", err)
 	}
+	routerStopCtx, cancelRouterStop := context.WithTimeout(context.Background(), 5*time.Second)
+	server.ShutdownRouterTasks(routerStopCtx)
+	cancelRouterStop()
 
 	log.Println("Server exited")
 }

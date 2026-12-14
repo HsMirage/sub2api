@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	dbaccount "github.com/Wei-Shaw/sub2api/ent/account"
@@ -17,9 +19,11 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+	"golang.org/x/sync/singleflight"
 )
 
-const usageLogSelectColumns = "id, user_id, api_key_id, account_id, request_id, model, requested_model, upstream_model, upstream_response_model, upstream_model_mismatch, group_id, subscription_id, team_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, image_output_tokens, image_output_cost, image_input_tokens, image_input_cost, input_cost, output_cost, cache_creation_cost, cache_read_cost, total_cost, actual_cost, rate_multiplier, account_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, user_agent, ip_address, image_count, image_size, image_input_size, image_output_size, image_size_source, image_size_breakdown, video_count, video_resolution, video_duration_seconds, service_tier, reasoning_effort, requested_reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, long_context_billing_applied, channel_id, model_mapping_chain, billing_tier, billing_mode, account_stats_cost, response_request_id, client_request_id, response_msg_id, upstream_request_id, session_id, native_compaction_v2, service_tier_multiplier, subsite_id, subsite_funding_mode, subsite_bonus_deducted, created_at"
+const usageLogSelectColumns = "id, user_id, api_key_id, account_id, request_id, model, requested_model, upstream_model, upstream_response_model, upstream_model_mismatch, group_id, subscription_id, team_id, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cache_creation_5m_tokens, cache_creation_1h_tokens, image_output_tokens, image_output_cost, image_input_tokens, image_input_cost, input_cost, output_cost, cache_creation_cost, cache_read_cost, total_cost, actual_cost, rate_multiplier, account_rate_multiplier, billing_type, request_type, stream, openai_ws_mode, duration_ms, first_token_ms, user_agent, ip_address, image_count, image_size, image_input_size, image_output_size, image_size_source, image_size_breakdown, video_count, video_resolution, video_duration_seconds, service_tier, reasoning_effort, requested_reasoning_effort, inbound_endpoint, upstream_endpoint, cache_ttl_overridden, long_context_billing_applied, channel_id, model_mapping_chain, billing_tier, billing_mode, account_stats_cost, response_request_id, client_request_id, response_msg_id, upstream_request_id, session_id, native_compaction_v2, service_tier_multiplier, subsite_id, subsite_funding_mode, subsite_bonus_deducted, diag_flags, upstream_status_code, failover_attempts, stop_reason, created_at"
 
 func (r *usageLogRepository) GetByID(ctx context.Context, id int64) (log *service.UsageLog, err error) {
 	query := "SELECT " + usageLogSelectColumns + " FROM usage_logs WHERE id = $1"
@@ -95,14 +99,305 @@ func (r *usageLogRepository) Delete(ctx context.Context, id int64) error {
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters = usagestats.UsageLogFilters
 
+const (
+	userTeamHistoryFalseTTL     = 3 * time.Minute
+	userTeamHistoryTrueTTL      = 5 * time.Minute
+	userTeamHistoryCacheMaxSize = 16384
+	userTeamHistoryRedisPrefix  = "stats:usage:team_hist:v1:"
+	userTeamHistoryQueryTimeout = 1500 * time.Millisecond
+
+	maxSubsiteUsageUserIDs = 2000
+)
+
+type userTeamHistoryCacheKey struct {
+	db     *sql.DB
+	userID int64
+}
+
+type userTeamHistoryCacheEntry struct {
+	hasTeam   bool
+	expiresAt time.Time
+}
+
+type userTeamHistoryCacheStore struct {
+	mu      sync.RWMutex
+	entries map[userTeamHistoryCacheKey]userTeamHistoryCacheEntry
+	sf      singleflight.Group
+}
+
+var sharedUserTeamHistoryCache = &userTeamHistoryCacheStore{
+	entries: make(map[userTeamHistoryCacheKey]userTeamHistoryCacheEntry, 256),
+}
+
+func (c *userTeamHistoryCacheStore) get(key userTeamHistoryCacheKey, now time.Time) (bool, bool) {
+	c.mu.RLock()
+	entry, ok := c.entries[key]
+	c.mu.RUnlock()
+	if !ok || !now.Before(entry.expiresAt) {
+		return false, false
+	}
+	return entry.hasTeam, true
+}
+
+func (c *userTeamHistoryCacheStore) set(key userTeamHistoryCacheKey, hasTeam bool, now time.Time, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[userTeamHistoryCacheKey]userTeamHistoryCacheEntry, 256)
+	}
+	if len(c.entries) >= userTeamHistoryCacheMaxSize {
+		if _, exists := c.entries[key]; !exists {
+			for k, e := range c.entries {
+				if !now.Before(e.expiresAt) {
+					delete(c.entries, k)
+				}
+			}
+			if len(c.entries) >= userTeamHistoryCacheMaxSize {
+				// Evict one arbitrary entry when full of fresh entries.
+				for k := range c.entries {
+					delete(c.entries, k)
+					break
+				}
+			}
+		}
+	}
+	c.entries[key] = userTeamHistoryCacheEntry{
+		hasTeam:   hasTeam,
+		expiresAt: now.Add(ttl),
+	}
+}
+
+// userHasTeamHistory checks whether userID has any team membership or team-scoped API key.
+// Results are cached in-process and in Redis (3m false / 5m true). Fail-safe: on error or
+// non-*sql.DB executors, returns true so callers keep PersonalOnly = true.
+func (r *usageLogRepository) userHasTeamHistory(ctx context.Context, userID int64) bool {
+	if r == nil || r.sql == nil || userID <= 0 {
+		return true
+	}
+	db, ok := r.sql.(*sql.DB)
+	if !ok || db == nil {
+		return true
+	}
+	now := time.Now()
+	localKey := userTeamHistoryCacheKey{db: db, userID: userID}
+	if hasTeam, hit := sharedUserTeamHistoryCache.get(localKey, now); hit {
+		return hasTeam
+	}
+
+	sfKey := fmt.Sprintf("%p:%d", db, userID)
+	val, err, _ := sharedUserTeamHistoryCache.sf.Do(sfKey, func() (any, error) {
+		now := time.Now()
+		if hasTeam, hit := sharedUserTeamHistoryCache.get(localKey, now); hit {
+			return hasTeam, nil
+		}
+		redisKey := userTeamHistoryRedisPrefix + strconv.FormatInt(userID, 10)
+		if r.statsCache != nil {
+			if raw, ok := r.statsCache.get(context.WithoutCancel(ctx), redisKey); ok && len(raw) == 1 {
+				switch raw[0] {
+				case '0':
+					sharedUserTeamHistoryCache.set(localKey, false, now, userTeamHistoryFalseTTL)
+					return false, nil
+				case '1':
+					sharedUserTeamHistoryCache.set(localKey, true, now, userTeamHistoryTrueTTL)
+					return true, nil
+				}
+			}
+		}
+		qCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userTeamHistoryQueryTimeout)
+		defer cancel()
+		var hasTeam bool
+		if err := db.QueryRowContext(qCtx, `
+			SELECT EXISTS (SELECT 1 FROM team_members WHERE user_id = $1 AND deleted_at IS NULL)
+			    OR EXISTS (SELECT 1 FROM api_keys WHERE user_id = $1 AND team_id IS NOT NULL)
+		`, userID).Scan(&hasTeam); err != nil {
+			// Fail-safe: do not cache errors; keep PersonalOnly=true.
+			return true, err
+		}
+		ttl := userTeamHistoryFalseTTL
+		raw := []byte("0")
+		if hasTeam {
+			ttl = userTeamHistoryTrueTTL
+			raw = []byte("1")
+		}
+		sharedUserTeamHistoryCache.set(localKey, hasTeam, now, ttl)
+		if r.statsCache != nil {
+			r.statsCache.set(context.WithoutCancel(ctx), redisKey, raw, ttl)
+		}
+		return hasTeam, nil
+	})
+	if err != nil {
+		return true
+	}
+	if hasTeam, ok := val.(bool); ok {
+		return hasTeam
+	}
+	return true
+}
+
+// resolvePersonalOnlyFilter relaxes PersonalOnly when a user is confirmed to have no team
+// history, allowing both hourly dimension rollups and idx_usage_logs_user_created_dims
+// index-only scans (which omit team_id) to serve personal usage queries.
+func (r *usageLogRepository) resolvePersonalOnlyFilter(ctx context.Context, filters UsageLogFilters) UsageLogFilters {
+	if !filters.PersonalOnly || filters.UserID <= 0 || filters.TeamID != nil {
+		return filters
+	}
+	if !r.userHasTeamHistory(ctx, filters.UserID) {
+		filters.PersonalOnly = false
+	}
+	return filters
+}
+
+func (r *usageLogRepository) subsiteHasBoundAtCutoff(ctx context.Context, subsiteID int64) (bool, error) {
+	if r == nil || r.sql == nil || subsiteID <= 0 {
+		return true, nil
+	}
+	var exists bool
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		"SELECT EXISTS (SELECT 1 FROM users WHERE subsite_id = $1 AND subsite_bound_at IS NOT NULL)",
+		[]any{subsiteID},
+		&exists,
+	)
+	if err != nil {
+		return true, err
+	}
+	return exists, nil
+}
+
+func (r *usageLogRepository) subsiteUserBoundAt(ctx context.Context, subsiteID, userID int64) (sql.NullTime, error) {
+	var boundAt sql.NullTime
+	if r == nil || r.sql == nil || subsiteID <= 0 || userID <= 0 {
+		return boundAt, sql.ErrNoRows
+	}
+	err := scanSingleRow(
+		ctx,
+		r.sql,
+		"SELECT subsite_bound_at FROM users WHERE id = $1 AND subsite_id = $2",
+		[]any{userID, subsiteID},
+		&boundAt,
+	)
+	return boundAt, err
+}
+
+// resolveSubsiteUsageUserIDs loads up to maxSubsiteUsageUserIDs+1 user IDs belonging to
+// subsiteID (including soft-deleted users so historical usage remains reconcilable),
+// along with whether any member carries a non-NULL subsite_bound_at cutoff.
+// When the subsite has <= 2000 users, callers filter usage_logs with user_id = ANY($N) to
+// hit idx_usage_logs_user_created_dims; if hasBoundAt is true, callers ALSO enforce the
+// per-user (u.subsite_bound_at IS NULL OR created_at >= u.subsite_bound_at) cutoff via EXISTS.
+// Returns (userIDs, isEmpty, useUserIDList, hasBoundAt). On error or >2000 users,
+// useUserIDList=false and hasBoundAt is checked via EXISTS (fail-closed true on error)
+// so callers never bypass subsite_bound_at cutoffs on large subsites.
+func (r *usageLogRepository) resolveSubsiteUsageUserIDs(ctx context.Context, subsiteID int64) ([]int64, bool, bool, bool) {
+	if r == nil || r.sql == nil || subsiteID <= 0 {
+		return nil, false, false, true
+	}
+	if _, ok := r.sql.(*sql.DB); !ok {
+		return nil, false, false, true
+	}
+	rows, err := r.sql.QueryContext(ctx, "SELECT id, subsite_bound_at FROM users WHERE subsite_id = $1 LIMIT $2", subsiteID, maxSubsiteUsageUserIDs+1)
+	if err != nil {
+		return nil, false, false, true
+	}
+	ids := make([]int64, 0, 64)
+	hasBoundAt := false
+	overflow := false
+	for rows.Next() {
+		var (
+			id      int64
+			boundAt sql.NullTime
+		)
+		if err := rows.Scan(&id, &boundAt); err != nil {
+			_ = rows.Close()
+			return nil, false, false, true
+		}
+		if boundAt.Valid {
+			hasBoundAt = true
+		}
+		ids = append(ids, id)
+		if len(ids) > maxSubsiteUsageUserIDs {
+			overflow = true
+			break
+		}
+	}
+	if !overflow {
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, false, false, true
+		}
+	}
+	_ = rows.Close()
+	if overflow {
+		// On >2000 users, raw callers fall back to EXISTS (which enforces u.subsite_bound_at
+		// directly), so return hasBoundAt=true conservatively without an extra DB roundtrip.
+		return nil, false, false, true
+	}
+	if len(ids) == 0 {
+		return nil, true, true, false
+	}
+	return ids, false, true, hasBoundAt
+}
+
+// appendSubsiteUsageUserCondition appends the subsite membership predicate for usage_logs
+// (optionally aliased by tableAlias, e.g. "ul"). When any subsite member has a non-NULL
+// subsite_bound_at cutoff (or when falling back to EXISTS), historical main-site rows with
+// created_at < u.subsite_bound_at are strictly excluded.
+func appendSubsiteUsageUserCondition(conditions []string, args []any, tableAlias string, subsiteID int64, userID int64, subsiteUserIDs []int64, hasBoundAt bool) ([]string, []any) {
+	colPrefix := ""
+	existsRefPrefix := "usage_logs."
+	if tableAlias != "" {
+		colPrefix = tableAlias + "."
+		existsRefPrefix = tableAlias + "."
+	}
+	if userID == 0 && len(subsiteUserIDs) > 0 {
+		conditions = append(conditions, fmt.Sprintf("%suser_id = ANY($%d)", colPrefix, len(args)+1))
+		args = append(args, pq.Array(subsiteUserIDs))
+		if !hasBoundAt {
+			return conditions, args
+		}
+	}
+	conditions = append(conditions, fmt.Sprintf(
+		"EXISTS (SELECT 1 FROM users u WHERE u.id = %suser_id AND u.subsite_id = $%d AND (u.subsite_bound_at IS NULL OR %screated_at >= u.subsite_bound_at))",
+		existsRefPrefix, len(args)+1, existsRefPrefix,
+	))
+	args = append(args, subsiteID)
+	return conditions, args
+}
+
 // ListWithFilters lists usage logs with optional filters (for admin)
 func (r *usageLogRepository) ListWithFilters(ctx context.Context, params pagination.PaginationParams, filters UsageLogFilters) ([]service.UsageLog, *pagination.PaginationResult, error) {
+	filters = r.resolvePersonalOnlyFilter(ctx, filters)
+
 	conditions := make([]string, 0, 9)
 	args := make([]any, 0, 9)
 
 	if filters.UserID > 0 {
 		conditions = append(conditions, fmt.Sprintf("user_id = $%d", len(args)+1))
 		args = append(args, filters.UserID)
+	}
+	if filters.UserSubsiteID > 0 {
+		var (
+			subsiteUserIDs []int64
+			hasBoundAt     bool
+		)
+		if filters.UserID == 0 {
+			if ids, isEmpty, useList, boundAt := r.resolveSubsiteUsageUserIDs(ctx, filters.UserSubsiteID); useList {
+				if isEmpty {
+					if filters.CursorMode || filters.Cursor != nil {
+						return []service.UsageLog{}, &pagination.PaginationResult{
+							Page:     1,
+							PageSize: params.Limit(),
+							HasMore:  false,
+						}, nil
+					}
+					return []service.UsageLog{}, paginationResultFromTotal(0, params), nil
+				}
+				subsiteUserIDs = ids
+				hasBoundAt = boundAt
+			}
+		}
+		conditions, args = appendSubsiteUsageUserCondition(conditions, args, "", filters.UserSubsiteID, filters.UserID, subsiteUserIDs, hasBoundAt)
 	}
 	if filters.TeamID != nil && *filters.TeamID > 0 {
 		conditions = append(conditions, fmt.Sprintf("team_id = $%d", len(args)+1))
@@ -147,7 +442,7 @@ func (r *usageLogRepository) ListWithFilters(ctx context.Context, params paginat
 	// Entity-scoped indexes are ordered by (entity_id, created_at), not (entity_id, id).
 	// Falling back to created_at DESC prevents an unindexed full sort on millions of rows
 	// when a caller passes an empty or unknown sort_by.
-	preferCreatedAt := filters.UserID > 0 || filters.APIKeyID > 0 || filters.AccountID > 0 || filters.GroupID > 0 || (filters.TeamID != nil && *filters.TeamID > 0)
+	preferCreatedAt := filters.UserID > 0 || filters.APIKeyID > 0 || filters.AccountID > 0 || filters.GroupID > 0 || (filters.TeamID != nil && *filters.TeamID > 0) || filters.UserSubsiteID > 0
 	var (
 		logs []service.UsageLog
 		page *pagination.PaginationResult
@@ -262,18 +557,33 @@ func shouldUseFastUsageLogTotal(filters UsageLogFilters) bool {
 		return false
 	}
 	// 强选择过滤下记录集通常较小，保留精确总数。
-	return filters.UserID == 0 && filters.APIKeyID == 0 && filters.AccountID == 0 && (filters.TeamID == nil || *filters.TeamID == 0)
+	return filters.UserID == 0 && filters.UserSubsiteID == 0 && filters.APIKeyID == 0 && filters.AccountID == 0 && (filters.TeamID == nil || *filters.TeamID == 0)
 }
 
-// usageListTotalCacheExtra is the identity of one list total: the WHERE text and its arguments, with times in a
-// fixed form so equal windows always produce the same key.
+// usageListTotalCacheExtra is the identity of one list total: the WHERE text and its arguments, with times
+// truncated to a cache bucket (1m for hot ranges, 5m for multi-day ranges) so dynamic rolling timestamps share keys.
 func usageListTotalCacheExtra(whereClause string, args []any) string {
+	bucket := time.Minute
+	var minT, maxT time.Time
+	for _, arg := range args {
+		if t, ok := arg.(time.Time); ok {
+			if minT.IsZero() || t.Before(minT) {
+				minT = t
+			}
+			if maxT.IsZero() || t.After(maxT) {
+				maxT = t
+			}
+		}
+	}
+	if !minT.IsZero() && maxT.Sub(minT) > 24*time.Hour {
+		bucket = 5 * time.Minute
+	}
 	parts := make([]string, 0, len(args)+1)
 	parts = append(parts, whereClause)
 	for _, arg := range args {
 		switch v := arg.(type) {
 		case time.Time:
-			parts = append(parts, v.UTC().Format(time.RFC3339Nano))
+			parts = append(parts, v.UTC().Truncate(bucket).Format(time.RFC3339))
 		default:
 			parts = append(parts, fmt.Sprint(v))
 		}
@@ -935,10 +1245,14 @@ func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ..
 		subsiteID                 sql.NullInt64
 		subsiteFundingMode        sql.NullString
 		subsiteBonusDeducted      float64
+		diagFlags                 sql.NullInt16
+		upstreamStatusCode        sql.NullInt16
+		failoverAttempts          sql.NullInt16
+		stopReason                sql.NullString
 		createdAt                 time.Time
 	)
 
-	dest := make([]any, 0, 71+len(extraDest))
+	dest := make([]any, 0, 75+len(extraDest))
 	dest = append(dest,
 		&id,
 		&userID,
@@ -1010,6 +1324,10 @@ func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ..
 		&subsiteID,
 		&subsiteFundingMode,
 		&subsiteBonusDeducted,
+		&diagFlags,
+		&upstreamStatusCode,
+		&failoverAttempts,
+		&stopReason,
 		&createdAt,
 	)
 	dest = append(dest, extraDest...)
@@ -1157,6 +1475,21 @@ func scanUsageLogWithExtra(scanner interface{ Scan(...any) error }, extraDest ..
 		log.SubsiteFundingMode = &value
 	}
 	log.SubsiteBonusDeducted = subsiteBonusDeducted
+	if diagFlags.Valid {
+		log.DiagFlags = diagFlags.Int16
+	}
+	if upstreamStatusCode.Valid {
+		value := upstreamStatusCode.Int16
+		log.UpstreamStatusCode = &value
+	}
+	if failoverAttempts.Valid {
+		value := failoverAttempts.Int16
+		log.FailoverAttempts = &value
+	}
+	if stopReason.Valid {
+		value := stopReason.String
+		log.StopReason = &value
+	}
 	if accountStatsCost.Valid {
 		log.AccountStatsCost = &accountStatsCost.Float64
 	}
@@ -1191,6 +1524,24 @@ func nullInt(v *int) sql.NullInt64 {
 		return sql.NullInt64{}
 	}
 	return sql.NullInt64{Int64: int64(*v), Valid: true}
+}
+
+func nullInt16(v *int16) sql.NullInt16 {
+	if v == nil {
+		return sql.NullInt16{}
+	}
+	return sql.NullInt16{Int16: *v, Valid: true}
+}
+
+func nullTruncatedString(v *string, maxBytes int) sql.NullString {
+	if v == nil {
+		return sql.NullString{}
+	}
+	s := truncateZeroDiagCol(*v, maxBytes)
+	if s == "" {
+		return sql.NullString{}
+	}
+	return sql.NullString{String: s, Valid: true}
 }
 
 func nullFloat64Ptr(v sql.NullFloat64) *float64 {

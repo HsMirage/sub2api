@@ -153,6 +153,31 @@ func IsOpenAIStreamSSEKeepaliveArmed(c *gin.Context) bool {
 	return k.gateUntilUpstream && k.started
 }
 
+// TryDisarmOpenAIStreamSSEKeepalive atomically clears k.upstreamReady when the
+// gated pre-header keepalive has not yet emitted any bytes to the client.
+// Returns true if failover is safe and keepalive has been re-gated for the next
+// attempt, or false if a gated keepalive frame was already committed.
+func TryDisarmOpenAIStreamSSEKeepalive(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
+	v, ok := c.Get(openAICompactSSEKeepaliveKey)
+	if !ok {
+		return true
+	}
+	k, ok := v.(*openAICompactSSEKeepalive)
+	if !ok || k == nil {
+		return true
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.gateUntilUpstream && k.started {
+		return false
+	}
+	k.upstreamReady = false
+	return true
+}
+
 func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration, enabled bool) func() {
 	if c == nil || c.Writer == nil || interval <= 0 || !enabled {
 		return func() {}
@@ -352,10 +377,15 @@ func OpenAICompactKeepaliveAdjustedWrittenSize(c *gin.Context) int {
 	compactKeepaliveBytes := 0
 	if value, ok := c.Get(openAICompactSSEKeepaliveKey); ok {
 		if k, valid := value.(*openAICompactSSEKeepalive); valid && k != nil {
-			k.mu.Lock()
-			size = k.writer.Size()
-			compactKeepaliveBytes = k.accounting.load()
-			k.mu.Unlock()
+			if k.stoppedAtomic.Load() {
+				size = k.writer.Size()
+				compactKeepaliveBytes = k.accounting.load()
+			} else {
+				k.mu.Lock()
+				size = k.writer.Size()
+				compactKeepaliveBytes = k.accounting.load()
+				k.mu.Unlock()
+			}
 		}
 	}
 	if size < 0 {
@@ -396,7 +426,7 @@ type openAICompactKeepaliveWriter struct {
 // suspend 停拍心跳；幂等。任何响应构造（含 Header 访问——写响应必先操作
 // 响应头）都视为请求侧接管 ResponseWriter。
 func (w *openAICompactKeepaliveWriter) suspend() {
-	if w.k == nil {
+	if w.k == nil || w.k.stoppedAtomic.Load() {
 		return
 	}
 	w.k.Stop()
@@ -477,6 +507,9 @@ func (w *openAICompactKeepaliveWriter) Status() int {
 	if w.k == nil || w.ResponseWriter == nil {
 		return 0
 	}
+	if w.k.stoppedAtomic.Load() {
+		return w.ResponseWriter.Status()
+	}
 	w.k.mu.Lock()
 	defer w.k.mu.Unlock()
 	return w.ResponseWriter.Status()
@@ -486,6 +519,9 @@ func (w *openAICompactKeepaliveWriter) Size() int {
 	if w.k == nil || w.ResponseWriter == nil {
 		return 0
 	}
+	if w.k.stoppedAtomic.Load() {
+		return w.ResponseWriter.Size()
+	}
 	w.k.mu.Lock()
 	defer w.k.mu.Unlock()
 	return w.ResponseWriter.Size()
@@ -494,6 +530,9 @@ func (w *openAICompactKeepaliveWriter) Size() int {
 func (w *openAICompactKeepaliveWriter) Written() bool {
 	if w.k == nil || w.ResponseWriter == nil {
 		return false
+	}
+	if w.k.stoppedAtomic.Load() {
+		return w.ResponseWriter.Written()
 	}
 	w.k.mu.Lock()
 	defer w.k.mu.Unlock()

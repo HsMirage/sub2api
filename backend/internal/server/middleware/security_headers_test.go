@@ -1,7 +1,9 @@
 package middleware
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -96,6 +98,10 @@ func TestSecurityHeaders(t *testing.T) {
 		assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
 		assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 		assert.Equal(t, "strict-origin-when-cross-origin", w.Header().Get("Referrer-Policy"))
+		assert.Equal(t, "geolocation=(), camera=(), usb=()", w.Header().Get("Permissions-Policy"))
+		assert.NotContains(t, w.Header().Get("Permissions-Policy"), "microphone")
+		assert.NotContains(t, w.Header().Get("Permissions-Policy"), "payment")
+		assert.NotContains(t, w.Header().Get("Permissions-Policy"), "publickey-credentials")
 	})
 
 	t.Run("csp_disabled_no_csp_header", func(t *testing.T) {
@@ -152,24 +158,103 @@ func TestSecurityHeaders(t *testing.T) {
 		assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 	})
 
-	t.Run("api_route_skips_csp_nonce_generation", func(t *testing.T) {
+	t.Run("api_route_skips_csp_nonce_generation_and_sets_compact_csp", func(t *testing.T) {
 		cfg := config.CSPConfig{
 			Enabled: true,
 			Policy:  "default-src 'self'; script-src 'self' __CSP_NONCE__",
 		}
 		middleware := SecurityHeaders(cfg, nil)
 
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodPost, "/v1/messages"},
+			{http.MethodGet, "/api/v1/users"},
+			{http.MethodPost, "/api/v1/auth/logout"},
+			{http.MethodGet, "/videos/vid_1/content"},
+			{http.MethodPost, "/messages"},
+			{http.MethodPost, "/chat/completions"},
+			{http.MethodGet, "/models"},
+			{http.MethodPost, "/backend-api/codex/responses"},
+			{http.MethodPost, "/anthropic/v1/messages"},
+			{http.MethodPost, "/embeddings"},
+			{http.MethodPost, "/web_search"},
+		} {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(tc.method, tc.path, nil)
+
+			middleware(c)
+
+			assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"), tc.path)
+			assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"), tc.path)
+			assert.Equal(t, "strict-origin-when-cross-origin", w.Header().Get("Referrer-Policy"), tc.path)
+			assert.Equal(t, "geolocation=(), camera=(), usb=()", w.Header().Get("Permissions-Policy"), tc.path)
+			assert.Equal(t, "default-src 'none'; frame-ancestors 'none'", w.Header().Get("Content-Security-Policy"), tc.path)
+			assert.Empty(t, GetNonceFromContext(c), tc.path)
+		}
+	})
+
+	t.Run("api_route_omits_csp_when_disabled", func(t *testing.T) {
+		cfg := config.CSPConfig{Enabled: false}
+		middleware := SecurityHeaders(cfg, nil)
+
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
 
 		middleware(c)
 
-		assert.Equal(t, "nosniff", w.Header().Get("X-Content-Type-Options"))
-		assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
-		assert.Equal(t, "strict-origin-when-cross-origin", w.Header().Get("Referrer-Policy"))
 		assert.Empty(t, w.Header().Get("Content-Security-Policy"))
+		assert.Equal(t, "geolocation=(), camera=(), usb=()", w.Header().Get("Permissions-Policy"))
+	})
+
+	t.Run("nonce_generation_failure_fails_closed_without_unsafe_inline", func(t *testing.T) {
+		orig := generateNonceFunc
+		generateNonceFunc = func() (string, error) {
+			return "", errors.New("entropy unavailable")
+		}
+		t.Cleanup(func() {
+			generateNonceFunc = orig
+		})
+
+		cfg := config.CSPConfig{
+			Enabled: true,
+			Policy:  "default-src 'self'; script-src 'self' __CSP_NONCE__; style-src 'self'; frame-ancestors 'none'",
+		}
+		middleware := SecurityHeaders(cfg, nil)
+
+		// Normal page: fails closed without 'unsafe-inline', retains frame-ancestors 'none'.
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		middleware(c)
+
+		csp := w.Header().Get("Content-Security-Policy")
+		assert.NotEmpty(t, csp)
+		assert.NotContains(t, csp, "'unsafe-inline'")
+		assert.NotContains(t, csp, NonceTemplate)
+		assert.NotContains(t, csp, "'nonce-")
+		assert.Equal(t, 1, countDirectiveValue(csp, "script-src", "'self'"))
+		assert.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
 		assert.Empty(t, GetNonceFromContext(c))
+
+		// Same-origin embed page (/canvas/): fails closed without 'unsafe-inline', keeps frame-ancestors 'self'.
+		wCanvas := httptest.NewRecorder()
+		cCanvas, _ := gin.CreateTestContext(wCanvas)
+		cCanvas.Request = httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+		middleware(cCanvas)
+
+		canvasCSP := wCanvas.Header().Get("Content-Security-Policy")
+		assert.NotContains(t, canvasCSP, "'unsafe-inline'")
+		assert.NotContains(t, canvasCSP, NonceTemplate)
+		assert.Equal(t, 1, countDirectiveValue(canvasCSP, "frame-ancestors", "'self'"))
+		assert.Empty(t, GetNonceFromContext(cCanvas))
+
+		// Directive with only __CSP_NONCE__ fails closed to 'none' rather than empty directive.
+		stripped := stripCSPNoncePlaceholder("default-src 'self'; script-src __CSP_NONCE__")
+		assert.Equal(t, "default-src 'self'; script-src 'none'", stripped)
 	})
 
 	t.Run("canvas_allows_same_origin_embed", func(t *testing.T) {
@@ -421,6 +506,32 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 			assert.Equal(t, 1, countDirectiveValue(config.DefaultCSPPolicy, required.directive, required.value),
 				"DefaultCSPPolicy 缺少 %s %s", required.directive, required.value)
 		}
+		assert.NotContains(t, config.DefaultCSPPolicy, AirwallexDemoStaticDomain)
+		assert.NotContains(t, config.DefaultCSPPolicy, AirwallexDemoCheckoutDomain)
+	})
+
+	t.Run("empty_policy_omits_airwallex_demo_domains_while_explicit_policy_preserves_them", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		rDefault := gin.New()
+		rDefault.Use(SecurityHeaders(config.CSPConfig{Enabled: true, Policy: ""}, nil))
+		rDefault.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+		wDefault := httptest.NewRecorder()
+		rDefault.ServeHTTP(wDefault, httptest.NewRequest(http.MethodGet, "/", nil))
+		defaultCSP := wDefault.Header().Get("Content-Security-Policy")
+		assert.Contains(t, defaultCSP, AirwallexStaticDomain)
+		assert.Contains(t, defaultCSP, AirwallexCheckoutDomain)
+		assert.NotContains(t, defaultCSP, AirwallexDemoStaticDomain)
+		assert.NotContains(t, defaultCSP, AirwallexDemoCheckoutDomain)
+
+		explicit := "default-src 'self'; script-src 'self' __CSP_NONCE__ " + AirwallexDemoStaticDomain + "; frame-src 'self' " + AirwallexDemoCheckoutDomain
+		rExplicit := gin.New()
+		rExplicit.Use(SecurityHeaders(config.CSPConfig{Enabled: true, Policy: explicit}, nil))
+		rExplicit.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "ok") })
+		wExplicit := httptest.NewRecorder()
+		rExplicit.ServeHTTP(wExplicit, httptest.NewRequest(http.MethodGet, "/", nil))
+		explicitCSP := wExplicit.Header().Get("Content-Security-Policy")
+		assert.Contains(t, explicitCSP, AirwallexDemoStaticDomain)
+		assert.Contains(t, explicitCSP, AirwallexDemoCheckoutDomain)
 	})
 
 	t.Run("handles_policy_without_script_src", func(t *testing.T) {
@@ -441,21 +552,21 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Contains(t, enhanced, "'nonce-existing'")
 	})
 
-	t.Run("adds_airwallex_domains_for_payment_sdk", func(t *testing.T) {
+	t.Run("adds_production_airwallex_domains_without_demo_domains", func(t *testing.T) {
 		policy := "default-src 'self'; script-src 'self' __CSP_NONCE__; style-src 'self'; frame-src 'self'"
 		enhanced := enhanceCSPPolicy(policy)
 
 		assert.Contains(t, enhanced, "script-src 'self' __CSP_NONCE__")
 		assert.Contains(t, enhanced, AirwallexStaticDomain)
 		assert.Contains(t, enhanced, AirwallexCheckoutDomain)
-		assert.Contains(t, enhanced, AirwallexDemoStaticDomain)
-		assert.Contains(t, enhanced, AirwallexDemoCheckoutDomain)
+		assert.NotContains(t, enhanced, AirwallexDemoStaticDomain)
+		assert.NotContains(t, enhanced, AirwallexDemoCheckoutDomain)
 		assert.Contains(t, enhanced, "style-src 'self'")
 		assert.Contains(t, enhanced, "frame-src 'self'")
 	})
 
 	t.Run("does_not_duplicate_airwallex_domains", func(t *testing.T) {
-		policy := "default-src 'self'; script-src 'self' https://static.airwallex.com https://static-demo.airwallex.com; frame-src https://checkout.airwallex.com https://checkout-demo.airwallex.com"
+		policy := "default-src 'self'; script-src 'self' https://static.airwallex.com; frame-src https://checkout.airwallex.com"
 		enhanced := enhanceCSPPolicy(policy)
 
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "script-src", AirwallexStaticDomain))
@@ -463,11 +574,11 @@ func TestEnhanceCSPPolicy(t *testing.T) {
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "style-src", AirwallexStaticDomain))
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "style-src", AirwallexCheckoutDomain))
 		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", AirwallexCheckoutDomain))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "script-src", AirwallexDemoStaticDomain))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "script-src", AirwallexDemoCheckoutDomain))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "style-src", AirwallexDemoStaticDomain))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "style-src", AirwallexDemoCheckoutDomain))
-		assert.Equal(t, 1, countDirectiveValue(enhanced, "frame-src", AirwallexDemoCheckoutDomain))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "script-src", AirwallexDemoStaticDomain))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "script-src", AirwallexDemoCheckoutDomain))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "style-src", AirwallexDemoStaticDomain))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "style-src", AirwallexDemoCheckoutDomain))
+		assert.Equal(t, 0, countDirectiveValue(enhanced, "frame-src", AirwallexDemoCheckoutDomain))
 	})
 }
 
@@ -599,6 +710,45 @@ func TestSecurityHeaders_SkipsMainSiteFrameSrcOriginsOnSubsites(t *testing.T) {
 	require.NotEmpty(t, subCSP)
 	require.NotContains(t, subCSP, "https://pay.main-site.test")
 	require.NotContains(t, subCSP, "https://docs.main-site.test")
+}
+
+func TestSecurityHeaders_CanvasEmbedDeniedOnSubsiteAndWhenAIToolsDisabled(t *testing.T) {
+	cfg := config.CSPConfig{Enabled: true, Policy: ""}
+
+	t.Run("active_subsite_keeps_deny_on_canvas", func(t *testing.T) {
+		mw := SecurityHeaders(cfg, nil)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		req := httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+		tenant := &service.SubsiteTenant{
+			ID:           15,
+			Status:       service.SubsiteStatusActive,
+			Domain:       "sub.example.test",
+			DomainStatus: service.SubsiteDomainStatusActive,
+		}
+		req = req.WithContext(service.WithSubsiteTenant(req.Context(), tenant))
+		c.Request = req
+		c.Set(SubsiteTenantContextKey, tenant)
+
+		mw(c)
+		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+	})
+
+	t.Run("ai_tools_disabled_keeps_deny_on_canvas", func(t *testing.T) {
+		mw := SecurityHeaders(cfg, nil, WithAIToolsEnabledCheck(func(context.Context) bool { return false }))
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/canvas/", nil)
+
+		mw(c)
+		require.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-ancestors", "'none'"))
+		require.Equal(t, 0, countDirectiveValue(csp, "frame-ancestors", "'self'"))
+	})
 }
 
 // Benchmark tests

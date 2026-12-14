@@ -110,6 +110,10 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			sqlmock.AnyArg(), // subsite_id
 			sqlmock.AnyArg(), // subsite_funding_mode
 			sqlmock.AnyArg(), // subsite_bonus_deducted
+			sqlmock.AnyArg(), // diag_flags
+			sqlmock.AnyArg(), // upstream_status_code
+			sqlmock.AnyArg(), // failover_attempts
+			sqlmock.AnyArg(), // stop_reason
 			createdAt,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
@@ -213,6 +217,10 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			sqlmock.AnyArg(), // subsite_id
 			sqlmock.AnyArg(), // subsite_funding_mode
 			sqlmock.AnyArg(), // subsite_bonus_deducted
+			sqlmock.AnyArg(), // diag_flags
+			sqlmock.AnyArg(), // upstream_status_code
+			sqlmock.AnyArg(), // failover_attempts
+			sqlmock.AnyArg(), // stop_reason
 			createdAt,
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
@@ -255,12 +263,13 @@ func TestExecUsageLogInsertNoResult_PersistsRequestedModel(t *testing.T) {
 		CreatedAt:      time.Date(2025, 1, 4, 12, 0, 0, 0, time.UTC),
 	})
 
-	mock.ExpectExec("INSERT INTO usage_logs").
+	mock.ExpectQuery("INSERT INTO usage_logs").
 		WithArgs(anySliceToDriverValues(prepared.args)...).
-		WillReturnResult(sqlmock.NewResult(0, 1))
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(77)))
 
-	err := execUsageLogInsertNoResult(context.Background(), db, prepared)
+	id, err := execUsageLogInsertNoResult(context.Background(), db, prepared)
 	require.NoError(t, err)
+	require.Equal(t, int64(77), id)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -294,8 +303,8 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	prepared := prepareUsageLogInsert(log)
 
 	require.Len(t, prepared.args, len(usageLogInsertArgTypes))
-	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-6])
-	require.Equal(t, true, prepared.args[len(prepared.args)-6])
+	require.Equal(t, "boolean", usageLogInsertArgTypes[len(usageLogInsertArgTypes)-10])
+	require.Equal(t, true, prepared.args[len(prepared.args)-10])
 	require.Equal(t, int16(service.RequestTypeStream), prepared.args[31])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
@@ -324,6 +333,34 @@ func TestPrepareUsageLogInsert_ClaudeRefusalKeepsStreamFlag(t *testing.T) {
 		require.Equal(t, stream, prepared.args[32], "拒答不覆盖真实 stream 字段")
 		require.Equal(t, false, prepared.args[33])
 		require.Equal(t, service.RequestTypeClaudeRefusal, log.RequestType)
+	}
+}
+
+func TestPrepareUsageLogInsert_UpstreamZeroOutputKeepsStreamFlag(t *testing.T) {
+	upstreamID := "oneapi-zero-insert"
+	for _, stream := range []bool{true, false} {
+		log := &service.UsageLog{
+			UserID:            1,
+			APIKeyID:          2,
+			AccountID:         3,
+			RequestID:         "req-upstream-zero-output",
+			UpstreamRequestID: &upstreamID,
+			Model:             "claude-sonnet-4",
+			RequestedModel:    "claude-sonnet-4",
+			InputTokens:       500,
+			OutputTokens:      0,
+			RequestType:       service.RequestTypeUpstreamZeroOutput,
+			Stream:            stream,
+			CreatedAt:         time.Date(2025, 1, 5, 14, 0, 0, 0, time.UTC),
+		}
+
+		prepared := prepareUsageLogInsert(log)
+
+		require.Len(t, prepared.args, len(usageLogInsertArgTypes))
+		require.Equal(t, int16(service.RequestTypeUpstreamZeroOutput), prepared.args[31], "request_type 入库值是 7")
+		require.Equal(t, stream, prepared.args[32], "上游零输出不覆盖真实 stream 字段")
+		require.Equal(t, false, prepared.args[33])
+		require.Equal(t, service.RequestTypeUpstreamZeroOutput, log.RequestType)
 	}
 }
 
@@ -954,6 +991,13 @@ func TestBuildRequestTypeFilterConditionLegacyFallback(t *testing.T) {
 			wantArg:   int16(service.RequestTypeClaudeRefusal),
 		},
 		{
+			// 上游零输出是显式类型，没有 legacy 推导：只按 request_type 精确匹配，不能顺带命中 request_type=0 的旧行。
+			name:      "upstream_zero_output_exact_match",
+			request:   int16(service.RequestTypeUpstreamZeroOutput),
+			wantWhere: "request_type = $3",
+			wantArg:   int16(service.RequestTypeUpstreamZeroOutput),
+		},
+		{
 			name:      "invalid_request_type_normalized_to_unknown",
 			request:   int16(99),
 			wantWhere: "request_type = $3",
@@ -1050,6 +1094,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1144,6 +1192,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1215,6 +1267,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1287,6 +1343,10 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullInt64{},   // subsite_id
 			sql.NullString{},  // subsite_funding_mode
 			0.0,               // subsite_bonus_deducted
+			sql.NullInt16{},   // diag_flags
+			sql.NullInt16{},   // upstream_status_code
+			sql.NullInt16{},   // failover_attempts
+			sql.NullString{},  // stop_reason
 			now,
 		}})
 		require.NoError(t, err)
@@ -1294,4 +1354,75 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		require.Equal(t, "priority", *log.ServiceTier)
 	})
 
+}
+
+func TestUsageLogRepositoryGetModelStatsAccountFilterKeepsActualCost(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	accountID := int64(42)
+
+	mock.ExpectQuery("COALESCE\\(SUM\\(actual_cost\\), 0\\) as actual_cost,\\s+COALESCE\\(SUM\\(COALESCE\\(account_stats_cost, total_cost\\) \\* COALESCE\\(account_rate_multiplier, 1\\)\\), 0\\) as account_cost").
+		WithArgs(start, end, accountID).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"model", "requests", "input_tokens", "output_tokens",
+			"cache_creation_tokens", "cache_read_tokens", "total_tokens",
+			"cost", "actual_cost", "account_cost",
+		}).AddRow("gemini-4-argon", int64(3), int64(10), int64(20), int64(0), int64(0), int64(30), 6.0, 2.4, 0.9))
+
+	results, err := repo.GetModelStatsWithUsageFiltersBySource(context.Background(), start, end, usagestats.UsageLogFilters{AccountID: accountID}, usagestats.ModelSourceRequested)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, 2.4, results[0].ActualCost)
+	require.Equal(t, 0.9, results[0].AccountCost)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageLogRepositoryGetEndpointStatsAccountFilterKeepsActualCost(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	accountID := int64(42)
+
+	mock.ExpectQuery("COALESCE\\(SUM\\(actual_cost\\), 0\\) as actual_cost,\\s+COALESCE\\(SUM\\(COALESCE\\(account_stats_cost, total_cost\\) \\* COALESCE\\(account_rate_multiplier, 1\\)\\), 0\\) as account_cost").
+		WithArgs(start, end, accountID).
+		WillReturnRows(sqlmock.NewRows([]string{"endpoint", "requests", "total_tokens", "cost", "actual_cost", "account_cost"}).
+			AddRow("/v1beta/models", int64(3), int64(30), 6.0, 2.4, 0.9))
+
+	results, err := repo.GetEndpointStatsWithFilters(context.Background(), start, end, 0, 0, accountID, 0, "", nil, nil, nil)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, 2.4, results[0].ActualCost)
+	require.Equal(t, 0.9, results[0].AccountCost)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestUsageLogRepositoryGetStatsEndpointsScopeAccountFilterKeepsActualCost(t *testing.T) {
+	db, mock := newSQLMock(t)
+	repo := &usageLogRepository{sql: db}
+
+	start := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := start.Add(24 * time.Hour)
+	accountID := int64(42)
+
+	mock.ExpectQuery("COALESCE\\(SUM\\(actual_cost\\), 0\\) AS actual_cost,\\s+COALESCE\\(SUM\\(COALESCE\\(account_stats_cost, total_cost\\) \\* COALESCE\\(account_rate_multiplier, 1\\)\\), 0\\) AS account_cost").
+		WithArgs(accountID, start, end).
+		WillReturnRows(sqlmock.NewRows([]string{"endpoint", "requests", "total_tokens", "cost", "actual_cost", "account_cost"}).
+			AddRow("/v1/messages", int64(5), int64(50), 10.0, 3.5, 1.2))
+
+	stats, err := repo.getStatsWithFiltersRaw(context.Background(), usagestats.UsageLogFilters{
+		AccountID:  accountID,
+		StartTime:  &start,
+		EndTime:    &end,
+		StatsScope: usagestats.StatsScopeEndpoints,
+	})
+	require.NoError(t, err)
+	require.Len(t, stats.Endpoints, 1)
+	require.Equal(t, 3.5, stats.Endpoints[0].ActualCost)
+	require.Equal(t, 1.2, stats.Endpoints[0].AccountCost)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

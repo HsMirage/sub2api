@@ -107,7 +107,15 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	respBody []byte,
 	upstreamMsg string,
 	upstreamModel string,
+	extraBillingModels ...string,
 ) *UpstreamFailoverError {
+	billingModel := upstreamModel
+	if len(extraBillingModels) > 0 && strings.TrimSpace(extraBillingModels[0]) != "" {
+		billingModel = strings.TrimSpace(extraBillingModels[0])
+	}
+	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
+		return nil
+	}
 	if IsGlobalIPBlacklistResponse(respBody) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
@@ -283,10 +291,16 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	clientCtx := openAIClientContext(ctx, c)
 	resp, err := s.doOpenAIUpstreamWithHeaderCancel(clientCtx, upstreamReq, proxyURL, account)
 	if err != nil {
+		clearDeepSeekSafetySentBody(c)
 		if clientCtx != nil && clientCtx.Err() != nil {
 			return nil, err
 		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
+	}
+	if resp.StatusCode == http.StatusBadRequest {
+		setDeepSeekSafetySentBody(c, body)
+	} else {
+		clearDeepSeekSafetySentBody(c)
 	}
 	if !stream || resp.StatusCode >= http.StatusBadRequest {
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)
@@ -427,7 +441,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 		if errors.Is(err, errOpenAIUpstreamWaitLimit) && sawSuccessfulFinish && !st.NonBillableUpstreamError {
 			return st
 		}
-		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		if !isGinClientContextErrorMatch(c, err) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn(logPrefix+": stream read error",
 				zap.Error(err),
 				zap.String("request_id", requestID),
@@ -480,6 +494,47 @@ func writeCompatUpstreamStreamError(c *gin.Context, protocol, model string, sour
 	return fmt.Errorf("upstream response failed: %s", sanitizeUpstreamErrorMessage(rawMessage))
 }
 
+func (s *OpenAIGatewayService) writeCompatPendingBareError(
+	c *gin.Context,
+	account *Account,
+	protocol string,
+	model string,
+	clientOutputStarted bool,
+	source []byte,
+) error {
+	rawMessage := extractOpenAISSEErrorMessageRaw(source)
+	if isOpenAIStreamDeterministicClientError(source, rawMessage) {
+		clientMsg := s.sanitizeOpenAICompatClientErrorMessage(c, account, rawMessage)
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+		setOpsUpstreamError(c, http.StatusBadRequest, clientMsg, "")
+		MarkResponseCommitted(c)
+		if !clientOutputStarted && c != nil && c.Writer != nil && !c.Writer.Written() {
+			switch protocol {
+			case "messages":
+				writeAnthropicError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			case "chat":
+				writeChatCompletionsError(c, http.StatusBadRequest, openAIUpstreamClientErrorFallbackType, clientMsg)
+			}
+			return fmt.Errorf("upstream response failed: %s", clientMsg)
+		}
+		if c != nil && c.Writer != nil {
+			wire := buildOpenAIResponseFailedSSEForContext(c, "", model, source, clientMsg)
+			switch protocol {
+			case "messages":
+				wire = buildAnthropicStreamErrorSSE(openAIUpstreamClientErrorFallbackType, clientMsg)
+			case "chat":
+				wire = buildChatStreamErrorSSE(openAIUpstreamClientErrorFallbackType, clientMsg)
+			}
+			c.Writer.Header().Set("Content-Type", "text/event-stream")
+			if _, err := fmt.Fprint(c.Writer, wire); err == nil {
+				c.Writer.Flush()
+			}
+		}
+		return fmt.Errorf("upstream response failed: %s", clientMsg)
+	}
+	return writeCompatUpstreamStreamError(c, protocol, model, source)
+}
+
 // logCCStreamMissingDoneSentinel 记录"上游未发 [DONE] 哨兵即结束"的 debug 日志。
 func logCCStreamMissingDoneSentinel(logPrefix, requestID string) {
 	logger.L().Debug(logPrefix+": upstream stream ended without done sentinel",
@@ -519,7 +574,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	}
 
 	usage := OpenAIUsage{}
-	if parsed, ok := extractOpenAIUsageFromJSONBytes(InjectChatCompletionCacheCreation(respBody, resp.Header)); ok {
+	if parsed, ok := extractOpenAIChatUsageFromJSONBytes(InjectChatCompletionCacheCreation(respBody, resp.Header)); ok {
 		usage = parsed
 	}
 	// Inspect the original envelope before conversion drops explicit failure markers.

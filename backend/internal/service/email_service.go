@@ -65,22 +65,88 @@ type EmailCache interface {
 
 // VerificationCodeData represents verification code data
 type VerificationCodeData struct {
-	Code      string
-	Attempts  int
-	CreatedAt time.Time
-	ExpiresAt time.Time // absolute expiry; used to preserve remaining TTL when updating attempts
+	Code          string
+	Attempts      int
+	CreatedAt     time.Time
+	ExpiresAt     time.Time // absolute expiry; used to preserve remaining TTL when updating attempts
+	TriedRelayIDs []string  `json:"tried_relay_ids,omitempty"`
 }
 
 // PasswordResetTokenData represents password reset token data
 type PasswordResetTokenData struct {
-	Token     string
-	CreatedAt time.Time
+	Token         string
+	CreatedAt     time.Time
+	TriedRelayIDs []string `json:"tried_relay_ids,omitempty"`
+}
+
+// maxTrackedTriedRelays covers the full supported relay pool (20 additional
+// relays plus Primary SMTP) so resends exhaust all untried relays before wrapping.
+const (
+	maxTrackedTriedRelays    = maxSMTPRelaysCount + 1
+	emailCacheCleanupTimeout = 5 * time.Second
+)
+
+// triedRelayHistoryUpdater is optionally implemented by caches that can
+// atomically record a delivered relay ID on an active credential entry ONLY
+// while the stored credential still matches (preserving Attempts and TTL, and
+// never recreating a deleted/consumed entry).
+type triedRelayHistoryUpdater interface {
+	AppendVerificationCodeTriedRelay(ctx context.Context, email, expectedCode, relayID string, maxTracked int) error
+	AppendPasswordResetTokenTriedRelay(ctx context.Context, email, expectedToken, relayID string, maxTracked int) error
+}
+
+func (s *EmailService) rollbackVerificationCodeOnSendFailure(ctx context.Context, cacheKey string, existing *VerificationCodeData, sendErr error) {
+	if s == nil || s.cache == nil || sendErr == nil || isAmbiguousSMTPSubmissionError(sendErr) {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
+	if existing != nil {
+		if remaining := time.Until(existing.ExpiresAt); remaining > 0 {
+			_ = s.cache.SetVerificationCode(cleanupCtx, cacheKey, existing, remaining)
+			return
+		}
+	}
+	_ = s.cache.DeleteVerificationCode(cleanupCtx, cacheKey)
+}
+
+func (s *EmailService) recordVerificationCodeDeliveredRelay(ctx context.Context, cacheKey, expectedCode, deliveredRelayID string) {
+	normRelay := strings.ToLower(strings.TrimSpace(deliveredRelayID))
+	if s == nil || s.cache == nil || expectedCode == "" || normRelay == "" {
+		return
+	}
+	updater, ok := s.cache.(triedRelayHistoryUpdater)
+	if !ok {
+		return
+	}
+	updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
+	_ = updater.AppendVerificationCodeTriedRelay(updateCtx, cacheKey, expectedCode, normRelay, maxTrackedTriedRelays)
+}
+
+func (s *EmailService) recordPasswordResetTokenDeliveredRelay(ctx context.Context, email, expectedToken, deliveredRelayID string) {
+	normRelay := strings.ToLower(strings.TrimSpace(deliveredRelayID))
+	if s == nil || s.cache == nil || expectedToken == "" || normRelay == "" {
+		return
+	}
+	updater, ok := s.cache.(triedRelayHistoryUpdater)
+	if !ok {
+		return
+	}
+	updateCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+	defer cancel()
+	_ = updater.AppendPasswordResetTokenTriedRelay(updateCtx, email, expectedToken, normRelay, maxTrackedTriedRelays)
 }
 
 const (
-	verifyCodeTTL         = 15 * time.Minute
-	verifyCodeCooldown    = 1 * time.Minute
-	maxVerifyCodeAttempts = 5
+	verifyCodeTTL                   = 15 * time.Minute
+	verifyCodeCooldown              = 1 * time.Minute
+	maxVerifyCodeAttempts           = 5
+	subsitePayoutVerifyCodeTTL      = 10 * time.Minute
+	subsitePayoutVerifyCodeCooldown = 1 * time.Minute
+
+	SubsitePayoutVerifyCodeCooldownSeconds = int(subsitePayoutVerifyCodeCooldown / time.Second)
+	SubsitePayoutVerifyCodeTTLSeconds      = int(subsitePayoutVerifyCodeTTL / time.Second)
 
 	// Password reset token settings
 	passwordResetTokenTTL = 30 * time.Minute
@@ -89,15 +155,17 @@ const (
 	passwordResetEmailCooldown = 30 * time.Second
 )
 
-// SMTPConfig SMTP配置
+// SMTPConfig SMTP/邮件通道配置（支持标准 SMTP 与 Cloudflare Email Service REST API）
 type SMTPConfig struct {
-	Host     string
-	Port     int
-	Username string
-	Password string
-	From     string
-	FromName string
-	UseTLS   bool
+	Provider  string
+	AccountID string
+	Host      string
+	Port      int
+	Username  string
+	Password  string
+	From      string
+	FromName  string
+	UseTLS    bool
 }
 
 // EmailService 邮件服务
@@ -248,6 +316,20 @@ func emailRecipientName(email string) string {
 	return trimmed
 }
 
+// IsConfigured reports whether this email transport config has the minimum fields
+// required to send mail (either SMTP host or Cloudflare Account ID + API token + sender).
+func (c *SMTPConfig) IsConfigured() bool {
+	if c == nil {
+		return false
+	}
+	if NormalizeEmailRelayProvider(c.Provider) == EmailRelayProviderCloudflare {
+		return IsValidCloudflareAccountID(c.AccountID) &&
+			strings.TrimSpace(c.Password) != "" &&
+			strings.TrimSpace(c.From) != ""
+	}
+	return strings.TrimSpace(c.Host) != ""
+}
+
 // GetSMTPConfig 从数据库获取SMTP配置（分站上下文下优先解析分站自定义配置，未配置或被超管禁用时回退平台默认 SMTP）
 func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && s != nil && s.subsiteSecurityReader != nil {
@@ -260,7 +342,7 @@ func (s *EmailService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, error) {
 			case SubsiteSMTPModeDisabled:
 				return nil, ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
-				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+				if subCfg.IsConfigured() {
 					return applySubsiteSMTPFromName(ctx, subCfg, false), nil
 				}
 			}
@@ -289,6 +371,26 @@ func (s *EmailService) getPlatformSMTPConfig(ctx context.Context) (*SMTPConfig, 
 	return nil, ErrEmailNotConfigured
 }
 
+// IsPlatformEmailDeliveryConfigured reports whether at least one platform email
+// delivery channel (primary SMTP, enabled SMTP relay, or Cloudflare auth relay)
+// is configured and usable for sending verification codes.
+func (s *EmailService) IsPlatformEmailDeliveryConfigured(ctx context.Context) bool {
+	if s == nil || s.cache == nil {
+		return false
+	}
+	if s.settingRepo == nil {
+		return s.notificationEmailService != nil
+	}
+	snap, err := s.getPlatformSMTPPool(WithoutSubsiteTenant(ctx))
+	if err != nil || snap == nil {
+		return false
+	}
+	if snap.primary != nil && strings.TrimSpace(snap.primary.Host) != "" {
+		return true
+	}
+	return len(buildEffectiveSMTPRelays(snap, true)) > 0
+}
+
 // SendEmail 发送邮件（使用数据库中保存的配置；平台默认路径走多 SMTP 中继池调度与自动故障转移）
 func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) error {
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && s != nil && s.subsiteSecurityReader != nil {
@@ -301,7 +403,7 @@ func (s *EmailService) SendEmail(ctx context.Context, to, subject, body string) 
 			case SubsiteSMTPModeDisabled:
 				return ErrEmailNotConfigured
 			case SubsiteSMTPModeCustom:
-				if subCfg != nil && strings.TrimSpace(subCfg.Host) != "" {
+				if subCfg.IsConfigured() {
 					return s.SendEmailWithConfigContext(ctx, applySubsiteSMTPFromName(ctx, subCfg, false), to, subject, body)
 				}
 			}
@@ -335,8 +437,11 @@ func (s *EmailService) SendEmailWithConfig(config *SMTPConfig, to, subject, body
 	return s.SendEmailWithConfigContext(context.Background(), config, to, subject, body)
 }
 
-// SendEmailWithConfigContext 使用指定配置与上下文发送邮件（强制走 urlvalidator.NewSafeDialContext）
+// SendEmailWithConfigContext 使用指定配置与上下文发送邮件（SMTP 强制走 urlvalidator.NewSafeDialContext，Cloudflare 走官方 REST API）
 func (s *EmailService) SendEmailWithConfigContext(ctx context.Context, config *SMTPConfig, to, subject, body string) error {
+	if config != nil && NormalizeEmailRelayProvider(config.Provider) == EmailRelayProviderCloudflare {
+		return s.sendViaCloudflareEmailAPI(ctx, config, to, subject, body)
+	}
 	if config != nil {
 		if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 			if err := ValidateSMTPNoCRLF(config.Host, config.Username, config.From, config.FromName, to, subject); err != nil {
@@ -636,6 +741,8 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		if time.Since(existing.CreatedAt) < verifyCodeCooldown {
 			return ErrVerifyCodeTooFrequent
 		}
+	} else {
+		existing = nil
 	}
 
 	// 生成验证码
@@ -644,12 +751,19 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		return fmt.Errorf("generate code: %w", err)
 	}
 
+	var prevTried []string
+	if existing != nil && len(existing.TriedRelayIDs) > 0 {
+		prevTried = append([]string(nil), existing.TriedRelayIDs...)
+	}
+
 	// 保存验证码到 Redis
+	now := time.Now()
 	data := &VerificationCodeData{
-		Code:      code,
-		Attempts:  0,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(verifyCodeTTL),
+		Code:          code,
+		Attempts:      0,
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(verifyCodeTTL),
+		TriedRelayIDs: prevTried,
 	}
 	if err := s.cache.SetVerificationCode(ctx, email, data, verifyCodeTTL); err != nil {
 		return fmt.Errorf("save verify code: %w", err)
@@ -665,7 +779,9 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 		fallbackSiteName = defaultSiteName
 	}
 
-	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	var deliveredRelayID string
+	sendCtx := WithDeliveredRelayRecorder(WithDeprioritizedRelayIDs(WithCloudflareEligibleEmail(ctx), prevTried), &deliveredRelayID)
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthVerifyCode,
 		Locale:         firstEmailLocale(locale),
 		RecipientEmail: email,
@@ -680,8 +796,10 @@ func (s *EmailService) SendVerifyCode(ctx context.Context, email, siteName strin
 			return fmt.Sprintf("[%s] Email Verification Code", sanitizeEmailHeader(fallbackSiteName)), s.buildVerifyCodeEmailBody(code, fallbackSiteName)
 		},
 	}); err != nil {
+		s.rollbackVerificationCodeOnSendFailure(ctx, email, existing, err)
 		return fmt.Errorf("send email: %w", err)
 	}
+	s.recordVerificationCodeDeliveredRelay(ctx, email, code, deliveredRelayID)
 
 	return nil
 }
@@ -695,10 +813,112 @@ type verificationCodeAtomicConsumer interface {
 
 // VerifyCode 验证验证码
 func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error {
+	return s.verifyCodeWithCacheKey(ctx, email, email, code)
+}
+
+func subsitePayoutVerifyCodeCacheKey(userID int64, email string) string {
+	return "subsite_payout:" + strconv.FormatInt(userID, 10) + ":" + strings.ToLower(strings.TrimSpace(email))
+}
+
+// SendSubsitePayoutVerifyCode sends a 6-digit email verification code bound to
+// the owner's userID and email using a purpose-isolated Redis cache key so
+// registration/login codes cannot be replayed against payout mutations.
+func (s *EmailService) SendSubsitePayoutVerifyCode(ctx context.Context, userID int64, email, siteName string, locale ...string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	if userID <= 0 || cleanEmail == "" {
+		return ErrSubsitePayoutEmailUnavailable
+	}
+	cacheKey := subsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+
+	existing, err := s.cache.GetVerificationCode(ctx, cacheKey)
+	if err == nil && existing != nil {
+		if time.Since(existing.CreatedAt) < subsitePayoutVerifyCodeCooldown {
+			return ErrVerifyCodeTooFrequent
+		}
+	} else {
+		existing = nil
+	}
+
+	code, err := s.GenerateVerifyCode()
+	if err != nil {
+		return fmt.Errorf("generate code: %w", err)
+	}
+
+	var prevTried []string
+	if existing != nil && len(existing.TriedRelayIDs) > 0 {
+		prevTried = append([]string(nil), existing.TriedRelayIDs...)
+	}
+
+	now := time.Now()
+	data := &VerificationCodeData{
+		Code:          code,
+		Attempts:      0,
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(subsitePayoutVerifyCodeTTL),
+		TriedRelayIDs: prevTried,
+	}
+	if err := s.cache.SetVerificationCode(ctx, cacheKey, data, subsitePayoutVerifyCodeTTL); err != nil {
+		return fmt.Errorf("save verify code: %w", err)
+	}
+
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		fallbackSiteName = resolveMainSiteNameFromRepo(WithoutSubsiteTenant(ctx), s.settingRepo)
+	}
+	if fallbackSiteName == "" {
+		fallbackSiteName = defaultSiteName
+	}
+
+	expiresMinutes := int(subsitePayoutVerifyCodeTTL / time.Minute)
+	var deliveredRelayID string
+	sendCtx := WithDeliveredRelayRecorder(WithDeprioritizedRelayIDs(WithCloudflareEligibleEmail(WithoutSubsiteTenant(ctx)), prevTried), &deliveredRelayID)
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
+		Event:          NotificationEmailEventAuthVerifyCode,
+		Locale:         firstEmailLocale(locale),
+		RecipientEmail: cleanEmail,
+		RecipientName:  emailRecipientName(cleanEmail),
+		Variables: map[string]string{
+			"verification_code":  code,
+			"expires_in_minutes": strconv.Itoa(expiresMinutes),
+		},
+	}, templatedEmailFallback{
+		LogMsg: "failed to send templated subsite payout verification email, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] Payout Security Verification Code", sanitizeEmailHeader(fallbackSiteName)),
+				s.buildVerifyCodeEmailBodyWithMinutes(code, fallbackSiteName, expiresMinutes)
+		},
+	}); err != nil {
+		s.rollbackVerificationCodeOnSendFailure(ctx, cacheKey, existing, err)
+		return fmt.Errorf("send email: %w", err)
+	}
+	s.recordVerificationCodeDeliveredRelay(ctx, cacheKey, code, deliveredRelayID)
+
+	return nil
+}
+
+// VerifySubsitePayoutCode verifies and atomically consumes a subsite payout
+// verification code bound to userID + email.
+func (s *EmailService) VerifySubsitePayoutCode(ctx context.Context, userID int64, email, code string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	cleanCode := strings.TrimSpace(code)
+	if userID <= 0 || cleanEmail == "" || cleanCode == "" {
+		return ErrInvalidVerifyCode
+	}
+	cacheKey := subsitePayoutVerifyCodeCacheKey(userID, cleanEmail)
+	return s.verifyCodeWithCacheKey(ctx, cacheKey, cleanEmail, cleanCode)
+}
+
+func (s *EmailService) verifyCodeWithCacheKey(ctx context.Context, cacheKey, logEmail, code string) error {
 	if atomic, ok := s.cache.(verificationCodeAtomicConsumer); ok {
-		status, _, err := atomic.ConsumeVerificationCode(ctx, email, code, maxVerifyCodeAttempts)
+		status, _, err := atomic.ConsumeVerificationCode(ctx, cacheKey, code, maxVerifyCodeAttempts)
 		if err != nil {
-			slog.Error("failed to consume verification code", "email", logredact.MaskEmail(email), "error", err)
+			slog.Error("failed to consume verification code", "email", logredact.MaskEmail(logEmail), "error", err)
 			return ErrInvalidVerifyCode
 		}
 		switch status {
@@ -710,7 +930,7 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 			return ErrInvalidVerifyCode
 		}
 	}
-	data, err := s.cache.GetVerificationCode(ctx, email)
+	data, err := s.cache.GetVerificationCode(ctx, cacheKey)
 	if err != nil || data == nil {
 		return ErrInvalidVerifyCode
 	}
@@ -727,8 +947,8 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 		if remaining <= 0 {
 			return ErrInvalidVerifyCode
 		}
-		if err := s.cache.SetVerificationCode(ctx, email, data, remaining); err != nil {
-			slog.Error("failed to update verification attempt count", "email", logredact.MaskEmail(email), "error", err)
+		if err := s.cache.SetVerificationCode(ctx, cacheKey, data, remaining); err != nil {
+			slog.Error("failed to update verification attempt count", "email", logredact.MaskEmail(logEmail), "error", err)
 		}
 		if data.Attempts >= maxVerifyCodeAttempts {
 			return ErrVerifyCodeMaxAttempts
@@ -737,14 +957,21 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 	}
 
 	// 验证成功，删除验证码
-	if err := s.cache.DeleteVerificationCode(ctx, email); err != nil {
-		slog.Error("failed to delete verification code after success", "email", logredact.MaskEmail(email), "error", err)
+	if err := s.cache.DeleteVerificationCode(ctx, cacheKey); err != nil {
+		slog.Error("failed to delete verification code after success", "email", logredact.MaskEmail(logEmail), "error", err)
 	}
 	return nil
 }
 
 // buildVerifyCodeEmailBody 构建验证码邮件HTML内容
 func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
+	return s.buildVerifyCodeEmailBodyWithMinutes(code, siteName, int(verifyCodeTTL/time.Minute))
+}
+
+func (s *EmailService) buildVerifyCodeEmailBodyWithMinutes(code, siteName string, expiresMinutes int) string {
+	if expiresMinutes <= 0 {
+		expiresMinutes = int(verifyCodeTTL / time.Minute)
+	}
 	return fmt.Sprintf(`
 <!DOCTYPE html>
 <html>
@@ -770,7 +997,7 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
             <p style="font-size: 18px; color: #333;">Your verification code is:</p>
             <div class="code">%s</div>
             <div class="info">
-                <p>This code will expire in <strong>15 minutes</strong>.</p>
+                <p>This code will expire in <strong>%d minutes</strong>.</p>
                 <p>If you did not request this code, please ignore this email.</p>
             </div>
         </div>
@@ -780,7 +1007,7 @@ func (s *EmailService) buildVerifyCodeEmailBody(code, siteName string) string {
     </div>
 </body>
 </html>
-`, html.EscapeString(siteName), code)
+`, html.EscapeString(siteName), code, expiresMinutes)
 }
 
 // TestSMTPConnectionWithConfig 使用指定配置测试SMTP连接。
@@ -790,8 +1017,11 @@ func (s *EmailService) TestSMTPConnectionWithConfig(config *SMTPConfig) error {
 	return s.TestSMTPConnectionWithConfigContext(context.Background(), config)
 }
 
-// TestSMTPConnectionWithConfigContext 使用指定配置与上下文测试SMTP连接。
+// TestSMTPConnectionWithConfigContext 使用指定配置与上下文测试邮件通道连接。
 func (s *EmailService) TestSMTPConnectionWithConfigContext(ctx context.Context, config *SMTPConfig) error {
+	if config != nil && NormalizeEmailRelayProvider(config.Provider) == EmailRelayProviderCloudflare {
+		return s.testCloudflareEmailConnection(ctx, config)
+	}
 	client, err := s.connectSMTP(ctx, config)
 	if err != nil {
 		if isSMTPSecurityRejection(err) {
@@ -824,12 +1054,18 @@ func (s *EmailService) GeneratePasswordResetToken() (string, error) {
 func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteName, resetURL string, locale ...string) error {
 	var token string
 	var needSaveToken bool
+	var prevTried []string
+	var tokenCreatedAt time.Time
 
 	// Check if token already exists
 	existing, err := s.cache.GetPasswordResetToken(ctx, email)
 	if err == nil && existing != nil {
 		// Token exists, reuse it (allows resending email without generating new token)
 		token = existing.Token
+		tokenCreatedAt = existing.CreatedAt
+		if len(existing.TriedRelayIDs) > 0 {
+			prevTried = append([]string(nil), existing.TriedRelayIDs...)
+		}
 		needSaveToken = false
 	} else {
 		// Generate new token
@@ -837,6 +1073,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		if err != nil {
 			return fmt.Errorf("generate token: %w", err)
 		}
+		tokenCreatedAt = time.Now()
 		needSaveToken = true
 	}
 
@@ -844,7 +1081,7 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 	if needSaveToken {
 		data := &PasswordResetTokenData{
 			Token:     token,
-			CreatedAt: time.Now(),
+			CreatedAt: tokenCreatedAt,
 		}
 		if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
 			return fmt.Errorf("save reset token: %w", err)
@@ -864,7 +1101,9 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 		fallbackSiteName = defaultSiteName
 	}
 
-	if _, err := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	var deliveredRelayID string
+	sendCtx := WithDeliveredRelayRecorder(WithDeprioritizedRelayIDs(WithCloudflareEligibleEmail(ctx), prevTried), &deliveredRelayID)
+	if _, err := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthPasswordReset,
 		Locale:         firstEmailLocale(locale),
 		RecipientEmail: email,
@@ -879,8 +1118,14 @@ func (s *EmailService) SendPasswordResetEmail(ctx context.Context, email, siteNa
 			return fmt.Sprintf("[%s] 密码重置请求", sanitizeEmailHeader(fallbackSiteName)), s.buildPasswordResetEmailBody(fullResetURL, fallbackSiteName)
 		},
 	}); err != nil {
+		if needSaveToken && !isAmbiguousSMTPSubmissionError(err) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+			_ = s.cache.DeletePasswordResetToken(cleanupCtx, email)
+			cancel()
+		}
 		return fmt.Errorf("send email: %w", err)
 	}
+	s.recordPasswordResetTokenDeliveredRelay(ctx, email, token, deliveredRelayID)
 
 	return nil
 }
@@ -915,7 +1160,8 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
 
-	if _, sendErr := sendTemplatedOrFallbackEmail(ctx, s, s.notificationEmailService, NotificationEmailSendInput{
+	sendCtx := WithCloudflareEligibleEmail(ctx)
+	if _, sendErr := sendTemplatedOrFallbackEmail(sendCtx, s, s.notificationEmailService, NotificationEmailSendInput{
 		Event:          NotificationEmailEventAuthPasswordReset,
 		Locale:         firstEmailLocale(locale),
 		UserID:         userID,
@@ -961,8 +1207,9 @@ func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteNa
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
 
+	sendCtx := WithCloudflareEligibleEmail(ctx)
 	if s.notificationEmailService != nil {
-		sendErr := s.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+		sendErr := s.notificationEmailService.Send(sendCtx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAuthPasswordReset,
 			Locale:         firstEmailLocale(locale),
 			RecipientEmail: email,
@@ -983,7 +1230,7 @@ func (s *EmailService) IssuePasswordResetLink(ctx context.Context, email, siteNa
 
 	subject := fmt.Sprintf("[%s] 密码重置通知", siteName)
 	body := s.buildPasswordResetEmailBody(fullResetURL, siteName)
-	if sendErr := s.SendEmail(WithTransactionalEmail(ctx), email, subject, body); sendErr != nil {
+	if sendErr := s.SendEmail(WithTransactionalEmail(sendCtx), email, subject, body); sendErr != nil {
 		slog.Warn("subsite password reset email send failed", "recipient_hash", notificationEmailHash(email), "error", sendErr)
 		return fullResetURL, false, nil
 	}

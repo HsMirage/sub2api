@@ -33,13 +33,15 @@
       </UserPageHeader>
 
       <!-- Initial Loading Skeleton -->
-      <div v-if="initialLoading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="subsite-loading">
+      <div v-if="showInitialSkeleton" class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="subsite-loading">
         <div v-for="n in 4" :key="n" class="surface-card space-y-3 p-5">
           <Skeleton variant="text" width="48%" height="14px" />
           <Skeleton variant="text" width="64%" height="28px" />
           <Skeleton variant="text" width="76%" height="12px" />
         </div>
       </div>
+
+      <div v-else-if="initialLoading && !overview" class="min-h-36" aria-busy="true" />
 
       <!-- Not a Subsite Owner / Access Denied State -->
       <div
@@ -284,10 +286,22 @@
 
           <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
             <div class="surface-card flex min-w-0 flex-col p-3.5 sm:p-5">
-              <p class="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">
-                <UIcon name="i-lucide-users" class="size-3.5 shrink-0 text-primary sm:size-4" />
-                <span class="truncate">{{ t('subsiteAdmin.overview.totalUsers') }}</span>
-              </p>
+              <div class="flex items-center justify-between gap-1.5">
+                <p class="flex min-w-0 items-center gap-1.5 text-[11px] font-medium uppercase tracking-wide text-muted sm:text-xs">
+                  <UIcon name="i-lucide-users" class="size-3.5 shrink-0 text-primary sm:size-4" />
+                  <span class="truncate">{{ t('subsiteAdmin.overview.totalUsers') }}</span>
+                </p>
+                <UBadge
+                  :color="(overview.stats.today_new_users ?? 0) > 0 ? 'success' : 'neutral'"
+                  variant="subtle"
+                  size="xs"
+                  class="shrink-0 whitespace-nowrap tabular-nums"
+                  :title="t('subsiteAdmin.overview.todayNewUsers', { count: overview.stats.today_new_users ?? 0 })"
+                  data-testid="subsite-overview-today-new-users"
+                >
+                  {{ t('subsiteAdmin.overview.todayNewUsersShort', { count: overview.stats.today_new_users ?? 0 }) }}
+                </UBadge>
+              </div>
               <p class="mt-2 text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
                 {{ overview.stats.total_users.toLocaleString() }}
               </p>
@@ -308,16 +322,28 @@
                 <p class="min-w-0 truncate text-[11px] tabular-nums text-muted sm:text-xs">
                   {{ t('subsiteAdmin.overview.ownerBalanceHint', { amount: formatSubsiteUsd(overview.wallet.owner_balance) }) }}
                 </p>
-                <UButton
-                  size="xs"
-                  color="primary"
-                  variant="soft"
-                  class="shrink-0"
-                  :disabled="overview.wallet.available_commission <= 0"
-                  :label="t('subsiteAdmin.overview.transferToBalance')"
-                  data-testid="open-transfer-commission-btn"
-                  @click="openTransferCommissionModal"
-                />
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <UButton
+                    size="xs"
+                    color="primary"
+                    variant="soft"
+                    class="shrink-0"
+                    :disabled="overview.wallet.available_commission <= 0"
+                    :label="t('subsiteAdmin.overview.transferToBalance')"
+                    data-testid="open-transfer-commission-btn"
+                    @click="openTransferCommissionModal"
+                  />
+                  <UButton
+                    size="xs"
+                    color="success"
+                    variant="soft"
+                    icon="i-lucide-banknote-arrow-up"
+                    class="shrink-0"
+                    :label="t('subsiteAdmin.overview.applyWithdrawal')"
+                    data-testid="open-withdrawals-shortcut-btn"
+                    @click="openWithdrawalsSubtab"
+                  />
+                </div>
               </div>
             </div>
 
@@ -423,7 +449,7 @@
                     </span>
                     <div class="flex w-full flex-1 items-end justify-center">
                       <div
-                        class="w-full max-w-10 rounded-t-lg bg-primary/80 transition-all dark:bg-primary"
+                        class="w-full max-w-10 rounded-t-lg bg-primary/80 transition-[height,background-color] dark:bg-primary"
                         :style="{ height: `${trendBarHeight(point.spread_amount)}%` }"
                         :title="`${point.date}: ${formatSubsiteUsd(point.spread_amount, 4)} / ${formatSubsiteUsd(point.billed_amount)}`"
                       />
@@ -456,14 +482,24 @@
                     <span>{{ t('subsiteAdmin.overview.goBindDomain') }}</span>
                     <UIcon name="i-lucide-chevron-right" class="size-3.5" />
                   </button>
-                  <button
-                    v-else
-                    type="button"
-                    class="truncate cursor-pointer font-mono text-xs font-medium text-highlighted hover:text-primary"
-                    @click="activeTab = 'domains'"
-                  >
-                    {{ overview.primary_domain }}
-                  </button>
+                  <div v-else class="flex min-w-0 items-center gap-1">
+                    <button
+                      type="button"
+                      class="truncate cursor-pointer font-mono text-xs font-medium text-highlighted hover:text-primary"
+                      @click="activeTab = 'domains'"
+                    >
+                      {{ overview.primary_domain }}
+                    </button>
+                    <button
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.domain')"
+                      data-testid="copy-overview-primary-domain"
+                      @click.stop="copyValue(overview.primary_domain)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </div>
                 <div class="flex items-center justify-between gap-2 py-2.5">
                   <span class="text-muted">{{ t('subsiteAdmin.overview.activeGroups') }}</span>
@@ -484,6 +520,11 @@
               </div>
             </div>
           </div>
+
+          <SubsiteOverviewCharts
+            ref="overviewChartsRef"
+            :period="selectedPeriod"
+          />
         </section>
 
         <!-- ==================== TAB 2: DOMAINS & HTTPS ==================== -->
@@ -1241,6 +1282,15 @@
                       {{ row.domain }}
                     </a>
                     <code v-else class="font-mono text-sm font-semibold text-highlighted wrap-anywhere">{{ row.domain }}</code>
+                    <button
+                      type="button"
+                      class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.domain')"
+                      :data-testid="`copy-domain-${row.id}`"
+                      @click.stop="copyValue(row.domain)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
                     <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                       {{ t('subsiteAdmin.domains.primaryBadge') }}
                     </UBadge>
@@ -1472,19 +1522,30 @@
                 <!-- Row 1: Domain Name + Primary/Active Badges + Isolated Delete Icon -->
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0 flex-1 space-y-1.5">
-                    <a
-                      v-if="row.status === 'active' && row.cert_status === 'active' && safeDomainHttpsHref(row.domain)"
-                      :href="safeDomainHttpsHref(row.domain)"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      class="block font-mono text-[15px] font-semibold text-primary hover:underline wrap-anywhere"
-                      :data-testid="`domain-link-${row.id}`"
-                    >
-                      {{ row.domain }}
-                    </a>
-                    <code v-else class="block font-mono text-[15px] font-semibold text-highlighted wrap-anywhere">
-                      {{ row.domain }}
-                    </code>
+                    <div class="flex items-start gap-1.5">
+                      <a
+                        v-if="row.status === 'active' && row.cert_status === 'active' && safeDomainHttpsHref(row.domain)"
+                        :href="safeDomainHttpsHref(row.domain)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        class="block font-mono text-[15px] font-semibold text-primary hover:underline wrap-anywhere"
+                        :data-testid="`domain-link-${row.id}`"
+                      >
+                        {{ row.domain }}
+                      </a>
+                      <code v-else class="block font-mono text-[15px] font-semibold text-highlighted wrap-anywhere">
+                        {{ row.domain }}
+                      </code>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.domain')"
+                        :data-testid="`copy-mobile-domain-${row.id}`"
+                        @click.stop="copyValue(row.domain)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
                     <div class="flex flex-wrap items-center gap-1.5">
                       <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                         {{ t('subsiteAdmin.domains.primaryBadge') }}
@@ -1966,83 +2027,11 @@
             </form>
           </div>
 
-          <div class="surface-card overflow-hidden">
-            <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
-              <div>
-                <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.brand.announcementsTitle') }}</h2>
-                <p class="mt-1 text-sm text-muted">{{ t('subsiteAdmin.brand.announcementsDescription') }}</p>
-              </div>
-              <UButton
-                color="primary"
-                icon="i-lucide-plus"
-                class="w-full justify-center sm:w-auto"
-                :label="t('subsiteAdmin.brand.newAnnouncement')"
-                data-testid="new-announcement-btn"
-                @click="openAnnouncementDialog(null)"
-              />
-            </div>
-
-            <div class="max-md:bg-elevated/35 max-md:p-3">
-              <DataTable
-                :columns="announcementColumns"
-                :data="announcements"
-                :loading="announcementsLoading"
-                row-key="id"
-              >
-                <template #cell-title="{ row }">
-                  <div class="min-w-0 max-w-md space-y-0.5 whitespace-normal break-words">
-                    <p class="font-semibold text-highlighted wrap-anywhere">{{ row.title }}</p>
-                    <p class="line-clamp-2 whitespace-pre-wrap text-xs text-muted wrap-anywhere">{{ row.content }}</p>
-                  </div>
-                </template>
-
-                <template #cell-status="{ row }">
-                  <UBadge
-                    :color="row.status === 'active' ? 'success' : row.status === 'draft' ? 'warning' : 'neutral'"
-                    variant="subtle"
-                    size="xs"
-                  >
-                    {{ t(`subsiteAdmin.brand.announcementStatus.${row.status}`) }}
-                  </UBadge>
-                </template>
-
-                <template #cell-notify_mode="{ row }">
-                  <UBadge color="neutral" variant="outline" size="xs">
-                    {{ t(`subsiteAdmin.brand.announcementNotify.${row.notify_mode}`) }}
-                  </UBadge>
-                </template>
-
-                <template #cell-updated_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.updated_at) }}</span>
-                </template>
-
-                <template #cell-actions="{ row }">
-                  <div class="flex items-center justify-end gap-0.5">
-                    <AdminRowAction
-                      :label="t('common.edit')"
-                      icon="edit"
-                      @click="openAnnouncementDialog(row)"
-                    />
-                    <AdminRowAction
-                      :label="t('common.delete')"
-                      icon="trash"
-                      tone="danger"
-                      @click="pendingDeleteAnnouncement = row"
-                    />
-                  </div>
-                </template>
-
-                <template #empty>
-                  <EmptyState
-                    icon="i-lucide-megaphone"
-                    :title="t('subsiteAdmin.brand.announcementsEmpty')"
-                    :action-text="t('subsiteAdmin.brand.newAnnouncement')"
-                    @action="openAnnouncementDialog(null)"
-                  />
-                </template>
-              </DataTable>
-            </div>
-          </div>
+          <SubsiteAnnouncementsPanel
+            v-if="mountedTabs.brand"
+            ref="announcementsPanelRef"
+            :read-only="isSubsiteReadOnly"
+          />
         </section>
 
         <!-- ==================== TAB 4: GROUP PRICING ==================== -->
@@ -2205,6 +2194,14 @@
               </div>
             </div>
 
+            <SubsiteAutoSyncRuleBar
+              :rule="autoSyncRule"
+              :unconfigured-count="unconfiguredGroupsCount"
+              :disabled="isSubsiteReadOnly || !autoSyncRuleLoaded || autoSyncRuleLoading || autoSyncRuleLoadFailed"
+              :saving="savingAutoSyncRule"
+              @save="handleSaveAutoSyncRule"
+            />
+
             <div
               v-if="groups.length > 0"
               class="flex flex-col gap-3 border-b border-default bg-elevated/40 px-4 py-3.5"
@@ -2240,9 +2237,8 @@
                   <UInput
                     v-if="ownerQuickSetup.pricingMode === 'percent'"
                     v-model="ownerQuickSetup.percentInput"
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputmode="decimal"
                     size="sm"
                     class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.percentPlaceholder')"
@@ -2256,9 +2252,8 @@
                   <UInput
                     v-else-if="ownerQuickSetup.pricingMode === 'fixed_delta'"
                     v-model="ownerQuickSetup.deltaInput"
-                    type="number"
-                    min="0"
-                    step="any"
+                    type="text"
+                    inputmode="decimal"
                     size="sm"
                     class="w-full sm:w-28"
                     :placeholder="t('subsiteAdmin.pricing.quickSetup.deltaPlaceholder')"
@@ -2278,7 +2273,7 @@
                   :loading="batchSavingGroups"
                   :disabled="savingGroup || batchSavingGroups || togglingGroupId !== null || ownerQuickTargetGroups.length === 0"
                   :label="
-                    hasActiveOwnerPricingFilter
+                    pricingGroupSelection.selectedCount.value > 0 || hasActiveOwnerPricingFilter
                       ? t('subsiteAdmin.pricing.quickSetup.applyFilteredButton', { count: ownerQuickTargetGroups.length })
                       : t('subsiteAdmin.pricing.quickSetup.applyButton', { count: groups.length })
                   "
@@ -2301,20 +2296,76 @@
               </div>
             </div>
 
+            <div v-if="!isSubsiteReadOnly && pricingGroupSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                :count="pricingGroupSelection.selectedCount.value"
+                @clear="pricingGroupSelection.clear"
+              />
+            </div>
+
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="groupColumns"
                 :data="filteredGroups"
                 :loading="groupsLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="pricingGroupSelection.selectedIds.value"
                 row-key="group_id"
+                @update:selected-keys="(keys) => pricingGroupSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-group="{ row }">
                   <div class="space-y-1 whitespace-normal break-words">
                     <div class="flex flex-wrap items-center gap-1.5 max-md:justify-end">
                       <span class="font-medium text-highlighted wrap-anywhere">{{ row.group_name }}</span>
-                      <span class="font-mono text-xs tabular-nums text-muted">#{{ row.group_id }}</span>
+                      <button
+                        type="button"
+                        class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.name')"
+                        :data-testid="`copy-pricing-group-name-${row.group_id}`"
+                        @click.stop="copyValue(row.group_name)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs tabular-nums text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.id')"
+                        :data-testid="`copy-pricing-group-id-${row.group_id}`"
+                        @click.stop="copyValue(String(row.group_id))"
+                      >
+                        #{{ row.group_id }}
+                      </button>
                     </div>
-                    <PlatformTypeBadge :platform="toGroupPlatform(row.platform)" />
+                    <div class="flex flex-wrap items-center gap-1.5 max-md:justify-end">
+                      <PlatformTypeBadge :platform="toGroupPlatform(row.platform)" />
+                      <UBadge
+                        v-if="row.group_allow_image_generation && (row.effective_allow_image_generation === false || row.allow_image_generation === false)"
+                        color="error"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`pricing-group-image-disabled-badge-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.imageConfig.tableDisabledBadge') }}
+                      </UBadge>
+                      <UBadge
+                        v-else-if="row.group_allow_image_generation && row.image_rate_multiplier != null"
+                        color="primary"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`pricing-group-image-rate-badge-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.imageConfig.tableCustomRateBadge', { rate: row.image_rate_multiplier }) }}
+                      </UBadge>
+                      <UBadge
+                        v-if="(row.disabled_models?.length ?? 0) > 0"
+                        color="warning"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`pricing-group-disabled-models-badge-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.disabledModels.tableBadge', { count: row.disabled_models?.length ?? 0 }) }}
+                      </UBadge>
+                    </div>
                   </div>
                 </template>
 
@@ -2326,9 +2377,9 @@
                       :data-testid="`inline-group-name-editor-${row.group_id}`"
                     >
                       <UInput
-                        v-model.trim="inlineRenameValue"
+                        v-model="inlineRenameValue"
                         size="sm"
-                        maxlength="80"
+                        maxlength="100"
                         class="min-w-0 flex-1"
                         :placeholder="t('subsiteAdmin.pricing.displayNamePlaceholder')"
                         :disabled="savingInlineRename"
@@ -2382,24 +2433,161 @@
                         variant="ghost"
                         icon="i-lucide-pencil"
                         :label="t('subsiteAdmin.pricing.renameAction')"
-                        :disabled="batchSavingGroups || savingGroup || savingInlineRename || togglingGroupId !== null"
+                        :disabled="batchSavingGroups || savingGroup || savingInlineRename || savingInlineDesc || togglingGroupId !== null"
                         :data-testid="`rename-group-${row.group_id}`"
                         @click="startInlineGroupRename(row)"
                       />
                     </div>
-                    <p
-                      v-if="row.description"
-                      class="mt-0.5 line-clamp-2 text-xs text-muted wrap-anywhere"
-                      :title="row.description"
+                    <div
+                      v-if="inlineDescGroupId === row.group_id"
+                      class="mt-2 space-y-1.5 rounded-lg border border-default bg-muted/25 p-2"
+                      :data-testid="`inline-group-desc-editor-${row.group_id}`"
                     >
-                      {{ row.description }}
-                    </p>
+                      <UTextarea
+                        v-model="inlineDescValue"
+                        :rows="2"
+                        maxlength="500"
+                        class="w-full"
+                        :placeholder="t('subsiteAdmin.pricing.descriptionPlaceholder')"
+                        :disabled="savingInlineDesc || inlineDescHide"
+                        :data-testid="`inline-group-desc-input-${row.group_id}`"
+                        @keydown.esc.prevent="cancelInlineGroupDescription"
+                      />
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <USwitch
+                          v-model="inlineDescHide"
+                          size="xs"
+                          :disabled="savingInlineDesc"
+                          :label="t('subsiteAdmin.pricing.hideDescriptionLabel')"
+                          :data-testid="`inline-group-desc-hide-${row.group_id}`"
+                        />
+                        <div class="flex items-center gap-1">
+                          <span class="text-[11px] tabular-nums text-dimmed">
+                            {{ t('subsiteAdmin.pricing.descriptionCharCount', { count: inlineDescCharCount }) }}
+                          </span>
+                          <UButton
+                            v-if="inlineDescValue.trim() || inlineDescHide"
+                            type="button"
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            :label="t('subsiteAdmin.pricing.resetDescription')"
+                            :disabled="savingInlineDesc"
+                            :data-testid="`inline-group-desc-reset-${row.group_id}`"
+                            @click="handleResetInlineGroupDescription"
+                          />
+                          <UButton
+                            type="button"
+                            size="xs"
+                            color="primary"
+                            icon="i-lucide-check"
+                            :loading="savingInlineDesc"
+                            :disabled="savingInlineDesc"
+                            :aria-label="t('common.save')"
+                            :data-testid="`inline-group-desc-save-${row.group_id}`"
+                            @click="handleSaveInlineGroupDescription(row)"
+                          />
+                          <UButton
+                            type="button"
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            icon="i-lucide-x"
+                            :disabled="savingInlineDesc"
+                            :aria-label="t('common.cancel')"
+                            :data-testid="`inline-group-desc-cancel-${row.group_id}`"
+                            @click="cancelInlineGroupDescription"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <div v-else class="mt-1 space-y-0.5">
+                      <div class="flex flex-wrap items-center gap-1.5 max-md:justify-end">
+                        <UBadge
+                          v-if="getGroupDescriptionState(row) === 'hidden'"
+                          color="warning"
+                          variant="subtle"
+                          size="xs"
+                          :data-testid="`group-desc-hidden-badge-${row.group_id}`"
+                        >
+                          {{ t('subsiteAdmin.pricing.descriptionHiddenBadge') }}
+                        </UBadge>
+                        <UBadge
+                          v-else-if="getGroupDescriptionState(row) === 'custom'"
+                          color="primary"
+                          variant="subtle"
+                          size="xs"
+                          :data-testid="`group-desc-custom-badge-${row.group_id}`"
+                        >
+                          {{ t('subsiteAdmin.pricing.descriptionCustomBadge') }}
+                        </UBadge>
+                        <UBadge
+                          v-else-if="getGroupDescriptionState(row) === 'inherited'"
+                          color="neutral"
+                          variant="subtle"
+                          size="xs"
+                          :data-testid="`group-desc-inherit-badge-${row.group_id}`"
+                        >
+                          {{ t('subsiteAdmin.pricing.descriptionInheritBadge') }}
+                        </UBadge>
+                        <UButton
+                          type="button"
+                          size="xs"
+                          color="neutral"
+                          variant="ghost"
+                          icon="i-lucide-file-pen-line"
+                          :label="t('subsiteAdmin.pricing.editDescriptionAction')"
+                          :disabled="batchSavingGroups || savingGroup || savingInlineRename || savingInlineDesc || togglingGroupId !== null"
+                          :data-testid="`edit-group-desc-${row.group_id}`"
+                          @click="startInlineGroupDescription(row)"
+                        />
+                      </div>
+                      <p
+                        v-if="row.hide_description"
+                        class="text-xs italic text-dimmed wrap-anywhere"
+                        :data-testid="`group-desc-preview-${row.group_id}`"
+                      >
+                        {{ t('subsiteAdmin.pricing.descriptionHiddenHint') }}
+                      </p>
+                      <p
+                        v-else-if="getEffectiveGroupDescription(row)"
+                        class="line-clamp-2 text-xs text-muted wrap-anywhere"
+                        :title="getEffectiveGroupDescription(row)"
+                        :data-testid="`group-desc-preview-${row.group_id}`"
+                      >
+                        {{ getEffectiveGroupDescription(row) }}
+                      </p>
+                    </div>
                   </div>
                 </template>
 
                 <template #cell-floor_rate="{ row }">
-                  <div class="text-right tabular-nums text-muted">
-                    <div>{{ formatSubsiteRate(row.floor_rate_multiplier) }}</div>
+                  <div class="flex flex-col items-end gap-0.5 text-right tabular-nums">
+                    <div class="flex items-center justify-end gap-1.5">
+                      <span
+                        v-if="hasOwnerWholesaleDiscount(row)"
+                        class="text-xs text-muted line-through"
+                        :data-testid="`group-base-floor-${row.group_id}`"
+                      >
+                        {{ formatSubsiteRate(row.base_floor_rate_multiplier!) }}
+                      </span>
+                      <span
+                        :class="hasOwnerWholesaleDiscount(row) ? 'font-semibold text-success' : 'text-muted'"
+                        :data-testid="`group-effective-floor-${row.group_id}`"
+                      >
+                        {{ formatSubsiteRate(row.floor_rate_multiplier) }}
+                      </span>
+                    </div>
+                    <UBadge
+                      v-if="hasOwnerWholesaleDiscount(row)"
+                      color="success"
+                      variant="subtle"
+                      size="xs"
+                      class="whitespace-nowrap"
+                      :data-testid="`group-owner-discount-badge-${row.group_id}`"
+                    >
+                      {{ t('subsiteAdmin.pricing.ownerDiscountBadge') }}
+                    </UBadge>
                   </div>
                 </template>
 
@@ -2465,7 +2653,7 @@
                       :variant="row.enabled ? 'ghost' : 'soft'"
                       :icon="row.enabled ? 'i-lucide-eye-off' : groupNeedsPricingConfirmation(row) ? 'i-lucide-tag' : 'i-lucide-eye'"
                       :loading="togglingGroupId === row.group_id"
-                      :disabled="batchSavingGroups || savingGroup || savingInlineRename || (togglingGroupId !== null && togglingGroupId !== row.group_id)"
+                      :disabled="batchSavingGroups || savingGroup || savingInlineRename || savingInlineDesc || (togglingGroupId !== null && togglingGroupId !== row.group_id)"
                       :label="
                         row.enabled
                           ? t('subsiteAdmin.pricing.quickToggle.hide')
@@ -2513,7 +2701,7 @@
         </section>
 
         <!-- ==================== TAB 4B: SELF-OPERATED ACCOUNTS & GROUPS ==================== -->
-        <section v-show="activeTab === 'selfOperated'">
+        <section v-if="mountedTabs.selfOperated" v-show="activeTab === 'selfOperated'">
           <SubsiteSelfOperatedPanel
             ref="selfOperatedPanelRef"
             :read-only="isSubsiteReadOnly"
@@ -2521,7 +2709,7 @@
         </section>
 
         <!-- ==================== TAB 4C: CUSTOM INVITE REBATE ==================== -->
-        <section v-show="activeTab === 'affiliate'">
+        <section v-if="mountedTabs.affiliate" v-show="activeTab === 'affiliate'">
           <SubsiteAffiliatePanel
             ref="affiliatePanelRef"
             :read-only="isSubsiteReadOnly"
@@ -2539,50 +2727,351 @@
                 :placeholder="t('subsiteAdmin.users.searchPlaceholder')"
                 @search="handleUsersSearch"
               />
-              <div class="flex items-center gap-2 sm:contents">
-                <div class="min-w-0 flex-1 sm:w-44 sm:flex-initial">
+              <div class="grid grid-cols-2 gap-2 sm:contents">
+                <div class="min-w-0 sm:w-36">
                   <Select
                     v-model="usersQuery.status"
                     size="sm"
                     :options="userStatusFilterOptions"
                     :searchable="false"
+                    data-testid="users-status-filter"
+                    @update:model-value="handleUsersSearch"
+                  />
+                </div>
+                <div class="min-w-0 sm:w-40">
+                  <Select
+                    v-model="usersQuery.balance_disabled"
+                    size="sm"
+                    :options="userBalanceFilterOptions"
+                    :searchable="false"
+                    data-testid="users-balance-filter"
                     @update:model-value="handleUsersSearch"
                   />
                 </div>
                 <UButton
                   color="neutral"
                   variant="outline"
-                  class="shrink-0 justify-center"
+                  class="col-span-2 min-h-9 shrink-0 justify-center sm:col-span-1"
                   :label="t('common.search')"
                   @click="handleUsersSearch"
                 />
               </div>
             </div>
 
-            <div class="max-md:bg-elevated/35 max-md:p-3">
+            <div v-if="!isSubsiteReadOnly && userSelection.selectedCount.value > 0" class="px-4 pt-3 sm:px-5">
+              <SubsiteBatchBar
+                :count="userSelection.selectedCount.value"
+                @clear="userSelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="success"
+                  variant="subtle"
+                  icon="i-lucide-check-circle-2"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.enable')"
+                  data-testid="users-batch-enable"
+                  @click="requestUsersBatchEnable"
+                />
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-pause-circle"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.disableUsers')"
+                  data-testid="users-batch-disable"
+                  @click="openUsersBatchDisableDialog"
+                />
+                <UButton
+                  size="xs"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-snowflake"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.disableBalance')"
+                  data-testid="users-batch-disable-balance"
+                  @click="openUsersBatchBalanceDialog(true)"
+                />
+                <UButton
+                  size="xs"
+                  color="info"
+                  variant="subtle"
+                  icon="i-lucide-unlock"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.enableBalance')"
+                  data-testid="users-batch-enable-balance"
+                  @click="openUsersBatchBalanceDialog(false)"
+                />
+                <UButton
+                  size="xs"
+                  color="primary"
+                  variant="subtle"
+                  icon="i-lucide-layers"
+                  :loading="batchRunningUsers"
+                  :label="t('subsiteAdmin.batch.setAllowedGroups')"
+                  data-testid="users-batch-groups"
+                  @click="openUsersBatchGroupsDialog"
+                />
+              </SubsiteBatchBar>
+            </div>
+
+            <!-- Mobile-First User Cards (390px touch-friendly labeled controls) -->
+            <div class="space-y-3 bg-elevated/35 p-3 md:hidden" data-testid="mobile-user-cards">
+              <div v-if="usersLoading" class="space-y-3">
+                <Skeleton v-for="n in 3" :key="n" class="h-40 w-full rounded-2xl" />
+              </div>
+              <EmptyState v-else-if="users.length === 0" icon="i-lucide-users" :title="t('subsiteAdmin.users.empty')" />
+              <div
+                v-for="row in users"
+                v-else
+                :key="row.id"
+                class="space-y-3 rounded-2xl border border-default bg-default p-3.5 shadow-xs"
+                :data-testid="`mobile-user-card-${row.id}`"
+              >
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex min-w-0 flex-1 items-start gap-2.5">
+                    <UCheckbox
+                      v-if="!isSubsiteReadOnly"
+                      :model-value="userSelection.selectedIds.value.includes(row.id)"
+                      class="mt-0.5 shrink-0"
+                      :aria-label="row.email"
+                      @update:model-value="(checked: boolean | 'indeterminate') => toggleMobileUserSelected(row.id, checked === true)"
+                    />
+                    <div class="min-w-0 flex-1">
+                      <div class="flex items-center gap-1 text-sm font-semibold text-highlighted">
+                        <button
+                          type="button"
+                          class="min-w-0 cursor-pointer truncate rounded text-left transition-colors hover:text-primary hover:underline active:opacity-80"
+                          :title="t('subsiteAdmin.users.viewUsageTip')"
+                          :data-testid="`mobile-subsite-user-email-usage-link-${row.id}`"
+                          @click="handleUserJumpToUsage(row)"
+                        >
+                          {{ row.email }}
+                        </button>
+                        <button
+                          type="button"
+                          class="inline-flex shrink-0 items-center rounded p-1 text-muted hover:text-primary"
+                          :title="t('subsiteAdmin.copy.email')"
+                          @click.stop="copyValue(row.email)"
+                        >
+                          <Icon name="copy" size="xs" />
+                        </button>
+                      </div>
+                      <div class="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                        <button
+                          type="button"
+                          class="min-h-7 max-w-full cursor-pointer truncate rounded px-0.5 text-left transition-colors hover:text-primary hover:underline active:opacity-80"
+                          :title="t('subsiteAdmin.users.viewUsageTip')"
+                          :data-testid="`mobile-subsite-user-usage-link-${row.id}`"
+                          @click="handleUserJumpToUsage(row)"
+                        >
+                          {{ row.username || '—' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted hover:text-primary"
+                          @click.stop="copyValue(String(row.id))"
+                        >
+                          #{{ row.id }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 flex-col items-end gap-1">
+                    <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="xs">
+                      {{ row.status === 'active' ? t('subsiteAdmin.users.statusActive') : t('subsiteAdmin.users.statusDisabled') }}
+                    </UBadge>
+                    <UBadge v-if="row.balance_disabled" color="warning" variant="subtle" size="xs">
+                      {{ t('subsiteAdmin.users.balanceDisabledBadge') }}
+                    </UBadge>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2.5 rounded-xl bg-elevated/55 p-2.5 text-xs">
+                  <div class="min-w-0">
+                    <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.columns.balance') }}</p>
+                    <button
+                      type="button"
+                      :class="[
+                        'mt-0.5 block min-h-8 w-full cursor-pointer truncate rounded text-left font-mono text-sm font-semibold tabular-nums transition-colors hover:text-primary hover:underline active:opacity-80',
+                        row.balance > 0 ? 'text-success' : 'text-highlighted',
+                      ]"
+                      :title="t('subsiteAdmin.users.viewOrdersTip')"
+                      :data-testid="`mobile-subsite-user-orders-link-${row.id}`"
+                      @click="handleUserJumpToOrders(row)"
+                    >
+                      {{ formatSubsiteUsd(row.balance, 2) }}
+                    </button>
+                    <p v-if="(row.bonus_balance ?? 0) > 0" class="mt-0.5 truncate text-[10px] tabular-nums text-warning">
+                      {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
+                    </p>
+                  </div>
+                  <div class="min-w-0">
+                    <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardSpent') }}</p>
+                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-highlighted">
+                      {{ formatSubsiteUsd(row.total_spent, 2) }}
+                    </p>
+                  </div>
+                  <div class="min-w-0 border-t border-default/60 pt-2">
+                    <SubsiteUserFundingBreakdownCell :user="row" variant="mobile" />
+                  </div>
+                  <div class="min-w-0 border-t border-default/60 pt-2">
+                    <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardRefundable') }}</p>
+                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-primary">
+                      {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
+                    </p>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 pt-0.5">
+                  <UButton
+                    size="sm"
+                    color="error"
+                    variant="soft"
+                    icon="i-lucide-rotate-ccw"
+                    class="min-h-10 justify-center"
+                    :disabled="isSubsiteReadOnly"
+                    :label="t('subsiteAdmin.users.clawbackButton')"
+                    :data-testid="`mobile-clawback-user-${row.id}`"
+                    @click="openClawbackModal(row)"
+                  />
+                  <UButton
+                    size="sm"
+                    :color="row.balance_disabled ? 'success' : 'warning'"
+                    variant="soft"
+                    :icon="row.balance_disabled ? 'i-lucide-unlock' : 'i-lucide-snowflake'"
+                    class="min-h-10 justify-center"
+                    :disabled="isSubsiteReadOnly"
+                    :label="row.balance_disabled ? t('subsiteAdmin.users.enableBalanceButton') : t('subsiteAdmin.users.disableBalanceButton')"
+                    :data-testid="`mobile-toggle-balance-user-${row.id}`"
+                    @click="openSingleBalanceFreezeDialog(row, !row.balance_disabled)"
+                  />
+                  <UButton
+                    size="sm"
+                    :color="row.status === 'active' ? 'error' : 'success'"
+                    variant="outline"
+                    :icon="row.status === 'active' ? 'i-lucide-ban' : 'i-lucide-check-circle-2'"
+                    class="min-h-10 justify-center"
+                    :disabled="isSubsiteReadOnly"
+                    :label="row.status === 'active' ? t('subsiteAdmin.users.mobileDisableAction') : t('subsiteAdmin.users.mobileEnableAction')"
+                    :data-testid="`mobile-status-user-${row.id}`"
+                    @click="row.status === 'active' ? openSingleDisableDialog(row) : quickEnableUser(row)"
+                  />
+                  <UButton
+                    size="sm"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-lucide-settings-2"
+                    class="min-h-10 justify-center"
+                    :label="t('subsiteAdmin.users.mobileManageAction')"
+                    :data-testid="`mobile-manage-user-${row.id}`"
+                    @click="openManageUserModal(row)"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <!-- Desktop Table -->
+            <div class="hidden md:block">
               <DataTable
                 :columns="userColumns"
                 :data="users"
                 :loading="usersLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="userSelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
                   <div class="min-w-0 whitespace-normal break-words">
-                    <div class="font-medium text-highlighted wrap-anywhere">{{ row.email }}</div>
-                    <div class="text-xs text-muted wrap-anywhere">{{ row.username || '—' }} · #{{ row.id }}</div>
+                    <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
+                        :title="t('subsiteAdmin.users.viewUsageTip')"
+                        :data-testid="`subsite-user-email-usage-link-${row.id}`"
+                        @click="handleUserJumpToUsage(row)"
+                      >
+                        {{ row.email }}
+                      </button>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.email')"
+                        :data-testid="`copy-user-email-${row.id}`"
+                        @click.stop="copyValue(row.email)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
+                    <div class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted wrap-anywhere">
+                      <button
+                        type="button"
+                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
+                        :title="t('subsiteAdmin.users.viewUsageTip')"
+                        :data-testid="`subsite-user-usage-link-${row.id}`"
+                        @click="handleUserJumpToUsage(row)"
+                      >
+                        {{ row.username || '—' }}
+                      </button>
+                      <button
+                        type="button"
+                        class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.id')"
+                        :data-testid="`copy-user-id-${row.id}`"
+                        @click.stop="copyValue(String(row.id))"
+                      >
+                        #{{ row.id }}
+                      </button>
+                    </div>
                   </div>
                 </template>
 
                 <template #cell-status="{ row }">
-                  <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="sm">
-                    {{ row.status === 'active' ? t('subsiteAdmin.users.statusActive') : t('subsiteAdmin.users.statusDisabled') }}
-                  </UBadge>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="sm">
+                      {{ row.status === 'active' ? t('subsiteAdmin.users.statusActive') : t('subsiteAdmin.users.statusDisabled') }}
+                    </UBadge>
+                    <UBadge
+                      v-if="row.balance_disabled"
+                      color="warning"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`user-balance-disabled-badge-${row.id}`"
+                    >
+                      {{ t('subsiteAdmin.users.balanceDisabledBadge') }}
+                    </UBadge>
+                  </div>
                 </template>
 
                 <template #cell-balance="{ row }">
-                  <span :class="['amount', row.balance > 0 ? 'amount-positive' : 'text-highlighted']">
-                    {{ formatSubsiteUsd(row.balance) }}
-                  </span>
+                  <div class="space-y-0.5">
+                    <button
+                      type="button"
+                      :class="[
+                        'amount block cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline',
+                        row.balance > 0 ? 'amount-positive' : 'text-highlighted',
+                      ]"
+                      :title="t('subsiteAdmin.users.viewOrdersTip')"
+                      :data-testid="`subsite-user-orders-link-${row.id}`"
+                      @click="handleUserJumpToOrders(row)"
+                    >
+                      {{ formatSubsiteUsd(row.balance) }}
+                    </button>
+                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted">
+                      <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="text-primary">
+                        {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
+                      </span>
+                      <span v-if="(row.bonus_balance ?? 0) > 0" class="text-warning">
+                        {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
+                      </span>
+                    </div>
+                  </div>
+                </template>
+
+                <template #cell-funding_breakdown="{ row }">
+                  <SubsiteUserFundingBreakdownCell :user="row" variant="table" />
                 </template>
 
                 <template #cell-total_spent="{ row }">
@@ -2620,6 +3109,39 @@
                 <template #cell-actions="{ row }">
                   <div class="flex items-center justify-end gap-0.5">
                     <AdminRowAction
+                      :label="t('subsiteAdmin.users.clawbackButton')"
+                      tone="danger"
+                      :disabled="isSubsiteReadOnly"
+                      :data-testid="`clawback-user-${row.id}`"
+                      @click="openClawbackModal(row)"
+                    >
+                      <template #icon>
+                        <UIcon name="i-lucide-rotate-ccw" class="size-4" aria-hidden="true" />
+                      </template>
+                    </AdminRowAction>
+                    <AdminRowAction
+                      :label="row.balance_disabled ? t('subsiteAdmin.users.enableBalanceButton') : t('subsiteAdmin.users.disableBalanceButton')"
+                      :tone="row.balance_disabled ? 'success' : 'warning'"
+                      :disabled="isSubsiteReadOnly"
+                      :data-testid="`toggle-balance-user-${row.id}`"
+                      @click="openSingleBalanceFreezeDialog(row, !row.balance_disabled)"
+                    >
+                      <template #icon>
+                        <UIcon :name="row.balance_disabled ? 'i-lucide-unlock' : 'i-lucide-snowflake'" class="size-4" aria-hidden="true" />
+                      </template>
+                    </AdminRowAction>
+                    <AdminRowAction
+                      :label="row.status === 'active' ? t('subsiteAdmin.users.mobileDisableAction') : t('subsiteAdmin.users.enableUser')"
+                      :tone="row.status === 'active' ? 'danger' : 'success'"
+                      :disabled="isSubsiteReadOnly"
+                      :data-testid="`quick-status-user-${row.id}`"
+                      @click="row.status === 'active' ? openSingleDisableDialog(row) : quickEnableUser(row)"
+                    >
+                      <template #icon>
+                        <UIcon :name="row.status === 'active' ? 'i-lucide-ban' : 'i-lucide-check-circle-2'" class="size-4" aria-hidden="true" />
+                      </template>
+                    </AdminRowAction>
+                    <AdminRowAction
                       :label="t('subsiteAdmin.users.manageButton')"
                       icon="cog"
                       tone="primary"
@@ -2646,113 +3168,30 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 6: TICKETS ==================== -->
-        <section v-show="activeTab === 'tickets'" class="space-y-4" data-testid="subsite-panel-tickets">
-          <div class="surface-card overflow-hidden">
-            <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:items-center">
-              <SearchInput
-                v-model="ticketsQuery.search"
-                class="min-w-0 flex-1"
-                :placeholder="t('subsiteAdmin.tickets.searchPlaceholder')"
-                @search="handleTicketsSearch"
-              />
-              <div class="flex items-center gap-2 sm:contents">
-                <div class="min-w-0 flex-1 sm:w-44 sm:flex-initial">
-                  <Select
-                    v-model="ticketsQuery.status"
-                    size="sm"
-                    :options="ticketStatusFilterOptions"
-                    :searchable="false"
-                    @update:model-value="handleTicketsSearch"
-                  />
-                </div>
-                <UButton
-                  color="neutral"
-                  variant="outline"
-                  class="shrink-0 justify-center"
-                  :label="t('common.search')"
-                  @click="handleTicketsSearch"
-                />
-              </div>
-              <UButton
-                color="primary"
-                icon="i-lucide-plus"
-                class="w-full shrink-0 justify-center sm:w-auto"
-                :label="t('subsiteAdmin.tickets.newTicket')"
-                data-testid="open-create-ticket-btn"
-                @click="openCreateTicketDialog"
-              />
-            </div>
-
-            <div class="max-md:bg-elevated/35 max-md:p-3">
-              <DataTable
-                :columns="ticketColumns"
-                :data="tickets"
-                :loading="ticketsLoading"
-                row-key="id"
-              >
-                <template #cell-id="{ row }">
-                  <span class="font-mono text-xs tabular-nums text-muted">#{{ row.id }}</span>
-                </template>
-
-                <template #cell-subject="{ row }">
-                  <span class="block max-w-md whitespace-normal break-words font-medium text-highlighted wrap-anywhere">{{ row.subject }}</span>
-                </template>
-
-                <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
-                </template>
-
-                <template #cell-status="{ row }">
-                  <UBadge
-                    :color="row.status === 'open' ? 'warning' : row.status === 'resolved' ? 'success' : 'neutral'"
-                    variant="subtle"
-                    size="sm"
-                  >
-                    {{ ticketStatusLabel(row.status) }}
-                  </UBadge>
-                </template>
-
-                <template #cell-updated_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.updated_at) }}</span>
-                </template>
-
-                <template #cell-actions="{ row }">
-                  <div class="flex items-center justify-end gap-0.5">
-                    <AdminRowAction
-                      :label="t('subsiteAdmin.tickets.viewButton')"
-                      icon="eye"
-                      tone="primary"
-                      :data-testid="`open-ticket-${row.id}`"
-                      @click="openTicketDetail(row.id)"
-                    />
-                  </div>
-                </template>
-
-                <template #empty>
-                  <EmptyState
-                    icon="i-lucide-message-circle"
-                    :title="t('subsiteAdmin.tickets.empty')"
-                    :action-text="t('subsiteAdmin.tickets.newTicket')"
-                    @action="openCreateTicketDialog"
-                  />
-                </template>
-              </DataTable>
-            </div>
-
-            <Pagination
-              v-if="ticketsTotal > 0"
-              :page="ticketsQuery.page"
-              :total="ticketsTotal"
-              :page-size="ticketsQuery.page_size"
-              @update:page="handleTicketsPageChange"
-              @update:pageSize="handleTicketsPageSizeChange"
-            />
-          </div>
+        <!-- ==================== TAB 5B: USAGE LOGS & EXPORT ==================== -->
+        <section
+          v-if="mountedTabs.usage"
+          v-show="activeTab === 'usage'"
+          class="space-y-4"
+          data-testid="subsite-panel-usage"
+        >
+          <SubsiteUsagePanel
+            ref="usagePanelRef"
+            @view-user="handleUsageViewUser"
+          />
         </section>
 
+        <!-- ==================== TAB 6: TICKETS ==================== -->
+        <SubsiteTicketsPanel
+          v-if="mountedTabs.tickets"
+          ref="ticketsPanelRef"
+          :visible="activeTab === 'tickets'"
+          :read-only="isSubsiteReadOnly"
+          @overview-changed="void loadOverview()"
+        />
+
         <!-- ==================== TAB 7: REDEEM CODES, BALANCE TRANSFER, LEDGER, ORDERS, AUDIT ==================== -->
-        <section v-show="activeTab === 'finance'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-finance">
+        <section v-if="mountedTabs.finance" v-show="activeTab === 'finance'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-finance">
           <div class="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-0.5 pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:[mask-image:none]">
             <UButton
               v-for="sub in financeSubtabs"
@@ -2768,162 +3207,25 @@
           </div>
 
           <!-- Sub-panel A: Redeem Codes & Balance Transfer -->
-          <div v-if="financeSubtab === 'codesAndTransfer'" class="space-y-4 sm:space-y-5">
-            <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
-              <!-- Balance Transfer -->
-              <div class="surface-card space-y-4 p-4 sm:p-5 lg:col-span-2">
-                <div>
-                  <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
-                  <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.transferDescription') }}</p>
-                </div>
-                <form class="space-y-3" @submit.prevent="handleBalanceTransfer">
-                  <UFormField :label="t('subsiteAdmin.finance.transferTargetUserLabel')" required>
-                    <UInput
-                      v-model.number="balanceTransferForm.user_id"
-                      type="number"
-                      min="1"
-                      class="w-full"
-                      :placeholder="t('subsiteAdmin.finance.transferTargetUserPlaceholder')"
-                      data-testid="balance-transfer-user-id"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.finance.transferAmountLabel')" required>
-                    <UInput
-                      v-model.number="balanceTransferForm.amount"
-                      type="number"
-                      min="0.01"
-                      step="any"
-                      class="w-full"
-                      data-testid="balance-transfer-amount"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.finance.fundingSourceLabel')">
-                    <Select
-                      v-model="balanceTransferForm.funding_source"
-                      :options="fundingSourceOptions"
-                      :searchable="false"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.finance.transferNotesLabel')">
-                    <UInput v-model.trim="balanceTransferForm.notes" class="w-full" maxlength="200" />
-                  </UFormField>
-                  <UButton
-                    type="submit"
-                    color="primary"
-                    block
-                    :loading="transferringBalance"
-                    :label="t('subsiteAdmin.finance.transferSubmit')"
-                    data-testid="balance-transfer-submit"
-                  />
-                </form>
-              </div>
+          <SubsiteRedeemCodesPanel
+            v-if="financeSubtab === 'codesAndTransfer'"
+            ref="redeemCodesPanelRef"
+            v-model:last-generated-codes="lastGeneratedRedeemCodes"
+            :read-only="isSubsiteReadOnly"
+            :wallet="overview?.wallet ?? null"
+            @open-clawback="openClawbackModal(null)"
+            @overview-changed="void loadOverview()"
+            @users-invalidated="usersLoaded = false"
+          />
 
-              <!-- Subsite Redeem Codes -->
-              <div class="surface-card overflow-hidden lg:col-span-3">
-                <div class="space-y-4 border-b border-default p-4 sm:p-5">
-                  <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                    <div>
-                      <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.redeemTitle') }}</h3>
-                      <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.redeemDescription') }}</p>
-                    </div>
-                    <UButton
-                      color="primary"
-                      icon="i-lucide-ticket-plus"
-                      class="w-full shrink-0 justify-center sm:w-auto"
-                      :label="t('subsiteAdmin.finance.createRedeemButton')"
-                      data-testid="open-create-redeem-btn"
-                      @click="createRedeemOpen = true"
-                    />
-                  </div>
-
-                  <div v-if="lastGeneratedCodes.length > 0" class="space-y-2 rounded-lg border border-primary/30 bg-primary/5 p-3.5">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-xs font-semibold text-primary">{{ t('subsiteAdmin.finance.generatedCodesReceipt') }}</span>
-                      <UButton
-                        size="xs"
-                        color="primary"
-                        variant="soft"
-                        icon="i-lucide-copy"
-                        :label="t('common.copy')"
-                        @click="copyValue(lastGeneratedCodes.map((c) => c.code).join('\n'))"
-                      />
-                    </div>
-                    <div class="flex flex-wrap gap-1.5">
-                      <code
-                        v-for="c in lastGeneratedCodes"
-                        :key="c.code"
-                        class="rounded-md border border-default bg-default px-2 py-1 font-mono text-xs text-highlighted"
-                      >
-                        {{ c.code }}
-                      </code>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="max-md:bg-elevated/35 max-md:p-3">
-                  <DataTable
-                    :columns="redeemColumns"
-                    :data="redeemCodes"
-                    :loading="redeemLoading"
-                    row-key="id"
-                  >
-                    <template #cell-code="{ row }">
-                      <code class="font-mono text-xs text-highlighted">{{ row.code }}</code>
-                    </template>
-
-                    <template #cell-value="{ row }">
-                      <span class="amount amount-positive text-xs">{{ formatSubsiteUsd(row.value) }}</span>
-                    </template>
-
-                    <template #cell-status="{ row }">
-                      <UBadge
-                        :color="row.status === 'unused' ? 'primary' : row.status === 'used' ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ t(`subsiteAdmin.finance.redeemStatus.${row.status}`) }}
-                      </UBadge>
-                    </template>
-
-                    <template #cell-user="{ row }">
-                      <span class="block whitespace-normal break-words text-xs text-muted wrap-anywhere">{{ row.used_by_email || '—' }}</span>
-                    </template>
-
-                    <template #cell-actions="{ row }">
-                      <div class="flex items-center justify-end gap-0.5">
-                        <AdminRowAction
-                          v-if="row.status === 'unused' || row.status === 'expired'"
-                          :label="t('subsiteAdmin.finance.revokeCode')"
-                          icon="ban"
-                          tone="danger"
-                          :data-testid="`revoke-redeem-${row.id}`"
-                          @click="pendingRevokeRedeem = row"
-                        />
-                      </div>
-                    </template>
-
-                    <template #empty>
-                      <EmptyState
-                        icon="i-lucide-ticket"
-                        :title="t('subsiteAdmin.finance.redeemEmpty')"
-                        :action-text="t('subsiteAdmin.finance.createRedeemButton')"
-                        @action="createRedeemOpen = true"
-                      />
-                    </template>
-                  </DataTable>
-                </div>
-
-                <Pagination
-                  v-if="redeemTotal > 0"
-                  :page="redeemQuery.page"
-                  :total="redeemTotal"
-                  :page-size="redeemQuery.page_size"
-                  @update:page="handleRedeemPageChange"
-                  @update:pageSize="handleRedeemPageSizeChange"
-                />
-              </div>
-            </div>
-          </div>
+          <!-- Sub-panel A1: Payout Account & Commission Withdrawals -->
+          <SubsiteWithdrawalsPanel
+            v-else-if="financeSubtab === 'withdrawals'"
+            ref="withdrawalsPanelRef"
+            :read-only="isSubsiteReadOnly"
+            :wallet="overview?.wallet ?? null"
+            @overview-changed="void loadOverview()"
+          />
 
           <!-- Sub-panel A2: Zero-Cost Bonus Redeem Codes -->
           <SubsiteBonusCodesPanel
@@ -2964,11 +3266,35 @@
                 </template>
 
                 <template #cell-source_ref_id="{ row }">
-                  <span class="block max-w-xs whitespace-normal break-words font-mono text-xs text-default wrap-anywhere">{{ row.source_ref_id }}</span>
+                  <div class="flex max-w-xs items-center gap-1 whitespace-normal break-words">
+                    <span class="font-mono text-xs text-default wrap-anywhere">{{ row.source_ref_id }}</span>
+                    <button
+                      v-if="row.source_ref_id"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.button')"
+                      :data-testid="`copy-ledger-ref-${row.id}`"
+                      @click.stop="copyValue(row.source_ref_id)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-xs text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
+                  <div class="flex items-center gap-1 whitespace-normal break-words text-xs text-default wrap-anywhere">
+                    <span>{{ row.user_email || `#${row.user_id}` }}</span>
+                    <button
+                      v-if="row.user_email"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.email')"
+                      :data-testid="`copy-ledger-email-${row.id}`"
+                      @click.stop="copyValue(row.user_email)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-billed_amount="{ row }">
@@ -3012,74 +3338,12 @@
           </div>
 
           <!-- Sub-panel C: Downstream Orders -->
-          <div v-else-if="financeSubtab === 'orders'" class="surface-card overflow-hidden max-md:border-0 max-md:bg-transparent max-md:shadow-none max-md:ring-0">
-            <div class="max-md:p-0">
-              <DataTable
-                :columns="orderColumns"
-                :data="orders"
-                :loading="ordersLoading"
-                row-key="id"
-              >
-                <template #cell-out_trade_no="{ row }">
-                  <code class="block max-w-xs whitespace-normal break-words font-mono text-xs text-highlighted wrap-anywhere">{{ row.out_trade_no }}</code>
-                </template>
-
-                <template #cell-user="{ row }">
-                  <span class="block whitespace-normal break-words text-xs text-default wrap-anywhere">{{ row.user_email || `#${row.user_id}` }}</span>
-                </template>
-
-                <template #cell-amount="{ row }">
-                  <span
-                    :class="[
-                      'amount text-xs',
-                      isOrderRefunded(row.status)
-                        ? 'amount-reversal'
-                        : isOrderCompleted(row.status)
-                          ? 'amount-positive'
-                          : 'amount-negative'
-                    ]"
-                  >
-                    {{ formatSubsiteUsd(row.amount) }}
-                  </span>
-                </template>
-
-                <template #cell-pay_amount="{ row }">
-                  <span class="tabular-nums text-xs text-muted">{{ row.pay_amount }} {{ row.currency }}</span>
-                </template>
-
-                <template #cell-payment_type="{ row }">
-                  <span class="text-xs text-muted">{{ paymentTypeLabel(row.payment_type) }}</span>
-                </template>
-
-                <template #cell-status="{ row }">
-                  <UBadge
-                    :color="isOrderCompleted(row.status) ? 'success' : isOrderRefunded(row.status) ? 'error' : 'neutral'"
-                    variant="subtle"
-                    size="xs"
-                  >
-                    {{ orderStatusLabel(row.status) }}
-                  </UBadge>
-                </template>
-
-                <template #cell-created_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
-                </template>
-
-                <template #empty>
-                  <EmptyState icon="i-lucide-shopping-bag" :title="t('subsiteAdmin.finance.ordersEmpty')" />
-                </template>
-              </DataTable>
-            </div>
-
-            <Pagination
-              v-if="ordersTotal > 0"
-              :page="ordersQuery.page"
-              :total="ordersTotal"
-              :page-size="ordersQuery.page_size"
-              @update:page="handleOrdersPageChange"
-              @update:pageSize="handleOrdersPageSizeChange"
-            />
-          </div>
+          <SubsiteOrdersPanel
+            v-else-if="financeSubtab === 'orders'"
+            ref="ordersPanelRef"
+            :read-only="isSubsiteReadOnly"
+            @updated="void loadOverview()"
+          />
 
           <!-- Sub-panel D: Subsite Audit Logs -->
           <div v-else class="surface-card overflow-hidden max-md:border-0 max-md:bg-transparent max-md:shadow-none max-md:ring-0">
@@ -3101,13 +3365,37 @@
                 </template>
 
                 <template #cell-target="{ row }">
-                  <span class="block whitespace-normal break-words font-mono text-xs text-default wrap-anywhere">
-                    {{ auditTargetLabel(row.target_type) }}#{{ row.target_id }}
-                  </span>
+                  <div class="flex items-center gap-1 whitespace-normal break-words">
+                    <span class="font-mono text-xs text-default wrap-anywhere">
+                      {{ auditTargetLabel(row.target_type) }}#{{ row.target_id }}
+                    </span>
+                    <button
+                      v-if="row.target_id"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.id')"
+                      :data-testid="`copy-audit-target-${row.id}`"
+                      @click.stop="copyValue(`${row.target_type}#${row.target_id}`)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-ip="{ row }">
-                  <span class="font-mono text-xs text-muted">{{ row.ip || '—' }}</span>
+                  <div class="flex items-center gap-1">
+                    <span class="font-mono text-xs text-muted">{{ row.ip || '—' }}</span>
+                    <button
+                      v-if="row.ip"
+                      type="button"
+                      class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                      :title="t('subsiteAdmin.copy.button')"
+                      :data-testid="`copy-audit-ip-${row.id}`"
+                      @click.stop="copyValue(row.ip)"
+                    >
+                      <Icon name="copy" size="xs" />
+                    </button>
+                  </div>
                 </template>
 
                 <template #cell-detail="{ row }">
@@ -3132,748 +3420,11 @@
         </section>
 
         <!-- ==================== TAB 8: SECURITY ISOLATION (CAPTCHA / OAUTH / SMTP) ==================== -->
-        <section v-show="activeTab === 'security'" class="space-y-5" data-testid="subsite-panel-security">
-          <div v-if="securityLoading && !securityConfig" class="grid grid-cols-1 gap-4">
-            <div v-for="n in 3" :key="n" class="surface-card space-y-3 p-5">
-              <Skeleton variant="text" width="36%" height="18px" />
-              <Skeleton variant="text" width="80%" height="14px" />
-              <Skeleton variant="text" width="100%" height="40px" />
-            </div>
-          </div>
-
-          <template v-else-if="securityConfig">
-            <UAlert
-              v-if="securityConfig.admin_reset_reason"
-              color="warning"
-              variant="subtle"
-              icon="i-lucide-shield-alert"
-              :title="t('subsiteAdmin.security.adminResetBanner', { reason: securityConfig.admin_reset_reason })"
-              data-testid="security-admin-reset-banner"
-            />
-
-            <!-- 1. Captcha Isolation -->
-            <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-captcha-card" @submit.prevent="handleSaveSecurityCaptcha">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="space-y-1">
-                  <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.captcha.title') }}</h2>
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.security.captcha.description') }}</p>
-                </div>
-                <UBadge
-                  :color="securityConfig.admin_disabled_captcha ? 'error' : captchaForm.captcha_provider === 'disabled' ? 'neutral' : 'success'"
-                  variant="subtle"
-                  size="sm"
-                >
-                  {{ t(`subsiteAdmin.security.captcha.providers.${captchaForm.captcha_provider}`) }}
-                </UBadge>
-              </div>
-
-              <UAlert
-                v-if="securityConfig.admin_disabled_captcha"
-                color="error"
-                variant="subtle"
-                icon="i-lucide-shield-off"
-                :title="t('subsiteAdmin.security.captcha.adminDisabledBanner')"
-                data-testid="security-captcha-admin-disabled"
-              />
-
-              <UFormField :label="t('subsiteAdmin.security.captcha.providerLabel')">
-                <Select
-                  v-model="captchaForm.captcha_provider"
-                  :options="captchaProviderOptions"
-                  :searchable="false"
-                  :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                  data-testid="security-captcha-provider-select"
-                />
-              </UFormField>
-
-              <div v-if="captchaForm.captcha_provider === 'turnstile'" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <UFormField :label="t('subsiteAdmin.security.captcha.turnstileSiteKey')" required>
-                  <UInput
-                    v-model.trim="captchaForm.turnstile_site_key"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    placeholder="0x4AAAAAAA..."
-                    data-testid="security-turnstile-site-key"
-                  />
-                </UFormField>
-                <UFormField>
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.turnstileSecretKey') }}</span>
-                      <UBadge
-                        :color="securityConfig.turnstile_secret_key_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                        data-testid="security-turnstile-secret-badge"
-                      >
-                        {{ securityConfig.turnstile_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.turnstile_secret_key"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.turnstile_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-turnstile-secret-key"
-                  />
-                </UFormField>
-              </div>
-
-              <div v-else-if="captchaForm.captcha_provider === 'tencent'" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <UFormField :label="t('subsiteAdmin.security.captcha.tencentAppId')" required>
-                  <UInput
-                    v-model.trim="captchaForm.tencent_app_id"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    data-testid="security-tencent-app-id"
-                  />
-                </UFormField>
-                <UFormField :label="t('subsiteAdmin.security.captcha.tencentRegion')">
-                  <Select
-                    v-model="captchaForm.tencent_region"
-                    :options="tencentRegionOptions"
-                    :searchable="false"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    data-testid="security-tencent-region-select"
-                  />
-                </UFormField>
-                <UFormField>
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.tencentAppSecretKey') }}</span>
-                      <UBadge
-                        :color="securityConfig.tencent_app_secret_key_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ securityConfig.tencent_app_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.tencent_app_secret_key"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.tencent_app_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-tencent-app-secret"
-                  />
-                </UFormField>
-                <UFormField>
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.tencentCloudSecretId') }}</span>
-                      <UBadge
-                        :color="securityConfig.tencent_cloud_secret_id_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ securityConfig.tencent_cloud_secret_id_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.tencent_cloud_secret_id"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.tencent_cloud_secret_id_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-tencent-cloud-id"
-                  />
-                </UFormField>
-                <UFormField class="sm:col-span-2">
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.tencentCloudSecretKey') }}</span>
-                      <UBadge
-                        :color="securityConfig.tencent_cloud_secret_key_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ securityConfig.tencent_cloud_secret_key_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.tencent_cloud_secret_key"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.tencent_cloud_secret_key_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-tencent-cloud-key"
-                  />
-                </UFormField>
-              </div>
-
-              <div v-else-if="captchaForm.captcha_provider === 'aliyun'" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <UFormField :label="t('subsiteAdmin.security.captcha.aliyunSceneId')" required>
-                  <UInput
-                    v-model.trim="captchaForm.aliyun_scene_id"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    data-testid="security-aliyun-scene-id"
-                  />
-                </UFormField>
-                <UFormField :label="t('subsiteAdmin.security.captcha.aliyunPrefix')" required>
-                  <UInput
-                    v-model.trim="captchaForm.aliyun_prefix"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    data-testid="security-aliyun-prefix"
-                  />
-                </UFormField>
-                <UFormField :label="t('subsiteAdmin.security.captcha.aliyunRegion')">
-                  <Select
-                    v-model="captchaForm.aliyun_region"
-                    :options="aliyunRegionOptions"
-                    :searchable="false"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    data-testid="security-aliyun-region-select"
-                  />
-                </UFormField>
-                <UFormField>
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.aliyunAccessKeyId') }}</span>
-                      <UBadge
-                        :color="securityConfig.aliyun_access_key_id_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ securityConfig.aliyun_access_key_id_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.aliyun_access_key_id"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.aliyun_access_key_id_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-aliyun-ak"
-                  />
-                </UFormField>
-                <UFormField class="sm:col-span-2">
-                  <template #label>
-                    <div class="flex items-center gap-2">
-                      <span>{{ t('subsiteAdmin.security.captcha.aliyunAccessKeySecret') }}</span>
-                      <UBadge
-                        :color="securityConfig.aliyun_access_key_secret_configured ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ securityConfig.aliyun_access_key_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                      </UBadge>
-                    </div>
-                  </template>
-                  <UInput
-                    v-model="captchaForm.aliyun_access_key_secret"
-                    type="password"
-                    autocomplete="new-password"
-                    class="w-full"
-                    :disabled="Boolean(securityConfig.admin_disabled_captcha)"
-                    :placeholder="securityConfig.aliyun_access_key_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                    data-testid="security-aliyun-sk"
-                  />
-                </UFormField>
-              </div>
-
-              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <p class="text-xs text-muted">{{ t('subsiteAdmin.security.captcha.originWipeNote') }}</p>
-                <UButton
-                  type="submit"
-                  color="primary"
-                  class="w-full shrink-0 justify-center sm:w-auto"
-                  :loading="savingSecurityCaptcha"
-                  :disabled="savingSecurityCaptcha || Boolean(securityConfig.admin_disabled_captcha)"
-                  :label="t('subsiteAdmin.security.captcha.save')"
-                  data-testid="security-captcha-save-btn"
-                />
-              </div>
-            </form>
-
-            <!-- 2. OAuth 6-Provider Isolation -->
-            <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-oauth-card" @submit.prevent="handleSaveSecurityOAuth">
-              <div class="space-y-1">
-                <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.oauth.title') }}</h2>
-                <p class="text-xs text-muted">{{ t('subsiteAdmin.security.oauth.description') }}</p>
-              </div>
-
-              <UAlert
-                v-if="securityConfig.admin_disabled_oauth"
-                color="error"
-                variant="subtle"
-                icon="i-lucide-shield-off"
-                :title="t('subsiteAdmin.security.oauth.adminDisabledBanner')"
-                data-testid="security-oauth-admin-disabled"
-              />
-
-              <div class="space-y-4">
-                <div
-                  v-for="providerKey in SUBSITE_OAUTH_PROVIDER_KEYS"
-                  :key="providerKey"
-                  class="space-y-3 rounded-xl border border-default bg-muted/20 p-4"
-                  :data-testid="`security-oauth-provider-${providerKey}`"
-                >
-                  <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <h3 class="text-sm font-semibold text-highlighted">
-                        {{ t(`subsiteAdmin.security.oauth.providers.${providerKey}`) }}
-                      </h3>
-                      <UBadge
-                        :color="oauthForms[providerKey].mode === 'custom' ? 'primary' : oauthForms[providerKey].mode === 'inherit_platform' ? 'success' : 'neutral'"
-                        variant="subtle"
-                        size="xs"
-                      >
-                        {{ t(`subsiteAdmin.security.oauth.modes.${oauthForms[providerKey].mode}`) }}
-                      </UBadge>
-                    </div>
-                    <div class="w-full sm:w-56">
-                      <Select
-                        v-model="oauthForms[providerKey].mode"
-                        :options="oauthModeOptions"
-                        :searchable="false"
-                        size="sm"
-                        :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                        :data-testid="`security-oauth-${providerKey}-mode`"
-                      />
-                    </div>
-                  </div>
-
-                  <p v-if="oauthForms[providerKey].mode === 'inherit_platform'" class="text-xs text-muted">
-                    {{ t('subsiteAdmin.security.oauth.inheritHint') }}
-                  </p>
-                  <p v-else-if="oauthForms[providerKey].mode === 'disabled'" class="text-xs text-muted">
-                    {{ t('subsiteAdmin.security.oauth.disabledHint') }}
-                  </p>
-
-                  <div v-else class="space-y-3">
-                    <div class="rounded-lg border border-default bg-default px-3 py-2">
-                      <p class="text-[11px] font-medium text-muted">{{ t('subsiteAdmin.security.oauth.callbackUrlLabel') }}</p>
-                      <div v-if="securityConfig.oauth_providers?.[providerKey]?.callback_url" class="mt-1 flex items-center gap-2">
-                        <code class="min-w-0 flex-1 font-mono text-xs text-highlighted wrap-anywhere" :data-testid="`security-oauth-${providerKey}-callback`">
-                          {{ securityConfig.oauth_providers[providerKey].callback_url }}
-                        </code>
-                        <UButton
-                          type="button"
-                          size="xs"
-                          color="neutral"
-                          variant="outline"
-                          icon="i-lucide-copy"
-                          :label="t('common.copy')"
-                          :data-testid="`security-oauth-${providerKey}-copy-callback`"
-                          @click="copyOAuthCallbackUrl(securityConfig.oauth_providers[providerKey].callback_url || '')"
-                        />
-                      </div>
-                      <p v-else class="mt-1 text-xs text-muted">{{ t('subsiteAdmin.security.oauth.callbackUrlEmpty') }}</p>
-                    </div>
-
-                    <div v-if="providerKey === 'wechat'" class="space-y-3">
-                      <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default px-3 py-2">
-                        <span class="text-xs font-medium text-highlighted">{{ t('subsiteAdmin.security.oauth.wechatOpenEnabled') }}</span>
-                        <USwitch v-model="oauthForms.wechat.open_enabled" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                      </div>
-                      <div v-if="oauthForms.wechat.open_enabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <UFormField :label="t('subsiteAdmin.security.oauth.wechatOpenAppId')" required>
-                          <UInput v-model.trim="oauthForms.wechat.open_app_id" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-wechat-open-appid" />
-                        </UFormField>
-                        <UFormField>
-                          <template #label>
-                            <div class="flex items-center gap-2">
-                              <span>{{ t('subsiteAdmin.security.oauth.wechatOpenAppSecret') }}</span>
-                              <UBadge :color="securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? 'success' : 'neutral'" variant="subtle" size="xs">
-                                {{ securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                              </UBadge>
-                            </div>
-                          </template>
-                          <UInput
-                            v-model="oauthForms.wechat.open_app_secret"
-                            type="password"
-                            autocomplete="new-password"
-                            class="w-full"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            :placeholder="securityConfig.oauth_providers?.wechat?.open_app_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                            data-testid="security-oauth-wechat-open-secret"
-                          />
-                        </UFormField>
-                      </div>
-
-                      <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default px-3 py-2">
-                        <span class="text-xs font-medium text-highlighted">{{ t('subsiteAdmin.security.oauth.wechatMpEnabled') }}</span>
-                        <USwitch v-model="oauthForms.wechat.mp_enabled" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                      </div>
-                      <div v-if="oauthForms.wechat.mp_enabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <UFormField :label="t('subsiteAdmin.security.oauth.wechatMpAppId')" required>
-                          <UInput v-model.trim="oauthForms.wechat.mp_app_id" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-wechat-mp-appid" />
-                        </UFormField>
-                        <UFormField>
-                          <template #label>
-                            <div class="flex items-center gap-2">
-                              <span>{{ t('subsiteAdmin.security.oauth.wechatMpAppSecret') }}</span>
-                              <UBadge :color="securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? 'success' : 'neutral'" variant="subtle" size="xs">
-                                {{ securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                              </UBadge>
-                            </div>
-                          </template>
-                          <UInput
-                            v-model="oauthForms.wechat.mp_app_secret"
-                            type="password"
-                            autocomplete="new-password"
-                            class="w-full"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            :placeholder="securityConfig.oauth_providers?.wechat?.mp_app_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                            data-testid="security-oauth-wechat-mp-secret"
-                          />
-                        </UFormField>
-                      </div>
-                    </div>
-
-                    <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <UFormField v-if="providerKey === 'oidc'" :label="t('subsiteAdmin.security.oauth.oidcProviderName')">
-                        <UInput v-model.trim="oauthForms.oidc.provider_name" class="w-full" placeholder="OIDC" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-oidc-name" />
-                      </UFormField>
-                      <UFormField v-if="providerKey === 'oidc'" :label="t('subsiteAdmin.security.oauth.oidcIssuerUrl')" required>
-                        <UInput v-model.trim="oauthForms.oidc.issuer_url" class="w-full" placeholder="https://idp.example.com" :disabled="Boolean(securityConfig.admin_disabled_oauth)" data-testid="security-oauth-oidc-issuer" />
-                      </UFormField>
-
-                      <UFormField :label="t('subsiteAdmin.security.oauth.clientIdLabel')" required>
-                        <UInput
-                          v-model.trim="oauthForms[providerKey].client_id"
-                          class="w-full"
-                          :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                          :data-testid="`security-oauth-${providerKey}-client-id`"
-                        />
-                      </UFormField>
-
-                      <UFormField>
-                        <template #label>
-                          <div class="flex items-center gap-2">
-                            <span>{{ t('subsiteAdmin.security.oauth.clientSecretLabel') }}</span>
-                            <UBadge
-                              :color="securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? 'success' : 'neutral'"
-                              variant="subtle"
-                              size="xs"
-                              :data-testid="`security-oauth-${providerKey}-secret-badge`"
-                            >
-                              {{ securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                            </UBadge>
-                          </div>
-                        </template>
-                        <UInput
-                          v-model="oauthForms[providerKey].client_secret"
-                          type="password"
-                          autocomplete="new-password"
-                          class="w-full"
-                          :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                          :placeholder="securityConfig.oauth_providers?.[providerKey]?.client_secret_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                          :data-testid="`security-oauth-${providerKey}-client-secret`"
-                        />
-                      </UFormField>
-
-                      <UFormField :label="t('subsiteAdmin.security.oauth.scopesLabel')">
-                        <UInput
-                          v-model.trim="oauthForms[providerKey].scopes"
-                          class="w-full"
-                          :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                          :placeholder="providerKey === 'oidc' ? 'openid profile email' : ''"
-                          :data-testid="`security-oauth-${providerKey}-scopes`"
-                        />
-                      </UFormField>
-
-                      <UFormField v-if="providerKey === 'linuxdo'" :label="t('subsiteAdmin.security.oauth.tokenAuthMethodLabel')">
-                        <Select
-                          v-model="oauthForms.linuxdo.token_auth_method"
-                          :options="linuxdoTokenAuthOptions"
-                          :searchable="false"
-                          :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                        />
-                      </UFormField>
-
-                      <template v-if="providerKey === 'dingtalk'">
-                        <UFormField :label="t('subsiteAdmin.security.oauth.dingtalkCorpPolicy')">
-                          <Select
-                            v-model="oauthForms.dingtalk.corp_restriction_policy"
-                            :options="dingtalkCorpPolicyOptions"
-                            :searchable="false"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                          />
-                        </UFormField>
-                        <UFormField
-                          v-if="oauthForms.dingtalk.corp_restriction_policy === 'internal_only'"
-                          :label="t('subsiteAdmin.security.oauth.dingtalkInternalCorpId')"
-                          required
-                        >
-                          <UInput
-                            v-model.trim="oauthForms.dingtalk.internal_corp_id"
-                            class="w-full"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            data-testid="security-oauth-dingtalk-corp-id"
-                          />
-                        </UFormField>
-                      </template>
-
-                      <template v-if="providerKey === 'oidc'">
-                        <UFormField :label="t('subsiteAdmin.security.oauth.tokenAuthMethodLabel')">
-                          <Select
-                            v-model="oauthForms.oidc.token_auth_method"
-                            :options="oidcTokenAuthOptions"
-                            :searchable="false"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcDiscoveryUrl')">
-                          <UInput v-model.trim="oauthForms.oidc.discovery_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcAuthorizeUrl')">
-                          <UInput v-model.trim="oauthForms.oidc.authorize_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcTokenUrl')">
-                          <UInput v-model.trim="oauthForms.oidc.token_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoUrl')">
-                          <UInput v-model.trim="oauthForms.oidc.userinfo_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcJwksUrl')">
-                          <UInput v-model.trim="oauthForms.oidc.jwks_url" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoEmailPath')">
-                          <UInput
-                            v-model.trim="oauthForms.oidc.userinfo_email_path"
-                            class="w-full"
-                            placeholder="email"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            data-testid="security-oauth-oidc-userinfo-email-path"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoIdPath')">
-                          <UInput
-                            v-model.trim="oauthForms.oidc.userinfo_id_path"
-                            class="w-full"
-                            placeholder="sub"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            data-testid="security-oauth-oidc-userinfo-id-path"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcUserInfoUsernamePath')">
-                          <UInput
-                            v-model.trim="oauthForms.oidc.userinfo_username_path"
-                            class="w-full"
-                            placeholder="preferred_username"
-                            :disabled="Boolean(securityConfig.admin_disabled_oauth)"
-                            data-testid="security-oauth-oidc-userinfo-username-path"
-                          />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcAllowedSigningAlgs')">
-                          <UInput v-model.trim="oauthForms.oidc.allowed_signing_algs" class="w-full" placeholder="RS256,ES256" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <UFormField :label="t('subsiteAdmin.security.oauth.oidcClockSkew')">
-                          <UInput v-model.number="oauthForms.oidc.clock_skew_seconds" type="number" min="0" max="600" class="w-full" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                        </UFormField>
-                        <div class="sm:col-span-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default bg-default px-3 py-2">
-                            <span class="text-xs text-default">{{ t('subsiteAdmin.security.oauth.oidcUsePkce') }}</span>
-                            <USwitch v-model="oauthForms.oidc.use_pkce" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                          </div>
-                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default bg-default px-3 py-2">
-                            <span class="text-xs text-default">{{ t('subsiteAdmin.security.oauth.oidcValidateIdToken') }}</span>
-                            <USwitch v-model="oauthForms.oidc.validate_id_token" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                          </div>
-                          <div class="flex items-center justify-between gap-2 rounded-lg border border-default bg-default px-3 py-2">
-                            <span class="text-xs text-default">{{ t('subsiteAdmin.security.oauth.oidcRequireEmailVerified') }}</span>
-                            <USwitch v-model="oauthForms.oidc.require_email_verified" :disabled="Boolean(securityConfig.admin_disabled_oauth)" />
-                          </div>
-                        </div>
-                      </template>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <p class="text-xs text-muted">{{ t('subsiteAdmin.security.oauth.originWipeNote') }}</p>
-                <UButton
-                  type="submit"
-                  color="primary"
-                  class="w-full shrink-0 justify-center sm:w-auto"
-                  :loading="savingSecurityOAuth"
-                  :disabled="savingSecurityOAuth || Boolean(securityConfig.admin_disabled_oauth)"
-                  :label="t('subsiteAdmin.security.oauth.save')"
-                  data-testid="security-oauth-save-btn"
-                />
-              </div>
-            </form>
-
-            <!-- 3. Custom SMTP Isolation -->
-            <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-smtp-card" @submit.prevent="handleSaveSecuritySMTP">
-              <div class="flex flex-wrap items-start justify-between gap-3">
-                <div class="space-y-1">
-                  <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.smtp.title') }}</h2>
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.security.smtp.description') }}</p>
-                </div>
-                <UBadge
-                  :color="securityConfig.admin_disabled_smtp ? 'error' : smtpForm.smtp_mode === 'custom' ? 'primary' : 'neutral'"
-                  variant="subtle"
-                  size="sm"
-                >
-                  {{ t(`subsiteAdmin.security.smtp.modes.${smtpForm.smtp_mode}`) }}
-                </UBadge>
-              </div>
-
-              <UAlert
-                v-if="securityConfig.admin_disabled_smtp"
-                color="error"
-                variant="subtle"
-                icon="i-lucide-shield-off"
-                :title="t('subsiteAdmin.security.smtp.adminDisabledBanner')"
-                data-testid="security-smtp-admin-disabled"
-              />
-
-              <UFormField :label="t('subsiteAdmin.security.smtp.modeLabel')">
-                <Select
-                  v-model="smtpForm.smtp_mode"
-                  :options="smtpModeOptions"
-                  :searchable="false"
-                  :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                  data-testid="security-smtp-mode-select"
-                />
-              </UFormField>
-
-              <div v-if="smtpForm.smtp_mode === 'custom'" class="space-y-4">
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <UFormField :label="t('subsiteAdmin.security.smtp.hostLabel')" required>
-                    <UInput
-                      v-model.trim="smtpForm.smtp_host"
-                      class="w-full"
-                      :placeholder="t('subsiteAdmin.security.smtp.hostPlaceholder')"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-host"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.portLabel')" required>
-                    <UInput
-                      v-model.number="smtpForm.smtp_port"
-                      type="number"
-                      min="1"
-                      max="65535"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-port"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.usernameLabel')">
-                    <UInput
-                      v-model.trim="smtpForm.smtp_username"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-username"
-                    />
-                  </UFormField>
-                  <UFormField>
-                    <template #label>
-                      <div class="flex items-center gap-2">
-                        <span>{{ t('subsiteAdmin.security.smtp.passwordLabel') }}</span>
-                        <UBadge
-                          :color="securityConfig.smtp_password_configured ? 'success' : 'neutral'"
-                          variant="subtle"
-                          size="xs"
-                          data-testid="security-smtp-password-badge"
-                        >
-                          {{ securityConfig.smtp_password_configured ? t('subsiteAdmin.security.configuredBadge') : t('subsiteAdmin.security.notConfiguredBadge') }}
-                        </UBadge>
-                      </div>
-                    </template>
-                    <UInput
-                      v-model="smtpForm.smtp_password"
-                      type="password"
-                      autocomplete="new-password"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      :placeholder="securityConfig.smtp_password_configured ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.security.secretEmptyPlaceholder')"
-                      data-testid="security-smtp-password"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.fromEmailLabel')" required>
-                    <UInput
-                      v-model.trim="smtpForm.smtp_from_email"
-                      type="email"
-                      class="w-full"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-from-email"
-                    />
-                  </UFormField>
-                  <UFormField :label="t('subsiteAdmin.security.smtp.fromNameLabel')">
-                    <UInput
-                      v-model.trim="smtpForm.smtp_from_name"
-                      class="w-full"
-                      maxlength="120"
-                      :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                      data-testid="security-smtp-from-name"
-                    />
-                  </UFormField>
-                </div>
-
-                <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
-                  <span class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.security.smtp.useTlsLabel') }}</span>
-                  <USwitch
-                    v-model="smtpForm.smtp_use_tls"
-                    :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                    data-testid="security-smtp-use-tls"
-                  />
-                </div>
-
-                <div class="space-y-3 rounded-xl border border-default bg-muted/20 p-3.5">
-                  <p class="text-xs font-semibold uppercase tracking-wide text-muted">
-                    {{ t('subsiteAdmin.security.smtp.testSectionTitle') }}
-                  </p>
-                  <div class="flex flex-col gap-2 sm:flex-row sm:items-end">
-                    <UFormField :label="t('subsiteAdmin.security.smtp.testEmailLabel')" class="min-w-0 flex-1">
-                      <UInput
-                        v-model.trim="smtpForm.test_email"
-                        type="email"
-                        class="w-full"
-                        :placeholder="t('subsiteAdmin.security.smtp.testEmailPlaceholder')"
-                        :disabled="Boolean(securityConfig.admin_disabled_smtp)"
-                        data-testid="security-smtp-test-email"
-                      />
-                    </UFormField>
-                    <UButton
-                      type="button"
-                      color="neutral"
-                      variant="outline"
-                      icon="i-lucide-send"
-                      class="w-full shrink-0 justify-center sm:w-auto"
-                      :loading="testingSecuritySMTP"
-                      :disabled="testingSecuritySMTP || Boolean(securityConfig.admin_disabled_smtp) || !smtpForm.smtp_host.trim()"
-                      :label="t('subsiteAdmin.security.smtp.testSend')"
-                      data-testid="security-smtp-test-btn"
-                      @click="handleTestSecuritySMTP"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <p class="text-xs text-muted">{{ t('subsiteAdmin.security.smtp.originWipeNote') }}</p>
-                <UButton
-                  type="submit"
-                  color="primary"
-                  class="w-full shrink-0 justify-center sm:w-auto"
-                  :loading="savingSecuritySMTP"
-                  :disabled="savingSecuritySMTP || Boolean(securityConfig.admin_disabled_smtp)"
-                  :label="t('subsiteAdmin.security.smtp.save')"
-                  data-testid="security-smtp-save-btn"
-                />
-              </div>
-            </form>
-          </template>
-        </section>
+        <SubsiteSecurityPanel
+          v-if="mountedTabs.security"
+          v-show="activeTab === 'security'"
+          ref="securityPanelRef"
+        />
       </template>
     </div>
 
@@ -3925,44 +3476,6 @@
       </template>
     </BaseDialog>
 
-    <!-- Announcement Create / Edit Dialog -->
-    <BaseDialog
-      :show="announcementDialogOpen"
-      width="normal"
-      :title="editingAnnouncement ? t('subsiteAdmin.brand.editAnnouncement') : t('subsiteAdmin.brand.newAnnouncement')"
-      @close="announcementDialogOpen = false"
-    >
-      <form id="subsite-announcement-form" class="space-y-4" @submit.prevent="handleSaveAnnouncement">
-        <UFormField :label="t('subsiteAdmin.brand.announcementTitleLabel')" required>
-          <UInput v-model.trim="announcementForm.title" class="w-full" maxlength="120" required />
-        </UFormField>
-        <UFormField :label="t('subsiteAdmin.brand.announcementContentLabel')" required>
-          <UTextarea v-model.trim="announcementForm.content" :rows="4" class="w-full" maxlength="2000" required />
-        </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('subsiteAdmin.brand.announcementStatusLabel')">
-            <Select v-model="announcementForm.status" :options="announcementStatusOptions" :searchable="false" />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.brand.announcementNotifyLabel')">
-            <Select v-model="announcementForm.notify_mode" :options="announcementNotifyOptions" :searchable="false" />
-          </UFormField>
-        </div>
-      </form>
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="announcementDialogOpen = false" />
-          <UButton
-            type="submit"
-            form="subsite-announcement-form"
-            color="primary"
-            :loading="savingAnnouncement"
-            :disabled="!announcementForm.title.trim() || !announcementForm.content.trim()"
-            :label="t('common.save')"
-          />
-        </div>
-      </template>
-    </BaseDialog>
-
     <!-- Group Pricing Edit Dialog -->
     <BaseDialog
       :show="Boolean(editingGroup)"
@@ -3972,7 +3485,7 @@
     >
       <form v-if="editingGroup" id="subsite-group-form" class="space-y-4" @submit.prevent="handleSaveGroup">
         <UAlert
-          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || Number(groupForm.rate_multiplier) <= editingGroup.floor_rate_multiplier + 1e-9)"
+          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || (parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier <= editingGroup.floor_rate_multiplier + 1e-9))"
           color="warning"
           variant="subtle"
           icon="i-lucide-alert-triangle"
@@ -3992,9 +3505,9 @@
         >
           <div class="flex items-center gap-2">
             <UInput
-              v-model.trim="groupForm.display_name"
+              v-model="groupForm.display_name"
               class="min-w-0 flex-1"
-              maxlength="80"
+              maxlength="100"
               :placeholder="t('subsiteAdmin.pricing.displayNamePlaceholder')"
               required
               data-testid="edit-group-display-name-input"
@@ -4011,8 +3524,58 @@
             />
           </div>
         </UFormField>
-        <UFormField :label="t('subsiteAdmin.pricing.descriptionLabel')">
-          <UTextarea v-model.trim="groupForm.description" :rows="2" class="w-full" maxlength="300" />
+        <UFormField
+          :label="t('subsiteAdmin.pricing.descriptionLabel')"
+          :description="t('subsiteAdmin.pricing.descriptionHint')"
+        >
+          <div class="space-y-2">
+            <UTextarea
+              v-model="groupForm.description"
+              :rows="3"
+              class="w-full"
+              maxlength="500"
+              :disabled="groupForm.hide_description"
+              :placeholder="t('subsiteAdmin.pricing.descriptionPlaceholder')"
+              data-testid="edit-group-description-input"
+            />
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+              <span class="tabular-nums" data-testid="edit-group-description-count">
+                {{ t('subsiteAdmin.pricing.descriptionCharCount', { count: groupDescCharCount }) }}
+              </span>
+              <UButton
+                v-if="groupForm.description.trim() || groupForm.hide_description"
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="subtle"
+                :label="t('subsiteAdmin.pricing.resetDescription')"
+                data-testid="reset-group-description-btn"
+                @click="handleResetModalGroupDescription"
+              />
+            </div>
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-muted/25 px-3 py-2">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-default">
+                  {{ t('subsiteAdmin.pricing.hideDescriptionLabel') }}
+                </p>
+                <p class="text-[11px] text-muted">
+                  {{ t('subsiteAdmin.pricing.hideDescriptionHint') }}
+                </p>
+              </div>
+              <USwitch
+                v-model="groupForm.hide_description"
+                data-testid="edit-group-hide-description-switch"
+              />
+            </div>
+            <div
+              v-if="editingGroup.group_description"
+              class="rounded-lg border border-default bg-elevated/50 px-3 py-2 text-xs text-muted"
+              data-testid="edit-group-platform-description"
+            >
+              <span class="font-medium text-default">{{ t('subsiteAdmin.pricing.descriptionPlatformDefault') }}:</span>
+              <span class="ml-1 wrap-anywhere">{{ editingGroup.group_description }}</span>
+            </div>
+          </div>
         </UFormField>
         <UFormField
           :label="t('subsiteAdmin.pricing.rateLabel')"
@@ -4021,31 +3584,327 @@
           })"
           required
         >
+          <div
+            v-if="hasOwnerWholesaleDiscount(editingGroup)"
+            class="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-3 py-2 text-xs"
+            data-testid="edit-group-owner-discount-banner"
+          >
+            <UBadge color="success" variant="subtle" size="xs" class="shrink-0">
+              {{ t('subsiteAdmin.pricing.ownerDiscountBadge') }}
+            </UBadge>
+            <span class="tabular-nums text-muted line-through" data-testid="edit-group-base-floor">
+              {{ formatSubsiteRate(editingGroup.base_floor_rate_multiplier!) }}
+            </span>
+            <span class="font-semibold tabular-nums text-success" data-testid="edit-group-discount-floor">
+              {{ formatSubsiteRate(editingGroup.floor_rate_multiplier) }}
+            </span>
+            <p class="w-full text-[11px] text-muted">
+              {{
+                t('subsiteAdmin.pricing.ownerDiscountModalHint', {
+                  discountFloor: editingGroup.floor_rate_multiplier,
+                  baseFloor: editingGroup.base_floor_rate_multiplier,
+                })
+              }}
+            </p>
+          </div>
           <UInput
-            v-model.number="groupForm.rate_multiplier"
-            type="number"
-            :min="editingGroup.floor_rate_multiplier"
-            step="any"
+            v-model="groupForm.rate_multiplier_input"
+            type="text"
+            inputmode="decimal"
             class="w-full"
             data-testid="edit-group-rate-input"
           />
           <p v-if="groupRateError" class="mt-1.5 text-xs text-error" data-testid="edit-group-rate-error">
             {{ groupRateError }}
           </p>
-          <p v-else-if="groupForm.rate_multiplier < editingGroup.floor_rate_multiplier - 1e-9" class="mt-1.5 text-xs text-warning">
-            {{ t('subsiteAdmin.pricing.belowFloorWarning', { delta: (editingGroup.floor_rate_multiplier - groupForm.rate_multiplier).toFixed(4) }) }}
+          <p v-else-if="parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier < editingGroup.floor_rate_multiplier - 1e-9" class="mt-1.5 text-xs text-warning">
+            {{ t('subsiteAdmin.pricing.belowFloorWarning', { delta: (editingGroup.floor_rate_multiplier - parsedGroupRateMultiplier).toFixed(4) }) }}
           </p>
-          <p v-else class="amount amount-positive mt-1.5 text-xs">
+          <p v-else-if="parsedGroupRateMultiplier !== null" class="amount amount-positive mt-1.5 text-xs">
             {{
               t('subsiteAdmin.pricing.spreadPreview', {
-                delta: (groupForm.rate_multiplier - editingGroup.floor_rate_multiplier).toFixed(4),
+                delta: (parsedGroupRateMultiplier - editingGroup.floor_rate_multiplier).toFixed(4),
                 pct: editingGroup.floor_rate_multiplier > 0
-                  ? (((groupForm.rate_multiplier - editingGroup.floor_rate_multiplier) / editingGroup.floor_rate_multiplier) * 100).toFixed(1)
+                  ? (((parsedGroupRateMultiplier - editingGroup.floor_rate_multiplier) / editingGroup.floor_rate_multiplier) * 100).toFixed(1)
                   : '0.0'
               })
             }}
           </p>
         </UFormField>
+
+        <div
+          v-if="showGroupImageConfigSection"
+          class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5"
+          data-testid="edit-group-image-config"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-semibold text-highlighted">
+              {{ t('subsiteAdmin.pricing.imageConfig.title') }}
+            </span>
+            <UBadge
+              v-if="!editingGroup.group_allow_image_generation"
+              color="neutral"
+              variant="subtle"
+              size="xs"
+            >
+              {{ t('subsiteAdmin.pricing.imageConfig.mainDisabledBadge') }}
+            </UBadge>
+            <UBadge
+              v-else-if="!groupForm.allow_image_generation"
+              color="error"
+              variant="subtle"
+              size="xs"
+            >
+              {{ t('subsiteAdmin.pricing.imageConfig.subsiteDisabledBadge') }}
+            </UBadge>
+            <UBadge v-else color="success" variant="subtle" size="xs">
+              {{ t('subsiteAdmin.pricing.imageConfig.mainEnabledBadge') }}
+            </UBadge>
+          </div>
+
+          <UAlert
+            v-if="!editingGroup.group_allow_image_generation"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-image-off"
+            :description="t('subsiteAdmin.pricing.imageConfig.mainDisabledNotice')"
+            data-testid="edit-group-image-main-disabled-notice"
+          />
+
+          <template v-else>
+            <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default/70 px-3 py-2">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-default">
+                  {{ t('subsiteAdmin.pricing.imageConfig.allowLabel') }}
+                </p>
+                <p class="text-[11px] text-muted">
+                  {{ t('subsiteAdmin.pricing.imageConfig.allowHint') }}
+                </p>
+              </div>
+              <USwitch
+                v-model="groupForm.allow_image_generation"
+                data-testid="edit-group-allow-image-switch"
+              />
+            </div>
+
+            <UFormField
+              :label="t('subsiteAdmin.pricing.imageConfig.rateLabel')"
+              :description="
+                editingGroup.group_image_rate_independent
+                  ? t('subsiteAdmin.pricing.imageConfig.rateHintFollowMainIndependent', {
+                      floor: editingGroupImageFloor,
+                    })
+                  : t('subsiteAdmin.pricing.imageConfig.rateHintFollowGeneral', {
+                      rate: parsedGroupRateMultiplier ?? editingGroup.rate_multiplier,
+                      floor: editingGroupImageFloor,
+                    })
+              "
+            >
+              <div class="flex items-center gap-2">
+                <UInput
+                  v-model="groupForm.image_rate_multiplier_input"
+                  type="text"
+                  inputmode="decimal"
+                  class="min-w-0 flex-1"
+                  :placeholder="t('subsiteAdmin.pricing.imageConfig.ratePlaceholder', { floor: editingGroupImageFloor })"
+                  data-testid="edit-group-image-rate-input"
+                />
+                <UButton
+                  v-if="String(groupForm.image_rate_multiplier_input ?? '').trim() !== ''"
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="subtle"
+                  :label="t('subsiteAdmin.pricing.imageConfig.resetRate')"
+                  data-testid="reset-group-image-rate-btn"
+                  @click="groupForm.image_rate_multiplier_input = ''"
+                />
+              </div>
+              <p v-if="groupImageRateError" class="mt-1.5 text-xs text-error" data-testid="edit-group-image-rate-error">
+                {{ groupImageRateError }}
+              </p>
+              <p
+                v-else-if="String(groupForm.image_rate_multiplier_input ?? '').trim() !== ''"
+                class="mt-1.5 text-xs"
+                :class="editingGroupImageSpreadDelta > 1e-9 ? 'amount amount-positive' : 'text-muted'"
+              >
+                {{
+                  editingGroupImageSpreadDelta > 1e-9
+                    ? t('subsiteAdmin.pricing.imageConfig.rateSpreadPreview', {
+                        delta: editingGroupImageSpreadDelta.toFixed(4),
+                        pct: editingGroupImageSpreadPct,
+                      })
+                    : t('subsiteAdmin.pricing.imageConfig.rateZeroSpreadPreview')
+                }}
+              </p>
+            </UFormField>
+
+            <div
+              v-if="editingGroupImagePricePreview.length > 0"
+              class="space-y-1.5 rounded-lg border border-default bg-default/70 px-3 py-2.5"
+              data-testid="edit-group-image-price-preview"
+            >
+              <p class="text-[11px] font-medium text-muted">
+                {{ t('subsiteAdmin.pricing.imageConfig.previewTitle') }}
+              </p>
+              <div class="grid grid-cols-3 gap-2">
+                <div
+                  v-for="row in editingGroupImagePricePreview"
+                  :key="row.tier"
+                  class="rounded-md bg-elevated/60 px-2 py-1.5 text-center"
+                >
+                  <p class="text-[11px] font-semibold text-highlighted">{{ row.tier }}</p>
+                  <p class="font-mono text-[11px] tabular-nums text-muted">
+                    {{ t('subsiteAdmin.pricing.imageConfig.previewBase') }} ${{ row.basePrice.toFixed(4) }}
+                  </p>
+                  <p class="font-mono text-xs font-medium tabular-nums text-primary" :data-testid="`edit-group-image-retail-${row.tier.toLowerCase()}`">
+                    ${{ row.retailPrice.toFixed(4) }}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <div
+          class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5"
+          data-testid="edit-group-disabled-models"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold text-highlighted">
+                {{ t('subsiteAdmin.pricing.disabledModels.title') }}
+              </span>
+              <UBadge
+                v-if="groupForm.disabled_models.length === 0"
+                color="neutral"
+                variant="subtle"
+                size="xs"
+              >
+                {{ t('subsiteAdmin.pricing.disabledModels.noneBadge') }}
+              </UBadge>
+              <UBadge
+                v-else
+                color="warning"
+                variant="subtle"
+                size="xs"
+                data-testid="edit-group-disabled-models-count-badge"
+              >
+                {{ t('subsiteAdmin.pricing.disabledModels.countBadge', { count: groupForm.disabled_models.length }) }}
+              </UBadge>
+            </div>
+            <UButton
+              v-if="groupForm.disabled_models.length > 0"
+              type="button"
+              size="xs"
+              color="neutral"
+              variant="subtle"
+              :label="t('subsiteAdmin.pricing.disabledModels.clearAll')"
+              data-testid="edit-group-disabled-models-clear-btn"
+              @click="clearGroupDisabledModels"
+            />
+          </div>
+
+          <p class="text-[11px] leading-relaxed text-muted">
+            {{ t('subsiteAdmin.pricing.disabledModels.description') }}
+          </p>
+
+          <div
+            v-if="groupForm.disabled_models.length > 0"
+            class="flex flex-wrap gap-1.5 rounded-lg border border-default bg-default/70 p-2.5"
+            data-testid="edit-group-disabled-models-chips"
+          >
+            <span
+              v-for="modelId in groupForm.disabled_models"
+              :key="modelId"
+              class="inline-flex items-center gap-1 rounded-md border border-warning/30 bg-warning/10 px-2 py-0.5 font-mono text-xs text-warning"
+              :data-testid="`disabled-model-chip-${modelId}`"
+            >
+              <span class="max-w-[220px] truncate">{{ modelId }}</span>
+              <button
+                type="button"
+                class="inline-flex h-4 w-4 items-center justify-center rounded hover:bg-warning/20"
+                :aria-label="t('subsiteAdmin.pricing.disabledModels.removeAria', { model: modelId })"
+                :data-testid="`remove-disabled-model-${modelId}`"
+                @click="removeGroupDisabledModel(modelId)"
+              >
+                ×
+              </button>
+            </span>
+          </div>
+          <p v-else class="text-[11px] text-muted" data-testid="edit-group-disabled-models-empty">
+            {{ t('subsiteAdmin.pricing.disabledModels.emptySelected') }}
+          </p>
+
+          <div class="space-y-2 rounded-lg border border-default bg-default/70 p-2.5" data-testid="edit-group-disabled-models-picker">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] font-medium text-default">
+                {{ t('subsiteAdmin.pricing.disabledModels.pickerLabel') }}
+              </span>
+              <UInput
+                v-if="groupModelCandidates.length > 6"
+                v-model="groupDisabledModelsSearch"
+                size="xs"
+                class="w-44 max-w-full"
+                :placeholder="t('subsiteAdmin.pricing.disabledModels.pickerSearchPlaceholder')"
+                data-testid="edit-group-disabled-models-search"
+              />
+            </div>
+
+            <p v-if="loadingGroupModelCandidates" class="text-[11px] text-muted" data-testid="edit-group-disabled-models-loading">
+              {{ t('subsiteAdmin.pricing.disabledModels.loadingCandidates') }}
+            </p>
+            <p v-else-if="groupModelCandidates.length === 0" class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.pricing.disabledModels.noCandidates') }}
+            </p>
+            <p v-else-if="filteredGroupModelCandidates.length === 0" class="text-[11px] text-muted">
+              {{ t('subsiteAdmin.pricing.disabledModels.noMatches') }}
+            </p>
+            <div
+              v-else
+              class="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto pr-1"
+            >
+              <button
+                v-for="candidate in filteredGroupModelCandidates"
+                :key="candidate"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-xs transition-colors"
+                :class="
+                  isGroupModelDisabled(candidate)
+                    ? 'border-warning/40 bg-warning/15 text-warning line-through'
+                    : 'border-default bg-elevated/60 text-default hover:border-primary/40 hover:text-highlighted'
+                "
+                :data-testid="`toggle-disabled-model-candidate-${candidate}`"
+                @click="toggleGroupDisabledModel(candidate)"
+              >
+                <span>{{ candidate }}</span>
+              </button>
+            </div>
+          </div>
+
+          <UFormField :label="t('subsiteAdmin.pricing.disabledModels.customInputLabel')">
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="groupDisabledModelCustomInput"
+                size="sm"
+                class="min-w-0 flex-1 font-mono"
+                :placeholder="t('subsiteAdmin.pricing.disabledModels.customInputPlaceholder')"
+                data-testid="edit-group-disabled-models-custom-input"
+                @keydown.enter.prevent="addCustomGroupDisabledModels"
+              />
+              <UButton
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="subtle"
+                :disabled="!groupDisabledModelCustomInput.trim()"
+                :label="t('subsiteAdmin.pricing.disabledModels.addButton')"
+                data-testid="edit-group-disabled-models-add-btn"
+                @click="addCustomGroupDisabledModels"
+              />
+            </div>
+          </UFormField>
+        </div>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -4055,7 +3914,7 @@
             form="subsite-group-form"
             color="primary"
             :loading="savingGroup"
-            :disabled="savingGroup || batchSavingGroups || Boolean(groupRateError) || !groupForm.display_name.trim()"
+            :disabled="savingGroup || batchSavingGroups || Boolean(groupRateError) || Boolean(groupImageRateError) || !groupForm.display_name.trim()"
             :label="t('common.save')"
             data-testid="edit-group-save-btn"
           />
@@ -4103,7 +3962,7 @@
                     v-model="managingAllowedGroups"
                     multiple
                     :disabled="!managingRestrictGroups"
-                    :options="groupSelectOptions"
+                    :options="assignableGroupSelectOptions"
                     :placeholder="managingRestrictGroups ? t('subsiteAdmin.users.allowedGroupsPlaceholder') : t('subsiteAdmin.users.allGroupsLabel')"
                     data-testid="allowed-groups-select"
                   />
@@ -4133,34 +3992,47 @@
             <div class="min-w-0 flex-1">
               <Select
                 v-model="newUserRateGroupId"
-                :options="groupSelectOptions"
+                :options="assignableGroupSelectOptions"
                 :placeholder="t('subsiteAdmin.users.selectGroupPlaceholder')"
+                data-testid="user-exclusive-rate-group-select"
+                @update:model-value="newUserRateGroupSwitched = true"
               />
             </div>
             <UInput
-              v-model.number="newUserRateValue"
-              type="number"
-              :min="selectedUserRateGroup?.floor_rate_multiplier"
-              step="any"
+              v-model="newUserRateValue"
+              type="text"
+              inputmode="decimal"
               class="w-full sm:w-32"
               :placeholder="t('subsiteAdmin.users.exclusiveRatePlaceholder')"
               data-testid="user-exclusive-rate-input"
+              @update:model-value="newUserRateManuallyEdited = true"
+              @input="newUserRateManuallyEdited = true"
             />
             <UButton
               color="primary"
               class="shrink-0"
               :loading="savingUserRate"
-              :disabled="!newUserRateGroupId"
+              :disabled="!newUserRateGroupId || Boolean(newUserRateError)"
               :label="t('subsiteAdmin.users.setExclusiveRate')"
               data-testid="user-exclusive-rate-submit"
               @click="handleSetUserGroupRate"
             />
           </div>
-          <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted">
+          <p v-if="newUserRateError" class="text-xs text-error" data-testid="user-exclusive-rate-error">
+            {{ newUserRateError }}
+          </p>
+          <p v-if="selectedUserRateGroup" class="text-xs tabular-nums text-muted" data-testid="user-exclusive-rate-hint">
             {{
-              t('subsiteAdmin.users.exclusiveRateRangeHint', {
-                floor: selectedUserRateGroup.floor_rate_multiplier
-              })
+              selectedUserRateGroup.is_self_operated
+                ? t('subsiteAdmin.users.exclusiveRateSelfOperatedHint')
+                : hasOwnerWholesaleDiscount(selectedUserRateGroup)
+                  ? t('subsiteAdmin.users.exclusiveRateWholesaleRangeHint', {
+                      floor: selectedUserRateGroup.floor_rate_multiplier,
+                      baseFloor: selectedUserRateGroup.base_floor_rate_multiplier,
+                    })
+                  : t('subsiteAdmin.users.exclusiveRateRangeHint', {
+                      floor: selectedUserRateGroup.floor_rate_multiplier
+                    })
             }}
           </p>
 
@@ -4203,10 +4075,8 @@
           <div class="flex flex-wrap items-center gap-2">
             <UInput
               v-model="managingUserAffiliateRateInput"
-              type="number"
-              min="0"
-              max="100"
-              step="0.01"
+              type="text"
+              inputmode="decimal"
               class="min-w-0 flex-1"
               :disabled="isSubsiteReadOnly || savingUserAffiliateRate"
               :placeholder="t('subsiteAdmin.users.inviteRebateRatePlaceholder')"
@@ -4248,23 +4118,69 @@
             </div>
           </div>
 
+          <!-- Independent Balance Freeze (2FA, Keeps Login/Billing/Tickets Open) -->
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-default p-3.5">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.manageBalanceFreezeTitle') }}</h4>
+                <UBadge
+                  v-if="managingUser.balance_disabled"
+                  color="warning"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t('subsiteAdmin.users.balanceDisabledBadge') }}
+                </UBadge>
+              </div>
+              <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.manageBalanceFreezeHint') }}</p>
+            </div>
+            <UButton
+              :color="managingUser.balance_disabled ? 'success' : 'warning'"
+              variant="soft"
+              size="sm"
+              :icon="managingUser.balance_disabled ? 'i-lucide-unlock' : 'i-lucide-snowflake'"
+              class="shrink-0"
+              :disabled="isSubsiteReadOnly"
+              :label="managingUser.balance_disabled ? t('subsiteAdmin.users.enableBalanceButton') : t('subsiteAdmin.users.disableBalanceButton')"
+              data-testid="manage-user-balance-disabled-btn"
+              @click="openSingleBalanceFreezeDialog(managingUser, !managingUser.balance_disabled)"
+            />
+          </div>
+
+          <!-- Offline Refund Clawback (Channel A Bonus / Channel B Two-Tier Main Balance) -->
+          <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-default p-3.5">
+            <div class="min-w-0 flex-1">
+              <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.clawbackTitle') }}</h4>
+              <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.manageClawbackHint') }}</p>
+            </div>
+            <UButton
+              color="error"
+              variant="soft"
+              size="sm"
+              icon="i-lucide-rotate-ccw"
+              class="shrink-0"
+              :disabled="isSubsiteReadOnly"
+              :label="t('subsiteAdmin.users.clawbackButton')"
+              data-testid="manage-user-clawback-btn"
+              @click="openClawbackModal(managingUser)"
+            />
+          </div>
+
           <!-- Trigger Password Reset -->
           <div class="space-y-3 rounded-lg border border-default bg-default p-3.5">
             <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.resetPasswordTitle') }}</h4>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <UFormField :label="t('subsiteAdmin.users.resetModeLabel')">
-                <Select v-model="resetPasswordForm.mode" :options="resetPasswordModeOptions" :searchable="false" />
-              </UFormField>
-              <UFormField :label="t('subsiteAdmin.users.resetReasonPlaceholder')" required>
-                <UInput
-                  v-model.trim="resetPasswordForm.reason"
-                  class="w-full"
-                  maxlength="240"
-                  :placeholder="t('subsiteAdmin.users.resetReasonPlaceholder')"
-                  data-testid="reset-password-reason-input"
-                />
-              </UFormField>
-            </div>
+            <p class="text-xs text-muted" data-testid="reset-password-link-only-hint">
+              {{ t('subsiteAdmin.users.resetLinkOnlyHint') }}
+            </p>
+            <UFormField :label="t('subsiteAdmin.users.resetReasonPlaceholder')" required>
+              <UInput
+                v-model.trim="resetPasswordForm.reason"
+                class="w-full"
+                maxlength="240"
+                :placeholder="t('subsiteAdmin.users.resetReasonPlaceholder')"
+                data-testid="reset-password-reason-input"
+              />
+            </UFormField>
             <UButton
               color="warning"
               variant="soft"
@@ -4282,11 +4198,7 @@
               data-testid="reset-password-receipt"
             >
               <p class="font-semibold text-primary">{{ t('subsiteAdmin.users.resetReceiptTitle') }}</p>
-              <div v-if="resetPasswordReceipt.temp_password" class="flex items-center justify-between gap-2">
-                <code class="font-mono text-sm font-semibold text-highlighted">{{ resetPasswordReceipt.temp_password }}</code>
-                <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('common.copy')" @click="copyValue(resetPasswordReceipt.temp_password)" />
-              </div>
-              <div v-else-if="resetPasswordReceipt.reset_url" class="flex items-center justify-between gap-2">
+              <div v-if="resetPasswordReceipt.reset_url" class="flex items-center justify-between gap-2">
                 <code class="min-w-0 flex-1 truncate font-mono text-highlighted">{{ resetPasswordReceipt.reset_url }}</code>
                 <UButton size="xs" color="primary" variant="soft" icon="i-lucide-copy" :label="t('common.copy')" @click="copyValue(resetPasswordReceipt.reset_url)" />
               </div>
@@ -4298,20 +4210,63 @@
 
           <!-- Downstream User API Keys (Strictly Masked) -->
           <div class="surface-card overflow-hidden">
-            <div class="border-b border-default px-3.5 py-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default px-3.5 py-2.5">
               <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">{{ t('subsiteAdmin.users.apiKeysTitle') }}</h4>
+            </div>
+            <div v-if="!isSubsiteReadOnly && userApiKeySelection.selectedCount.value > 0" class="px-3.5 pt-3">
+              <SubsiteBatchBar
+                :count="userApiKeySelection.selectedCount.value"
+                @clear="userApiKeySelection.clear"
+              >
+                <UButton
+                  size="xs"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-ban"
+                  :loading="batchRunningUserKeys"
+                  :label="t('subsiteAdmin.batch.disableSelectedKeys')"
+                  data-testid="user-keys-batch-disable"
+                  @click="batchDisableUserKeysConfirmOpen = true"
+                />
+              </SubsiteBatchBar>
             </div>
             <div class="max-md:bg-elevated/35 max-md:p-3">
               <DataTable
                 :columns="userApiKeyColumns"
                 :data="managingUserKeys"
                 :loading="managingUserKeysLoading"
+                :selectable="!isSubsiteReadOnly"
+                :selected-keys="userApiKeySelection.selectedIds.value"
                 row-key="id"
+                @update:selected-keys="(keys) => userApiKeySelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-name="{ row }">
                   <div class="min-w-0 whitespace-normal break-words">
-                    <div class="font-medium text-highlighted wrap-anywhere">{{ row.name }}</div>
-                    <code class="font-mono text-xs text-muted wrap-anywhere">{{ row.key_masked || row.key_prefix }}</code>
+                    <div class="flex items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                      <span>{{ row.name }}</span>
+                      <button
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.name')"
+                        :data-testid="`copy-user-key-name-${row.id}`"
+                        @click.stop="copyValue(row.name)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
+                    <div class="flex items-center gap-1">
+                      <code class="font-mono text-xs text-muted wrap-anywhere">{{ row.key_masked || row.key_prefix }}</code>
+                      <button
+                        v-if="row.key_masked || row.key_prefix"
+                        type="button"
+                        class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
+                        :title="t('subsiteAdmin.copy.button')"
+                        :data-testid="`copy-user-key-masked-${row.id}`"
+                        @click.stop="copyValue(row.key_masked || row.key_prefix)"
+                      >
+                        <Icon name="copy" size="xs" />
+                      </button>
+                    </div>
                   </div>
                 </template>
 
@@ -4349,298 +4304,6 @@
       </template>
     </BaseDialog>
 
-    <!-- Ticket Detail & Reply Dialog -->
-    <BaseDialog
-      :show="ticketDetailOpen"
-      width="wide"
-      :close-on-escape="!ticketLightbox"
-      :title="activeTicket ? t('subsiteAdmin.tickets.detailTitle', { id: activeTicket.id, subject: activeTicket.subject }) : t('subsiteAdmin.tickets.viewButton')"
-      @close="closeTicketDetail"
-    >
-      <div v-if="ticketDetailLoading" class="flex justify-center py-10">
-        <LoadingSpinner />
-      </div>
-      <div v-else-if="activeTicket" class="space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-default bg-muted/30 p-3">
-          <div class="text-sm text-default">{{ activeTicket.user_email || `#${activeTicket.user_id}` }}</div>
-          <div class="flex items-center gap-2">
-            <span class="text-xs text-muted">{{ t('subsiteAdmin.tickets.statusLabel') }}</span>
-            <div class="w-36">
-              <Select
-                :model-value="activeTicket.status"
-                :options="ticketMutableStatusOptions"
-                :searchable="false"
-                :disabled="updatingTicketStatus"
-                size="sm"
-                data-testid="ticket-status-select"
-                @update:model-value="handleUpdateTicketStatus"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div class="max-h-72 space-y-3 overflow-y-auto pr-1">
-          <EmptyState
-            v-if="!activeTicket.messages?.length"
-            icon="i-lucide-messages-square"
-            :title="t('subsiteAdmin.tickets.noMessages')"
-          />
-          <div
-            v-for="msg in activeTicket.messages"
-            :key="msg.id"
-            class="rounded-lg border border-default p-3.5"
-            :class="msg.sender_role === 'user' ? 'bg-muted/30' : 'border-primary/25 bg-primary/5'"
-          >
-            <div class="flex items-center justify-between gap-2 text-xs text-muted">
-              <span class="font-semibold text-highlighted">{{ msg.sender_name || ticketSenderRoleLabel(msg.sender_role) }}</span>
-              <span class="tabular-nums">{{ formatSubsiteDateTime(msg.created_at) }}</span>
-            </div>
-            <p
-              v-if="msg.content && !(msg.attachments?.length && msg.image_only)"
-              class="mt-1.5 whitespace-pre-wrap text-sm text-default wrap-anywhere"
-            >
-              {{ msg.content }}
-            </p>
-            <div
-              v-if="msg.attachments?.length"
-              class="mt-2 flex flex-wrap gap-2"
-              data-testid="subsite-ticket-message-attachments"
-            >
-              <TicketMessageImage
-                v-for="att in msg.attachments"
-                :key="att.id"
-                :ticket-id="activeTicket.id"
-                :attachment="att"
-                :fetch-blob="subsiteAdminAPI.fetchTicketAttachmentBlob"
-                @preview="openTicketLightbox"
-              />
-            </div>
-          </div>
-        </div>
-
-        <UAlert
-          v-if="activeTicket.status === 'closed'"
-          color="neutral"
-          variant="subtle"
-          icon="i-lucide-lock"
-          :title="t('subsiteAdmin.tickets.closedReplyHint')"
-          data-testid="ticket-closed-reply-hint"
-        />
-
-        <form
-          class="space-y-3 rounded-lg transition-colors"
-          :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': replyDragging }"
-          data-testid="ticket-reply-form"
-          @submit.prevent="handleReplyTicket"
-          @dragenter="onReplyDragEnter"
-          @dragover="onReplyDragOver"
-          @dragleave="onReplyDragLeave"
-          @drop="onReplyDrop"
-        >
-          <div v-if="replyDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
-          <UTextarea
-            v-model.trim="ticketReplyText"
-            :rows="3"
-            class="w-full"
-            maxlength="4000"
-            :disabled="activeTicket.status === 'closed' || sendingTicketReply"
-            :placeholder="t('subsiteAdmin.tickets.replyPlaceholder')"
-            data-testid="ticket-reply-input"
-            @paste="onReplyPaste"
-          />
-          <TicketImagePicker
-            :items="replyTicketImages"
-            :disabled="activeTicket.status === 'closed' || sendingTicketReply"
-            data-testid="ticket-reply-image-picker"
-            @select="files => uploadSubsiteTicketImages(replyTicketImages, replyUploadControllers, files)"
-            @remove="id => removeSubsiteTicketImage(replyTicketImages, replyUploadControllers, id)"
-          />
-          <div class="flex justify-end">
-            <UButton
-              type="submit"
-              color="primary"
-              :loading="sendingTicketReply"
-              :disabled="!canSubmitTicketReply"
-              :label="t('subsiteAdmin.tickets.sendReply')"
-              data-testid="ticket-reply-submit"
-            />
-          </div>
-        </form>
-      </div>
-    </BaseDialog>
-
-    <Teleport to="body">
-      <div
-        v-if="ticketLightbox"
-        class="ticket-lightbox"
-        :style="{ zIndex: ticketLightboxZIndex }"
-        role="dialog"
-        aria-modal="true"
-        :aria-label="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
-        data-testid="subsite-ticket-lightbox"
-        @click.self="closeTicketLightbox"
-      >
-        <div class="ticket-lightbox-inner">
-          <div class="ticket-lightbox-bar">
-            <span class="ticket-lightbox-caption">
-              {{ ticketLightbox.attachment.file_name }}
-              <small v-if="ticketLightbox.attachment.width && ticketLightbox.attachment.height">
-                {{ ticketLightbox.attachment.width }}×{{ ticketLightbox.attachment.height }}
-              </small>
-            </span>
-            <div class="ticket-lightbox-actions">
-              <a
-                ref="ticketLightboxDownloadRef"
-                class="ticket-lightbox-btn"
-                :href="ticketLightbox.url"
-                :download="ticketLightbox.attachment.file_name || 'image'"
-                :title="t('tickets.imageDownload')"
-                :aria-label="t('tickets.imageDownload')"
-                data-testid="subsite-ticket-lightbox-download"
-              >
-                <Icon name="download" size="sm" />
-              </a>
-              <button
-                ref="ticketLightboxCloseRef"
-                type="button"
-                class="ticket-lightbox-btn"
-                :title="t('tickets.imageClosePreview')"
-                :aria-label="t('tickets.imageClosePreview')"
-                data-testid="subsite-ticket-lightbox-close"
-                @click="closeTicketLightbox"
-              >
-                <Icon name="x" size="sm" />
-              </button>
-            </div>
-          </div>
-          <img
-            :src="ticketLightbox.url"
-            :alt="ticketLightbox.attachment.file_name || t('tickets.imagePreview')"
-          />
-        </div>
-      </div>
-    </Teleport>
-
-    <!-- Create Support Ticket Dialog -->
-    <BaseDialog
-      :show="createTicketOpen"
-      width="normal"
-      :title="t('subsiteAdmin.tickets.createTitle')"
-      @close="closeCreateTicketDialog"
-    >
-      <form
-        id="create-subsite-ticket-form"
-        class="space-y-4 rounded-lg transition-colors"
-        :class="{ 'bg-primary/5 ring-1 ring-primary/40 p-2': createTicketDragging }"
-        @submit.prevent="handleCreateTicket"
-        @dragenter="onCreateTicketDragEnter"
-        @dragover="onCreateTicketDragOver"
-        @dragleave="onCreateTicketDragLeave"
-        @drop="onCreateTicketDrop"
-      >
-        <div v-if="createTicketDragging" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
-        <UFormField :label="t('subsiteAdmin.tickets.subjectLabel')" required>
-          <UInput
-            v-model.trim="createTicketForm.subject"
-            class="w-full"
-            maxlength="160"
-            required
-            :placeholder="t('subsiteAdmin.tickets.subjectPlaceholder')"
-            data-testid="create-ticket-subject-input"
-          />
-        </UFormField>
-        <UFormField :label="t('subsiteAdmin.tickets.contentLabel')" :required="createTicketImages.length === 0">
-          <UTextarea
-            v-model.trim="createTicketForm.content"
-            :rows="4"
-            class="w-full"
-            maxlength="4000"
-            :required="createTicketImages.length === 0"
-            :placeholder="t('subsiteAdmin.tickets.contentPlaceholder')"
-            data-testid="create-ticket-content-input"
-            @paste="onCreateTicketPaste"
-          />
-        </UFormField>
-        <UFormField :label="t('tickets.imagesLabel', { max: TICKET_IMAGE_MAX_COUNT })">
-          <TicketImagePicker
-            :items="createTicketImages"
-            :disabled="creatingTicket"
-            data-testid="create-ticket-image-picker"
-            @select="files => uploadSubsiteTicketImages(createTicketImages, createUploadControllers, files)"
-            @remove="id => removeSubsiteTicketImage(createTicketImages, createUploadControllers, id)"
-          />
-        </UFormField>
-      </form>
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeCreateTicketDialog" />
-          <UButton
-            type="submit"
-            form="create-subsite-ticket-form"
-            color="primary"
-            :loading="creatingTicket"
-            :disabled="!canSubmitCreateTicket"
-            :label="t('common.submit')"
-            data-testid="create-ticket-submit"
-          />
-        </div>
-      </template>
-    </BaseDialog>
-
-    <!-- Create Subsite Redeem Codes Dialog -->
-    <BaseDialog
-      :show="createRedeemOpen"
-      width="normal"
-      :title="t('subsiteAdmin.finance.createRedeemTitle')"
-      @close="createRedeemOpen = false"
-    >
-      <form id="create-redeem-form" class="space-y-4" @submit.prevent="handleCreateRedeemCodes">
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('subsiteAdmin.finance.redeemValueLabel')" required>
-            <UInput v-model.number="redeemForm.value" type="number" min="0.01" step="any" class="w-full" data-testid="redeem-value-input" />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.finance.redeemCountLabel')" required>
-            <UInput v-model.number="redeemForm.count" type="number" min="1" max="100" step="1" class="w-full" data-testid="redeem-count-input" />
-          </UFormField>
-        </div>
-        <UFormField :label="t('subsiteAdmin.finance.fundingSourceLabel')">
-          <Select v-model="redeemForm.funding_source" :options="fundingSourceOptions" :searchable="false" />
-        </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('subsiteAdmin.finance.redeemExpiresLabel')">
-            <UInput v-model.number="redeemForm.expires_in_days" type="number" min="1" max="365" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.finance.redeemNotesLabel')">
-            <UInput v-model.trim="redeemForm.notes" class="w-full" maxlength="160" />
-          </UFormField>
-        </div>
-        <UAlert
-          color="primary"
-          variant="subtle"
-          icon="i-lucide-calculator"
-          :title="t('subsiteAdmin.finance.totalDeductionPreview', {
-            total: formatSubsiteUsd((redeemForm.value || 0) * (redeemForm.count || 0)),
-            value: formatSubsiteUsd(redeemForm.value || 0),
-            count: redeemForm.count || 0
-          })"
-        />
-      </form>
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="createRedeemOpen = false" />
-          <UButton
-            type="submit"
-            form="create-redeem-form"
-            color="primary"
-            :loading="creatingRedeem"
-            :disabled="!(redeemForm.value > 0 && redeemForm.count >= 1)"
-            :label="t('common.confirm')"
-            data-testid="create-redeem-submit"
-          />
-        </div>
-      </template>
-    </BaseDialog>
-
     <!-- Confirm Dialogs -->
     <ConfirmDialog
       :show="Boolean(pendingDeleteDomain)"
@@ -4649,15 +4312,6 @@
       :danger="true"
       @confirm="confirmDeleteDomain"
       @cancel="pendingDeleteDomain = null"
-    />
-
-    <ConfirmDialog
-      :show="Boolean(pendingDeleteAnnouncement)"
-      :title="t('common.delete')"
-      :message="pendingDeleteAnnouncement ? t('subsiteAdmin.brand.announcementDeleteConfirm', { title: pendingDeleteAnnouncement.title }) : ''"
-      :danger="true"
-      @confirm="confirmDeleteAnnouncement"
-      @cancel="pendingDeleteAnnouncement = null"
     />
 
     <ConfirmDialog
@@ -4679,15 +4333,6 @@
     />
 
     <ConfirmDialog
-      :show="Boolean(pendingRevokeRedeem)"
-      :title="t('subsiteAdmin.finance.revokeCode')"
-      :message="pendingRevokeRedeem ? t('subsiteAdmin.finance.revokeCodeConfirm', { code: pendingRevokeRedeem.code, value: formatSubsiteUsd(pendingRevokeRedeem.value) }) : ''"
-      :danger="true"
-      @confirm="confirmRevokeRedeemCode"
-      @cancel="pendingRevokeRedeem = null"
-    />
-
-    <ConfirmDialog
       :show="Boolean(pendingBulkGroupsPayload)"
       :title="t('subsiteAdmin.pricing.quickSetup.confirmTitle')"
       :message="pendingBulkGroupsMessage"
@@ -4695,18 +4340,145 @@
       @cancel="pendingBulkGroupsPayload = null"
     />
 
+    <!-- Batch Operation Modals & Confirmations -->
+    <BaseDialog
+      :show="usersBatchDisableDialogOpen"
+      width="normal"
+      :title="t('subsiteAdmin.batch.confirmDisableTitle')"
+      @close="usersBatchDisableDialogOpen = false"
+    >
+      <form id="subsite-users-batch-disable-form" class="space-y-4" @submit.prevent="confirmUsersBatchDisable">
+        <p class="text-sm text-default">
+          {{ t('subsiteAdmin.batch.confirmDisableMessage', { count: userSelection.selectedCount.value }) }}
+        </p>
+        <UFormField :label="t('subsiteAdmin.batch.disableReasonLabel')">
+          <UInput
+            v-model.trim="usersBatchDisableReason"
+            class="w-full"
+            maxlength="240"
+            :placeholder="t('subsiteAdmin.batch.disableReasonPlaceholder')"
+            data-testid="users-batch-disable-reason"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="usersBatchDisableDialogOpen = false" />
+          <UButton
+            type="submit"
+            form="subsite-users-batch-disable-form"
+            color="error"
+            :loading="batchRunningUsers"
+            :label="t('subsiteAdmin.batch.disable')"
+            data-testid="users-batch-disable-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
+    <BaseDialog
+      :show="usersBatchGroupsDialogOpen"
+      width="normal"
+      :title="t('subsiteAdmin.batch.setAllowedGroupsTitle')"
+      @close="usersBatchGroupsDialogOpen = false"
+    >
+      <form id="subsite-users-batch-groups-form" class="space-y-4" @submit.prevent="confirmUsersBatchAllowedGroups">
+        <p class="text-xs text-muted">
+          {{ t('subsiteAdmin.batch.setAllowedGroupsHint', { count: userSelection.selectedCount.value }) }}
+        </p>
+        <div
+          v-if="usersBatchGroupsLoadError"
+          class="flex items-center justify-between gap-2 rounded-lg border border-error/30 bg-error/5 px-3 py-2 text-xs text-error"
+          data-testid="users-batch-groups-load-error"
+        >
+          <span>{{ t('common.unknownError') }}</span>
+          <UButton
+            size="xs"
+            color="error"
+            variant="soft"
+            :label="t('common.tryAgain')"
+            data-testid="users-batch-groups-retry"
+            @click="reloadUsersBatchGroupsOptions"
+          />
+        </div>
+        <UFormField :label="t('subsiteAdmin.users.allowedGroupsLabel')">
+          <Select
+            v-model="usersBatchAllowedGroups"
+            multiple
+            :disabled="usersBatchGroupsLoading || !usersBatchGroupsReady"
+            :options="assignableGroupSelectOptions"
+            :placeholder="t('subsiteAdmin.batch.setAllowedGroupsPlaceholder')"
+            data-testid="users-batch-allowed-groups-select"
+          />
+        </UFormField>
+      </form>
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeUsersBatchGroupsDialog" />
+          <UButton
+            type="submit"
+            form="subsite-users-batch-groups-form"
+            color="primary"
+            :loading="batchRunningUsers || usersBatchGroupsLoading"
+            :disabled="batchRunningUsers || usersBatchGroupsLoading || !usersBatchGroupsReady"
+            :label="t('common.confirm')"
+            data-testid="users-batch-groups-submit"
+          />
+        </div>
+      </template>
+    </BaseDialog>
+
     <ConfirmDialog
-      :show="Boolean(pendingBalanceTransfer)"
-      :title="t('subsiteAdmin.finance.transferConfirmTitle')"
-      :message="pendingBalanceTransferMessage"
-      @confirm="confirmBalanceTransfer"
-      @cancel="pendingBalanceTransfer = null"
+      :show="usersBatchEnableConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmEnableTitle')"
+      :message="t('subsiteAdmin.batch.confirmEnableMessage', { count: userSelection.selectedCount.value })"
+      @confirm="confirmUsersBatchEnable"
+      @cancel="usersBatchEnableConfirmOpen = false"
+    />
+
+    <ConfirmDialog
+      :show="batchDisableUserKeysConfirmOpen"
+      :title="t('subsiteAdmin.batch.confirmDisableApiKeysTitle')"
+      :message="t('subsiteAdmin.batch.confirmDisableApiKeysMessage', { count: userApiKeySelection.selectedCount.value })"
+      :danger="true"
+      @confirm="confirmBatchDisableUserApiKeys"
+      @cancel="batchDisableUserKeysConfirmOpen = false"
+    />
+
+    <SubsiteClawbackDialog
+      v-if="hasOpenedClawbackModal || clawbackModalOpen"
+      :show="clawbackModalOpen"
+      :user="clawbackTargetUser"
+      :read-only="isSubsiteReadOnly"
+      @close="closeClawbackModal"
+      @completed="handleClawbackCompleted"
+    />
+
+    <SubsiteDisableUserDialog
+      v-if="disableUserDialogOpen"
+      :show="disableUserDialogOpen"
+      :user="disableDialogTargetUser"
+      :selected-ids="disableDialogBatchIds"
+      :read-only="isSubsiteReadOnly"
+      @close="closeDisableUserDialog"
+      @completed="handleDisableUserCompleted"
+    />
+
+    <SubsiteBalanceFreezeDialog
+      v-if="balanceFreezeDialogOpen"
+      :show="balanceFreezeDialogOpen"
+      :user="balanceFreezeTargetUser"
+      :selected-ids="balanceFreezeBatchIds"
+      :target-disabled="balanceFreezeTargetDisabled"
+      :read-only="isSubsiteReadOnly"
+      @close="closeBalanceFreezeDialog"
+      @completed="handleBalanceFreezeCompleted"
     />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useMediaQuery } from '@vueuse/core'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -4714,73 +4486,123 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { NAVBAR_ACTIONS_QUERY } from '@/components/layout/dashboardFrame'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
-import SubsiteAffiliatePanel from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
-import SubsiteBonusCodesPanel from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
+import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
+import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
+import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
+import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
+import type SubsiteBonusCodesPanelType from '@/components/user/subsite/SubsiteBonusCodesPanel.vue'
+import type SubsiteOrdersPanelType from '@/components/user/subsite/SubsiteOrdersPanel.vue'
+import type SubsiteOverviewChartsType from '@/components/user/subsite/SubsiteOverviewCharts.vue'
+import type SubsiteRedeemCodesPanelType from '@/components/user/subsite/SubsiteRedeemCodesPanel.vue'
+import type SubsiteSecurityPanelType from '@/components/user/subsite/SubsiteSecurityPanel.vue'
+import type SubsiteSelfOperatedPanelType from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
+import type SubsiteTicketsPanelType from '@/components/user/subsite/SubsiteTicketsPanel.vue'
+import type SubsiteUsagePanelType from '@/components/user/subsite/SubsiteUsagePanel.vue'
+import type SubsiteWithdrawalsPanelType from '@/components/user/subsite/SubsiteWithdrawalsPanel.vue'
+import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+
+const SubsiteOverviewCharts = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteOverviewCharts.vue'),
+)
+const SubsiteAffiliatePanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteAffiliatePanel.vue'),
+)
+const SubsiteAnnouncementsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteAnnouncementsPanel.vue'),
+)
+const SubsiteBonusCodesPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteBonusCodesPanel.vue'),
+)
+const SubsiteOrdersPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteOrdersPanel.vue'),
+)
+const SubsiteRedeemCodesPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteRedeemCodesPanel.vue'),
+)
+const SubsiteSecurityPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteSecurityPanel.vue'),
+)
+const SubsiteSelfOperatedPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteSelfOperatedPanel.vue'),
+)
+const SubsiteTicketsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteTicketsPanel.vue'),
+)
+const SubsiteUsagePanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteUsagePanel.vue'),
+)
+const SubsiteWithdrawalsPanel = defineAsyncComponent(
+  () => import('@/components/user/subsite/SubsiteWithdrawalsPanel.vue'),
+)
+
+const subsiteClawbackDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteClawbackDialog.vue'),
+  { name: 'SubsiteClawbackDialog', width: 'wide' },
+)
+const SubsiteClawbackDialog = subsiteClawbackDialog.component
+const subsiteDisableUserDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteDisableUserDialog.vue'),
+  { name: 'SubsiteDisableUserDialog', width: 'normal' },
+)
+const SubsiteDisableUserDialog = subsiteDisableUserDialog.component
+const subsiteBalanceFreezeDialog = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteBalanceFreezeDialog.vue'),
+  { name: 'SubsiteBalanceFreezeDialog', width: 'normal' },
+)
+const SubsiteBalanceFreezeDialog = subsiteBalanceFreezeDialog.component
+const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
+  subsiteClawbackDialog,
+  subsiteDisableUserDialog,
+  subsiteBalanceFreezeDialog,
+])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
-import SubsiteSelfOperatedPanel from '@/components/user/subsite/SubsiteSelfOperatedPanel.vue'
+import SubsiteUserFundingBreakdownCell from '@/components/user/subsite/SubsiteUserFundingBreakdownCell.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import Skeleton from '@/components/common/Skeleton.vue'
 import Icon from '@/components/icons/Icon.vue'
-import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
-import TicketMessageImage from '@/components/tickets/TicketMessageImage.vue'
-import {
-  TICKET_IMAGE_MAX_COUNT,
-  clearPendingImages,
-  createObjectURLSafe,
-  extractClipboardImages,
-  hasDraggedFiles,
-  hasErroredImages,
-  hasUploadingImages,
-  isTicketAbortError,
-  readyAttachmentIDs,
-  revokeObjectURLSafe,
-  validateTicketImageFile,
-  type PendingTicketImage,
-} from '@/components/tickets/ticketImages'
-import type { TicketAttachment } from '@/api/tickets'
 import type { Column } from '@/components/common/types'
-import '@/styles/tickets.css'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useClipboard } from '@/composables/useClipboard'
-import { useDialogStack } from '@/composables/useDialogStack'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { useTableSelection } from '@/composables/useTableSelection'
+import {
+  getViewCache,
+  getViewCacheGeneration,
+  invalidateViewCache,
+  isViewCacheGenerationCurrent,
+  setViewCache,
+} from '@/utils/viewCache'
 import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
-import { marked } from 'marked'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import {
   subsiteAdminAPI,
   type BatchSubsiteGroupItem,
-  type CreateSubsiteBalanceTransferRequest,
   type ResetSubsiteUserPasswordResponse,
-  type SubsiteAnnouncement,
+  type SubsiteAssignableGroup,
   type SubsiteAuditLogItem,
   type SubsiteBrandConfig,
-  type SubsiteCaptchaProvider,
   type SubsiteCommissionLedgerItem,
   type SubsiteDomain,
   type SubsiteDomainCNAMECheckResult,
   type SubsiteDownstreamUser,
   type SubsiteDownstreamUserApiKey,
+  type SubsiteGroupAutoSyncRule,
   type SubsiteGroupConfig,
-  type SubsiteOAuthMode,
-  type SubsiteOAuthProviderKey,
-  type SubsiteOrderItem,
   type SubsiteOverview,
   type SubsiteRedeemCode,
-  type SubsiteSMTPMode,
-  type SubsiteSecurityConfigDTO,
-  type SubsiteTicketDetail,
-  type SubsiteTicketSummary,
-  type UpdateSubsiteOAuthProviderItem,
+  type UpdateSubsiteGroupAutoSyncRuleRequest,
+  type UpdateSubsiteGroupRequest,
 } from '@/api/subsiteAdmin'
 import {
   cleanSubsiteDomainCandidate,
@@ -4811,9 +4633,13 @@ import {
   type SubsiteDnsProvider,
   type UiBadgeColor,
 } from '@/utils/subsiteFormat'
+import {
+  getDefaultImagePreviewPrice,
+  supportsImagePricingPlatform,
+} from '@/views/admin/groupsImagePricing'
 
-type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'tickets' | 'finance' | 'security'
-type FinanceSubtab = 'codesAndTransfer' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
+type MainTab = 'overview' | 'domains' | 'brand' | 'pricing' | 'selfOperated' | 'affiliate' | 'users' | 'usage' | 'tickets' | 'finance' | 'security'
+type FinanceSubtab = 'codesAndTransfer' | 'withdrawals' | 'bonusCodes' | 'ledger' | 'orders' | 'audit'
 type PeriodKey = 'today' | 'd7' | 'd30'
 
 const { t, te } = useI18n()
@@ -4832,28 +4658,6 @@ function translateOptional(key: string, fallback: string): string {
 function safeDomainHttpsHref(domain: string | null | undefined): string {
   const normalized = normalizeAndValidateSubsiteDomain(domain || '')
   return normalized ? `https://${normalized}` : ''
-}
-
-function isOrderCompleted(status: string | null | undefined): boolean {
-  const normalized = (status || '').trim().toLowerCase()
-  return normalized === 'completed' || normalized === 'paid'
-}
-
-function isOrderRefunded(status: string | null | undefined): boolean {
-  const normalized = (status || '').trim().toLowerCase()
-  return normalized === 'refunded' || normalized === 'partial_refunded'
-}
-
-function orderStatusLabel(status: string | null | undefined): string {
-  const raw = (status || '').trim()
-  if (!raw) return '—'
-  return translateOptional(`subsiteAdmin.finance.orderStatus.${raw.toLowerCase()}`, raw)
-}
-
-function paymentTypeLabel(paymentType: string | null | undefined): string {
-  const raw = (paymentType || '').trim()
-  if (!raw) return '—'
-  return translateOptional(`subsiteAdmin.finance.paymentTypes.${raw.toLowerCase()}`, raw)
 }
 
 function auditActionLabel(action: string | null | undefined): string {
@@ -4888,31 +4692,59 @@ function apiKeyStatusColor(status: string | null | undefined): UiBadgeColor {
   }
 }
 
-function ticketSenderRoleLabel(role: string | null | undefined): string {
-  const raw = (role || '').trim()
-  if (!raw) return '—'
-  return translateOptional(`subsiteAdmin.tickets.senderRoles.${raw.toLowerCase()}`, raw)
-}
-
 // ==================== Top-level State ====================
 const activeTab = ref<MainTab>('overview')
 const financeSubtab = ref<FinanceSubtab>('codesAndTransfer')
+const lastGeneratedRedeemCodes = ref<SubsiteRedeemCode[]>([])
 const isDesktopViewport = useMediaQuery('(min-width: 768px)')
 const isWideNavbar = useMediaQuery(NAVBAR_ACTIONS_QUERY)
 const tabsScrollRef = ref<HTMLElement | null>(null)
 const mobileNavOpen = ref(false)
-const initialLoading = ref(true)
+const SUBSITE_ADMIN_OVERVIEW_CACHE_KEY = 'user:subsite-admin:overview'
+const cachedOverview = getViewCache<SubsiteOverview>(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY)
+
+const initialLoading = ref(!cachedOverview)
 const refreshingCurrentTab = ref(false)
 const notOwnerError = ref(false)
 const loadError = ref('')
-const overview = ref<SubsiteOverview | null>(null)
+const overview = ref<SubsiteOverview | null>(cachedOverview ?? null)
+const showInitialSkeleton = useDelayedLoading(initialLoading, {
+  delayMs: 180,
+  hasData: () => overview.value !== null,
+})
 const isSubsiteReadOnly = computed(() => {
   const st = overview.value?.subsite?.status
   return st === 'suspended' || st === 'closed'
 })
-const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanel> | null>(null)
-const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanel> | null>(null)
-const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanel> | null>(null)
+const overviewChartsRef = ref<InstanceType<typeof SubsiteOverviewChartsType> | null>(null)
+const announcementsPanelRef = ref<InstanceType<typeof SubsiteAnnouncementsPanelType> | null>(null)
+const selfOperatedPanelRef = ref<InstanceType<typeof SubsiteSelfOperatedPanelType> | null>(null)
+const affiliatePanelRef = ref<InstanceType<typeof SubsiteAffiliatePanelType> | null>(null)
+const ticketsPanelRef = ref<InstanceType<typeof SubsiteTicketsPanelType> | null>(null)
+const redeemCodesPanelRef = ref<InstanceType<typeof SubsiteRedeemCodesPanelType> | null>(null)
+const withdrawalsPanelRef = ref<InstanceType<typeof SubsiteWithdrawalsPanelType> | null>(null)
+const bonusCodesPanelRef = ref<InstanceType<typeof SubsiteBonusCodesPanelType> | null>(null)
+const ordersPanelRef = ref<InstanceType<typeof SubsiteOrdersPanelType> | null>(null)
+const usagePanelRef = ref<InstanceType<typeof SubsiteUsagePanelType> | null>(null)
+const securityPanelRef = ref<InstanceType<typeof SubsiteSecurityPanelType> | null>(null)
+const mountedTabs = reactive<Record<MainTab, boolean>>({
+  overview: true,
+  domains: false,
+  brand: false,
+  pricing: false,
+  selfOperated: false,
+  affiliate: false,
+  users: false,
+  usage: false,
+  tickets: false,
+  finance: false,
+  security: false,
+})
+const pendingUsageFilterUserId = ref<number | null>(null)
+const pendingOrdersSearch = ref<string | null>(null)
+const pendingRedeemCodesReload = ref(false)
+const pendingAnnouncementsLoadMode = ref<'ensure' | 'force' | null>(null)
+const pendingTicketCreateDraft = ref<{ subject: string; content: string } | null>(null)
 const selectedPeriod = ref<PeriodKey>('d7')
 
 function selectMobileSection(tab: MainTab) {
@@ -4928,6 +4760,7 @@ const tabItems = computed(() => [
   { label: t('subsiteAdmin.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
   { label: t('subsiteAdmin.tabs.affiliate'), value: 'affiliate', icon: 'i-lucide-user-plus' },
   { label: t('subsiteAdmin.tabs.users'), value: 'users', icon: 'i-lucide-users' },
+  { label: t('subsiteAdmin.tabs.usage'), value: 'usage', icon: 'i-lucide-activity' },
   { label: t('subsiteAdmin.tabs.tickets'), value: 'tickets', icon: 'i-lucide-message-circle' },
   { label: t('subsiteAdmin.tabs.finance'), value: 'finance', icon: 'i-lucide-receipt-text' },
   { label: t('subsiteAdmin.tabs.security'), value: 'security', icon: 'i-lucide-shield-check' },
@@ -4941,6 +4774,7 @@ const periodOptions = computed(() => [
 
 const financeSubtabs = computed(() => [
   { value: 'codesAndTransfer' as const, label: t('subsiteAdmin.finance.subtabs.codesAndTransfer') },
+  { value: 'withdrawals' as const, label: t('subsiteAdmin.finance.subtabs.withdrawals') },
   { value: 'bonusCodes' as const, label: t('subsiteAdmin.finance.subtabs.bonusCodes') },
   { value: 'ledger' as const, label: t('subsiteAdmin.finance.subtabs.ledger') },
   { value: 'orders' as const, label: t('subsiteAdmin.finance.subtabs.orders') },
@@ -4954,14 +4788,6 @@ const domainColumns = computed<Column[]>(() => [
   { key: 'status', label: t('subsiteAdmin.domains.columns.status') },
   { key: 'cert_status', label: t('subsiteAdmin.domains.columns.certStatus') },
   { key: 'actions', label: t('subsiteAdmin.domains.columns.actions'), class: 'text-right' },
-])
-
-const announcementColumns = computed<Column[]>(() => [
-  { key: 'title', label: t('subsiteAdmin.brand.announcementTitleLabel') },
-  { key: 'status', label: t('subsiteAdmin.brand.announcementStatusLabel') },
-  { key: 'notify_mode', label: t('subsiteAdmin.brand.announcementNotifyLabel') },
-  { key: 'updated_at', label: t('subsiteAdmin.tickets.columns.updatedAt') },
-  { key: 'actions', label: t('common.actions'), class: 'text-right' },
 ])
 
 const groupColumns = computed<Column[]>(() => [
@@ -4978,6 +4804,7 @@ const userColumns = computed<Column[]>(() => [
   { key: 'user', label: t('subsiteAdmin.users.columns.user') },
   { key: 'status', label: t('subsiteAdmin.users.columns.status') },
   { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right' },
+  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right' },
   { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right' },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
   { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt') },
@@ -4990,23 +4817,6 @@ const userApiKeyColumns = computed<Column[]>(() => [
   { key: 'actions', label: t('common.actions'), class: 'text-right' },
 ])
 
-const ticketColumns = computed<Column[]>(() => [
-  { key: 'id', label: t('subsiteAdmin.tickets.columns.id') },
-  { key: 'subject', label: t('subsiteAdmin.tickets.columns.subject') },
-  { key: 'user', label: t('subsiteAdmin.tickets.columns.user') },
-  { key: 'status', label: t('subsiteAdmin.tickets.columns.status') },
-  { key: 'updated_at', label: t('subsiteAdmin.tickets.columns.updatedAt') },
-  { key: 'actions', label: t('subsiteAdmin.tickets.columns.actions'), class: 'text-right' },
-])
-
-const redeemColumns = computed<Column[]>(() => [
-  { key: 'code', label: t('subsiteAdmin.finance.redeemCodeColumn') },
-  { key: 'value', label: t('subsiteAdmin.finance.redeemValueLabel'), class: 'text-right' },
-  { key: 'status', label: t('common.status') },
-  { key: 'user', label: t('subsiteAdmin.users.columns.user') },
-  { key: 'actions', label: t('common.actions'), class: 'text-right' },
-])
-
 const ledgerColumns = computed<Column[]>(() => [
   { key: 'created_at', label: t('subsiteAdmin.finance.ledgerColumns.time') },
   { key: 'source_ref_id', label: t('subsiteAdmin.finance.ledgerColumns.ref') },
@@ -5016,16 +4826,6 @@ const ledgerColumns = computed<Column[]>(() => [
   { key: 'spread_amount', label: t('subsiteAdmin.finance.ledgerColumns.spread'), class: 'text-right' },
   { key: 'status', label: t('subsiteAdmin.finance.ledgerColumns.status') },
   { key: 'thaw_at', label: t('subsiteAdmin.finance.ledgerColumns.thawAt') },
-])
-
-const orderColumns = computed<Column[]>(() => [
-  { key: 'out_trade_no', label: t('subsiteAdmin.finance.ordersColumns.orderNo') },
-  { key: 'user', label: t('subsiteAdmin.finance.ordersColumns.user') },
-  { key: 'amount', label: t('subsiteAdmin.finance.ordersColumns.amount'), class: 'text-right' },
-  { key: 'pay_amount', label: t('subsiteAdmin.finance.ordersColumns.payAmount'), class: 'text-right' },
-  { key: 'payment_type', label: t('subsiteAdmin.finance.ordersColumns.type') },
-  { key: 'status', label: t('subsiteAdmin.finance.ordersColumns.status') },
-  { key: 'created_at', label: t('subsiteAdmin.finance.ordersColumns.time') },
 ])
 
 const auditColumns = computed<Column[]>(() => [
@@ -5066,6 +4866,15 @@ const transferringCommission = ref(false)
 function openTransferCommissionModal() {
   transferCommissionAmount.value = Number((overview.value?.wallet.available_commission ?? 0).toFixed(4))
   transferCommissionOpen.value = true
+}
+
+function openWithdrawalsSubtab() {
+  if (activeTab.value !== 'finance') {
+    financeSubtab.value = 'withdrawals'
+    activeTab.value = 'finance'
+    return
+  }
+  void switchFinanceSubtab('withdrawals')
 }
 
 async function handleTransferCommission() {
@@ -5287,19 +5096,26 @@ function openDomainTroubleshootTicket(dom: SubsiteDomain) {
   const errText = formatSubsiteDomainCertError(dom, t) || verifyFailureMessages[dom.id] || '—'
   const checkRes = cnameCheckResults[dom.id]
   const dnsCheckText = checkRes ? cnameCheckResultTitle(checkRes) : '—'
-  openCreateTicketDialog()
-  createTicketForm.subject = t('subsiteAdmin.domains.troubleshoot.supportTicketSubject', {
-    domain: dom.domain,
-  })
-  createTicketForm.content = t('subsiteAdmin.domains.troubleshoot.supportTicketTemplate', {
-    domain: dom.domain,
-    status: t(`subsiteAdmin.domains.domainStatus.${dom.status}`),
-    certStatus: t(`subsiteAdmin.domains.certStatus.${dom.cert_status}`),
-    error: errText,
-    target: effectiveWizardCnameTarget(dom) || t('subsiteAdmin.domains.cnameTargetFallback'),
-    provider: t(`subsiteAdmin.domains.providers.${wizardProvider.value}`),
-    dnsCheck: dnsCheckText,
-  })
+  const draft = {
+    subject: t('subsiteAdmin.domains.troubleshoot.supportTicketSubject', {
+      domain: dom.domain,
+    }),
+    content: t('subsiteAdmin.domains.troubleshoot.supportTicketTemplate', {
+      domain: dom.domain,
+      status: t(`subsiteAdmin.domains.domainStatus.${dom.status}`),
+      certStatus: t(`subsiteAdmin.domains.certStatus.${dom.cert_status}`),
+      error: errText,
+      target: effectiveWizardCnameTarget(dom) || t('subsiteAdmin.domains.cnameTargetFallback'),
+      provider: t(`subsiteAdmin.domains.providers.${wizardProvider.value}`),
+      dnsCheck: dnsCheckText,
+    }),
+  }
+  mountedTabs.tickets = true
+  if (typeof ticketsPanelRef.value?.openCreateDialog === 'function') {
+    ticketsPanelRef.value.openCreateDialog(draft)
+  } else {
+    pendingTicketCreateDraft.value = draft
+  }
 }
 
 const dnsProviderOptions = computed(() => [
@@ -5876,6 +5692,7 @@ async function confirmDeleteDomain() {
 
 // ==================== Brand & Announcements ====================
 const brandLoaded = ref(false)
+const announcementsLoaded = ref(false)
 const savingBrand = ref(false)
 const brandLogoLoadFailed = ref(false)
 const brandPlazaDescMode = ref<'edit' | 'preview'>('edit')
@@ -5891,11 +5708,37 @@ const brandForm = reactive<SubsiteBrandConfig>({
 
 const brandPlazaDescCharCount = computed(() => Array.from(brandForm.model_plaza_description || '').length)
 const brandPlazaDescIsCustom = computed(() => (brandForm.model_plaza_description || '').trim().length > 0)
-const brandPlazaDescPreviewHtml = computed(() => {
+const brandPlazaDescPreviewHtml = ref('')
+let markedParser: ((src: string) => string) | null = null
+let markedLoadSeq = 0
+
+async function updateBrandPlazaDescPreview() {
   const md = (brandForm.model_plaza_description || '').trim()
-  if (!md) return ''
-  return sanitizeMarkdownHtml(marked.parse(md) as string, { forbidExternalImages: true })
-})
+  if (!md) {
+    markedLoadSeq++
+    brandPlazaDescPreviewHtml.value = ''
+    return
+  }
+  if (brandPlazaDescMode.value !== 'preview') return
+  const seq = ++markedLoadSeq
+  if (!markedParser) {
+    const mod = await import('marked')
+    markedParser = (src: string) => mod.marked.parse(src) as string
+  }
+  if (seq !== markedLoadSeq) return
+  const latestMd = (brandForm.model_plaza_description || '').trim()
+  brandPlazaDescPreviewHtml.value = latestMd
+    ? sanitizeMarkdownHtml(markedParser(latestMd), { forbidExternalImages: true })
+    : ''
+}
+
+watch(
+  [() => brandPlazaDescMode.value, () => brandForm.model_plaza_description],
+  () => {
+    void updateBrandPlazaDescPreview()
+  },
+  { immediate: true },
+)
 
 const brandLogoError = computed(() => {
   const raw = brandForm.logo_url.trim()
@@ -5915,48 +5758,9 @@ watch(safeBrandLogoPreview, () => {
   brandLogoLoadFailed.value = false
 })
 
-const announcements = ref<SubsiteAnnouncement[]>([])
-const announcementsLoading = ref(false)
-const announcementDialogOpen = ref(false)
-const editingAnnouncement = ref<SubsiteAnnouncement | null>(null)
-const savingAnnouncement = ref(false)
-const pendingDeleteAnnouncement = ref<SubsiteAnnouncement | null>(null)
-const announcementForm = reactive({
-  title: '',
-  content: '',
-  status: 'active' as 'draft' | 'active' | 'archived',
-  notify_mode: 'silent' as 'silent' | 'popup',
-})
-
-const announcementStatusOptions = computed(() => [
-  { value: 'draft', label: t('subsiteAdmin.brand.announcementStatus.draft') },
-  { value: 'active', label: t('subsiteAdmin.brand.announcementStatus.active') },
-  { value: 'archived', label: t('subsiteAdmin.brand.announcementStatus.archived') },
-])
-const announcementNotifyOptions = computed(() => [
-  { value: 'silent', label: t('subsiteAdmin.brand.announcementNotify.silent') },
-  { value: 'popup', label: t('subsiteAdmin.brand.announcementNotify.popup') },
-])
-
-async function loadAnnouncements() {
-  announcementsLoading.value = true
+async function loadBrand() {
   try {
-    const annRes = await subsiteAdminAPI.listAnnouncements({ page: 1, page_size: 50 })
-    announcements.value = annRes.items || []
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    announcementsLoading.value = false
-  }
-}
-
-async function loadBrandAndAnnouncements() {
-  announcementsLoading.value = true
-  try {
-    const [brand, annRes] = await Promise.all([
-      subsiteAdminAPI.getBrand(),
-      subsiteAdminAPI.listAnnouncements({ page: 1, page_size: 50 }),
-    ])
+    const brand = await subsiteAdminAPI.getBrand()
     brandForm.site_name = brand.site_name || ''
     brandForm.site_subtitle = brand.site_subtitle || ''
     brandForm.logo_url = brand.logo_url || ''
@@ -5965,12 +5769,38 @@ async function loadBrandAndAnnouncements() {
     brandForm.model_plaza_description = brand.model_plaza_description || ''
     brandForm.show_main_announcements = brand.show_main_announcements !== false
     brandLogoLoadFailed.value = false
-    announcements.value = annRes.items || []
     brandLoaded.value = true
   } catch (error) {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    announcementsLoading.value = false
+  }
+}
+
+async function loadAnnouncementsPanel(force = false) {
+  const panel = announcementsPanelRef.value
+  if (!panel || typeof panel.ensureLoaded !== 'function' || typeof panel.reload !== 'function') {
+    pendingAnnouncementsLoadMode.value = force
+      ? 'force'
+      : (pendingAnnouncementsLoadMode.value ?? 'ensure')
+    return
+  }
+  pendingAnnouncementsLoadMode.value = null
+  const ok = force ? await panel.reload() : await panel.ensureLoaded()
+  if (ok) {
+    announcementsLoaded.value = true
+  }
+}
+
+async function loadBrandAndAnnouncements(options: { force?: boolean } = {}) {
+  const force = Boolean(options.force)
+  const tasks: Promise<unknown>[] = []
+  if (force || !brandLoaded.value) {
+    tasks.push(loadBrand())
+  }
+  if (force || !announcementsLoaded.value) {
+    tasks.push(loadAnnouncementsPanel(force))
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks)
   }
 }
 
@@ -6013,48 +5843,6 @@ async function handleSaveBrand() {
   }
 }
 
-function openAnnouncementDialog(item: SubsiteAnnouncement | null) {
-  editingAnnouncement.value = item
-  announcementForm.title = item?.title || ''
-  announcementForm.content = item?.content || ''
-  announcementForm.status = item?.status || 'active'
-  announcementForm.notify_mode = item?.notify_mode || 'silent'
-  announcementDialogOpen.value = true
-}
-
-async function handleSaveAnnouncement() {
-  savingAnnouncement.value = true
-  try {
-    if (editingAnnouncement.value) {
-      await subsiteAdminAPI.updateAnnouncement(editingAnnouncement.value.id, { ...announcementForm })
-    } else {
-      await subsiteAdminAPI.createAnnouncement({ ...announcementForm })
-    }
-    announcementDialogOpen.value = false
-    appStore.showSuccess(t('subsiteAdmin.brand.announcementSaved'))
-    await loadAnnouncements()
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    savingAnnouncement.value = false
-  }
-}
-
-async function confirmDeleteAnnouncement() {
-  const target = pendingDeleteAnnouncement.value
-  if (!target) return
-  pendingDeleteAnnouncement.value = null
-  try {
-    await subsiteAdminAPI.deleteAnnouncement(target.id)
-    appStore.showSuccess(t('subsiteAdmin.brand.announcementDeleted'))
-    await loadAnnouncements()
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  }
-}
-
 // ==================== Group Pricing ====================
 type OwnerPricingStatusFilter = 'all' | 'visible' | 'hidden' | 'unconfigured'
 type OwnerPricingSortMode = 'visible_first' | 'unconfigured_first' | 'rate_desc' | 'spread_desc' | 'default'
@@ -6068,6 +5856,10 @@ const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)
 const inlineRenameValue = ref('')
 const savingInlineRename = ref(false)
+const inlineDescGroupId = ref<number | null>(null)
+const inlineDescValue = ref('')
+const inlineDescHide = ref(false)
+const savingInlineDesc = ref(false)
 const ownerPricingStatusFilter = ref<OwnerPricingStatusFilter>('all')
 const ownerPricingSearch = ref('')
 const ownerPricingPlatformFilter = ref('')
@@ -6076,9 +5868,132 @@ const groupForm = reactive({
   enabled: true,
   display_name: '',
   description: '',
-  rate_multiplier: 1,
+  hide_description: false,
+  rate_multiplier_input: '1',
+  allow_image_generation: true,
+  image_rate_multiplier_input: '',
+  disabled_models: [] as string[],
   sort_order: 0,
 })
+const initialGroupAllowImageGeneration = ref(true)
+const initialGroupImageRateInput = ref('')
+const initialGroupDisabledModels = ref<string[]>([])
+const groupModelCandidates = ref<string[]>([])
+const loadingGroupModelCandidates = ref(false)
+const groupDisabledModelsSearch = ref('')
+const groupDisabledModelCustomInput = ref('')
+let groupModelCandidatesSeq = 0
+
+function normalizeDisabledModelsClient(list: string[] | undefined | null): string[] {
+  if (!Array.isArray(list) || list.length === 0) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of list) {
+    const trimmed = String(raw ?? '').trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function sameDisabledModelsList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].toLowerCase() !== b[i].toLowerCase()) return false
+  }
+  return true
+}
+
+const filteredGroupModelCandidates = computed(() => {
+  const q = groupDisabledModelsSearch.value.trim().toLowerCase()
+  if (!q) return groupModelCandidates.value
+  return groupModelCandidates.value.filter((m) => m.toLowerCase().includes(q))
+})
+
+function isGroupModelDisabled(modelId: string): boolean {
+  const target = modelId.trim().toLowerCase()
+  return groupForm.disabled_models.some((m) => m.toLowerCase() === target)
+}
+
+function toggleGroupDisabledModel(modelId: string) {
+  const trimmed = modelId.trim()
+  if (!trimmed) return
+  const key = trimmed.toLowerCase()
+  const idx = groupForm.disabled_models.findIndex((m) => m.toLowerCase() === key)
+  if (idx >= 0) {
+    groupForm.disabled_models.splice(idx, 1)
+  } else {
+    groupForm.disabled_models.push(trimmed)
+  }
+}
+
+function removeGroupDisabledModel(modelId: string) {
+  const key = modelId.trim().toLowerCase()
+  groupForm.disabled_models = groupForm.disabled_models.filter((m) => m.toLowerCase() !== key)
+}
+
+function clearGroupDisabledModels() {
+  groupForm.disabled_models = []
+}
+
+function addCustomGroupDisabledModels() {
+  const raw = groupDisabledModelCustomInput.value
+  if (!raw.trim()) return
+  const parts = raw
+    .split(/[\n,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const part of parts) {
+    if (!isGroupModelDisabled(part)) {
+      groupForm.disabled_models.push(part)
+    }
+  }
+  groupDisabledModelCustomInput.value = ''
+}
+
+async function loadGroupModelCandidates(groupId: number) {
+  const reqSeq = ++groupModelCandidatesSeq
+  groupModelCandidates.value = []
+  if (typeof subsiteAdminAPI.listGroupModels !== 'function') {
+    loadingGroupModelCandidates.value = false
+    return
+  }
+  loadingGroupModelCandidates.value = true
+  try {
+    const res = await subsiteAdminAPI.listGroupModels(groupId)
+    if (reqSeq !== groupModelCandidatesSeq) return
+    groupModelCandidates.value = normalizeDisabledModelsClient(res?.models)
+  } catch {
+    if (reqSeq !== groupModelCandidatesSeq) return
+    groupModelCandidates.value = []
+  } finally {
+    if (reqSeq === groupModelCandidatesSeq) {
+      loadingGroupModelCandidates.value = false
+    }
+  }
+}
+
+function hasOwnerWholesaleDiscount(
+  group:
+    | Pick<SubsiteGroupConfig, 'floor_rate_multiplier' | 'base_floor_rate_multiplier' | 'owner_discount_rate_multiplier'>
+    | null
+    | undefined,
+): boolean {
+  if (!group) return false
+  const discount = group.owner_discount_rate_multiplier
+  const baseFloor = group.base_floor_rate_multiplier
+  return (
+    typeof discount === 'number' &&
+    Number.isFinite(discount) &&
+    discount > 0 &&
+    typeof baseFloor === 'number' &&
+    Number.isFinite(baseFloor) &&
+    discount < baseFloor - 1e-9
+  )
+}
 
 function isGroupConfigured(group: SubsiteGroupConfig): boolean {
   if (typeof group.configured === 'boolean') return group.configured
@@ -6153,7 +6068,7 @@ const filteredGroups = computed(() => {
     if (status === 'unconfigured' && (g.enabled || isGroupConfigured(g))) return false
     if (platform && (g.platform || '') !== platform) return false
     if (q) {
-      const hay = `${g.group_name} ${g.display_name || ''} ${g.group_id} ${g.platform || ''}`.toLowerCase()
+      const hay = `${g.group_name} ${g.display_name || ''} ${g.description || ''} ${g.group_description || ''} ${g.group_id} ${g.platform || ''}`.toLowerCase()
       if (!hay.includes(q)) return false
     }
     return true
@@ -6195,6 +6110,86 @@ function resetOwnerPricingFilters() {
   ownerPricingPlatformFilter.value = ''
 }
 
+type GroupDescriptionState = 'hidden' | 'custom' | 'inherited' | 'empty'
+
+const groupDescCharCount = computed(() => Array.from(groupForm.description || '').length)
+const inlineDescCharCount = computed(() => Array.from(inlineDescValue.value || '').length)
+
+function getGroupDescriptionState(group: SubsiteGroupConfig): GroupDescriptionState {
+  if (group.hide_description) return 'hidden'
+  if ((group.description || '').trim()) return 'custom'
+  if ((group.group_description || '').trim()) return 'inherited'
+  return 'empty'
+}
+
+function getEffectiveGroupDescription(group: SubsiteGroupConfig): string {
+  if (group.hide_description) return ''
+  const custom = (group.description || '').trim()
+  if (custom) return custom
+  return (group.group_description || '').trim()
+}
+
+function cancelInlineGroupDescription() {
+  inlineDescGroupId.value = null
+  inlineDescValue.value = ''
+  inlineDescHide.value = false
+}
+
+function startInlineGroupDescription(group: SubsiteGroupConfig) {
+  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value || savingInlineDesc.value) return
+  cancelInlineGroupRename()
+  inlineDescGroupId.value = group.group_id
+  inlineDescValue.value = group.description || ''
+  inlineDescHide.value = Boolean(group.hide_description)
+}
+
+function handleResetInlineGroupDescription() {
+  inlineDescValue.value = ''
+  inlineDescHide.value = false
+}
+
+function handleResetModalGroupDescription() {
+  groupForm.description = ''
+  groupForm.hide_description = false
+}
+
+async function handleSaveInlineGroupDescription(group: SubsiteGroupConfig) {
+  if (savingInlineDesc.value || batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
+  const nextDesc = inlineDescValue.value.trim()
+  const nextHide = Boolean(inlineDescHide.value)
+  const currDesc = (group.description || '').trim()
+  const currHide = Boolean(group.hide_description)
+  if (nextDesc === currDesc && nextHide === currHide) {
+    cancelInlineGroupDescription()
+    return
+  }
+  savingInlineDesc.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateGroup(group.group_id, {
+      description: nextDesc,
+      hide_description: nextHide,
+    })
+    const idx = groups.value.findIndex((item) => item.group_id === group.group_id)
+    if (idx >= 0) {
+      groups.value[idx] = {
+        ...groups.value[idx],
+        ...(updated || {}),
+        description: updated?.description ?? nextDesc,
+        hide_description: updated?.hide_description ?? nextHide,
+      }
+    } else {
+      await loadGroups()
+    }
+    cancelInlineGroupDescription()
+    appStore.showSuccess(t('subsiteAdmin.pricing.descriptionSaveSuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingInlineDesc.value = false
+  }
+}
+
 function isCustomGroupDisplayName(group: SubsiteGroupConfig): boolean {
   const displayName = (group.display_name || '').trim()
   const groupName = (group.group_name || '').trim()
@@ -6207,7 +6202,8 @@ function cancelInlineGroupRename() {
 }
 
 function startInlineGroupRename(group: SubsiteGroupConfig) {
-  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value) return
+  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value || savingInlineDesc.value) return
+  cancelInlineGroupDescription()
   inlineRenameGroupId.value = group.group_id
   inlineRenameValue.value = group.display_name || group.group_name
 }
@@ -6256,11 +6252,18 @@ async function handleSaveInlineGroupName(group: SubsiteGroupConfig) {
   }
 }
 
+const parsedGroupRateMultiplier = computed<number | null>(() => {
+  const raw = String(groupForm.rate_multiplier_input ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
 const groupRateError = computed(() => {
   const g = editingGroup.value
   if (!g) return ''
-  const val = Number(groupForm.rate_multiplier)
-  if (!Number.isFinite(val) || val <= 0 || val < g.floor_rate_multiplier) {
+  const val = parsedGroupRateMultiplier.value
+  if (val === null || val <= 0 || val < g.floor_rate_multiplier || val > 999999) {
     return t('subsiteAdmin.pricing.rateOutOfBounds', {
       floor: g.floor_rate_multiplier,
     })
@@ -6268,40 +6271,336 @@ const groupRateError = computed(() => {
   return ''
 })
 
-const groupSelectOptions = computed(() =>
-  groups.value.map((g) => ({
-    value: g.group_id,
-    label: `${g.display_name || g.group_name} (${formatSubsiteRate(g.rate_multiplier)})`,
-  })),
+const showGroupImageConfigSection = computed(() => {
+  const g = editingGroup.value
+  if (!g) return false
+  return Boolean(g.group_allow_image_generation) || supportsImagePricingPlatform(g.platform)
+})
+
+const editingGroupImageFloor = computed(() => {
+  const g = editingGroup.value
+  if (!g) return 0
+  if (typeof g.image_floor_rate_multiplier === 'number' && Number.isFinite(g.image_floor_rate_multiplier)) {
+    return g.image_floor_rate_multiplier
+  }
+  if (g.group_image_rate_independent) {
+    return typeof g.group_image_rate_multiplier === 'number' && Number.isFinite(g.group_image_rate_multiplier)
+      ? g.group_image_rate_multiplier
+      : 1
+  }
+  return g.floor_rate_multiplier
+})
+
+const groupImageRateError = computed(() => {
+  const g = editingGroup.value
+  if (!g || !g.group_allow_image_generation) return ''
+  const raw = String(groupForm.image_rate_multiplier_input ?? '').trim()
+  if (raw === '' || raw === initialGroupImageRateInput.value) return ''
+  const val = Number(raw)
+  const floor = editingGroupImageFloor.value
+  if (!Number.isFinite(val) || val <= 0 || val < floor - 1e-9 || val > 999999) {
+    return t('subsiteAdmin.pricing.imageConfig.rateOutOfBounds', {
+      floor,
+    })
+  }
+  return ''
+})
+
+const effectivePreviewImageMultiplier = computed(() => {
+  const g = editingGroup.value
+  if (!g) return 1
+  const raw = String(groupForm.image_rate_multiplier_input ?? '').trim()
+  if (raw !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.max(parsed, editingGroupImageFloor.value)
+    }
+  }
+  if (g.group_image_rate_independent) {
+    return typeof g.group_image_rate_multiplier === 'number' && Number.isFinite(g.group_image_rate_multiplier)
+      ? g.group_image_rate_multiplier
+      : 1
+  }
+  const formRate = parsedGroupRateMultiplier.value
+  return formRate !== null && formRate > 0 ? formRate : g.rate_multiplier
+})
+
+const editingGroupImageSpreadDelta = computed(() => {
+  if (editingGroupImageFloor.value <= 0) return 0
+  const raw = String(groupForm.image_rate_multiplier_input ?? '').trim()
+  if (raw === '') return 0
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed <= 0) return 0
+  return Math.max(0, parsed - editingGroupImageFloor.value)
+})
+
+const editingGroupImageSpreadPct = computed(() => {
+  const floor = editingGroupImageFloor.value
+  if (floor <= 0) return '0.0'
+  return ((editingGroupImageSpreadDelta.value / floor) * 100).toFixed(1)
+})
+
+const editingGroupImagePricePreview = computed(() => {
+  const g = editingGroup.value
+  if (!g || !g.group_allow_image_generation) return []
+  const mult = effectivePreviewImageMultiplier.value
+  const tiers: Array<{ tier: string; key: 'image_price_1k' | 'image_price_2k' | 'image_price_4k'; raw?: number | null }> = [
+    { tier: '1K', key: 'image_price_1k', raw: g.group_image_price_1k },
+    { tier: '2K', key: 'image_price_2k', raw: g.group_image_price_2k },
+    { tier: '4K', key: 'image_price_4k', raw: g.group_image_price_4k },
+  ]
+  const out: Array<{ tier: string; basePrice: number; retailPrice: number }> = []
+  for (const item of tiers) {
+    const base =
+      typeof item.raw === 'number' && Number.isFinite(item.raw) && item.raw >= 0
+        ? item.raw
+        : getDefaultImagePreviewPrice(g.platform, item.key)
+    if (base == null || !Number.isFinite(base)) continue
+    out.push({
+      tier: item.tier,
+      basePrice: base,
+      retailPrice: base * mult,
+    })
+  }
+  return out
+})
+
+const assignableGroups = ref<SubsiteAssignableGroup[]>([])
+const assignableGroupsLoaded = ref(false)
+let assignableGroupsRequestSeq = 0
+
+const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
+  if (assignableGroups.value.length > 0) {
+    return assignableGroups.value
+  }
+  return groups.value.map((g) => ({
+    group_id: g.group_id,
+    group_name: g.group_name,
+    display_name: g.display_name,
+    platform: g.platform,
+    floor_rate_multiplier: g.floor_rate_multiplier,
+    base_floor_rate_multiplier: g.base_floor_rate_multiplier,
+    owner_discount_rate_multiplier: g.owner_discount_rate_multiplier,
+    rate_multiplier: g.rate_multiplier,
+    enabled: g.enabled,
+    is_self_operated: false,
+  }))
+})
+
+const assignableGroupSelectOptions = computed(() =>
+  effectiveAssignableGroups.value.map((g) => {
+    const baseName = g.display_name || g.group_name
+    const label = g.is_self_operated
+      ? `${baseName} [${t('subsiteAdmin.users.selfOperatedGroupBadge')}] (${formatSubsiteRate(g.rate_multiplier)})`
+      : `${baseName} (${formatSubsiteRate(g.rate_multiplier)})`
+    return {
+      value: g.group_id,
+      label,
+    }
+  }),
 )
 
-async function loadGroups() {
+async function loadAssignableGroups(force = false): Promise<boolean> {
+  if (assignableGroupsLoaded.value && !force) return true
+  if (typeof subsiteAdminAPI.listAssignableGroups !== 'function') {
+    if (!groupsLoaded.value) {
+      return await loadGroups()
+    }
+    return true
+  }
+  const requestSeq = ++assignableGroupsRequestSeq
+  try {
+    const res = await subsiteAdminAPI.listAssignableGroups()
+    if (requestSeq !== assignableGroupsRequestSeq) return false
+    assignableGroups.value = res.items
+    assignableGroupsLoaded.value = true
+    return true
+  } catch (error) {
+    if (requestSeq !== assignableGroupsRequestSeq) return false
+    // Fallback to already-loaded distributable groups when assignable-groups endpoint fails transiently
+    if (!groupsLoaded.value) {
+      await loadGroups()
+    } else {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
+    return false
+  }
+}
+
+const autoSyncRule = ref<SubsiteGroupAutoSyncRule>({
+  enabled: false,
+  visibility: 'show',
+  pricing_mode: 'percent',
+  pricing_value: 0,
+})
+const autoSyncRuleLoaded = ref(false)
+const autoSyncRuleLoading = ref(false)
+const autoSyncRuleLoadFailed = ref(false)
+const savingAutoSyncRule = ref(false)
+let groupsReadSeq = 0
+let autoSyncRuleGen = 0
+let autoSyncRuleReadSeq = 0
+const unconfiguredGroupsCount = computed(() =>
+  groups.value.filter((g) => g.configured === false).length,
+)
+
+async function reconcileAutoSyncRuleFromServer() {
+  const readGen = autoSyncRuleGen
+  const readSeq = ++autoSyncRuleReadSeq
+  autoSyncRuleLoading.value = true
+  try {
+    const latest = await subsiteAdminAPI.getGroupAutoSyncRule()
+    if (readGen !== autoSyncRuleGen || readSeq !== autoSyncRuleReadSeq) return
+    if (latest) {
+      autoSyncRule.value = latest
+      autoSyncRuleLoaded.value = true
+      autoSyncRuleLoadFailed.value = false
+    } else {
+      autoSyncRuleLoadFailed.value = true
+    }
+  } catch {
+    if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
+      autoSyncRuleLoadFailed.value = true
+    }
+  } finally {
+    if (readSeq === autoSyncRuleReadSeq) {
+      autoSyncRuleLoading.value = false
+    }
+  }
+}
+
+async function loadGroups(): Promise<boolean> {
+  const groupsSeq = ++groupsReadSeq
+  const readGen = autoSyncRuleGen
+  const readSeq = ++autoSyncRuleReadSeq
   groupsLoading.value = true
+  autoSyncRuleLoading.value = true
+  let succeeded = false
   try {
     const res = await subsiteAdminAPI.listGroups()
-    groups.value = res.items
-    groupsLoaded.value = true
-    syncOverviewActiveGroupsCount()
+    if (groupsSeq === groupsReadSeq) {
+      groups.value = res.items
+      groupsLoaded.value = true
+      succeeded = true
+      syncOverviewActiveGroupsCount()
+    }
+    if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
+      if (res.auto_sync_rule) {
+        autoSyncRule.value = res.auto_sync_rule
+        autoSyncRuleLoaded.value = true
+        autoSyncRuleLoadFailed.value = false
+      } else if (typeof subsiteAdminAPI.getGroupAutoSyncRule === 'function') {
+        try {
+          const fallbackRule = await subsiteAdminAPI.getGroupAutoSyncRule()
+          if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
+            if (fallbackRule) {
+              autoSyncRule.value = fallbackRule
+              autoSyncRuleLoaded.value = true
+              autoSyncRuleLoadFailed.value = false
+            }
+          }
+        } catch {
+          if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
+            autoSyncRuleLoadFailed.value = true
+          }
+        }
+      }
+    }
   } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    if (readGen === autoSyncRuleGen && readSeq === autoSyncRuleReadSeq) {
+      autoSyncRuleLoadFailed.value = true
+    }
+    if (groupsSeq === groupsReadSeq) {
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
   } finally {
-    groupsLoading.value = false
+    if (groupsSeq === groupsReadSeq) {
+      groupsLoading.value = false
+    }
+    if (readSeq === autoSyncRuleReadSeq) {
+      autoSyncRuleLoading.value = false
+    }
+  }
+  return succeeded
+}
+
+async function handleSaveAutoSyncRule(payload: UpdateSubsiteGroupAutoSyncRuleRequest) {
+  if (
+    savingAutoSyncRule.value ||
+    isSubsiteReadOnly.value ||
+    !autoSyncRuleLoaded.value ||
+    autoSyncRuleLoading.value ||
+    autoSyncRuleLoadFailed.value
+  ) {
+    return
+  }
+  const saveGen = ++autoSyncRuleGen
+  savingAutoSyncRule.value = true
+  try {
+    const res = await subsiteAdminAPI.updateGroupAutoSyncRule(payload)
+    if (saveGen === autoSyncRuleGen && res?.rule) {
+      // Advance generation again on commit so any listGroups/getGroupAutoSyncRule
+      // started while the save was in flight cannot overwrite the committed rule.
+      autoSyncRuleGen += 1
+      autoSyncRule.value = res.rule
+      autoSyncRuleLoaded.value = true
+      autoSyncRuleLoadFailed.value = false
+    }
+    if (res?.synced_count && res.synced_count > 0) {
+      await loadGroups()
+      appStore.showSuccess(
+        t('subsiteAdmin.pricing.autoSync.savedWithSynced', { count: res.synced_count }),
+      )
+    } else {
+      appStore.showSuccess(
+        autoSyncRule.value.enabled
+          ? t('subsiteAdmin.pricing.autoSync.savedEnabled')
+          : t('subsiteAdmin.pricing.autoSync.savedDisabled'),
+      )
+    }
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    // Rule persistence commits before optional apply_existing; reconcile live server state.
+    await reconcileAutoSyncRuleFromServer()
+  } finally {
+    savingAutoSyncRule.value = false
   }
 }
 
 function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled?: boolean }) {
-  if (batchSavingGroups.value || savingInlineRename.value || togglingGroupId.value !== null) return
+  if (batchSavingGroups.value || savingInlineRename.value || savingInlineDesc.value || togglingGroupId.value !== null) return
   cancelInlineGroupRename()
+  cancelInlineGroupDescription()
   editingGroup.value = group
   groupForm.enabled = options?.presetEnabled ?? group.enabled
   groupForm.display_name = group.display_name || group.group_name
   groupForm.description = group.description || ''
-  groupForm.rate_multiplier = group.rate_multiplier
+  groupForm.hide_description = Boolean(group.hide_description)
+  groupForm.rate_multiplier_input = String(group.rate_multiplier)
+  const initAllowImage =
+    Boolean(group.group_allow_image_generation) &&
+    group.allow_image_generation !== false &&
+    group.effective_allow_image_generation !== false
+  const initImageRateInput =
+    group.image_rate_multiplier != null && Number.isFinite(group.image_rate_multiplier)
+      ? String(group.image_rate_multiplier)
+      : ''
+  groupForm.allow_image_generation = initAllowImage
+  groupForm.image_rate_multiplier_input = initImageRateInput
+  initialGroupAllowImageGeneration.value = initAllowImage
+  initialGroupImageRateInput.value = initImageRateInput
+  const initDisabledModels = normalizeDisabledModelsClient(group.disabled_models)
+  groupForm.disabled_models = [...initDisabledModels]
+  initialGroupDisabledModels.value = [...initDisabledModels]
+  groupDisabledModelsSearch.value = ''
+  groupDisabledModelCustomInput.value = ''
+  void loadGroupModelCandidates(group.group_id)
   groupForm.sort_order = group.sort_order ?? 0
 }
 
 async function handleQuickToggleGroupVisibility(group: SubsiteGroupConfig) {
-  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value || togglingGroupId.value !== null) return
+  if (batchSavingGroups.value || savingGroup.value || savingInlineRename.value || savingInlineDesc.value || togglingGroupId.value !== null) return
   // Safety guard: never publish an unconfigured or zero-spread floor-rate group in one click;
   // guide the owner into the edit modal with enabled=true preselected so they set markup first.
   if (!group.enabled && groupNeedsPricingConfirmation(group)) {
@@ -6315,6 +6614,7 @@ async function handleQuickToggleGroupVisibility(group: SubsiteGroupConfig) {
       enabled: nextEnabled,
       display_name: (group.display_name || group.group_name).trim() || group.group_name,
       description: group.description || '',
+      hide_description: Boolean(group.hide_description),
       rate_multiplier: clampSubsiteGroupRate(
         group.rate_multiplier,
         group.floor_rate_multiplier,
@@ -6372,9 +6672,18 @@ const ownerQuickPricingOptions = computed(() => [
   { value: 'keep', label: t('subsiteAdmin.pricing.quickSetup.pricingKeep') },
 ])
 
-const ownerQuickTargetGroups = computed(() =>
-  hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value,
-)
+const pricingGroupSelection = useTableSelection({
+  rows: filteredGroups,
+  getId: (row) => row.group_id,
+})
+
+const ownerQuickTargetGroups = computed(() => {
+  if (pricingGroupSelection.selectedCount.value > 0) {
+    const selectedSet = new Set(pricingGroupSelection.selectedIds.value)
+    return groups.value.filter((g) => selectedSet.has(g.group_id))
+  }
+  return hasActiveOwnerPricingFilter.value ? filteredGroups.value : groups.value
+})
 
 function clampSubsiteGroupRate(raw: number, floor: number): number {
   const bounded = Math.max(floor, raw)
@@ -6384,7 +6693,7 @@ function clampSubsiteGroupRate(raw: number, floor: number): number {
 
 function handleQuickApplyGroups() {
   const target = ownerQuickTargetGroups.value
-  if (!target.length || batchSavingGroups.value || savingGroup.value || savingInlineRename.value || togglingGroupId.value !== null) return
+  if (!target.length || batchSavingGroups.value || savingGroup.value || savingInlineRename.value || savingInlineDesc.value || togglingGroupId.value !== null) return
   if (ownerQuickSetup.visibility === 'keep' && ownerQuickSetup.pricingMode === 'keep') {
     appStore.showError(t('subsiteAdmin.pricing.quickSetup.nothingToApply'))
     return
@@ -6440,6 +6749,7 @@ function handleQuickApplyGroups() {
       enabled,
       display_name: (g.display_name || g.group_name).trim() || g.group_name,
       description: g.description || '',
+      hide_description: Boolean(g.hide_description),
       rate_multiplier: rate,
       sort_order: g.sort_order ?? 0,
     }
@@ -6471,10 +6781,11 @@ async function confirmQuickApplyGroups() {
   pendingBulkGroupsPayload.value = null
   if (!payload?.length || batchSavingGroups.value || savingGroup.value) return
 
-  // Close any open single-group or inline name editor before bulk update so stale pre-batch
+  // Close any open single-group or inline metadata editor before bulk update so stale pre-batch
   // values cannot overwrite newly committed bulk pricing.
   editingGroup.value = null
   cancelInlineGroupRename()
+  cancelInlineGroupDescription()
   batchSavingGroups.value = true
   try {
     const res = await subsiteAdminAPI.batchUpdateGroups(payload)
@@ -6496,21 +6807,38 @@ async function confirmQuickApplyGroups() {
 
 async function handleSaveGroup() {
   const g = editingGroup.value
-  if (!g || groupRateError.value || batchSavingGroups.value) return
+  if (!g || groupRateError.value || groupImageRateError.value || batchSavingGroups.value) return
   const displayName = groupForm.display_name.trim()
   if (!displayName) {
     appStore.showError(t('subsiteAdmin.pricing.displayNameRequired'))
     return
   }
+  const parsedRate = parsedGroupRateMultiplier.value
+  if (parsedRate === null) return
+  const payload: UpdateSubsiteGroupRequest = {
+    enabled: groupForm.enabled,
+    display_name: displayName,
+    description: groupForm.description.trim(),
+    hide_description: groupForm.hide_description,
+    rate_multiplier: parsedRate,
+    sort_order: groupForm.sort_order,
+  }
+  if (g.group_allow_image_generation) {
+    if (groupForm.allow_image_generation !== initialGroupAllowImageGeneration.value) {
+      payload.allow_image_generation = groupForm.allow_image_generation
+    }
+    const rawImageRate = String(groupForm.image_rate_multiplier_input ?? '').trim()
+    if (rawImageRate !== initialGroupImageRateInput.value) {
+      payload.image_rate_multiplier = rawImageRate === '' ? null : Number(rawImageRate)
+    }
+  }
+  const normalizedDisabledModels = normalizeDisabledModelsClient(groupForm.disabled_models)
+  if (!sameDisabledModelsList(normalizedDisabledModels, initialGroupDisabledModels.value)) {
+    payload.disabled_models = normalizedDisabledModels
+  }
   savingGroup.value = true
   try {
-    await subsiteAdminAPI.updateGroup(g.group_id, {
-      enabled: groupForm.enabled,
-      display_name: displayName,
-      description: groupForm.description,
-      rate_multiplier: Number(groupForm.rate_multiplier),
-      sort_order: groupForm.sort_order,
-    })
+    await subsiteAdminAPI.updateGroup(g.group_id, payload)
     editingGroup.value = null
     appStore.showSuccess(t('subsiteAdmin.pricing.saveSuccess'))
     await loadGroups()
@@ -6527,12 +6855,18 @@ const users = ref<SubsiteDownstreamUser[]>([])
 const usersTotal = ref(0)
 const usersLoading = ref(false)
 const usersLoaded = ref(false)
-const usersQuery = reactive({ page: 1, page_size: 20, search: '', status: '' })
+const usersQuery = reactive({ page: 1, page_size: 20, search: '', status: '', balance_disabled: '' })
 
 const userStatusFilterOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.users.statusFilterAll') },
   { value: 'active', label: t('subsiteAdmin.users.statusActive') },
   { value: 'disabled', label: t('subsiteAdmin.users.statusDisabled') },
+])
+
+const userBalanceFilterOptions = computed(() => [
+  { value: '', label: t('subsiteAdmin.users.balanceFilterAll') },
+  { value: 'false', label: t('subsiteAdmin.users.balanceFilterActive') },
+  { value: 'true', label: t('subsiteAdmin.users.balanceFilterDisabled') },
 ])
 
 const managingUser = ref<SubsiteDownstreamUser | null>(null)
@@ -6541,11 +6875,15 @@ const managingAllowedGroups = ref<number[]>([])
 const managingUserKeys = ref<SubsiteDownstreamUserApiKey[]>([])
 const managingUserKeysLoading = ref(false)
 let manageUserRequestSeq = 0
+let manageUserBalanceMutationSeq = 0
+const managingUserBalanceOverride = { userId: 0, seq: 0, value: false }
 const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
-const newUserRateValue = ref<number>(1)
+const newUserRateValue = ref<string>('1')
+let newUserRateManuallyEdited = false
+let newUserRateGroupSwitched = false
 const savingUserRate = ref(false)
 const managingUserAffiliateRateInput = ref('')
 const managingUserHasAffiliateOverride = ref(false)
@@ -6555,41 +6893,71 @@ const resettingPassword = ref(false)
 const resetPasswordReceipt = ref<ResetSubsiteUserPasswordResponse | null>(null)
 const pendingDisableKey = ref<SubsiteDownstreamUserApiKey | null>(null)
 const resetPasswordForm = reactive({
-  mode: 'reset_link' as 'reset_link' | 'temp_password',
   reason: '',
 })
-
-const resetPasswordModeOptions = computed(() => [
-  { value: 'reset_link', label: t('subsiteAdmin.users.resetModes.reset_link') },
-  { value: 'temp_password', label: t('subsiteAdmin.users.resetModes.temp_password') },
-])
 
 const managingUserRatesList = computed(() => {
   const rates = managingUser.value?.group_rates || {}
   return Object.entries(rates).map(([gid, rate]) => {
     const groupId = Number(gid)
-    const found = groups.value.find((g) => g.group_id === groupId)
-    return { groupId, groupName: found?.display_name || found?.group_name || `#${groupId}`, rate: Number(rate) }
+    const found = effectiveAssignableGroups.value.find((g) => g.group_id === groupId)
+    const label = found?.display_name || found?.group_name || `#${groupId}`
+    return {
+      groupId,
+      groupName: found?.is_self_operated
+        ? `${label} [${t('subsiteAdmin.users.selfOperatedGroupBadge')}]`
+        : label,
+      rate: Number(rate),
+    }
   })
 })
 
 const selectedUserRateGroup = computed(() =>
   newUserRateGroupId.value != null
-    ? groups.value.find((g) => g.group_id === newUserRateGroupId.value) ?? null
+    ? effectiveAssignableGroups.value.find((g) => g.group_id === newUserRateGroupId.value) ?? null
     : null,
 )
 
+const parsedNewUserRate = computed<number | null>(() => {
+  const raw = String(newUserRateValue.value ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
+const newUserRateError = computed<string>(() => {
+  const group = selectedUserRateGroup.value
+  if (!group) return ''
+  const val = parsedNewUserRate.value
+  if (group.is_self_operated) {
+    if (val === null || val <= 0 || val > 999999) {
+      return t('subsiteAdmin.users.exclusiveRateSelfOperatedInvalid')
+    }
+    return ''
+  }
+  if (val === null || val <= 0 || val < group.floor_rate_multiplier || val > 999999) {
+    return t('subsiteAdmin.pricing.rateOutOfBounds', {
+      floor: group.floor_rate_multiplier,
+    })
+  }
+  return ''
+})
+
+function defaultUserRateForGroup(
+  groupId: number,
+  userRates?: Record<number, number> | null,
+): number {
+  const existing = userRates?.[groupId]
+  if (existing != null && Number.isFinite(Number(existing))) {
+    return Number(existing)
+  }
+  const group = effectiveAssignableGroups.value.find((g) => g.group_id === groupId)
+  return group?.rate_multiplier ?? 1
+}
+
 watch(newUserRateGroupId, (gid) => {
   if (gid == null) return
-  const existing = managingUser.value?.group_rates?.[gid]
-  if (existing != null && Number.isFinite(Number(existing))) {
-    newUserRateValue.value = Number(existing)
-    return
-  }
-  const group = groups.value.find((g) => g.group_id === gid)
-  if (group) {
-    newUserRateValue.value = group.rate_multiplier
-  }
+  newUserRateValue.value = String(defaultUserRateForGroup(gid, managingUser.value?.group_rates))
 })
 
 async function loadUsers() {
@@ -6601,6 +6969,7 @@ async function loadUsers() {
       page_size: usersQuery.page_size,
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
+      ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
     users.value = res.items || []
     usersTotal.value = res.total ?? users.value.length
@@ -6610,6 +6979,42 @@ async function loadUsers() {
   } finally {
     usersLoading.value = false
   }
+}
+
+const clawbackModalOpen = ref(false)
+const hasOpenedClawbackModal = ref(false)
+const clawbackTargetUser = ref<SubsiteDownstreamUser | null>(null)
+
+function openClawbackModal(user: SubsiteDownstreamUser | null) {
+  clawbackTargetUser.value = user
+  hasOpenedClawbackModal.value = true
+  clawbackModalOpen.value = true
+}
+
+function closeClawbackModal() {
+  clawbackModalOpen.value = false
+  clawbackTargetUser.value = null
+}
+
+async function handleClawbackCompleted(result: SubsiteClawbackCompletedEvent) {
+  const tasks: Promise<unknown>[] = [loadOverview()]
+  if (usersLoaded.value) {
+    tasks.push(loadUsers())
+  }
+  if (managingUser.value && managingUser.value.id === result.userId) {
+    tasks.push(
+      subsiteAdminAPI
+        .getUser(result.userId)
+        .then((fresh) => {
+          if (managingUser.value && managingUser.value.id === result.userId) {
+            managingUser.value = { ...fresh, group_rates: { ...(fresh.group_rates || {}) } }
+          }
+        })
+        .catch(() => undefined),
+    )
+  }
+  await Promise.all(tasks)
+  void authStore.refreshUser?.({ force: true })
 }
 
 function handleUsersSearch() {
@@ -6630,12 +7035,12 @@ function handleUsersPageSizeChange(pageSize: number) {
 
 async function openManageUserModal(user: SubsiteDownstreamUser) {
   const reqSeq = ++manageUserRequestSeq
+  const balanceOverrideAtStart = manageUserBalanceMutationSeq
   managingUser.value = { ...user, group_rates: { ...(user.group_rates || {}) } }
   managingRestrictGroups.value = Array.isArray(user.allowed_groups)
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
   managingUserKeys.value = []
   managingUserKeysLoading.value = true
-  resetPasswordForm.mode = 'reset_link'
   resetPasswordForm.reason = ''
   resetPasswordReceipt.value = null
   managingUserAffiliateRateInput.value = ''
@@ -6646,8 +7051,14 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     await loadGroups()
     if (reqSeq !== manageUserRequestSeq) return
   }
-  newUserRateGroupId.value = groups.value[0]?.group_id ?? null
-  newUserRateValue.value = groups.value[0]?.rate_multiplier ?? 1
+  const initialRateGroupId = effectiveAssignableGroups.value[0]?.group_id ?? null
+  newUserRateManuallyEdited = false
+  newUserRateGroupSwitched = false
+  newUserRateGroupId.value = initialRateGroupId
+  newUserRateValue.value =
+    initialRateGroupId != null
+      ? String(defaultUserRateForGroup(initialRateGroupId, user.group_rates))
+      : '1'
 
   try {
     const [detail, keys, affiliateRatesResult] = await Promise.all([
@@ -6659,12 +7070,46 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
             .then((data) => ({ ok: true as const, data }))
             .catch(() => ({ ok: false as const, data: null }))
         : Promise.resolve({ ok: true as const, data: null }),
+      loadAssignableGroups(true),
     ])
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
-    managingUser.value = { ...detail, group_rates: { ...(detail.group_rates || {}) } }
+    const preserveBalanceDisabled =
+      managingUserBalanceOverride.userId === user.id && managingUserBalanceOverride.seq > balanceOverrideAtStart
+    managingUser.value = {
+      ...detail,
+      ...(preserveBalanceDisabled ? { balance_disabled: managingUserBalanceOverride.value } : {}),
+      group_rates: { ...(detail.group_rates || {}) },
+    }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
     managingUserKeys.value = keys
+    if (
+      !newUserRateManuallyEdited &&
+      !newUserRateGroupSwitched &&
+      newUserRateGroupId.value === initialRateGroupId
+    ) {
+      if (newUserRateGroupId.value == null) {
+        if (effectiveAssignableGroups.value.length > 0) {
+          const firstGroup = effectiveAssignableGroups.value[0]
+          newUserRateGroupId.value = firstGroup.group_id
+          newUserRateValue.value = String(defaultUserRateForGroup(firstGroup.group_id, detail.group_rates))
+        }
+      } else {
+        const refreshedGroup = effectiveAssignableGroups.value.find(
+          (g) => g.group_id === newUserRateGroupId.value,
+        )
+        if (refreshedGroup) {
+          newUserRateValue.value = String(defaultUserRateForGroup(refreshedGroup.group_id, detail.group_rates))
+        } else if (effectiveAssignableGroups.value.length > 0) {
+          const firstGroup = effectiveAssignableGroups.value[0]
+          newUserRateGroupId.value = firstGroup.group_id
+          newUserRateValue.value = String(defaultUserRateForGroup(firstGroup.group_id, detail.group_rates))
+        } else {
+          newUserRateGroupId.value = null
+          newUserRateValue.value = '1'
+        }
+      }
+    }
     if (!affiliateRatesResult.ok) {
       managingUserAffiliateRateLoadFailed.value = true
     } else {
@@ -6736,18 +7181,142 @@ async function handleClearManagedUserAffiliateRate() {
 
 function closeManageUserModal() {
   manageUserRequestSeq += 1
+  newUserRateManuallyEdited = false
+  newUserRateGroupSwitched = false
   managingUser.value = null
   managingRestrictGroups.value = false
   managingAllowedGroups.value = []
   managingUserKeys.value = []
   managingUserKeysLoading.value = false
+  userApiKeySelection.clear()
   resetPasswordReceipt.value = null
+}
+
+function toggleMobileUserSelected(userId: number, selected: boolean) {
+  const current = new Set(userSelection.selectedIds.value)
+  if (selected) current.add(userId)
+  else current.delete(userId)
+  userSelection.setSelectedIds([...current])
+}
+
+const disableUserDialogOpen = ref(false)
+const disableDialogTargetUser = ref<SubsiteDownstreamUser | null>(null)
+const disableDialogBatchIds = ref<number[]>([])
+
+function openSingleDisableDialog(user: SubsiteDownstreamUser) {
+  disableDialogTargetUser.value = user
+  disableDialogBatchIds.value = []
+  disableUserDialogOpen.value = true
+}
+
+function closeDisableUserDialog() {
+  disableUserDialogOpen.value = false
+  disableDialogTargetUser.value = null
+  disableDialogBatchIds.value = []
+}
+
+async function handleDisableUserCompleted(payload: { userId?: number; successIds?: number[] }) {
+  if (payload.successIds && payload.successIds.length > 0) {
+    userSelection.removeMany(payload.successIds)
+  }
+  const tasks: Promise<unknown>[] = [loadOverview(), loadUsers()]
+  if (managingUser.value && (payload.userId === managingUser.value.id || payload.successIds?.includes(managingUser.value.id))) {
+    const uid = managingUser.value.id
+    tasks.push(
+      subsiteAdminAPI
+        .getUser(uid)
+        .then((fresh) => {
+          if (managingUser.value && managingUser.value.id === uid) {
+            managingUser.value = { ...fresh, group_rates: { ...(fresh.group_rates || {}) } }
+          }
+        })
+        .catch(() => undefined),
+    )
+  }
+  await Promise.all(tasks)
+  void authStore.refreshUser?.({ force: true })
+}
+
+async function quickEnableUser(user: SubsiteDownstreamUser) {
+  updatingUserStatus.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateUserStatus(user.id, 'active')
+    if (managingUser.value?.id === user.id) {
+      managingUser.value.status = updated.status
+    }
+    appStore.showSuccess(t('subsiteAdmin.users.statusUpdated'))
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    updatingUserStatus.value = false
+  }
+}
+
+const balanceFreezeDialogOpen = ref(false)
+const balanceFreezeTargetUser = ref<SubsiteDownstreamUser | null>(null)
+const balanceFreezeBatchIds = ref<number[]>([])
+const balanceFreezeTargetDisabled = ref(true)
+
+function openSingleBalanceFreezeDialog(user: SubsiteDownstreamUser, nextDisabled: boolean) {
+  balanceFreezeTargetUser.value = user
+  balanceFreezeBatchIds.value = []
+  balanceFreezeTargetDisabled.value = nextDisabled
+  balanceFreezeDialogOpen.value = true
+}
+
+function openUsersBatchBalanceDialog(nextDisabled: boolean) {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  balanceFreezeTargetUser.value = null
+  balanceFreezeBatchIds.value = [...userSelection.selectedIds.value]
+  balanceFreezeTargetDisabled.value = nextDisabled
+  balanceFreezeDialogOpen.value = true
+}
+
+function closeBalanceFreezeDialog() {
+  balanceFreezeDialogOpen.value = false
+  balanceFreezeTargetUser.value = null
+  balanceFreezeBatchIds.value = []
+}
+
+async function handleBalanceFreezeCompleted(payload: { user?: SubsiteDownstreamUser; successIds?: number[] }) {
+  if (payload.successIds && payload.successIds.length > 0) {
+    userSelection.removeMany(payload.successIds)
+  }
+  const tasks: Promise<unknown>[] = [loadUsers()]
+  if (managingUser.value) {
+    const uid = managingUser.value.id
+    if (payload.user && payload.user.id === uid) {
+      const nextVal = Boolean(payload.user.balance_disabled)
+      managingUserBalanceOverride.userId = uid
+      managingUserBalanceOverride.seq = ++manageUserBalanceMutationSeq
+      managingUserBalanceOverride.value = nextVal
+      managingUser.value.balance_disabled = nextVal
+    } else if (payload.successIds?.includes(uid)) {
+      const mutationSeq = ++manageUserBalanceMutationSeq
+      tasks.push(
+        subsiteAdminAPI
+          .getUser(uid)
+          .then((fresh) => {
+            if (managingUser.value?.id === uid && mutationSeq >= managingUserBalanceOverride.seq) {
+              managingUserBalanceOverride.userId = uid
+              managingUserBalanceOverride.seq = mutationSeq
+              managingUserBalanceOverride.value = Boolean(fresh.balance_disabled)
+              managingUser.value.balance_disabled = Boolean(fresh.balance_disabled)
+            }
+          })
+          .catch(() => undefined),
+      )
+    }
+  }
+  await Promise.all(tasks)
 }
 
 function requestToggleUserStatus() {
   if (!managingUser.value) return
   if (managingUser.value.status === 'active') {
-    confirmDisableUserOpen.value = true
+    openSingleDisableDialog(managingUser.value)
   } else {
     void confirmToggleUserStatus('active')
   }
@@ -6803,13 +7372,19 @@ async function handleSetUserGroupRate() {
   if (!managingUser.value || !newUserRateGroupId.value) return
   const targetUserId = managingUser.value.id
   const targetGroupId = newUserRateGroupId.value
-  const targetRateValue = Number(newUserRateValue.value)
-  const group = groups.value.find((g) => g.group_id === targetGroupId)
+  const parsedRate = parsedNewUserRate.value
+  const group = effectiveAssignableGroups.value.find((g) => g.group_id === targetGroupId)
   if (group) {
-    if (
-      !Number.isFinite(targetRateValue) ||
-      targetRateValue <= 0 ||
-      targetRateValue < group.floor_rate_multiplier
+    if (group.is_self_operated) {
+      if (parsedRate === null || parsedRate <= 0 || parsedRate > 999999) {
+        appStore.showError(t('subsiteAdmin.users.exclusiveRateSelfOperatedInvalid'))
+        return
+      }
+    } else if (
+      parsedRate === null ||
+      parsedRate <= 0 ||
+      parsedRate < group.floor_rate_multiplier ||
+      parsedRate > 999999
     ) {
       appStore.showError(
         t('subsiteAdmin.pricing.rateOutOfBounds', {
@@ -6818,7 +7393,10 @@ async function handleSetUserGroupRate() {
       )
       return
     }
+  } else if (parsedRate === null || parsedRate <= 0 || parsedRate > 999999) {
+    return
   }
+  const targetRateValue = parsedRate
   savingUserRate.value = true
   try {
     await subsiteAdminAPI.setUserGroupRate(
@@ -6870,7 +7448,7 @@ async function handleResetUserPassword() {
   resettingPassword.value = true
   try {
     const res = await subsiteAdminAPI.resetUserPassword(targetUserId, {
-      mode: resetPasswordForm.mode,
+      mode: 'reset_link',
       reason: resetPasswordForm.reason.trim(),
     })
     if (managingUser.value?.id === targetUserId) {
@@ -6878,7 +7456,7 @@ async function handleResetUserPassword() {
       resetPasswordForm.reason = ''
     }
     appStore.showSuccess(
-      res.email_sent && !res.temp_password && !res.reset_url
+      res.email_sent && !res.reset_url
         ? t('subsiteAdmin.users.resetEmailSentNotice')
         : t('subsiteAdmin.users.resetPasswordSuccess'),
     )
@@ -6905,465 +7483,7 @@ async function confirmDisableUserApiKey() {
   }
 }
 
-// ==================== Tickets ====================
-const tickets = ref<SubsiteTicketSummary[]>([])
-const ticketsTotal = ref(0)
-const ticketsLoading = ref(false)
-const ticketsLoaded = ref(false)
-const ticketsQuery = reactive({ page: 1, page_size: 20, search: '', status: '' })
-const ticketDetailOpen = ref(false)
-const ticketDetailLoading = ref(false)
-let ticketDetailRequestSeq = 0
-const activeTicket = ref<SubsiteTicketDetail | null>(null)
-const ticketReplyText = ref('')
-const sendingTicketReply = ref(false)
-const updatingTicketStatus = ref(false)
-const createTicketOpen = ref(false)
-const creatingTicket = ref(false)
-const createTicketForm = reactive({ subject: '', content: '' })
-const replyTicketImages = ref<PendingTicketImage[]>([])
-const createTicketImages = ref<PendingTicketImage[]>([])
-const replyUploadControllers = new Map<string, AbortController>()
-const createUploadControllers = new Map<string, AbortController>()
-const replyDragging = ref(false)
-const createTicketDragging = ref(false)
-let replyDragDepth = 0
-let createDragDepth = 0
-let ticketImageSeq = 0
-let createTicketDialogSeq = 0
-const ticketLightbox = ref<{ url: string; attachment: TicketAttachment } | null>(null)
-const ticketLightboxDownloadRef = ref<HTMLAnchorElement | null>(null)
-const ticketLightboxCloseRef = ref<HTMLButtonElement | null>(null)
-let ticketLightboxPreviousFocus: HTMLElement | null = null
-const {
-  zIndex: ticketLightboxZIndex,
-  open: openTicketLightboxLayer,
-  close: closeTicketLightboxLayer,
-} = useDialogStack(() => 70)
-
-const canSubmitTicketReply = computed(() => {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return false
-  if (hasUploadingImages(replyTicketImages.value) || hasErroredImages(replyTicketImages.value)) return false
-  return ticketReplyText.value.trim().length > 0 || readyAttachmentIDs(replyTicketImages.value).length > 0
-})
-
-const canSubmitCreateTicket = computed(() => {
-  if (creatingTicket.value || !createTicketForm.subject.trim()) return false
-  if (hasUploadingImages(createTicketImages.value) || hasErroredImages(createTicketImages.value)) return false
-  return createTicketForm.content.trim().length > 0 || readyAttachmentIDs(createTicketImages.value).length > 0
-})
-
-function onTicketLightboxKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    event.stopPropagation()
-    event.stopImmediatePropagation()
-    closeTicketLightbox()
-    return
-  }
-  if (event.key === 'Tab') {
-    const focusables = [ticketLightboxDownloadRef.value, ticketLightboxCloseRef.value].filter(
-      (el): el is HTMLAnchorElement | HTMLButtonElement => Boolean(el && el.isConnected),
-    )
-    if (!focusables.length) return
-    const first = focusables[0]
-    const last = focusables[focusables.length - 1]
-    const active = document.activeElement
-    if (!focusables.includes(active as HTMLAnchorElement | HTMLButtonElement)) {
-      event.preventDefault()
-      ;(event.shiftKey ? last : first).focus()
-      return
-    }
-    if (event.shiftKey && active === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && active === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
-}
-
-function openTicketLightbox(payload: { url: string; attachment: TicketAttachment }) {
-  ticketLightboxPreviousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  openTicketLightboxLayer()
-  ticketLightbox.value = payload
-  // Capture phase so Escape closes only the lightbox before BaseDialog's document listener runs.
-  window.addEventListener('keydown', onTicketLightboxKeydown, true)
-  void nextTick(() => {
-    ticketLightboxCloseRef.value?.focus()
-  })
-}
-
-function closeTicketLightbox() {
-  const wasOpen = ticketLightbox.value !== null
-  ticketLightbox.value = null
-  window.removeEventListener('keydown', onTicketLightboxKeydown, true)
-  closeTicketLightboxLayer()
-  if (wasOpen && ticketLightboxPreviousFocus?.isConnected) {
-    ticketLightboxPreviousFocus.focus()
-  }
-  ticketLightboxPreviousFocus = null
-}
-
-async function uploadSubsiteTicketImages(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  files: File[],
-) {
-  for (const file of files) {
-    if (targetList.length >= TICKET_IMAGE_MAX_COUNT) {
-      appStore.showError(t('tickets.imageMaxCount', { max: TICKET_IMAGE_MAX_COUNT }))
-      break
-    }
-    const invalid = validateTicketImageFile(file)
-    if (invalid === 'type') {
-      appStore.showError(t('tickets.imageUnsupportedType'))
-      continue
-    }
-    if (invalid === 'size') {
-      appStore.showError(t('tickets.imageTooLarge'))
-      continue
-    }
-    const localID = `subsite-ticket-img-${++ticketImageSeq}`
-    const entry: PendingTicketImage = {
-      localID,
-      fileName: file.name || 'image.png',
-      previewURL: createObjectURLSafe(file),
-      status: 'uploading',
-    }
-    targetList.push(entry)
-    const controller = new AbortController()
-    controllers.set(localID, controller)
-    void (async () => {
-      try {
-        const attachment = await subsiteAdminAPI.uploadTicketAttachment(file, controller.signal)
-        if (controller.signal.aborted) {
-          void subsiteAdminAPI.deletePendingTicketAttachment(attachment.id).catch(() => {})
-          return
-        }
-        const live = targetList.find((item) => item.localID === localID)
-        if (!live) {
-          void subsiteAdminAPI.deletePendingTicketAttachment(attachment.id).catch(() => {})
-          return
-        }
-        live.status = 'ready'
-        live.attachment = attachment
-      } catch (error) {
-        if (controller.signal.aborted || isTicketAbortError(error)) return
-        const live = targetList.find((item) => item.localID === localID)
-        if (live) {
-          live.status = 'error'
-          live.error = extractSubsiteErrorMessage(error, t('tickets.imageUploadFailed'), t)
-        }
-      } finally {
-        controllers.delete(localID)
-      }
-    })()
-  }
-}
-
-function removeSubsiteTicketImage(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  localID: string,
-) {
-  controllers.get(localID)?.abort()
-  controllers.delete(localID)
-  const idx = targetList.findIndex((item) => item.localID === localID)
-  if (idx === -1) return
-  const [removed] = targetList.splice(idx, 1)
-  revokeObjectURLSafe(removed.previewURL)
-  if (removed.attachment?.id) {
-    void subsiteAdminAPI.deletePendingTicketAttachment(removed.attachment.id).catch(() => {})
-  }
-}
-
-function discardSubsitePendingImages(
-  targetList: PendingTicketImage[],
-  controllers: Map<string, AbortController>,
-  deleteRemote: boolean,
-) {
-  for (const controller of controllers.values()) controller.abort()
-  controllers.clear()
-  if (deleteRemote) {
-    for (const item of targetList) {
-      if (item.attachment?.id) {
-        void subsiteAdminAPI.deletePendingTicketAttachment(item.attachment.id).catch(() => {})
-      }
-    }
-  }
-  clearPendingImages(targetList)
-}
-
-function onReplyPaste(event: ClipboardEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return
-  const files = extractClipboardImages(event)
-  if (files.length) {
-    event.preventDefault()
-    void uploadSubsiteTicketImages(replyTicketImages.value, replyUploadControllers, files)
-  }
-}
-
-function onCreateTicketPaste(event: ClipboardEvent) {
-  if (creatingTicket.value) return
-  const files = extractClipboardImages(event)
-  if (files.length) {
-    event.preventDefault()
-    void uploadSubsiteTicketImages(createTicketImages.value, createUploadControllers, files)
-  }
-}
-
-function onReplyDragEnter(event: DragEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-  replyDragDepth += 1
-  replyDragging.value = true
-}
-
-function onReplyDragOver(event: DragEvent) {
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-}
-
-function onReplyDragLeave(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  replyDragDepth = Math.max(0, replyDragDepth - 1)
-  if (replyDragDepth === 0) replyDragging.value = false
-}
-
-function onReplyDrop(event: DragEvent) {
-  replyDragDepth = 0
-  replyDragging.value = false
-  if (!activeTicket.value || activeTicket.value.status === 'closed' || sendingTicketReply.value) return
-  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-  if (!files.length) return
-  event.preventDefault()
-  void uploadSubsiteTicketImages(replyTicketImages.value, replyUploadControllers, files)
-}
-
-function onCreateTicketDragEnter(event: DragEvent) {
-  if (creatingTicket.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-  createDragDepth += 1
-  createTicketDragging.value = true
-}
-
-function onCreateTicketDragOver(event: DragEvent) {
-  if (creatingTicket.value || !hasDraggedFiles(event)) return
-  event.preventDefault()
-}
-
-function onCreateTicketDragLeave(event: DragEvent) {
-  if (!hasDraggedFiles(event)) return
-  createDragDepth = Math.max(0, createDragDepth - 1)
-  if (createDragDepth === 0) createTicketDragging.value = false
-}
-
-function onCreateTicketDrop(event: DragEvent) {
-  createDragDepth = 0
-  createTicketDragging.value = false
-  if (creatingTicket.value) return
-  const files = event.dataTransfer?.files ? Array.from(event.dataTransfer.files) : []
-  if (!files.length) return
-  event.preventDefault()
-  void uploadSubsiteTicketImages(createTicketImages.value, createUploadControllers, files)
-}
-
-const ticketStatusFilterOptions = computed(() => [
-  { value: '', label: t('subsiteAdmin.tickets.statusAll') },
-  { value: 'open', label: t('subsiteAdmin.tickets.statusOpen') },
-  { value: 'pending', label: t('subsiteAdmin.tickets.statusPending') },
-  { value: 'resolved', label: t('subsiteAdmin.tickets.statusResolved') },
-  { value: 'closed', label: t('subsiteAdmin.tickets.statusClosed') },
-])
-const ticketMutableStatusOptions = computed(() => ticketStatusFilterOptions.value.slice(1))
-
-function ticketStatusLabel(status: string): string {
-  switch (status) {
-    case 'open':
-      return t('subsiteAdmin.tickets.statusOpen')
-    case 'pending':
-      return t('subsiteAdmin.tickets.statusPending')
-    case 'resolved':
-      return t('subsiteAdmin.tickets.statusResolved')
-    case 'closed':
-      return t('subsiteAdmin.tickets.statusClosed')
-    default:
-      return status
-  }
-}
-
-function openCreateTicketDialog() {
-  createTicketDialogSeq += 1
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
-  createDragDepth = 0
-  createTicketDragging.value = false
-  createTicketForm.subject = ''
-  createTicketForm.content = ''
-  createTicketOpen.value = true
-}
-
-function closeCreateTicketDialog() {
-  createTicketDialogSeq += 1
-  createTicketOpen.value = false
-  createDragDepth = 0
-  createTicketDragging.value = false
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
-}
-
-async function handleCreateTicket() {
-  const subject = createTicketForm.subject.trim()
-  const content = createTicketForm.content.trim()
-  const attachmentIDs = readyAttachmentIDs(createTicketImages.value)
-  if (!subject || (!content && attachmentIDs.length === 0)) return
-  if (hasUploadingImages(createTicketImages.value) || hasErroredImages(createTicketImages.value)) return
-  const dialogSeq = createTicketDialogSeq
-  creatingTicket.value = true
-  try {
-    await subsiteAdminAPI.createTicket({
-      subject,
-      content,
-      ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
-    })
-    if (createTicketDialogSeq === dialogSeq) {
-      discardSubsitePendingImages(createTicketImages.value, createUploadControllers, false)
-      createTicketOpen.value = false
-    }
-    appStore.showSuccess(t('subsiteAdmin.tickets.createSuccess'))
-    ticketsQuery.page = 1
-    await Promise.all([loadTickets(), loadOverview()])
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    creatingTicket.value = false
-  }
-}
-
-async function loadTickets() {
-  ticketsLoading.value = true
-  try {
-    const search = ticketsQuery.search.trim()
-    const res = await subsiteAdminAPI.listTickets({
-      page: ticketsQuery.page,
-      page_size: ticketsQuery.page_size,
-      ...(search ? { search } : {}),
-      ...(ticketsQuery.status ? { status: ticketsQuery.status } : {}),
-    })
-    tickets.value = res.items || []
-    ticketsTotal.value = res.total ?? tickets.value.length
-    ticketsLoaded.value = true
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    ticketsLoading.value = false
-  }
-}
-
-function handleTicketsSearch() {
-  ticketsQuery.page = 1
-  void loadTickets()
-}
-
-function handleTicketsPageChange(page: number) {
-  ticketsQuery.page = page
-  void loadTickets()
-}
-
-function handleTicketsPageSizeChange(pageSize: number) {
-  ticketsQuery.page_size = pageSize
-  ticketsQuery.page = 1
-  void loadTickets()
-}
-
-async function openTicketDetail(ticketId: number) {
-  const reqSeq = ++ticketDetailRequestSeq
-  closeTicketLightbox()
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
-  replyDragDepth = 0
-  replyDragging.value = false
-  ticketDetailOpen.value = true
-  ticketDetailLoading.value = true
-  activeTicket.value = null
-  ticketReplyText.value = ''
-  try {
-    const detail = await subsiteAdminAPI.getTicket(ticketId)
-    if (reqSeq !== ticketDetailRequestSeq) return
-    activeTicket.value = detail
-  } catch (error) {
-    if (reqSeq !== ticketDetailRequestSeq) return
-    ticketDetailOpen.value = false
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    if (reqSeq === ticketDetailRequestSeq) {
-      ticketDetailLoading.value = false
-    }
-  }
-}
-
-function closeTicketDetail() {
-  ticketDetailRequestSeq += 1
-  closeTicketLightbox()
-  replyDragDepth = 0
-  replyDragging.value = false
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
-  ticketDetailOpen.value = false
-  ticketDetailLoading.value = false
-  activeTicket.value = null
-}
-
-async function handleReplyTicket() {
-  if (!activeTicket.value || activeTicket.value.status === 'closed') return
-  const content = ticketReplyText.value.trim()
-  const attachmentIDs = readyAttachmentIDs(replyTicketImages.value)
-  if (!content && attachmentIDs.length === 0) return
-  if (hasUploadingImages(replyTicketImages.value) || hasErroredImages(replyTicketImages.value)) return
-  const targetTicketId = activeTicket.value.id
-  sendingTicketReply.value = true
-  try {
-    const msg = await subsiteAdminAPI.replyTicket(targetTicketId, {
-      content,
-      ...(attachmentIDs.length ? { attachment_ids: attachmentIDs } : {}),
-    })
-    if (activeTicket.value?.id === targetTicketId) {
-      discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, false)
-      activeTicket.value.messages = [...(activeTicket.value.messages || []), msg]
-      ticketReplyText.value = ''
-    }
-    appStore.showSuccess(t('subsiteAdmin.tickets.replySent'))
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    sendingTicketReply.value = false
-  }
-}
-
-async function handleUpdateTicketStatus(nextStatus: unknown) {
-  if (!activeTicket.value || typeof nextStatus !== 'string' || updatingTicketStatus.value) return
-  const targetTicketId = activeTicket.value.id
-  updatingTicketStatus.value = true
-  try {
-    const updated = await subsiteAdminAPI.updateTicketStatus(targetTicketId, nextStatus)
-    if (activeTicket.value?.id === targetTicketId) {
-      activeTicket.value.status = updated.status
-    }
-    appStore.showSuccess(t('subsiteAdmin.tickets.statusUpdated'))
-    await loadTickets()
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    updatingTicketStatus.value = false
-  }
-}
-
-// ==================== Finance: Redeem Codes, Transfer, Ledger, Orders, Audit ====================
-const fundingSourceOptions = computed(() => [
-  { value: 'balance', label: t('subsiteAdmin.finance.fundingSources.balance') },
-  { value: 'commission', label: t('subsiteAdmin.finance.fundingSources.commission') },
-])
+// ==================== Finance: Ledger, Audit ====================
 const ledgerStatusOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.finance.ledgerStatusAll') },
   { value: 'frozen', label: t('subsiteAdmin.finance.ledgerStatus.frozen') },
@@ -7372,213 +7492,15 @@ const ledgerStatusOptions = computed(() => [
   { value: 'reversed', label: t('subsiteAdmin.finance.ledgerStatus.reversed') },
 ])
 
-const redeemCodes = ref<SubsiteRedeemCode[]>([])
-const redeemTotal = ref(0)
-const redeemLoading = ref(false)
-const redeemQuery = reactive({ page: 1, page_size: 20 })
-const createRedeemOpen = ref(false)
-const creatingRedeem = ref(false)
-const lastGeneratedCodes = ref<SubsiteRedeemCode[]>([])
-const pendingRevokeRedeem = ref<SubsiteRedeemCode | null>(null)
-const redeemForm = reactive({
-  value: 10,
-  count: 5,
-  funding_source: 'balance' as 'balance' | 'commission',
-  expires_in_days: 30 as number | undefined,
-  notes: '',
-})
-
-const transferringBalance = ref(false)
-const pendingBalanceTransfer = ref<CreateSubsiteBalanceTransferRequest | null>(null)
-const pendingBalanceTransferMessage = ref('')
-const balanceTransferForm = reactive({
-  user_id: undefined as number | undefined,
-  amount: 10,
-  funding_source: 'balance' as 'balance' | 'commission',
-  notes: '',
-})
-
 const ledgerItems = ref<SubsiteCommissionLedgerItem[]>([])
 const ledgerTotal = ref(0)
 const ledgerLoading = ref(false)
 const ledgerQuery = reactive({ page: 1, page_size: 20, status: '', search: '' })
 
-const orders = ref<SubsiteOrderItem[]>([])
-const ordersTotal = ref(0)
-const ordersLoading = ref(false)
-const ordersQuery = reactive({ page: 1, page_size: 20 })
-
 const auditLogs = ref<SubsiteAuditLogItem[]>([])
 const auditTotal = ref(0)
 const auditLoading = ref(false)
 const auditQuery = reactive({ page: 1, page_size: 20 })
-
-async function loadRedeemCodes() {
-  redeemLoading.value = true
-  try {
-    const res = await subsiteAdminAPI.listRedeemCodes({
-      page: redeemQuery.page,
-      page_size: redeemQuery.page_size,
-    })
-    redeemCodes.value = res.items || []
-    redeemTotal.value = res.total ?? redeemCodes.value.length
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    redeemLoading.value = false
-  }
-}
-
-function handleRedeemPageChange(page: number) {
-  redeemQuery.page = page
-  void loadRedeemCodes()
-}
-
-function handleRedeemPageSizeChange(pageSize: number) {
-  redeemQuery.page_size = pageSize
-  redeemQuery.page = 1
-  void loadRedeemCodes()
-}
-
-async function handleCreateRedeemCodes() {
-  const value = Number(redeemForm.value)
-  const count = Number(redeemForm.count)
-  const rawExpires = redeemForm.expires_in_days
-  const hasExpires = rawExpires !== undefined && rawExpires !== null && String(rawExpires).trim() !== ''
-  const expiresDays = hasExpires ? Number(rawExpires) : undefined
-  if (
-    !Number.isFinite(value) ||
-    value <= 0 ||
-    !Number.isInteger(count) ||
-    count < 1 ||
-    count > 100 ||
-    (expiresDays !== undefined && (!Number.isInteger(expiresDays) || expiresDays < 1 || expiresDays > 365))
-  ) {
-    appStore.showError(t('subsiteAdmin.finance.invalidRedeemInput'))
-    return
-  }
-  const requiredTotal = Number((value * count).toFixed(6))
-  if (overview.value) {
-    const available =
-      redeemForm.funding_source === 'commission'
-        ? overview.value.wallet.available_commission
-        : overview.value.wallet.owner_balance
-    if (requiredTotal > available + 1e-6) {
-      appStore.showError(
-        t('subsiteAdmin.finance.insufficientFunds', {
-          required: formatSubsiteUsd(requiredTotal),
-          available: formatSubsiteUsd(available),
-        }),
-      )
-      return
-    }
-  }
-  creatingRedeem.value = true
-  try {
-    const res = await subsiteAdminAPI.createRedeemCodes({
-      value,
-      count,
-      funding_source: redeemForm.funding_source,
-      ...(expiresDays !== undefined ? { expires_in_days: expiresDays } : {}),
-      ...(redeemForm.notes.trim() ? { notes: redeemForm.notes.trim() } : {}),
-    })
-    lastGeneratedCodes.value = res.codes || []
-    createRedeemOpen.value = false
-    appStore.showSuccess(
-      t('subsiteAdmin.finance.createRedeemSuccess', {
-        count: res.codes?.length ?? count,
-        total: formatSubsiteUsd(res.total_deducted),
-      }),
-    )
-    redeemQuery.page = 1
-    await Promise.all([loadRedeemCodes(), loadOverview()])
-    void authStore.refreshUser?.({ force: true })
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    creatingRedeem.value = false
-  }
-}
-
-async function confirmRevokeRedeemCode() {
-  const target = pendingRevokeRedeem.value
-  pendingRevokeRedeem.value = null
-  if (!target) return
-  try {
-    await subsiteAdminAPI.revokeRedeemCode(target.id)
-    appStore.showSuccess(t('subsiteAdmin.finance.revokeCodeSuccess'))
-    await Promise.all([loadRedeemCodes(), loadOverview()])
-    void authStore.refreshUser?.({ force: true })
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  }
-}
-
-function handleBalanceTransfer() {
-  const userId = Number(balanceTransferForm.user_id)
-  const amount = Number(balanceTransferForm.amount)
-  if (!Number.isSafeInteger(userId) || userId <= 0 || !Number.isFinite(amount) || amount <= 0) {
-    appStore.showError(t('subsiteAdmin.finance.invalidTransferInput'))
-    return
-  }
-  if (overview.value) {
-    const available =
-      balanceTransferForm.funding_source === 'commission'
-        ? overview.value.wallet.available_commission
-        : overview.value.wallet.owner_balance
-    if (amount > available + 1e-6) {
-      appStore.showError(
-        t('subsiteAdmin.finance.insufficientFunds', {
-          required: formatSubsiteUsd(amount),
-          available: formatSubsiteUsd(available),
-        }),
-      )
-      return
-    }
-  }
-  const sourceLabel = t(`subsiteAdmin.finance.fundingSources.${balanceTransferForm.funding_source}`)
-  pendingBalanceTransferMessage.value = t('subsiteAdmin.finance.transferConfirmMessage', {
-    source: sourceLabel,
-    userId,
-    amount: formatSubsiteUsd(amount),
-  })
-  pendingBalanceTransfer.value = {
-    user_id: userId,
-    amount,
-    funding_source: balanceTransferForm.funding_source,
-    ...(balanceTransferForm.notes.trim() ? { notes: balanceTransferForm.notes.trim() } : {}),
-  }
-}
-
-async function confirmBalanceTransfer() {
-  const payload = pendingBalanceTransfer.value
-  pendingBalanceTransfer.value = null
-  if (!payload) return
-
-  transferringBalance.value = true
-  try {
-    await subsiteAdminAPI.createBalanceTransfer(payload)
-    appStore.showSuccess(
-      t('subsiteAdmin.finance.transferSuccess', {
-        userId: payload.user_id,
-        amount: formatSubsiteUsd(payload.amount),
-      }),
-    )
-    balanceTransferForm.user_id = undefined
-    balanceTransferForm.amount = 10
-    balanceTransferForm.notes = ''
-    usersLoaded.value = false
-    await loadOverview()
-    void authStore.refreshUser?.({ force: true })
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    transferringBalance.value = false
-  }
-}
 
 async function loadLedger() {
   ledgerLoading.value = true
@@ -7615,33 +7537,6 @@ function handleLedgerPageSizeChange(pageSize: number) {
   void loadLedger()
 }
 
-async function loadOrders() {
-  ordersLoading.value = true
-  try {
-    const res = await subsiteAdminAPI.listOrders({
-      page: ordersQuery.page,
-      page_size: ordersQuery.page_size,
-    })
-    orders.value = res.items || []
-    ordersTotal.value = res.total ?? orders.value.length
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    ordersLoading.value = false
-  }
-}
-
-function handleOrdersPageChange(page: number) {
-  ordersQuery.page = page
-  void loadOrders()
-}
-
-function handleOrdersPageSizeChange(pageSize: number) {
-  ordersQuery.page_size = pageSize
-  ordersQuery.page = 1
-  void loadOrders()
-}
-
 async function loadAuditLogs() {
   auditLoading.value = true
   try {
@@ -7670,417 +7565,297 @@ function handleAuditPageSizeChange(pageSize: number) {
 }
 
 async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
+  mountedTabs.finance = true
   financeSubtab.value = next
-  if (next === 'codesAndTransfer') await loadRedeemCodes()
-  else if (next === 'bonusCodes') await bonusCodesPanelRef.value?.ensureLoaded()
-  else if (next === 'ledger') await loadLedger()
-  else if (next === 'orders') await loadOrders()
-  else if (next === 'audit') await loadAuditLogs()
-}
-
-// ==================== Tab 8: Security Isolation ====================
-const SUBSITE_OAUTH_PROVIDER_KEYS: SubsiteOAuthProviderKey[] = [
-  'github',
-  'google',
-  'linuxdo',
-  'oidc',
-  'wechat',
-  'dingtalk',
-]
-
-const securityConfig = ref<SubsiteSecurityConfigDTO | null>(null)
-const securityLoading = ref(false)
-const securityLoaded = ref(false)
-const savingSecurityCaptcha = ref(false)
-const savingSecurityOAuth = ref(false)
-const savingSecuritySMTP = ref(false)
-const testingSecuritySMTP = ref(false)
-
-const captchaProviderOptions = computed(() => [
-  { value: 'disabled', label: t('subsiteAdmin.security.captcha.providers.disabled') },
-  { value: 'turnstile', label: t('subsiteAdmin.security.captcha.providers.turnstile') },
-  { value: 'tencent', label: t('subsiteAdmin.security.captcha.providers.tencent') },
-  { value: 'aliyun', label: t('subsiteAdmin.security.captcha.providers.aliyun') },
-])
-
-const tencentRegionOptions = computed(() => [
-  { value: 'cn', label: t('subsiteAdmin.security.captcha.tencentRegions.cn') },
-  { value: 'intl', label: t('subsiteAdmin.security.captcha.tencentRegions.intl') },
-])
-
-const aliyunRegionOptions = computed(() => [
-  { value: 'cn', label: t('subsiteAdmin.security.captcha.aliyunRegions.cn') },
-  { value: 'sgp', label: t('subsiteAdmin.security.captcha.aliyunRegions.sgp') },
-])
-
-const oauthModeOptions = computed(() => [
-  { value: 'disabled', label: t('subsiteAdmin.security.oauth.modes.disabled') },
-  { value: 'inherit_platform', label: t('subsiteAdmin.security.oauth.modes.inherit_platform') },
-  { value: 'custom', label: t('subsiteAdmin.security.oauth.modes.custom') },
-])
-
-const linuxdoTokenAuthOptions = computed(() => [
-  { value: '', label: t('subsiteAdmin.security.oauth.tokenAuthMethods.default') },
-  { value: 'none', label: t('subsiteAdmin.security.oauth.tokenAuthMethods.none') },
-])
-
-const oidcTokenAuthOptions = computed(() => [
-  { value: 'client_secret_post', label: t('subsiteAdmin.security.oauth.tokenAuthMethods.client_secret_post') },
-  { value: 'client_secret_basic', label: t('subsiteAdmin.security.oauth.tokenAuthMethods.client_secret_basic') },
-  { value: 'none', label: t('subsiteAdmin.security.oauth.tokenAuthMethods.none') },
-])
-
-const dingtalkCorpPolicyOptions = computed(() => [
-  { value: 'none', label: t('subsiteAdmin.security.oauth.dingtalkPolicies.none') },
-  { value: 'internal_only', label: t('subsiteAdmin.security.oauth.dingtalkPolicies.internal_only') },
-])
-
-const smtpModeOptions = computed(() => [
-  { value: 'inherit_platform', label: t('subsiteAdmin.security.smtp.modes.inherit_platform') },
-  { value: 'custom', label: t('subsiteAdmin.security.smtp.modes.custom') },
-  { value: 'disabled', label: t('subsiteAdmin.security.smtp.modes.disabled') },
-])
-
-const captchaForm = reactive({
-  captcha_provider: 'disabled' as SubsiteCaptchaProvider,
-  turnstile_site_key: '',
-  turnstile_secret_key: '',
-  tencent_app_id: '',
-  tencent_region: 'cn',
-  tencent_app_secret_key: '',
-  tencent_cloud_secret_id: '',
-  tencent_cloud_secret_key: '',
-  aliyun_scene_id: '',
-  aliyun_prefix: '',
-  aliyun_region: 'cn',
-  aliyun_access_key_id: '',
-  aliyun_access_key_secret: '',
-})
-
-interface SubsiteOAuthFormState {
-  mode: SubsiteOAuthMode
-  client_id: string
-  client_secret: string
-  scopes: string
-  provider_name: string
-  issuer_url: string
-  discovery_url: string
-  authorize_url: string
-  token_url: string
-  userinfo_url: string
-  jwks_url: string
-  token_auth_method: string
-  use_pkce: boolean
-  validate_id_token: boolean
-  allowed_signing_algs: string
-  clock_skew_seconds: number
-  require_email_verified: boolean
-  userinfo_email_path: string
-  userinfo_id_path: string
-  userinfo_username_path: string
-  open_enabled: boolean
-  open_app_id: string
-  open_app_secret: string
-  mp_enabled: boolean
-  mp_app_id: string
-  mp_app_secret: string
-  corp_restriction_policy: string
-  internal_corp_id: string
-}
-
-function defaultOAuthFormState(provider: SubsiteOAuthProviderKey): SubsiteOAuthFormState {
-  return {
-    mode: 'disabled',
-    client_id: '',
-    client_secret: '',
-    scopes: provider === 'oidc' ? 'openid profile email' : '',
-    provider_name: provider === 'oidc' ? 'OIDC' : '',
-    issuer_url: '',
-    discovery_url: '',
-    authorize_url: '',
-    token_url: '',
-    userinfo_url: '',
-    jwks_url: '',
-    token_auth_method: provider === 'oidc' ? 'client_secret_post' : '',
-    use_pkce: true,
-    validate_id_token: true,
-    allowed_signing_algs: '',
-    clock_skew_seconds: 60,
-    require_email_verified: false,
-    userinfo_email_path: '',
-    userinfo_id_path: '',
-    userinfo_username_path: '',
-    open_enabled: true,
-    open_app_id: '',
-    open_app_secret: '',
-    mp_enabled: false,
-    mp_app_id: '',
-    mp_app_secret: '',
-    corp_restriction_policy: 'none',
-    internal_corp_id: '',
+  if (next !== 'orders') {
+    pendingOrdersSearch.value = null
+  }
+  await nextTick()
+  if (next === 'codesAndTransfer') {
+    if (typeof redeemCodesPanelRef.value?.reload === 'function') {
+      pendingRedeemCodesReload.value = false
+      await redeemCodesPanelRef.value.reload()
+    } else {
+      pendingRedeemCodesReload.value = true
+    }
+  } else if (next === 'withdrawals') {
+    await withdrawalsPanelRef.value?.ensureLoaded()
+  } else if (next === 'bonusCodes') {
+    await bonusCodesPanelRef.value?.ensureLoaded()
+  } else if (next === 'ledger') {
+    await loadLedger()
+  } else if (next === 'orders') {
+    if (pendingOrdersSearch.value === null) {
+      await ordersPanelRef.value?.ensureLoaded()
+    }
+  } else if (next === 'audit') {
+    await loadAuditLogs()
   }
 }
 
-const oauthForms = reactive<Record<SubsiteOAuthProviderKey, SubsiteOAuthFormState>>({
-  github: defaultOAuthFormState('github'),
-  google: defaultOAuthFormState('google'),
-  linuxdo: defaultOAuthFormState('linuxdo'),
-  oidc: defaultOAuthFormState('oidc'),
-  wechat: defaultOAuthFormState('wechat'),
-  dingtalk: defaultOAuthFormState('dingtalk'),
+// ==================== Batch Selections & Usage Drilldown ====================
+const userSelection = useTableSelection({
+  rows: users,
+  getId: (row) => row.id,
 })
+const batchRunningUsers = ref(false)
+const usersBatchEnableConfirmOpen = ref(false)
+const usersBatchDisableDialogOpen = ref(false)
+const usersBatchDisableReason = ref('')
+const usersBatchGroupsDialogOpen = ref(false)
+const usersBatchAllowedGroups = ref<number[]>([])
+const usersBatchGroupsLoading = ref(false)
+const usersBatchGroupsReady = ref(false)
+const usersBatchGroupsLoadError = ref(false)
+let usersBatchGroupsOpenSeq = 0
 
-const smtpForm = reactive({
-  smtp_mode: 'inherit_platform' as SubsiteSMTPMode,
-  smtp_host: '',
-  smtp_port: 587,
-  smtp_username: '',
-  smtp_from_email: '',
-  smtp_from_name: '',
-  smtp_use_tls: true,
-  smtp_password: '',
-  test_email: '',
-})
-
-function hydrateSecurityForm(dto: SubsiteSecurityConfigDTO) {
-  securityConfig.value = dto
-  captchaForm.captcha_provider = dto.captcha_provider || 'disabled'
-  captchaForm.turnstile_site_key = dto.turnstile_site_key || ''
-  captchaForm.turnstile_secret_key = ''
-  captchaForm.tencent_app_id = dto.tencent_app_id || ''
-  captchaForm.tencent_region = dto.tencent_region || 'cn'
-  captchaForm.tencent_app_secret_key = ''
-  captchaForm.tencent_cloud_secret_id = ''
-  captchaForm.tencent_cloud_secret_key = ''
-  captchaForm.aliyun_scene_id = dto.aliyun_scene_id || ''
-  captchaForm.aliyun_prefix = dto.aliyun_prefix || ''
-  captchaForm.aliyun_region = dto.aliyun_region || 'cn'
-  captchaForm.aliyun_access_key_id = ''
-  captchaForm.aliyun_access_key_secret = ''
-
-  for (const key of SUBSITE_OAUTH_PROVIDER_KEYS) {
-    const src = dto.oauth_providers?.[key]
-    const target = oauthForms[key]
-    const base = defaultOAuthFormState(key)
-    target.mode = src?.mode || base.mode
-    target.client_id = src?.client_id || ''
-    target.client_secret = ''
-    target.scopes = src?.scopes || base.scopes
-    target.provider_name = src?.provider_name || base.provider_name
-    target.issuer_url = src?.issuer_url || ''
-    target.discovery_url = src?.discovery_url || ''
-    target.authorize_url = src?.authorize_url || ''
-    target.token_url = src?.token_url || ''
-    target.userinfo_url = src?.userinfo_url || ''
-    target.jwks_url = src?.jwks_url || ''
-    target.token_auth_method = src?.token_auth_method ?? base.token_auth_method
-    target.use_pkce = src?.use_pkce ?? true
-    target.validate_id_token = src?.validate_id_token ?? true
-    target.allowed_signing_algs = src?.allowed_signing_algs || ''
-    target.clock_skew_seconds = typeof src?.clock_skew_seconds === 'number' && src.clock_skew_seconds >= 0 ? src.clock_skew_seconds : 60
-    target.require_email_verified = Boolean(src?.require_email_verified)
-    target.userinfo_email_path = src?.userinfo_email_path || ''
-    target.userinfo_id_path = src?.userinfo_id_path || ''
-    target.userinfo_username_path = src?.userinfo_username_path || ''
-    target.open_enabled = src?.open_enabled ?? (key === 'wechat' ? true : false)
-    target.open_app_id = src?.open_app_id || ''
-    target.open_app_secret = ''
-    target.mp_enabled = Boolean(src?.mp_enabled)
-    target.mp_app_id = src?.mp_app_id || ''
-    target.mp_app_secret = ''
-    target.corp_restriction_policy = src?.corp_restriction_policy || 'none'
-    target.internal_corp_id = src?.internal_corp_id || ''
-  }
-
-  smtpForm.smtp_mode = dto.smtp_mode || 'inherit_platform'
-  smtpForm.smtp_host = dto.smtp_host || ''
-  smtpForm.smtp_port = dto.smtp_port > 0 ? dto.smtp_port : 587
-  smtpForm.smtp_username = dto.smtp_username || ''
-  smtpForm.smtp_from_email = dto.smtp_from_email || ''
-  smtpForm.smtp_from_name = dto.smtp_from_name || ''
-  smtpForm.smtp_use_tls = dto.smtp_use_tls ?? true
-  smtpForm.smtp_password = ''
+function requestUsersBatchEnable() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  usersBatchEnableConfirmOpen.value = true
 }
 
-async function loadSecurityConfig() {
-  securityLoading.value = true
+async function confirmUsersBatchEnable() {
+  usersBatchEnableConfirmOpen.value = false
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  batchRunningUsers.value = true
   try {
-    const dto = await subsiteAdminAPI.getSecurityConfig()
-    hydrateSecurityForm(dto)
-    securityLoaded.value = true
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('subsiteAdmin.security.loadFailed'), t))
-  } finally {
-    securityLoading.value = false
-  }
-}
-
-async function handleSaveSecurityCaptcha() {
-  savingSecurityCaptcha.value = true
-  try {
-    const updated = await subsiteAdminAPI.updateSecurityCaptcha({
-      captcha_provider: captchaForm.captcha_provider,
-      turnstile_site_key: captchaForm.turnstile_site_key,
-      ...(captchaForm.turnstile_secret_key ? { turnstile_secret_key: captchaForm.turnstile_secret_key } : {}),
-      tencent_app_id: captchaForm.tencent_app_id,
-      tencent_region: captchaForm.tencent_region,
-      ...(captchaForm.tencent_app_secret_key ? { tencent_app_secret_key: captchaForm.tencent_app_secret_key } : {}),
-      ...(captchaForm.tencent_cloud_secret_id ? { tencent_cloud_secret_id: captchaForm.tencent_cloud_secret_id } : {}),
-      ...(captchaForm.tencent_cloud_secret_key ? { tencent_cloud_secret_key: captchaForm.tencent_cloud_secret_key } : {}),
-      aliyun_scene_id: captchaForm.aliyun_scene_id,
-      aliyun_prefix: captchaForm.aliyun_prefix,
-      aliyun_region: captchaForm.aliyun_region,
-      ...(captchaForm.aliyun_access_key_id ? { aliyun_access_key_id: captchaForm.aliyun_access_key_id } : {}),
-      ...(captchaForm.aliyun_access_key_secret ? { aliyun_access_key_secret: captchaForm.aliyun_access_key_secret } : {}),
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'enable',
     })
-    hydrateSecurityForm(updated)
-    appStore.showSuccess(t('subsiteAdmin.security.captcha.saveSuccess'))
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    savingSecurityCaptcha.value = false
+    batchRunningUsers.value = false
   }
 }
 
-async function handleSaveSecurityOAuth() {
-  savingSecurityOAuth.value = true
+function openUsersBatchDisableDialog() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  disableDialogTargetUser.value = null
+  disableDialogBatchIds.value = [...userSelection.selectedIds.value]
+  disableUserDialogOpen.value = true
+}
+
+async function confirmUsersBatchDisable() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  batchRunningUsers.value = true
   try {
-    const oauthProviders: Record<string, UpdateSubsiteOAuthProviderItem> = {}
-    for (const key of SUBSITE_OAUTH_PROVIDER_KEYS) {
-      const f = oauthForms[key]
-      if (f.mode !== 'custom') {
-        oauthProviders[key] = { mode: f.mode }
-        continue
-      }
-      if (key === 'wechat') {
-        oauthProviders[key] = {
-          mode: 'custom',
-          open_enabled: f.open_enabled,
-          open_app_id: f.open_app_id,
-          ...(f.open_app_secret ? { open_app_secret: f.open_app_secret } : {}),
-          mp_enabled: f.mp_enabled,
-          mp_app_id: f.mp_app_id,
-          ...(f.mp_app_secret ? { mp_app_secret: f.mp_app_secret } : {}),
-          scopes: f.scopes,
-        }
-      } else if (key === 'oidc') {
-        oauthProviders[key] = {
-          mode: 'custom',
-          client_id: f.client_id,
-          ...(f.client_secret ? { client_secret: f.client_secret } : {}),
-          scopes: f.scopes,
-          provider_name: f.provider_name,
-          issuer_url: f.issuer_url,
-          discovery_url: f.discovery_url,
-          authorize_url: f.authorize_url,
-          token_url: f.token_url,
-          userinfo_url: f.userinfo_url,
-          jwks_url: f.jwks_url,
-          token_auth_method: f.token_auth_method,
-          use_pkce: f.use_pkce,
-          validate_id_token: f.validate_id_token,
-          allowed_signing_algs: f.allowed_signing_algs,
-          clock_skew_seconds: Number(f.clock_skew_seconds || 0),
-          require_email_verified: f.require_email_verified,
-          userinfo_email_path: f.userinfo_email_path,
-          userinfo_id_path: f.userinfo_id_path,
-          userinfo_username_path: f.userinfo_username_path,
-        }
+    const reason = usersBatchDisableReason.value.trim()
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'disable',
+      ...(reason ? { reason } : {}),
+    })
+    usersBatchDisableDialogOpen.value = false
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUsers.value = false
+  }
+}
+
+async function reloadUsersBatchGroupsOptions() {
+  const seq = ++usersBatchGroupsOpenSeq
+  usersBatchGroupsLoading.value = true
+  usersBatchGroupsReady.value = false
+  usersBatchGroupsLoadError.value = false
+  const [groupsOk, assignableOk] = await Promise.all([
+    !groupsLoaded.value ? loadGroups() : Promise.resolve(true),
+    loadAssignableGroups(true),
+  ])
+  if (seq !== usersBatchGroupsOpenSeq) return
+  usersBatchGroupsLoading.value = false
+  if (groupsOk && assignableOk) {
+    usersBatchGroupsReady.value = true
+  } else {
+    usersBatchGroupsLoadError.value = true
+  }
+}
+
+function openUsersBatchGroupsDialog() {
+  if (isSubsiteReadOnly.value || userSelection.selectedCount.value === 0) return
+  usersBatchAllowedGroups.value = []
+  usersBatchGroupsDialogOpen.value = true
+  void reloadUsersBatchGroupsOptions()
+}
+
+function closeUsersBatchGroupsDialog() {
+  usersBatchGroupsOpenSeq++
+  usersBatchGroupsDialogOpen.value = false
+  usersBatchGroupsLoading.value = false
+  usersBatchGroupsReady.value = false
+  usersBatchGroupsLoadError.value = false
+}
+
+async function confirmUsersBatchAllowedGroups() {
+  if (
+    isSubsiteReadOnly.value ||
+    userSelection.selectedCount.value === 0 ||
+    usersBatchGroupsLoading.value ||
+    !usersBatchGroupsReady.value
+  ) {
+    return
+  }
+  batchRunningUsers.value = true
+  try {
+    const res = await subsiteAdminAPI.batchUpdateUsers({
+      ids: userSelection.selectedIds.value,
+      action: 'set_allowed_groups',
+      allowed_groups: [...usersBatchAllowedGroups.value],
+    })
+    closeUsersBatchGroupsDialog()
+    notifySubsiteBatchResult(res, appStore, t)
+    if (res.success_ids.length > 0) userSelection.removeMany(res.success_ids)
+    await loadUsers()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunningUsers.value = false
+  }
+}
+
+const userApiKeySelection = useTableSelection({
+  rows: managingUserKeys,
+  getId: (row) => row.id,
+})
+const batchRunningUserKeys = ref(false)
+const batchDisableUserKeysConfirmOpen = ref(false)
+
+async function confirmBatchDisableUserApiKeys() {
+  batchDisableUserKeysConfirmOpen.value = false
+  const user = managingUser.value
+  const ids = [...userApiKeySelection.selectedIds.value]
+  if (!user || ids.length === 0 || isSubsiteReadOnly.value) return
+  batchRunningUserKeys.value = true
+  try {
+    const revocableSet = new Set(
+      managingUserKeys.value.filter((k) => k.status !== 'disabled').map((k) => k.id),
+    )
+    const alreadyDisabledSet = new Set(
+      managingUserKeys.value.filter((k) => k.status === 'disabled').map((k) => k.id),
+    )
+    const targetIds = ids.filter((id) => revocableSet.has(id))
+    const settled = await Promise.allSettled(
+      targetIds.map(async (keyId) => {
+        await subsiteAdminAPI.disableUserApiKey(user.id, keyId)
+        return keyId
+      }),
+    )
+    const successIds: number[] = []
+    const failedIds: number[] = []
+    settled.forEach((outcome, idx) => {
+      const keyId = targetIds[idx]
+      if (outcome.status === 'fulfilled') {
+        successIds.push(keyId)
+        const keyRow = managingUserKeys.value.find((k) => k.id === keyId)
+        if (keyRow) keyRow.status = 'disabled'
       } else {
-        oauthProviders[key] = {
-          mode: 'custom',
-          client_id: f.client_id,
-          ...(f.client_secret ? { client_secret: f.client_secret } : {}),
-          scopes: f.scopes,
-          ...(key === 'linuxdo' && f.token_auth_method ? { token_auth_method: f.token_auth_method } : {}),
-          ...(key === 'dingtalk'
-            ? {
-                corp_restriction_policy: f.corp_restriction_policy,
-                internal_corp_id: f.internal_corp_id,
-              }
-            : {}),
-        }
+        failedIds.push(keyId)
+      }
+    })
+    for (const id of ids) {
+      if (alreadyDisabledSet.has(id)) {
+        successIds.push(id)
+      } else if (!revocableSet.has(id)) {
+        failedIds.push(id)
       }
     }
-
-    const updated = await subsiteAdminAPI.updateSecurityOAuth({
-      oauth_providers: oauthProviders,
-    })
-    hydrateSecurityForm(updated)
-    appStore.showSuccess(t('subsiteAdmin.security.oauth.saveSuccess'))
+    notifySubsiteBatchResult(
+      {
+        total: ids.length,
+        success_count: successIds.length,
+        failed_count: failedIds.length,
+        success_ids: successIds,
+        failed_ids: failedIds,
+      },
+      appStore,
+      t,
+    )
+    userApiKeySelection.removeMany(successIds)
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    savingSecurityOAuth.value = false
+    batchRunningUserKeys.value = false
   }
 }
 
-async function handleSaveSecuritySMTP() {
-  savingSecuritySMTP.value = true
+async function handleUserJumpToUsage(user: SubsiteDownstreamUser) {
+  if (!user?.id) return
+  mountedTabs.usage = true
+  activeTab.value = 'usage'
+  pendingUsageFilterUserId.value = user.id
+  await nextTick()
+  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUserId.value === user.id) {
+    pendingUsageFilterUserId.value = null
+    usagePanelRef.value.filterByUser(user.id)
+  }
+}
+
+async function handleUserJumpToOrders(user: SubsiteDownstreamUser) {
+  if (!user?.id) return
+  const searchKey = (user.email || '').trim() || String(user.id)
+  mountedTabs.finance = true
+  financeSubtab.value = 'orders'
+  activeTab.value = 'finance'
+  pendingOrdersSearch.value = searchKey
+  await nextTick()
+  if (typeof ordersPanelRef.value?.filterBySearch === 'function' && pendingOrdersSearch.value === searchKey) {
+    pendingOrdersSearch.value = null
+    ordersPanelRef.value.filterBySearch(searchKey)
+  }
+}
+
+async function handleUsageViewUser(userId: number) {
+  activeTab.value = 'users'
+  if (!usersLoaded.value) {
+    await loadUsers()
+  }
+  const existing = users.value.find((u) => u.id === userId)
+  if (existing) {
+    await openManageUserModal(existing)
+    return
+  }
   try {
-    const updated = await subsiteAdminAPI.updateSecuritySMTP({
-      smtp_mode: smtpForm.smtp_mode,
-      smtp_host: smtpForm.smtp_host,
-      smtp_port: Number(smtpForm.smtp_port || 587),
-      smtp_username: smtpForm.smtp_username,
-      smtp_from_email: smtpForm.smtp_from_email,
-      smtp_from_name: smtpForm.smtp_from_name,
-      smtp_use_tls: smtpForm.smtp_use_tls,
-      ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
-    })
-    hydrateSecurityForm(updated)
-    appStore.showSuccess(t('subsiteAdmin.security.smtp.saveSuccess'))
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    savingSecuritySMTP.value = false
+    const fetched = await subsiteAdminAPI.getUser(userId)
+    await openManageUserModal(fetched)
+  } catch {
+    usersQuery.search = String(userId)
+    usersQuery.page = 1
+    await loadUsers()
   }
-}
-
-async function handleTestSecuritySMTP() {
-  testingSecuritySMTP.value = true
-  try {
-    await subsiteAdminAPI.testSecuritySMTP({
-      smtp_host: smtpForm.smtp_host,
-      smtp_port: Number(smtpForm.smtp_port || 587),
-      smtp_username: smtpForm.smtp_username,
-      smtp_from_email: smtpForm.smtp_from_email,
-      smtp_from_name: smtpForm.smtp_from_name,
-      smtp_use_tls: smtpForm.smtp_use_tls,
-      ...(smtpForm.smtp_password ? { smtp_password: smtpForm.smtp_password } : {}),
-      ...(smtpForm.test_email ? { to_email: smtpForm.test_email } : {}),
-    })
-    appStore.showSuccess(t('subsiteAdmin.security.smtp.testSuccess'))
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    testingSecuritySMTP.value = false
-  }
-}
-
-function copyOAuthCallbackUrl(url: string) {
-  if (!url) return
-  void copyToClipboard(url, t('subsiteAdmin.security.oauth.copyCallbackSuccess'))
 }
 
 // ==================== Overview & Tab Orchestration ====================
 async function loadOverview() {
   loadError.value = ''
   notOwnerError.value = false
+  const cacheGen = getViewCacheGeneration()
   try {
     const data = await subsiteAdminAPI.getOverview()
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     overview.value = data
+    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
     erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const code = extractApiErrorCode(error)
     if (code === 'SUBSITE_NOT_OWNER') {
+      overview.value = null
       notOwnerError.value = true
+      invalidateViewCache('user:subsite-admin')
     } else {
       loadError.value = extractSubsiteErrorMessage(error, t('subsiteAdmin.states.loadFailed'), t)
     }
@@ -8092,19 +7867,23 @@ async function loadOverview() {
 async function refreshActiveTab() {
   refreshingCurrentTab.value = true
   try {
-    if (activeTab.value === 'overview') await loadOverview()
-    else if (activeTab.value === 'domains') await loadDomains()
-    else if (activeTab.value === 'brand') await loadBrandAndAnnouncements()
+    if (activeTab.value === 'overview') {
+      await Promise.all([loadOverview(), overviewChartsRef.value?.refresh()])
+    } else if (activeTab.value === 'domains') await loadDomains()
+    else if (activeTab.value === 'brand') await loadBrandAndAnnouncements({ force: true })
     else if (activeTab.value === 'pricing') await loadGroups()
     else if (activeTab.value === 'selfOperated') await selfOperatedPanelRef.value?.refresh()
     else if (activeTab.value === 'affiliate') await affiliatePanelRef.value?.refresh()
     else if (activeTab.value === 'users') await loadUsers()
-    else if (activeTab.value === 'tickets') await loadTickets()
+    else if (activeTab.value === 'usage') await usagePanelRef.value?.reload()
+    else if (activeTab.value === 'tickets') await ticketsPanelRef.value?.reload()
     else if (activeTab.value === 'finance') {
-      if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
+      if (financeSubtab.value === 'withdrawals') await withdrawalsPanelRef.value?.refresh()
+      else if (financeSubtab.value === 'bonusCodes') await bonusCodesPanelRef.value?.refresh()
+      else if (financeSubtab.value === 'orders') await ordersPanelRef.value?.refresh()
       else await switchFinanceSubtab(financeSubtab.value)
     }
-    else if (activeTab.value === 'security') await loadSecurityConfig()
+    else if (activeTab.value === 'security') await securityPanelRef.value?.reload()
   } finally {
     refreshingCurrentTab.value = false
   }
@@ -8115,31 +7894,103 @@ function copyValue(value: string) {
   void copyToClipboard(value)
 }
 
+watch(usagePanelRef, (panel) => {
+  if (!panel || typeof panel.filterByUser !== 'function') return
+  if (pendingUsageFilterUserId.value != null) {
+    const uid = pendingUsageFilterUserId.value
+    pendingUsageFilterUserId.value = null
+    panel.filterByUser(uid)
+  }
+})
+
+watch(ordersPanelRef, (panel) => {
+  if (!panel || typeof panel.filterBySearch !== 'function') return
+  if (pendingOrdersSearch.value !== null) {
+    const searchKey = pendingOrdersSearch.value
+    pendingOrdersSearch.value = null
+    panel.filterBySearch(searchKey)
+  }
+})
+
+watch(redeemCodesPanelRef, (panel) => {
+  if (!panel || typeof panel.reload !== 'function') return
+  if (pendingRedeemCodesReload.value && activeTab.value === 'finance' && financeSubtab.value === 'codesAndTransfer') {
+    pendingRedeemCodesReload.value = false
+    void panel.reload()
+  }
+})
+
+watch(announcementsPanelRef, (panel) => {
+  if (!panel || typeof panel.ensureLoaded !== 'function') return
+  const mode = pendingAnnouncementsLoadMode.value
+  if (mode) {
+    pendingAnnouncementsLoadMode.value = null
+    void loadAnnouncementsPanel(mode === 'force')
+  }
+})
+
+watch(selfOperatedPanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(affiliatePanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'affiliate') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(securityPanelRef, (panel) => {
+  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'security') {
+    void panel.ensureLoaded()
+  }
+})
+
+watch(ticketsPanelRef, (panel) => {
+  if (!panel) return
+  if (pendingTicketCreateDraft.value && typeof panel.openCreateDialog === 'function') {
+    const draft = pendingTicketCreateDraft.value
+    pendingTicketCreateDraft.value = null
+    panel.openCreateDialog(draft)
+  }
+  if (activeTab.value === 'tickets' && typeof panel.ensureLoaded === 'function') {
+    void panel.ensureLoaded()
+  }
+})
+
 watch(activeTab, (tab) => {
+  mountedTabs[tab] = true
   void nextTick(() => {
     const activeEl = tabsScrollRef.value?.querySelector?.<HTMLElement>('[role="tab"][aria-selected="true"]')
     activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
   })
   if (!overview.value) return
   if (tab === 'domains' && !domainsLoaded.value && !domainsLoading.value) void loadDomains()
-  else if (tab === 'brand' && !brandLoaded.value) void loadBrandAndAnnouncements()
-  else if (tab === 'pricing' && !groupsLoaded.value) void loadGroups()
+  else if (tab === 'brand' && (!brandLoaded.value || !announcementsLoaded.value)) void loadBrandAndAnnouncements()
+  else if (tab === 'pricing' && (!groupsLoaded.value || autoSyncRuleLoadFailed.value)) void loadGroups()
   else if (tab === 'selfOperated') void selfOperatedPanelRef.value?.ensureLoaded()
   else if (tab === 'affiliate') void affiliatePanelRef.value?.ensureLoaded()
   else if (tab === 'users' && !usersLoaded.value) void loadUsers()
-  else if (tab === 'tickets' && !ticketsLoaded.value) void loadTickets()
+  else if (tab === 'usage') {
+    mountedTabs.usage = true
+  }
+  else if (tab === 'tickets') void ticketsPanelRef.value?.ensureLoaded()
   else if (tab === 'finance') void switchFinanceSubtab(financeSubtab.value)
-  else if (tab === 'security' && !securityLoaded.value) void loadSecurityConfig()
+  else if (tab === 'security') void securityPanelRef.value?.ensureLoaded()
 })
 
 onMounted(() => {
+  if (cachedOverview) {
+    if (cachedOverview.cname_target) domainCnameTarget.value = cachedOverview.cname_target
+    if (cachedOverview.subsite?.id) hydrateOnboardingFlags(cachedOverview.subsite.id)
+  }
   void loadOverview()
+  idleSubsiteUserModalsPrewarm.start()
 })
 
 onUnmounted(() => {
-  closeTicketLightbox()
-  discardSubsitePendingImages(replyTicketImages.value, replyUploadControllers, true)
-  discardSubsitePendingImages(createTicketImages.value, createUploadControllers, true)
+  idleSubsiteUserModalsPrewarm.cancel()
   if (copiedFieldTimer) {
     clearTimeout(copiedFieldTimer)
     copiedFieldTimer = null

@@ -14,6 +14,7 @@ var gatewayBusinessPathPrefixes = []string{
 	"/v1/",                // OpenAI/Anthropic-compatible gateway, usage and billing reads
 	"/v1beta/",            // Gemini-compatible gateway
 	"/api/v3/",            // Ark-compatible gateway
+	"/anthropic/",         // Anthropic-compatible gateway (e.g. DeepSeek Anthropic SDK base_url)
 	"/antigravity/",       // Antigravity gateway
 	"/backend-api/codex/", // Codex direct gateway
 }
@@ -30,7 +31,7 @@ var gatewayBusinessRootPaths = []string{
 	"/responses",    // OpenAI Responses root alias (also /responses/*subpath)
 	"/alpha/search", // OpenAI Alpha Search root alias
 	"/models",       // model discovery root alias
-	"/messages/count_tokens",
+	"/messages",     // Anthropic Messages root alias (also /messages/count_tokens)
 	"/chat/completions",
 	"/embeddings",
 	"/images/generations",

@@ -35,11 +35,56 @@
           <p class="text-sm text-muted">{{ draft.group_ids.length ? t('channelMonitorV2.settings.groupsSelected', { count: draft.group_ids.length }) : t('channelMonitorV2.settings.groupsAll') }}</p>
           <UButton v-if="draft.group_ids.length" color="neutral" variant="ghost" size="sm" :label="t('channelMonitorV2.settings.groupsAll')" @click="draft.group_ids = []" />
         </div>
+        <UAlert
+          v-if="disabledPlatformNamesForSelectedGroups.length"
+          color="warning"
+          variant="subtle"
+          role="status"
+          data-testid="monitor-settings-disabled-platform-warning"
+          :title="t('channelMonitorV2.settings.disabledPlatformWarning', { platforms: disabledPlatformNamesForSelectedGroups.map(platformLabel).join(' / ') })"
+        >
+          <template #actions>
+            <UButton
+              color="warning"
+              variant="soft"
+              size="xs"
+              data-testid="monitor-settings-enable-disabled-platforms"
+              :label="t('channelMonitorV2.settings.enableDisabledPlatforms')"
+              @click="enableDisabledPlatformsForSelectedGroups"
+            />
+          </template>
+        </UAlert>
         <div class="max-h-[min(40vh,280px)] overflow-y-auto">
           <div class="grid gap-3 sm:grid-cols-2">
             <div v-for="group in groups" :key="group.id" class="flex min-w-0 items-center justify-between gap-3 rounded-lg border border-default px-3 py-2">
               <UCheckbox :model-value="draft.group_ids.includes(group.id)" :label="group.name" @update:model-value="toggleGroup(group.id)" />
-              <span class="shrink-0 text-xs text-muted">{{ platformLabel(group.platform) }} · #{{ group.id }}</span>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <UBadge
+                  v-if="isGroupPlatformDisabled(group)"
+                  color="warning"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t('channelMonitorV2.settings.groupBadgePlatformDisabled') }}
+                </UBadge>
+                <UBadge
+                  v-if="group.status && group.status !== 'active'"
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t('channelMonitorV2.settings.groupBadgeInactive') }}
+                </UBadge>
+                <UBadge
+                  v-if="group.is_exclusive"
+                  color="info"
+                  variant="subtle"
+                  size="xs"
+                >
+                  {{ t('channelMonitorV2.settings.groupBadgeExclusive') }}
+                </UBadge>
+                <span class="text-xs text-muted">{{ platformLabel(group.platform) }} · #{{ group.id }}</span>
+              </div>
             </div>
           </div>
           <p v-if="!groups.length" class="py-6 text-center text-sm text-muted">{{ t('channelMonitorV2.settings.groupsEmpty') }}</p>
@@ -94,7 +139,7 @@ import { useI18n } from 'vue-i18n'
 import SettingRow from '@/components/common/SettingRow.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
-import { getChannelMonitorMode, isChannelMonitorV2Mode } from '@/utils/featureFlags'
+import { isChannelMonitorV2Mode } from '@/utils/featureFlags'
 import {
   getConfig,
   updateConfig,
@@ -103,6 +148,7 @@ import {
 } from '@/api/channelMonitorV2'
 import { adminAPI } from '@/api/admin'
 import { qualityCheckAPI, type GroupQualityCheckStatus } from '@/api/admin/qualityCheck'
+import { GROUP_PLATFORM_OPTIONS } from '@/constants/platforms'
 import type { AdminGroup } from '@/types'
 
 const { t, te } = useI18n()
@@ -129,9 +175,7 @@ const systemModeLabel = computed(() => {
   if (!appStore.cachedPublicSettings?.channel_monitor_enabled) {
     return t('channelMonitorV2.settings.modeClosed')
   }
-  return getChannelMonitorMode() === 'v1'
-    ? t('channelMonitorV2.settings.modeV1')
-    : t('channelMonitorV2.settings.modeV2')
+  return t('channelMonitorV2.settings.modeV2')
 })
 const defaultThresholds = {
   minimum_sample: 50,
@@ -236,11 +280,65 @@ async function toggleQualityCheck(groupId: number) {
   }
 }
 
+const disabledPlatformSet = computed(() => {
+  const out = new Set<string>()
+  for (const item of draft.value?.platforms ?? []) {
+    if (!item.enabled) {
+      out.add(item.platform.trim().toLowerCase())
+    }
+  }
+  return out
+})
+
+const disabledPlatformNamesForSelectedGroups = computed(() => {
+  if (!draft.value || draft.value.group_ids.length === 0) return []
+  const selected = new Set(draft.value.group_ids)
+  const platforms = new Set<string>()
+  for (const group of groups.value) {
+    if (!selected.has(group.id)) continue
+    const normalized = (group.platform || '').trim().toLowerCase()
+    if (normalized && disabledPlatformSet.value.has(normalized)) {
+      platforms.add(normalized)
+    }
+  }
+  return [...platforms].sort()
+})
+
+function isGroupPlatformDisabled(group: AdminGroup): boolean {
+  if (!draft.value) return false
+  const normalized = (group.platform || '').trim().toLowerCase()
+  if (!normalized || !disabledPlatformSet.value.has(normalized)) return false
+  return draft.value.group_ids.length === 0 || draft.value.group_ids.includes(group.id)
+}
+
+function enablePlatformInDraft(platformName: string) {
+  if (!draft.value) return
+  const normalized = platformName.trim().toLowerCase()
+  if (!normalized) return
+  const entry = draft.value.platforms.find((p) => p.platform.trim().toLowerCase() === normalized)
+  if (entry && !entry.enabled) {
+    entry.enabled = true
+  }
+}
+
+function enableDisabledPlatformsForSelectedGroups() {
+  for (const platformName of disabledPlatformNamesForSelectedGroups.value) {
+    enablePlatformInDraft(platformName)
+  }
+}
+
 function toggleGroup(id: number) {
   if (!draft.value) return
-  draft.value.group_ids = draft.value.group_ids.includes(id)
-    ? draft.value.group_ids.filter((value) => value !== id)
-    : [...draft.value.group_ids, id].sort((a, b) => a - b)
+  const currentlySelected = draft.value.group_ids.includes(id)
+  if (currentlySelected) {
+    draft.value.group_ids = draft.value.group_ids.filter((value) => value !== id)
+    return
+  }
+  draft.value.group_ids = [...draft.value.group_ids, id].sort((a, b) => a - b)
+  const target = groups.value.find((group) => group.id === id)
+  if (target?.platform) {
+    enablePlatformInDraft(target.platform)
+  }
 }
 
 function isCategoryIgnored(category: string): boolean {
@@ -260,22 +358,15 @@ function categoryLabel(category: string) {
   return te(key) ? t(key) : category
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  ...Object.fromEntries(GROUP_PLATFORM_OPTIONS.map((option) => [option.value, option.label])),
+  anthropic: 'Claude',
+  kiro: 'Kiro',
+  zhipu: 'Zhipu',
+}
+
 function platformLabel(value: string) {
-  return (
-    {
-      anthropic: 'Claude',
-      openai: 'OpenAI',
-      grok: 'Grok',
-      kiro: 'Kiro',
-      gemini: 'Gemini',
-      antigravity: 'Antigravity',
-      kimi: 'Kimi',
-      zhipu: 'Zhipu',
-      deepseek: 'DeepSeek',
-      minimax: 'MiniMax',
-      composite: 'Composite',
-    } as Record<string, string>
-  )[value] || value
+  return PLATFORM_LABELS[value] || value
 }
 
 function normalizeConfig(value: MonitorConfig): MonitorConfig {

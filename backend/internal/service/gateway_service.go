@@ -319,6 +319,30 @@ func extractSystemPreviewFromBody(body []byte) string {
 	}
 }
 
+type claudeMimicDebugSnapshot struct {
+	req             *http.Request
+	body            []byte
+	account         *Account
+	tokenType       string
+	mimicClaudeCode bool
+}
+
+func resolveClaudeMimicDebugInfo(v any) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case claudeMimicDebugSnapshot:
+		return buildClaudeMimicDebugLine(val.req, val.body, val.account, val.tokenType, val.mimicClaudeCode)
+	case *claudeMimicDebugSnapshot:
+		if val == nil {
+			return ""
+		}
+		return buildClaudeMimicDebugLine(val.req, val.body, val.account, val.tokenType, val.mimicClaudeCode)
+	default:
+		return ""
+	}
+}
+
 func buildClaudeMimicDebugLine(req *http.Request, body []byte, account *Account, tokenType string, mimicClaudeCode bool) string {
 	if req == nil {
 		return ""
@@ -559,14 +583,22 @@ func prefetchedStickyGroupIDFromContext(ctx context.Context) (int64, bool) {
 }
 
 func prefetchedStickyAccountIDFromContext(ctx context.Context, groupID *int64) int64 {
+	accountID, _ := prefetchedStickyAccountIDLookup(ctx, groupID)
+	return accountID
+}
+
+func prefetchedStickyAccountIDLookup(ctx context.Context, groupID *int64) (int64, bool) {
 	prefetchedGroupID, ok := prefetchedStickyGroupIDFromContext(ctx)
 	if !ok || prefetchedGroupID != derefGroupID(groupID) {
-		return 0
+		return 0, false
 	}
-	if accountID, ok := PrefetchedStickyAccountIDFromContext(ctx); ok && accountID > 0 {
-		return accountID
+	if accountID, ok := PrefetchedStickyAccountIDFromContext(ctx); ok {
+		if accountID < 0 {
+			return 0, false
+		}
+		return accountID, true
 	}
-	return 0
+	return 0, false
 }
 
 // shouldClearStickySession 检查账号是否处于不可调度状态，需要清理粘性会话绑定。
@@ -607,11 +639,20 @@ type AccountSelectionResult struct {
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
 	profitGate         *openAIProfitControlGate
 	profitGateResolved bool
+	releaseRouteProbe  func()
 }
 
 // ProfitGateActive 报告本次选号是否处于利润门之下。
 func (r *AccountSelectionResult) ProfitGateActive() bool {
 	return r != nil && r.profitGate != nil
+}
+
+// ReleaseRouteProbe releases any half-open route-group probe claimed for this
+// selection when the caller aborts before forwarding begins.
+func (r *AccountSelectionResult) ReleaseRouteProbe() {
+	if r != nil && r.releaseRouteProbe != nil {
+		r.releaseRouteProbe()
+	}
 }
 
 // ClaudeUsage 表示Claude API返回的usage信息
@@ -635,6 +676,11 @@ type ClaudeUsage struct {
 	// 拒答照常计费（上游照常收费，余额 / 订阅 / 额度都和普通请求一样扣），置位后只在用量日志上
 	// 打 request_type=claude_refusal 标记，见 recordUsageCore。
 	Refusal bool `json:"-"`
+	// CacheCreationRecoveredFromIterations marks that CacheCreationInputTokens
+	// was recovered by summing usage.iterations[] (where per-iteration TTL
+	// details are optional); final billing allocates any unattributed remainder
+	// without polluting reported mid-stream 5m/1h counters.
+	CacheCreationRecoveredFromIterations bool `json:"-"`
 }
 
 // claudeStopReasonRefusal 是 Anthropic 违规拒答的结构化 stop_reason。
@@ -688,7 +734,14 @@ type ForwardResult struct {
 	Duration                    time.Duration
 	FirstTokenMs                *int // 首字时间（流式请求）
 	ClientDisconnect            bool // 客户端是否在流式传输过程中断开
-	ReasoningEffort             *string
+	// IncompleteStream is true when an upstream stream ended before receiving
+	// any protocol terminal frame (used to keep issue #456 truncated-stream
+	// billing distinct from completed zero-output 200 responses).
+	IncompleteStream bool
+	// PolicyRefusalBilled marks an upstream policy/safety refusal whose
+	// zero-output input charge must be preserved (e.g. DeepSeek Safety 400).
+	PolicyRefusalBilled bool
+	ReasoningEffort     *string
 	// RequestedReasoningEffort is the client-requested effort before mapping.
 	RequestedReasoningEffort *string
 	// ServiceTier records the tier requested by the client. OpenAI uses
@@ -712,6 +765,9 @@ type ForwardResult struct {
 	FixedToolBilling          bool // tool surcharges use DeepSeek tool pricing & tool multiplier; model tokens retain their multiplier
 	AudioUsage                *AudioUsage
 	OCRPages                  int
+	// noOutputExpected 标记天然无文本输出 token 的非生成类动作（如 Gemini countTokens / embedContent），
+	// 防止其被归类为 RequestTypeUpstreamZeroOutput。
+	noOutputExpected bool
 }
 
 // GatewayFailureStage identifies which request stage failed. The zero value is
@@ -762,6 +818,7 @@ type UpstreamFailoverError struct {
 	ForceCacheBilling        bool          // Antigravity 粘性会话切换时设为 true
 	RetryableOnSameAccount   bool          // 临时性错误（如 Google 间歇性 400、空响应），应在同一账号上重试 N 次再切换
 	SameAccountRetryDelay    time.Duration // 同账号重试的最小间隔；零值使用 handler 默认值
+	UpstreamRetryAfter       time.Duration // 上游原始 Retry-After 建议时长（未截断），用于决策与可观测日志
 	SameAccountRetryDeadline time.Time     // 同账号重试截止时间；零值表示仅受 retryLimit 限制
 	SameAccountRetryMax      int           // 可选的错误级同账号重试上限，低于 handler 默认预算时优先采用
 	RequestScopedTransient   bool          // 故障因素与账号无关（如上游按客户端身份/模型容量降载）：可同账号重试，但不得据此对账号做临时封禁
@@ -793,6 +850,17 @@ type UpstreamFailoverError struct {
 	// AnthropicPassthrough 记录本次上游 HTTP 错误来自 Anthropic API Key 透传账号，
 	// 供 failover 耗尽时在分组未开启错误脱敏的前提下原样回传上游 JSON 错误体。
 	AnthropicPassthrough bool
+	// Cause optionally retains an underlying sentinel error (such as
+	// ErrUpstreamContextCanceled) for errors.Is inspection without altering
+	// legacy Error() formatting.
+	Cause error
+}
+
+func (e *UpstreamFailoverError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Cause
 }
 
 func (e *UpstreamFailoverError) Error() string {
@@ -862,37 +930,39 @@ func (s *GatewayService) TempUnscheduleRetryableError(ctx context.Context, accou
 
 // GatewayService handles API gateway operations
 type GatewayService struct {
-	accountRepo           AccountRepository
-	groupRepo             GroupRepository
-	usageLogRepo          UsageLogRepository
-	usageBillingRepo      UsageBillingRepository
-	userRepo              UserRepository
-	userSubRepo           UserSubscriptionRepository
-	userGroupRateRepo     UserGroupRateRepository
-	cache                 GatewayCache
-	digestStore           *DigestSessionStore
-	cfg                   *config.Config
-	schedulerSnapshot     *SchedulerSnapshotService
-	routeQuality          *GroupRouteQualityCache
-	billingService        *BillingService
-	rateLimitService      *RateLimitService
-	billingCacheService   *BillingCacheService
-	authCacheInvalidator  atomic.Pointer[APIKeyAuthCacheInvalidator]
-	identityService       *IdentityService
-	httpUpstream          HTTPUpstream
-	deferredService       *DeferredService
-	concurrencyService    *ConcurrencyService
-	claudeTokenProvider   *ClaudeTokenProvider
-	sessionLimitCache     SessionLimitCache // 会话数量限制缓存（Anthropic OAuth/SetupToken 及显式 max_sessions 的 API Key）
-	rpmCache              RPMCache          // RPM 计数缓存（Anthropic OAuth/SetupToken）
-	userGroupRateResolver *userGroupRateResolver
-	userGroupRateCache    *gocache.Cache
-	userGroupRateSF       singleflight.Group
-	modelsListCache       *gocache.Cache
-	modelsListCacheTTL    time.Duration
-	modelsListSF          singleflight.Group
-	platformsListCache    *gocache.Cache
-	platformsListCacheTTL time.Duration
+	accountRepo                AccountRepository
+	groupRepo                  GroupRepository
+	usageLogRepo               UsageLogRepository
+	usageBillingRepo           UsageBillingRepository
+	userRepo                   UserRepository
+	userSubRepo                UserSubscriptionRepository
+	userGroupRateRepo          UserGroupRateRepository
+	cache                      GatewayCache
+	digestStore                *DigestSessionStore
+	cfg                        *config.Config
+	schedulerSnapshot          *SchedulerSnapshotService
+	routeQuality               *GroupRouteQualityCache
+	routeHealth                *RouteGroupHealthTracker
+	billingService             *BillingService
+	rateLimitService           *RateLimitService
+	billingCacheService        *BillingCacheService
+	authCacheInvalidator       atomic.Pointer[APIKeyAuthCacheInvalidator]
+	identityService            *IdentityService
+	httpUpstream               HTTPUpstream
+	deferredService            *DeferredService
+	concurrencyService         *ConcurrencyService
+	claudeTokenProvider        *ClaudeTokenProvider
+	sessionLimitCache          SessionLimitCache // 会话数量限制缓存（Anthropic OAuth/SetupToken 及显式 max_sessions 的 API Key）
+	rpmCache                   RPMCache          // RPM 计数缓存（Anthropic OAuth/SetupToken）
+	userGroupRateResolver      *userGroupRateResolver
+	userGroupRateCache         *gocache.Cache
+	userGroupRateSF            singleflight.Group
+	modelsListCache            *gocache.Cache
+	modelsListCacheTTL         time.Duration
+	modelsListSF               singleflight.Group
+	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
+	platformsListCache         *gocache.Cache
+	platformsListCacheTTL      time.Duration
 	// usageQuotaFlushSF coalesces best-effort platform-quota persistence. Redis
 	// remains the request-time source; the durable write is intentionally bounded
 	// and cannot create one goroutine/transaction per completed request.
@@ -920,6 +990,28 @@ type GatewayService struct {
 	// modelMetadata holds the lazily created model metadata catalogue used by
 	// public model discovery. See gateway_model_metadata.go.
 	modelMetadata gatewayModelMetadata
+
+	// asyncSessionWrites offloads best-effort sticky session bindings/TTL
+	// refreshes and failed-affinity writes in production Wire bootstrap.
+	asyncSessionWrites gatewayAsyncWritePool
+}
+
+// EnableAsyncSessionWrites starts the bounded background pool for best-effort
+// sticky-session and failed-affinity Redis writes.
+func (s *GatewayService) EnableAsyncSessionWrites() {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Enable(defaultGatewayAsyncWriteWorkers, defaultGatewayAsyncWriteQueueSize)
+}
+
+// DrainAsyncSessionWrites flushes pending asynchronous sticky-session writes
+// before Redis closes during graceful shutdown.
+func (s *GatewayService) DrainAsyncSessionWrites(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.asyncSessionWrites.Stop(ctx)
 }
 
 // NewGatewayService creates a new GatewayService
@@ -995,6 +1087,11 @@ func NewGatewayService(
 	if compositeResolver != nil {
 		compositeResolver.SetModelOwnershipResolver(svc.resolveCompositeModelOwnership)
 	}
+	if schedulerSnapshot != nil {
+		schedulerSnapshot.RegisterBucketInvalidationListener(func(groupID *int64) {
+			svc.InvalidateAvailableModelsCache(groupID, "")
+		})
+	}
 	svc.userGroupRateResolver = newUserGroupRateResolver(
 		userGroupRateRepo,
 		svc.userGroupRateCache,
@@ -1010,6 +1107,14 @@ func NewGatewayService(
 	return svc
 }
 
+// ChannelService returns the attached ChannelService (may be nil in unit tests).
+func (s *GatewayService) ChannelService() *ChannelService {
+	if s == nil {
+		return nil
+	}
+	return s.channelService
+}
+
 // GenerateSessionHash 从预解析请求计算粘性会话 hash
 func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	if parsed == nil {
@@ -1020,7 +1125,7 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	if parsed.MetadataUserID != "" {
 		uid := ParseMetadataUserID(parsed.MetadataUserID)
 		if uid != nil && uid.SessionID != "" {
-			slog.Info("sticky.hash_source",
+			slog.Debug("sticky.hash_source",
 				"source", "metadata_user_id",
 				"session_id", uid.SessionID,
 				"device_id", uid.DeviceID,
@@ -1028,7 +1133,7 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 			)
 			return uid.SessionID
 		}
-		slog.Info("sticky.hash_metadata_parse_failed",
+		slog.Debug("sticky.hash_metadata_parse_failed",
 			"metadata_user_id", parsed.MetadataUserID,
 			"parsed_nil", uid == nil,
 		)
@@ -1038,7 +1143,7 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	cacheableContent := s.extractCacheableContent(parsed)
 	if cacheableContent != "" {
 		hash := s.hashContent(cacheableContent)
-		slog.Info("sticky.hash_source",
+		slog.Debug("sticky.hash_source",
 			"source", "cacheable_content",
 			"hash", hash,
 		)
@@ -1046,30 +1151,31 @@ func (s *GatewayService) GenerateSessionHash(parsed *ParsedRequest) string {
 	}
 
 	// 3. 最后 fallback: 使用 session上下文 + system + 所有消息的完整摘要串
-	var combined strings.Builder
+	// 直接流式喂入 xxhash.Digest，避免大上下文拼接出数百 KB 临时字符串。
+	var hasher xxhashCountingWriter
+	hasher.h.Reset()
 	// 混入请求上下文区分因子，避免不同用户相同消息产生相同 hash
 	if parsed.SessionContext != nil {
-		_, _ = combined.WriteString(parsed.SessionContext.ClientIP)
-		_, _ = combined.WriteString(":")
-		_, _ = combined.WriteString(NormalizeSessionUserAgent(parsed.SessionContext.UserAgent))
-		_, _ = combined.WriteString(":")
-		_, _ = combined.WriteString(strconv.FormatInt(parsed.SessionContext.APIKeyID, 10))
-		_, _ = combined.WriteString("|")
+		hasher.writeString(parsed.SessionContext.ClientIP)
+		hasher.writeString(":")
+		hasher.writeString(NormalizeSessionUserAgent(parsed.SessionContext.UserAgent))
+		hasher.writeString(":")
+		var keyIDBuf [24]byte
+		hasher.writeBytes(strconv.AppendInt(keyIDBuf[:0], parsed.SessionContext.APIKeyID, 10))
+		hasher.writeString("|")
 	}
-	if systemText := extractTextFromSystemRaw(parsed.SystemRaw()); systemText != "" {
-		_, _ = combined.WriteString(systemText)
+	writeTextFromSystemRaw(&hasher, parsed.SystemRaw())
+	contentStart := hasher.n
+	writeMessageTextsFromRaw(&hasher, parsed.MessagesRaw())
+	if hasher.n == contentStart {
+		writeResponsesSessionAnchorFromRaw(&hasher, parsed.InputRaw())
 	}
-	contentStart := combined.Len()
-	appendMessageTextsFromRaw(&combined, parsed.MessagesRaw())
-	if combined.Len() == contentStart {
-		appendResponsesSessionAnchorFromRaw(&combined, parsed.InputRaw())
-	}
-	if combined.Len() > 0 {
-		hash := s.hashContent(combined.String())
-		slog.Info("sticky.hash_source",
+	if hasher.n > 0 {
+		hash := strconv.FormatUint(hasher.h.Sum64(), 36)
+		slog.Debug("sticky.hash_source",
 			"source", "message_content_fallback",
 			"hash", hash,
-			"content_len", combined.Len(),
+			"content_len", hasher.n,
 		)
 		return hash
 	}
@@ -1082,7 +1188,25 @@ func (s *GatewayService) BindStickySession(ctx context.Context, groupID *int64, 
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
-	return s.cache.SetSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, stickySessionTTL)
+	gid := derefGroupID(groupID)
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "bind_sticky_session", func(writeCtx context.Context) error {
+		return s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL)
+	})
+}
+
+// deleteStickySession clears the request-scoped sticky cache immediately and
+// serializes the Redis delete behind any pending async writes for the same
+// (groupID, sessionHash).
+func (s *GatewayService) deleteStickySession(ctx context.Context, groupID *int64, sessionHash string) {
+	if s == nil || s.cache == nil || sessionHash == "" {
+		return
+	}
+	gid := derefGroupID(groupID)
+	invalidatePrefetchedStickyKeys(ctx, gid, sessionHash)
+	_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "delete_sticky_session", func(writeCtx context.Context) error {
+		return s.cache.DeleteSessionAccountID(writeCtx, gid, sessionHash)
+	})
 }
 
 // BindStickySessionUnlessRebound writes the terminal session -> account binding
@@ -1095,9 +1219,14 @@ func (s *GatewayService) BindStickySessionUnlessRebound(ctx context.Context, gro
 	if sessionHash == "" || accountID <= 0 || s.cache == nil {
 		return nil
 	}
+	gid := derefGroupID(groupID)
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 	if cache, ok := s.cache.(GatewayStickySessionCompareCache); ok {
-		_, err := cache.CompareAndBindSessionAccountID(ctx, derefGroupID(groupID), sessionHash, accountID, replaceableAccountIDs, stickySessionTTL)
-		return err
+		replaceableCopy := append([]int64(nil), replaceableAccountIDs...)
+		return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "compare_and_bind_sticky_session", func(writeCtx context.Context) error {
+			_, err := cache.CompareAndBindSessionAccountID(writeCtx, gid, sessionHash, accountID, replaceableCopy, stickySessionTTL)
+			return err
+		})
 	}
 	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 }
@@ -1126,16 +1255,58 @@ func (s *GatewayService) BindStickySessionAfterProfitAdmission(ctx context.Conte
 	if !gatewayProfitControlGateActive(ctx) {
 		return s.BindStickySession(ctx, groupID, sessionHash, accountID)
 	}
-	existingAccountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
-	if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
-		// 读失败时无法判断既有绑定，保守跳过而不是冒着覆盖健康绑定的风险写入。
-		slog.Warn("profit_control_sticky_binding_read_failed", "group_id", derefGroupID(groupID), "account_id", accountID, "error", err)
+	gid := derefGroupID(groupID)
+	return s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "bind_sticky_after_profit_admission", func(writeCtx context.Context) error {
+		existingAccountID, err := s.cache.GetSessionAccountID(writeCtx, gid, sessionHash)
+		if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
+			// 读失败时无法判断既有绑定，保守跳过而不是冒着覆盖健康绑定的风险写入。
+			slog.Warn("profit_control_sticky_binding_read_failed", "group_id", gid, "account_id", accountID, "error", err)
+			return nil
+		}
+		if existingAccountID > 0 && existingAccountID != accountID {
+			return nil
+		}
+		if err := s.cache.SetSessionAccountID(writeCtx, gid, sessionHash, accountID, stickySessionTTL); err != nil {
+			return err
+		}
+		setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 		return nil
+	})
+}
+
+// PrefetchStickySessionAndFailedAccounts fetches the sticky session binding
+// together with recent failed user accounts across the key's candidate groups
+// in a single Redis pipeline round-trip, priming the request-scoped upstream
+// attempt cache so selection does not pay a second RTT for FailedUserAccounts.
+func (s *GatewayService) PrefetchStickySessionAndFailedAccounts(ctx context.Context, apiKey *APIKey, sessionHash string) (int64, error) {
+	if s == nil || s.cache == nil {
+		return 0, nil
 	}
-	if existingAccountID > 0 && existingAccountID != accountID {
-		return nil
+	var groupID *int64
+	var candidateGroupIDs []int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+		candidateGroupIDs = apiKey.CandidateGroupIDs()
 	}
-	return s.BindStickySession(ctx, groupID, sessionHash, accountID)
+	if sessionHash == "" {
+		if len(candidateGroupIDs) > 0 {
+			_, _, _ = prefetchStickyAndFailedAccounts(ctx, s.cache, derefGroupID(groupID), nil, candidateGroupIDs)
+		}
+		return 0, nil
+	}
+	gid := derefGroupID(groupID)
+	sessions, usedPipeline, err := prefetchStickyAndFailedAccounts(ctx, s.cache, gid, []string{sessionHash}, candidateGroupIDs)
+	if usedPipeline {
+		if err != nil {
+			return 0, err
+		}
+		id := sessions[sessionHash]
+		if id <= 0 {
+			return 0, ErrStickySessionNotFound
+		}
+		return id, nil
+	}
+	return s.GetCachedSessionAccountID(ctx, groupID, sessionHash)
 }
 
 // GetCachedSessionAccountID retrieves the account ID bound to a sticky session.
@@ -1144,10 +1315,21 @@ func (s *GatewayService) GetCachedSessionAccountID(ctx context.Context, groupID 
 	if sessionHash == "" || s.cache == nil {
 		return 0, nil
 	}
-	accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+	gid := derefGroupID(groupID)
+	if id, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
+		if id <= 0 {
+			return 0, ErrStickySessionNotFound
+		}
+		return id, nil
+	}
+	accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash)
 	if err != nil {
+		if errors.Is(err, ErrStickySessionNotFound) {
+			setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
+		}
 		return 0, err
 	}
+	setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
 	return accountID, nil
 }
 
@@ -1199,6 +1381,9 @@ func (s *GatewayService) extractCacheableContent(parsed *ParsedRequest) string {
 }
 
 func parseRawJSONView(raw []byte) gjson.Result {
+	if len(raw) >= 3 && raw[0] == 0xef && raw[1] == 0xbb && raw[2] == 0xbf {
+		raw = raw[3:]
+	}
 	if len(raw) == 0 {
 		return gjson.Result{}
 	}
@@ -1206,25 +1391,65 @@ func parseRawJSONView(raw []byte) gjson.Result {
 	return gjson.Parse(*(*string)(unsafe.Pointer(&raw)))
 }
 
-func extractTextFromSystemRaw(raw []byte) string {
+type xxhashCountingWriter struct {
+	h xxhash.Digest
+	n int
+}
+
+func (w *xxhashCountingWriter) writeString(s string) {
+	if len(s) == 0 {
+		return
+	}
+	w.n += len(s)
+	_, _ = w.h.WriteString(s)
+}
+
+func (w *xxhashCountingWriter) writeBytes(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	w.n += len(b)
+	_, _ = w.h.Write(b)
+}
+
+func writeTextFromSystemRaw(w *xxhashCountingWriter, raw []byte) {
+	if w == nil || len(raw) == 0 {
+		return
+	}
 	system := parseRawJSONView(raw)
 	switch system.Type {
 	case gjson.String:
-		return system.String()
+		w.writeString(system.String())
 	case gjson.JSON:
 		if !system.IsArray() {
-			return ""
+			return
 		}
-		var builder strings.Builder
 		system.ForEach(func(_, part gjson.Result) bool {
 			if text := part.Get("text").String(); text != "" {
-				_, _ = builder.WriteString(text)
+				w.writeString(text)
 			}
 			return true
 		})
-		return builder.String()
 	}
-	return ""
+}
+
+func writeTextFromContentRaw(w *xxhashCountingWriter, content gjson.Result) {
+	switch content.Type {
+	case gjson.String:
+		w.writeString(content.String())
+	case gjson.JSON:
+		if !content.IsArray() {
+			return
+		}
+		content.ForEach(func(_, part gjson.Result) bool {
+			if part.Get("type").String() == "text" {
+				if text := part.Get("text").String(); text != "" {
+					w.writeString(text)
+				}
+			}
+			return true
+		})
+	}
 }
 
 func extractTextFromContentRaw(content gjson.Result) string {
@@ -1249,8 +1474,8 @@ func extractTextFromContentRaw(content gjson.Result) string {
 	return ""
 }
 
-func appendMessageTextsFromRaw(builder *strings.Builder, raw []byte) {
-	if builder == nil || len(raw) == 0 {
+func writeMessageTextsFromRaw(w *xxhashCountingWriter, raw []byte) {
+	if w == nil || len(raw) == 0 {
 		return
 	}
 	messages := parseRawJSONView(raw)
@@ -1259,29 +1484,31 @@ func appendMessageTextsFromRaw(builder *strings.Builder, raw []byte) {
 	}
 	messages.ForEach(func(_, msg gjson.Result) bool {
 		if content := msg.Get("content"); content.Exists() {
-			_, _ = builder.WriteString(extractTextFromContentRaw(content))
+			writeTextFromContentRaw(w, content)
 			return true
 		}
-		parts := msg.Get("parts")
-		if parts.IsArray() {
-			parts.ForEach(func(_, part gjson.Result) bool {
-				if text := part.Get("text").String(); text != "" {
-					_, _ = builder.WriteString(text)
-				}
-				return true
-			})
+		if jsonMayContainText(msg.Raw, "parts") {
+			parts := msg.Get("parts")
+			if parts.IsArray() {
+				parts.ForEach(func(_, part gjson.Result) bool {
+					if text := part.Get("text").String(); text != "" {
+						w.writeString(text)
+					}
+					return true
+				})
+			}
 		}
 		return true
 	})
 }
 
-func appendResponsesSessionAnchorFromRaw(builder *strings.Builder, raw []byte) {
-	if builder == nil || len(raw) == 0 {
+func writeResponsesSessionAnchorFromRaw(w *xxhashCountingWriter, raw []byte) {
+	if w == nil || len(raw) == 0 {
 		return
 	}
 	input := parseRawJSONView(raw)
 	if input.Type == gjson.String {
-		_, _ = builder.WriteString(input.String())
+		w.writeString(input.String())
 		return
 	}
 	if !input.IsArray() {
@@ -1290,20 +1517,20 @@ func appendResponsesSessionAnchorFromRaw(builder *strings.Builder, raw []byte) {
 
 	input.ForEach(func(_, item gjson.Result) bool {
 		if item.Type == gjson.String {
-			_, _ = builder.WriteString(item.String())
+			w.writeString(item.String())
 			return false
 		}
 
 		switch item.Get("role").String() {
 		case "system", "developer":
-			appendResponsesContentText(builder, item.Get("content"))
+			writeResponsesContentText(w, item.Get("content"))
 		case "user":
-			appendResponsesContentText(builder, item.Get("content"))
+			writeResponsesContentText(w, item.Get("content"))
 			return false
 		default:
 			if item.Get("type").String() == "input_text" {
 				if text := item.Get("text").String(); text != "" {
-					_, _ = builder.WriteString(text)
+					w.writeString(text)
 				}
 				return false
 			}
@@ -1312,12 +1539,12 @@ func appendResponsesSessionAnchorFromRaw(builder *strings.Builder, raw []byte) {
 	})
 }
 
-func appendResponsesContentText(builder *strings.Builder, content gjson.Result) {
-	if builder == nil || !content.Exists() {
+func writeResponsesContentText(w *xxhashCountingWriter, content gjson.Result) {
+	if w == nil || !content.Exists() {
 		return
 	}
 	if content.Type == gjson.String {
-		_, _ = builder.WriteString(content.String())
+		w.writeString(content.String())
 		return
 	}
 	if !content.IsArray() {
@@ -1327,7 +1554,7 @@ func appendResponsesContentText(builder *strings.Builder, content gjson.Result) 
 		switch part.Get("type").String() {
 		case "input_text", "text":
 			if text := part.Get("text").String(); text != "" {
-				_, _ = builder.WriteString(text)
+				w.writeString(text)
 			}
 		}
 		return true
@@ -1335,13 +1562,16 @@ func appendResponsesContentText(builder *strings.Builder, content gjson.Result) 
 }
 
 func extractCacheableTextFromSystemRaw(raw []byte) string {
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
+		return ""
+	}
 	system := parseRawJSONView(raw)
 	if !system.IsArray() {
 		return ""
 	}
 	var builder strings.Builder
 	system.ForEach(func(_, part gjson.Result) bool {
-		if part.Get("cache_control.type").String() == "ephemeral" {
+		if jsonMayContainText(part.Raw, "cache_control") && part.Get("cache_control.type").String() == "ephemeral" {
 			if text := part.Get("text").String(); text != "" {
 				_, _ = builder.WriteString(text)
 			}
@@ -1352,19 +1582,25 @@ func extractCacheableTextFromSystemRaw(raw []byte) string {
 }
 
 func extractCacheableTextFromMessagesRaw(raw []byte) string {
+	if len(raw) == 0 || (!bytes.Contains(raw, []byte("cache_control")) && !bytes.Contains(raw, []byte(`\u`))) {
+		return ""
+	}
 	messages := parseRawJSONView(raw)
 	if !messages.IsArray() {
 		return ""
 	}
 	var text string
 	messages.ForEach(func(_, msg gjson.Result) bool {
+		if !jsonMayContainText(msg.Raw, "cache_control") {
+			return true
+		}
 		content := msg.Get("content")
 		if !content.IsArray() {
 			return true
 		}
 		found := false
 		content.ForEach(func(_, part gjson.Result) bool {
-			if part.Get("cache_control.type").String() == "ephemeral" {
+			if jsonMayContainText(part.Raw, "cache_control") && part.Get("cache_control.type").String() == "ephemeral" {
 				found = true
 				return false
 			}
@@ -1798,6 +2034,10 @@ func (s *GatewayService) initDebugGatewayBodyFile(path string) {
 	}
 	s.debugGatewayBodyFile.Store(f)
 	slog.Info("gateway debug logging enabled", "path", path)
+}
+
+func (s *GatewayService) debugGatewayBodyEnabled() bool {
+	return s != nil && s.debugGatewayBodyFile.Load() != nil
 }
 
 // debugLogGatewaySnapshot 将网关请求的完整快照（headers + body）写入独立的调试日志文件，

@@ -7,6 +7,89 @@ import type { GroupPlatform } from '@/types'
 export type AgentWorkflow = 'terminal' | 'ide' | 'extension' | 'desktop'
 export type AgentFilterKey = 'all' | 'ccswitch' | AgentWorkflow
 export type AgentShellOs = 'unix' | 'powershell' | 'cmd'
+export type AgentDeviceMode = 'desktop' | 'mobile'
+export type MobileProtocolId = 'openai' | 'claude' | 'gemini'
+export type MobilePlatformOs = 'ios' | 'android' | 'harmonyos'
+
+export const DESKTOP_ONLY_ANCHORS = new Set(['site-ccswitch-workflow', 'pick-your-agent', 'troubleshooting'])
+export const MOBILE_ONLY_ANCHORS = new Set(['mobile-quickstart', 'mobile-apps', 'mobile-protocols', 'mobile-faq'])
+
+export interface MobileDownloadLink {
+  label: string
+  platform: 'ios' | 'android' | 'play' | 'web'
+  href: string
+  primary?: boolean
+}
+
+export interface MobileProtocolConfig {
+  id: MobileProtocolId
+  label: string
+  badge?: string
+  recommended?: boolean
+  apiModeLabel: string
+  baseUrl: string
+  apiPathHint?: string
+  endpointPath: string
+  defaultModel: string
+  modelPresets: string[]
+  siteGroupAdvice: string
+  ruleNote: string
+  pitfallNote?: string
+  extraRows?: AgentParamRow[]
+}
+
+export interface MobileWorkflowStep {
+  step: string
+  title: string
+  where: string
+  description: string
+}
+
+export interface MobileProtocolMatrixRow {
+  appId: string
+  appName: string
+  platformsLabel: string
+  openaiBaseUrl: string
+  claudeBaseUrl: string
+  geminiBaseUrl: string
+  geminiRuleNote: string
+  geminiBareOrigin?: boolean
+}
+
+export interface MobileSetupStep {
+  title: string
+  description: string
+  showProtocolParams?: boolean
+  calloutTone?: 'info' | 'tip' | 'warning'
+  calloutTitle?: string
+  calloutText?: string
+}
+
+export interface MobileAppGuide {
+  id: string
+  name: string
+  vendor: string
+  iconKey: string
+  device: 'mobile'
+  recommended?: boolean
+  openSource?: boolean
+  statusBadge?: string
+  platforms: MobilePlatformOs[]
+  platformsLabel: string
+  summary: string
+  description: string
+  cardHighlight: string
+  siteGroupAdvice: string
+  defaultProtocol: MobileProtocolId
+  protocols: MobileProtocolConfig[]
+  downloads: MobileDownloadLink[]
+  officialDocsUrl: string
+  setupSteps: MobileSetupStep[]
+  examplePrompts: string[]
+  tips: string[]
+  faq: AgentAccordionItem[]
+  troubleshooting: AgentAccordionItem[]
+}
 
 export interface AgentCodeSnippet {
   label: string
@@ -111,6 +194,7 @@ export interface AgentTradeoffItem {
 export interface AgentSetupCatalog {
   origin: string
   v1BaseUrl: string
+  v1BetaBaseUrl: string
   ccSwitchUrl: string
   ccSwitchRepoUrl: string
   ccSwitchApps: readonly CcSwitchApp[]
@@ -119,6 +203,10 @@ export interface AgentSetupCatalog {
   keyConcepts: AgentConceptCard[]
   tradeoffs: AgentTradeoffItem[]
   globalTroubleshooting: AgentAccordionItem[]
+  mobileWorkflowSteps: MobileWorkflowStep[]
+  mobileProtocolMatrix: MobileProtocolMatrixRow[]
+  mobileAgents: MobileAppGuide[]
+  mobileGlobalFaq: AgentAccordionItem[]
 }
 
 export interface HomeAgentHighlight {
@@ -148,9 +236,208 @@ export function resolveAgentGatewayOrigin(configuredBaseUrl: string | null | und
   return resolveDocsOrigin(browserOrigin)
 }
 
+export interface SiteDefaultModels {
+  claude?: string
+  codex?: string
+  gemini?: string
+  geminiUsesAntigravity?: boolean
+  grok?: string
+  opencode?: string
+}
+
 export interface AgentSetupCatalogOptions {
   siteName?: string
   isSubsite?: boolean
+  /** Live default model IDs derived from the site's Model Plaza when available. */
+  siteDefaultModels?: SiteDefaultModels
+}
+
+export interface PlazaModelGroupLike {
+  platform?: string
+  models?: Array<{ name?: string; platform?: string; output_modalities?: string[] }>
+}
+
+/**
+ * Strict allowlist for model IDs interpolated into copyable shell / PowerShell / CMD / TOML / .env snippets.
+ * Forbids whitespace, newlines, quotes, shell metacharacters, and leading hyphens (CLI flag injection).
+ */
+export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
+
+function sanitizeModelId(raw: string | undefined, fallback: string): string {
+  const cleaned = (raw ?? '').trim()
+  return cleaned && SAFE_MODEL_ID_RE.test(cleaned) ? cleaned : fallback
+}
+
+const NON_CHAT_PLAZA_MODEL_RE =
+  /^(deepseek-tools-|gpt-image|sora|grok-imagine|doubao-seedance|codex-auto-review|imagen|veo)|(?:^|-)embedding(?:-|$)|-image(?:-|$)/i
+
+const EFFORT_OR_VARIANT_SUFFIX_RE =
+  /-(low|medium|high|xhigh|tiered|sonar|fast|preview|highspeed|legal|exp|20\d{6}|\d{4})$/i
+
+function parseModelVersionTuple(id: string): number[] {
+  const matches = id.match(/\d+(?:\.\d+)?/g)
+  if (!matches) return [0]
+  return matches.flatMap((part) => part.split('.').map((seg) => Number(seg) || 0))
+}
+
+function compareModelVersionDesc(a: string, b: string): number {
+  const aVariant = EFFORT_OR_VARIANT_SUFFIX_RE.test(a) ? 1 : 0
+  const bVariant = EFFORT_OR_VARIANT_SUFFIX_RE.test(b) ? 1 : 0
+  if (aVariant !== bVariant) return aVariant - bVariant
+
+  const aVer = parseModelVersionTuple(a)
+  const bVer = parseModelVersionTuple(b)
+  const len = Math.max(aVer.length, bVer.length)
+  for (let i = 0; i < len; i += 1) {
+    const diff = (bVer[i] ?? 0) - (aVer[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return a.localeCompare(b)
+}
+
+function rankPlazaPlatformModels(models: string[], platform?: string): string[] {
+  const deduped = Array.from(new Set(models.map((m) => m.trim()).filter(Boolean)))
+  const chatModels = deduped.filter((id) => !NON_CHAT_PLAZA_MODEL_RE.test(id))
+  if (platform === 'anthropic') {
+    const claude = chatModels.filter((id) => /^claude-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^claude-/i.test(id)).sort(compareModelVersionDesc)
+    return [...claude, ...others]
+  }
+  if (platform === 'openai') {
+    const gpt = chatModels.filter((id) => /^(gpt-|o[134])/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^(gpt-|o[134])/i.test(id)).sort(compareModelVersionDesc)
+    return [...gpt, ...others]
+  }
+  if (platform === 'gemini') {
+    const gemini = chatModels.filter((id) => /^gemini-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^gemini-/i.test(id)).sort(compareModelVersionDesc)
+    return [...gemini, ...others]
+  }
+  if (platform === 'grok') {
+    const grok = chatModels.filter((id) => /^grok-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^grok-/i.test(id)).sort(compareModelVersionDesc)
+    return [...grok, ...others]
+  }
+  if (platform === 'deepseek') {
+    const ds = chatModels.filter((id) => /^deepseek-/i.test(id)).sort(compareModelVersionDesc)
+    const others = chatModels.filter((id) => !/^deepseek-/i.test(id)).sort(compareModelVersionDesc)
+    return [...ds, ...others]
+  }
+  return chatModels.sort(compareModelVersionDesc)
+}
+
+function collectPlazaModelsByPlatform(groups: readonly PlazaModelGroupLike[]): Map<string, string[]> {
+  const raw = new Map<string, string[]>()
+  for (const group of groups) {
+    const groupPlat = (group.platform || '').trim().toLowerCase()
+    for (const model of group.models ?? []) {
+      if (typeof model?.name !== 'string') continue
+      const name = model.name.trim()
+      if (!name || !SAFE_MODEL_ID_RE.test(name)) continue
+      if (
+        Array.isArray(model.output_modalities) &&
+        model.output_modalities.length > 0 &&
+        !model.output_modalities.includes('text')
+      ) {
+        continue
+      }
+      const plat = (model.platform || groupPlat).trim().toLowerCase()
+      if (!plat) continue
+      const list = raw.get(plat) ?? []
+      list.push(name)
+      raw.set(plat, list)
+    }
+  }
+  const ranked = new Map<string, string[]>()
+  for (const [plat, list] of raw.entries()) {
+    const sorted = rankPlazaPlatformModels(list, plat)
+    if (sorted.length > 0) ranked.set(plat, sorted)
+  }
+  return ranked
+}
+
+/**
+ * Extracts real live site models from public Model Plaza groups for a desktop agent.
+ * Returns clean base models ranked ahead of effort/tier variants so presets stay concise & accurate.
+ */
+export function extractPlazaModelsForAgent(
+  groups: readonly PlazaModelGroupLike[],
+  agent: Pick<AgentGuide, 'id' | 'platform'>,
+): string[] {
+  if (!groups.length) return []
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  if (agent.platform) {
+    const exact = byPlatform.get(agent.platform)
+    if (exact?.length) return exact
+    if (agent.platform === 'gemini') {
+      const ag = byPlatform.get('antigravity')
+      if (ag?.length) return ag
+    }
+    return []
+  }
+  // Multi-protocol agents: pick top flagship from each live platform in priority order.
+  const order = ['anthropic', 'openai', 'gemini', 'grok', 'deepseek', 'zhipu', 'kimi', 'minimax']
+  const picked: string[] = []
+  const seen = new Set<string>()
+  for (const plat of order) {
+    const first = byPlatform.get(plat)?.[0]
+    if (first && !seen.has(first)) {
+      seen.add(first)
+      picked.push(first)
+    }
+  }
+  for (const list of byPlatform.values()) {
+    for (const id of list) {
+      if (!seen.has(id)) {
+        seen.add(id)
+        picked.push(id)
+      }
+    }
+  }
+  return picked
+}
+
+/**
+ * Extracts real live site models from public Model Plaza groups for a mobile protocol tab.
+ */
+export function extractPlazaModelsForMobileProtocol(
+  groups: readonly PlazaModelGroupLike[],
+  protocolId: MobileProtocolId,
+): string[] {
+  if (!groups.length) return []
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  if (protocolId === 'claude') {
+    return byPlatform.get('anthropic') ?? []
+  }
+  if (protocolId === 'gemini') {
+    return byPlatform.get('gemini') ?? byPlatform.get('antigravity') ?? []
+  }
+  // OpenAI Compatible: surface top live models across platforms.
+  return extractPlazaModelsForAgent(groups, { id: 'opencode', platform: undefined })
+}
+
+/** Derives per-platform default models from Model Plaza groups for getAgentSetupCatalog. */
+export function resolveSiteDefaultModelsFromPlaza(
+  groups: readonly PlazaModelGroupLike[],
+): SiteDefaultModels {
+  if (!groups.length) return {}
+  const byPlatform = collectPlazaModelsByPlatform(groups)
+  const claude = byPlatform.get('anthropic')?.[0]
+  const codex = byPlatform.get('openai')?.[0]
+  const nativeGemini = byPlatform.get('gemini')?.[0]
+  const antigravityGemini = byPlatform.get('antigravity')?.[0]
+  const gemini = nativeGemini ?? antigravityGemini
+  const geminiUsesAntigravity = Boolean(!nativeGemini && antigravityGemini)
+  const grok = byPlatform.get('grok')?.[0]
+  const opencode = claude || codex || gemini || grok
+  return {
+    ...(claude ? { claude } : {}),
+    ...(codex ? { codex } : {}),
+    ...(gemini ? { gemini } : {}),
+    ...(geminiUsesAntigravity ? { geminiUsesAntigravity: true } : {}),
+    ...(grok ? { grok } : {}),
+    ...(opencode ? { opencode } : {}),
+  }
 }
 
 export function getAgentSetupCatalog(
@@ -164,7 +451,9 @@ export function getAgentSetupCatalog(
   const l = (cn: string, en: string) => (zh ? cn : en)
   const origin = resolveAgentGatewayOrigin(originValue, originValue)
   const v1Base = `${origin}/v1`
-  const customModel = modelOverride.trim()
+  const v1BetaBase = `${origin}/v1beta`
+  const rawOverride = modelOverride.trim()
+  const customModel = rawOverride && SAFE_MODEL_ID_RE.test(rawOverride) ? rawOverride : ''
   const pickModel = (fallback: string) => customModel || fallback
   const apiKey = apiKeyOverride.trim() || 'YOUR_API_KEY'
   const ccSwitchUrl = zh ? CC_SWITCH_HOME_ZH : CC_SWITCH_HOME_EN
@@ -174,13 +463,23 @@ export function getAgentSetupCatalog(
     defaultSlug: 'gateway',
   })
   const routedEnvKey = resolveSiteEnvKeyName(providerSlug)
+  const keyCheckPath = '/v1/account/key'
+  const accountSummaryPath = '/v1/account/summary'
+
+  const siteDefaults = options.siteDefaultModels ?? {}
+  const claudeDefault = sanitizeModelId(siteDefaults.claude, 'claude-sonnet-5-5')
+  const codexDefault = sanitizeModelId(siteDefaults.codex, 'gpt-6.2-sol')
+  const geminiDefault = sanitizeModelId(siteDefaults.gemini, 'gemini-4-neon')
+  const geminiBaseOrigin = siteDefaults.geminiUsesAntigravity && !customModel ? `${origin}/antigravity` : origin
+  const grokDefault = sanitizeModelId(siteDefaults.grok, 'grok-4.7')
+  const openCodeDefault = sanitizeModelId(siteDefaults.opencode, claudeDefault)
 
   const claudeModel = customModel
-  const claudeConcreteModel = pickModel('claude-sonnet-4-6')
-  const codexModel = pickModel('gpt-5.6-sol')
-  const geminiModel = pickModel('gemini-2.5-pro')
-  const grokModel = pickModel('grok-4.6')
-  const openCodeModel = pickModel('claude-sonnet-4-6')
+  const claudeConcreteModel = pickModel(claudeDefault)
+  const codexModel = pickModel(codexDefault)
+  const geminiModel = pickModel(geminiDefault)
+  const grokModel = pickModel(grokDefault)
+  const openCodeModel = pickModel(openCodeDefault)
 
   const siteWorkflowSteps: SiteWorkflowStep[] = [
     {
@@ -243,8 +542,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages',
       baseUrl: origin,
       baseUrlRule: l('CCS 一键导入自动填裸域名；即使手动填成 /v1，本站网关也会自动折叠重复前缀。', 'CCS writes the bare origin automatically; even if /v1 is added manually, this gateway folds duplicates.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+      defaultModel: claudeDefault,
+      modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
       officialDocsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
       launchCommand: 'claude',
       firstLaunchNote: l('首次启动如果弹出 Anthropic 登录引导，保持 CC Switch 处于「使用中」并新开终端后即可直接走中转密钥，无需官方账号。', 'With CC Switch active and a fresh terminal, Claude Code authenticates via the imported key without needing an Anthropic account.'),
@@ -257,7 +556,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Claude Code 点击「安装」，安装完成后打开右侧开关显示在左侧栏。', 'In CC Switch → Apps, click Install next to Claude Code and enable its sidebar toggle.'),
         endpoint: origin,
         protocolLabel: 'Anthropic Messages',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: claudeDefault,
         importHint: l(
           '在控制台「API 密钥」新建或查看密钥 → 点击「导入到 CCS」→ 应用选 Claude Code → 从下拉列表选择本密钥可用模型（默认跟随平台），确认后自动写入端点、密钥、CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC 及余额查询脚本。',
           'In Console → API Keys, click "Import to CCS" → Claude Code → choose an allowed model from the live list to write endpoint, key, and balance tracking automatically.',
@@ -446,8 +745,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动配好 Responses 协议与端点；手动写 config.toml 时 base_url 填带 /v1 的地址。', 'CCS sets Responses protocol automatically; manual config.toml uses the /v1 base URL.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'gpt-5.5', 'gpt-5.4', 'gpt-6.1-sol'],
+      defaultModel: codexDefault,
+      modelPresets: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol'],
       officialDocsUrl: 'https://developers.openai.com/codex/',
       launchCommand: 'codex',
       firstLaunchNote: l('启动后输入 /model 可查看当前可用的模型列表；若需在本站拉取完整模型清单，也可在控制台「使用密钥 → Codex」下载 codex-models.json。', 'Run /model inside Codex to verify available models; Console → Use Key can also fetch codex-models.json.'),
@@ -460,10 +759,10 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Codex 点「安装」，并打开右侧开关。', 'In CC Switch → Apps, click Install next to Codex and toggle it on.'),
         endpoint: origin,
         protocolLabel: 'OpenAI Responses',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
-          '对 OpenAI 分组（或含 OpenAI 的智能路由）密钥点「导入到 CCS」→ 应用选 Codex → 选择推荐模型（如 gpt-5.6-sol），CC Switch 会自动写好 config.toml、auth.json 与余额查询脚本。',
-          'Click "Import to CCS" → Codex on an OpenAI or Smart Routing key to auto-generate config.toml, auth.json, and usage tracking.',
+          `对 OpenAI 分组（或含 OpenAI 的智能路由）密钥点「导入到 CCS」→ 应用选 Codex → 选择推荐模型（如 ${codexDefault}），CC Switch 会自动写好 config.toml、auth.json 与余额查询脚本。`,
+          `Click "Import to CCS" → Codex on an OpenAI or Smart Routing key (e.g. ${codexDefault}) to auto-generate config.toml, auth.json, and usage tracking.`,
         ),
       },
       manualSteps: [
@@ -610,20 +909,20 @@ export function getAgentSetupCatalog(
         'Google open-source terminal agent on native /v1beta.',
       ),
       description: l(
-        '走原生 /v1beta 路径（勿加 /v1）。通过本站「导入到 CCS」会自动匹配 Gemini 与 Antigravity 端点。',
-        'Uses native /v1beta (never add /v1). "Import to CCS" configures Gemini & Antigravity endpoints automatically.',
+        '走原生 /v1beta 路径（GOOGLE_GEMINI_BASE_URL 填裸域名，绝对不要加 /v1 或 /v1beta）。务必将模型设为本站 Gemini 分组真实在线模型，并通过 settings.json 锁定 API Key 认证。',
+        'Uses native /v1beta (set GOOGLE_GEMINI_BASE_URL to the bare origin—never add /v1 or /v1beta). Pin an active model from this site’s Gemini group and lock API Key auth in settings.json.',
       ),
       workflows: ['terminal'],
-      siteGroupAdvice: l('Gemini / Antigravity 分组', 'Gemini / Antigravity'),
+      siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
       protocolLabel: 'Gemini Native',
-      endpointPath: '/v1beta',
-      baseUrl: origin,
-      baseUrlRule: l('必须填裸域名（Gemini 原生走 /v1beta，绝对不能加 /v1！）；Antigravity 分组填 <origin>/antigravity，CCS 导入会自动处理。', 'Must be the bare origin (Gemini uses /v1beta — never add /v1); Antigravity groups use <origin>/antigravity automatically via CCS.'),
-      defaultModel: 'gemini-2.5-pro',
-      modelPresets: ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview', 'gemini-3.1-pro-preview'],
+      endpointPath: siteDefaults.geminiUsesAntigravity ? '/antigravity/v1beta' : '/v1beta',
+      baseUrl: geminiBaseOrigin,
+      baseUrlRule: l('必须填裸域名（Gemini CLI 会自动拼 /v1beta，绝对不能加 /v1 或 /v1beta！）；如站点另配了 Antigravity 分组则填 <origin>/antigravity。', 'Must be the bare origin (Gemini CLI appends /v1beta automatically—never add /v1 or /v1beta). Use <origin>/antigravity only for Antigravity groups.'),
+      defaultModel: geminiDefault,
+      modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
       officialDocsUrl: 'https://github.com/google-gemini/gemini-cli',
-      launchCommand: 'gemini',
-      firstLaunchNote: l('首次启动如果弹出认证选择，选「Use Gemini API Key」即可直接使用导入好的本站密钥。', 'If prompted on first launch, choose "Use Gemini API Key".'),
+      launchCommand: `gemini -m ${geminiModel}`,
+      firstLaunchNote: l(`启动时请显式带 -m ${geminiModel}（或写入 ~/.gemini/settings.json 的 model.name），避免 Gemini CLI 默认走 auto 请求本站未提供的旧版模型导致 404；首次若弹认证请选择「Use Gemini API Key」。`, `Launch with -m ${geminiModel} (or set model.name in ~/.gemini/settings.json) so Gemini CLI does not default to auto/legacy models that return 404; if prompted for auth, pick "Use Gemini API Key".`),
       ccSwitch: {
         supported: true,
         oneClickInstallInApp: true,
@@ -631,89 +930,206 @@ export function getAgentSetupCatalog(
         appLabel: 'Gemini CLI (app=gemini)',
         sidebarName: 'Gemini CLI',
         installNote: l('在 CC Switch 左下角「应用」找到 Gemini CLI 点击「安装」并开启侧边栏显示。', 'In CC Switch → Apps, click Install next to Gemini CLI and enable the sidebar toggle.'),
-        endpoint: origin,
+        endpoint: geminiBaseOrigin,
         protocolLabel: 'Gemini Native (/v1beta)',
-        defaultModel: 'gemini-2.5-pro',
+        defaultModel: geminiDefault,
         importHint: l(
-          '在控制台为 Gemini 或 Antigravity 分组密钥点「导入到 CCS」→ 应用选 Gemini CLI；Antigravity 分组会自动将端点设为 <origin>/antigravity。',
-          'Click "Import to CCS" → Gemini CLI on a Gemini or Antigravity key; Antigravity groups automatically target <origin>/antigravity.',
+          '在控制台为 Gemini 分组（或含 Gemini 的智能路由）密钥点「导入到 CCS」→ 应用选 Gemini CLI → 从自动拉取的实时列表里选择本站可用模型，CC Switch 会自动写入 ~/.gemini/.env 与 settings.json。',
+          'Click "Import to CCS" → Gemini CLI on a Gemini or Smart Routing key and pick an active model from the live dropdown—CC Switch writes ~/.gemini/.env and settings.json automatically.',
         ),
       },
       manualSteps: [
         {
-          title: l('手动设置环境变量（注意不要带 /v1）', 'Manual environment variables (without /v1)'),
+          title: l('安装 Gemini CLI（已安装可跳过）', 'Install Gemini CLI (skip if installed)'),
+          description: l('确认本机已安装 Node.js 20+ 后全局安装官方 CLI，装完可执行 gemini --version 检查。', 'Requires Node.js 20+. Install globally and verify with gemini --version.'),
+          snippets: {
+            unix: [
+              { label: 'npm / Homebrew', copyKind: 'command', code: 'npm install -g @google/gemini-cli\n# macOS 也可用：brew install gemini-cli' },
+            ],
+            powershell: [
+              { label: 'PowerShell', copyKind: 'command', code: 'npm install -g @google/gemini-cli' },
+            ],
+            cmd: [
+              { label: 'Command Prompt', copyKind: 'command', code: 'npm install -g @google/gemini-cli' },
+            ],
+          },
+        },
+        {
+          title: l('写入配置或设置环境变量（注意不要带 /v1）', 'Write config files or set env vars (without /v1)'),
           description: l(
-            `将 GOOGLE_GEMINI_BASE_URL 指向站点根地址。若密钥绑定的是 Antigravity 分组，请将地址改为 ${origin}/antigravity。`,
-            `Set GOOGLE_GEMINI_BASE_URL to the site root. For Antigravity groups, use ${origin}/antigravity instead.`,
+            '推荐同时保存 .gemini/.env 与 .gemini/settings.json（永久生效且自动锁定 API Key 认证）；临时在当前终端测试时，请一并清掉可能冲突的 GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI。',
+            'Saving both .gemini/.env and .gemini/settings.json persists across terminals and locks API Key auth. For quick session env vars, clear conflicting GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI first.',
           ),
           snippets: {
             unix: [
               {
-                label: 'Terminal',
+                label: 'Terminal (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
-                  `export GOOGLE_GEMINI_BASE_URL="${origin}"`,
+                  'unset GOOGLE_API_KEY GOOGLE_GENAI_USE_VERTEXAI',
+                  `export GOOGLE_GEMINI_BASE_URL="${geminiBaseOrigin}"`,
                   `export GEMINI_API_KEY="${apiKey}"`,
                   `export GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
               },
+              {
+                label: '~/.gemini/.env',
+                path: '~/.gemini/.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '~/.gemini/settings.json',
+                path: '~/.gemini/settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                note: l('保存后新开终端即永久生效，不会弹出 Google OAuth 登录。注意：若当前项目目录存在其他 .env，Gemini CLI 会优先读取项目 .env 而不再合并 ~/.gemini/.env，此时请将变量写入项目内 .gemini/.env 或直接在终端导出。', 'Takes effect in new terminals and bypasses Google OAuth prompts. Note: if your project folder already has an unrelated .env, Gemini CLI stops at that file and will not merge ~/.gemini/.env—put these variables in project .gemini/.env or export them in your shell.'),
+              },
             ],
             powershell: [
               {
-                label: 'PowerShell',
+                label: 'PowerShell (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
-                  `$env:GOOGLE_GEMINI_BASE_URL="${origin}"`,
+                  'Remove-Item Env:GOOGLE_API_KEY, Env:GOOGLE_GENAI_USE_VERTEXAI -ErrorAction SilentlyContinue',
+                  `$env:GOOGLE_GEMINI_BASE_URL="${geminiBaseOrigin}"`,
                   `$env:GEMINI_API_KEY="${apiKey}"`,
                   `$env:GEMINI_MODEL="${geminiModel}"`,
                 ].join('\n'),
               },
+              {
+                label: '%USERPROFILE%\\.gemini\\.env',
+                path: '%USERPROFILE%\\.gemini\\.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.gemini\\settings.json',
+                path: '%USERPROFILE%\\.gemini\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下，新开 PowerShell 窗口自动生效。注意：若项目目录已有无关 .env，Gemini CLI 会优先加载项目 .env 而跳过用户目录 .gemini\\.env，请写入项目 .gemini\\.env 或直接导出终端变量。', 'Save under %USERPROFILE%\\.gemini\\ so new PowerShell windows pick it up automatically. Note: if your project folder contains an unrelated .env, Gemini CLI loads it instead of ~/.gemini/.env—add these variables to project .gemini\\.env or export them in PowerShell.'),
+              },
             ],
             cmd: [
               {
-                label: 'Command Prompt',
+                label: 'Command Prompt (当前终端临时生效)',
                 copyKind: 'command',
                 code: [
-                  `set GOOGLE_GEMINI_BASE_URL=${origin}`,
+                  'set GOOGLE_API_KEY=',
+                  'set GOOGLE_GENAI_USE_VERTEXAI=',
+                  `set GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
                   `set GEMINI_API_KEY=${apiKey}`,
                   `set GEMINI_MODEL=${geminiModel}`,
                 ].join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.gemini\\.env',
+                path: '%USERPROFILE%\\.gemini\\.env',
+                copyKind: 'config',
+                code: [
+                  `GOOGLE_GEMINI_BASE_URL=${geminiBaseOrigin}`,
+                  `GEMINI_API_KEY=${apiKey}`,
+                  `GEMINI_MODEL=${geminiModel}`,
+                ].join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.gemini\\settings.json',
+                path: '%USERPROFILE%\\.gemini\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    security: {
+                      auth: {
+                        selectedType: 'gemini-api-key',
+                      },
+                    },
+                    model: {
+                      name: geminiModel,
+                    },
+                  },
+                  null,
+                  2,
+                ),
+                note: l('推荐保存在 %USERPROFILE%\\.gemini\\ 目录下。注意：若项目目录已有无关 .env，Gemini CLI 会优先加载项目 .env 而跳过用户目录 .gemini\\.env，请写入项目 .gemini\\.env 或在终端设置变量。', 'Save under %USERPROFILE%\\.gemini\\. Note: if your project folder contains an unrelated .env, Gemini CLI loads it instead of ~/.gemini/.env—add these variables to project .gemini\\.env or set them in Command Prompt.'),
               },
             ],
           },
         },
         {
-          title: l('启动 Gemini CLI', 'Launch Gemini CLI'),
-          description: l('在项目目录执行 gemini，认证方式选择「Use Gemini API Key」。', 'Run gemini in your project root and select "Use Gemini API Key".'),
-          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: 'cd your-project\ngemini' }],
+          title: l('显式指定模型启动 Gemini CLI', 'Launch Gemini CLI with explicit -m model'),
+          description: l(`在项目目录通过 -m ${geminiModel} 启动，避免 CLI 的 auto 路由去请求本站未上架的旧版默认模型。`, `Start with -m ${geminiModel} so the CLI does not fall back to auto/legacy default models unavailable on this site.`),
+          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: `cd your-project\ngemini -m ${geminiModel}` }],
         },
       ],
       verifyCommands: {
-        unix: `curl "${origin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${origin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }`,
-        cmd: `curl "${origin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
+        unix: `curl -sS "${geminiBaseOrigin}/v1beta/models" \\\n  -H "x-goog-api-key: ${apiKey}"`,
+        powershell: `(Invoke-RestMethod -Uri "${geminiBaseOrigin}/v1beta/models" \`\n  -Headers @{ "x-goog-api-key" = "${apiKey}" }).models.name`,
+        cmd: `curl.exe -sS "${geminiBaseOrigin}/v1beta/models" -H "x-goog-api-key: ${apiKey}"`,
       },
       examplePrompts: [
         l('通读 docs/ 下的所有文档，帮我总结系统架构和关键配置项。', 'Read everything under docs/ and summarize the system architecture.'),
       ],
       tips: [
-        l('只有 Gemini 原生接口走 /v1beta，不属于 /v1 折叠范围；使用「导入到 CCS」能保证端点格式 100% 正确。', 'Gemini uses /v1beta (not rewritten by /v1 folding); "Import to CCS" guarantees the exact endpoint.'),
+        l('只有 Gemini 原生接口走 /v1beta，不属于 /v1 折叠范围；GOOGLE_GEMINI_BASE_URL 填裸域名即可，不要加 /v1 或 /v1beta。', 'Gemini uses /v1beta (not rewritten by /v1 folding); set GOOGLE_GEMINI_BASE_URL to the bare origin without /v1 or /v1beta.'),
+        l('可用模型完全以本站模型广场或 GET /v1beta/models 返回为准；启动时请用 gemini -m <模型ID> 或在 settings.json 指定 model.name。', 'Always pick an exact model from Model Plaza or GET /v1beta/models, and pass gemini -m <model> or set model.name in settings.json.'),
       ],
       faq: [
         {
-          question: l('为什么加了 /v1 会报 404？', 'Why does adding /v1 return 404?'),
+          question: l('提示 404 Model "gemini-2.5-pro" / "gemini-3-flash-preview" is not available？', '404: Model "gemini-2.5-pro" or "gemini-3-flash-preview" is not available?'),
           answer: l(
-            '多写 /v1 会让 Gemini CLI 请求 /v1/v1beta/*，删掉末尾 /v1（或重新点一次「导入到 CCS」）即可恢复。',
-            'Adding /v1 makes Gemini CLI request /v1/v1beta/* which 404s. Remove /v1 or re-import via CCS.',
+            '这说明 Gemini CLI 仍在使用内置 auto 或辅助路由的旧模型名，而本站 Gemini 分组上架的是页面上方列出的真实在线模型。请先跑上方验证命令确认可用模型 ID，启动时加 -m <模型ID> 并在 ~/.gemini/settings.json 固定 model.name。',
+            'Gemini CLI defaults to built-in auto or legacy helper model IDs that this site does not serve. Run the verify command above to list exact live IDs, pass -m <model>, and pin model.name in ~/.gemini/settings.json.',
+          ),
+        },
+        {
+          question: l('为什么加了 /v1 或 /v1beta 会报 404？', 'Why does adding /v1 or /v1beta return 404?'),
+          answer: l(
+            'Gemini CLI 底层 SDK 会自动拼接 /v1beta/models/*，多写 /v1 或 /v1beta 会拼出 /v1/v1beta/* 或 /v1beta/v1beta/* 导致 404。删掉后缀只留裸域名即可。',
+            'The underlying Google GenAI SDK appends /v1beta/models/* automatically, so adding /v1 or /v1beta produces duplicated paths and 404s. Keep GOOGLE_GEMINI_BASE_URL as the bare origin.',
           ),
         },
       ],
       troubleshooting: [
         {
-          question: l('启动后弹出 Google 账号 OAuth 登录', 'Prompts for Google OAuth login'),
+          question: l('启动后仍弹出 Google 账号 OAuth 登录，或忽略自定义 Base URL', 'Still prompts for Google OAuth login or ignores custom Base URL'),
           answer: l(
-            '确认已在 CC Switch 启用本站供应商，然后在 Gemini CLI 中执行 /auth 切换为 Gemini API Key 模式。',
-            'Verify the provider is active in CC Switch, then run /auth inside Gemini CLI to switch to API Key mode.',
+            '先确认终端未残留 GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI 环境变量，并在 ~/.gemini/settings.json 写入 "security": { "auth": { "selectedType": "gemini-api-key" } }，或在 CLI 内执行 /auth 切换为 Gemini API Key。',
+            'Unset conflicting GOOGLE_API_KEY / GOOGLE_GENAI_USE_VERTEXAI variables, set security.auth.selectedType to "gemini-api-key" in ~/.gemini/settings.json, or run /auth inside Gemini CLI.',
           ),
         },
       ],
@@ -738,8 +1154,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('「导入到 CCS」会自动为 Grok Build 补齐 /v1 后缀。', '"Import to CCS" automatically appends /v1 for Grok Build.'),
-      defaultModel: 'grok-4.6',
-      modelPresets: ['grok-4.6', 'grok-4.5', 'grok-build-0.1', 'grok-4.3'],
+      defaultModel: grokDefault,
+      modelPresets: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
       officialDocsUrl: 'https://docs.x.ai/',
       launchCommand: 'grok',
       firstLaunchNote: l('启动前可先跑一次 grok inspect，确认认证方式显示 api_key 且端点指向本站。', 'Run grok inspect first to confirm api_key auth and the gateway endpoint.'),
@@ -752,7 +1168,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 Grok Build 点击「安装」并开启左侧栏显示。', 'In CC Switch → Apps, install Grok Build and toggle it on in the sidebar.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI Responses',
-        defaultModel: 'grok-4.6',
+        defaultModel: grokDefault,
         importHint: l(
           '在控制台为 Grok 分组密钥点「导入到 CCS」→ 应用默认自动选中 Grok，端点自动带 /v1，点击确认即可。',
           'Click "Import to CCS" on a Grok-group key—Grok and its /v1 endpoint are pre-selected automatically.',
@@ -877,8 +1293,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages & /v1/responses',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动处理；手动写 opencode.json 时 Anthropic/OpenAI/Grok 填 /v1，Gemini 填 /v1beta。', 'Handled by CCS; manual opencode.json uses /v1 for Anthropic/OpenAI/Grok and /v1beta for Gemini.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro', 'grok-4.6'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault, grokDefault],
       officialDocsUrl: 'https://opencode.ai/docs/',
       launchCommand: 'opencode',
       firstLaunchNote: l('进入界面后执行 /models 即可选择已导入的本站模型。', 'Run /models inside OpenCode to select your imported gateway model.'),
@@ -891,7 +1307,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」找到 OpenCode 点击「安装」并开启左侧栏显示。', 'In CC Switch → Apps, install OpenCode and toggle it on.'),
         endpoint: origin,
         protocolLabel: 'Multi-protocol',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台对密钥点「导入到 CCS」→ 应用选 OpenCode → 确认后在 CC Switch 点「启用」即可写好 opencode.json。',
           'Click "Import to CCS" → OpenCode from Console → API Keys, then Activate in CC Switch to write opencode.json.',
@@ -917,13 +1333,13 @@ export function getAgentSetupCatalog(
                       npm: '@ai-sdk/anthropic',
                       options: { baseURL: v1Base, apiKey },
                       models: {
-                        [openCodeModel]: { name: 'Claude via Gateway' },
+                        [claudeConcreteModel]: { name: 'Claude via Gateway' },
                       },
                     },
                     openai: {
                       options: { baseURL: v1Base, apiKey },
                       models: {
-                        'gpt-5.6-sol': { name: 'GPT via Gateway', options: { store: false } },
+                        [codexModel]: { name: 'GPT via Gateway', options: { store: false } },
                       },
                     },
                   },
@@ -994,8 +1410,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/messages',
       baseUrl: origin,
       baseUrlRule: l('由 CC Switch 托管路由到本站裸域名。', 'Routed to the bare site origin via CC Switch.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-sonnet-5-5'],
+      defaultModel: claudeDefault,
+      modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
       officialDocsUrl: 'https://claude.ai/download',
       launchCommand: 'CC Switch → Claude Desktop → 启用',
       firstLaunchNote: l('在 CC Switch 点「启用」后，请完全退出 Claude Desktop（含托盘图标）再重新打开。', 'After clicking Activate in CC Switch, fully quit Claude Desktop (including tray) and reopen it.'),
@@ -1008,7 +1424,7 @@ export function getAgentSetupCatalog(
         installNote: l('先在电脑安装 Claude Desktop 客户端，并在 CC Switch 左下角「应用」打开 Claude Desktop 的左侧栏开关。', 'Install Claude Desktop on your computer, then enable it in CC Switch → Apps.'),
         endpoint: origin,
         protocolLabel: 'Anthropic Messages',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: claudeDefault,
         importHint: l(
           '在控制台点「导入到 CCS」→ 应用选 Claude Desktop → 确认导入，随后在 CC Switch 左侧切到 Claude Desktop 点「启用」。',
           'Click "Import to CCS" → Claude Desktop in Console → API Keys, then click Activate in CC Switch.',
@@ -1036,9 +1452,9 @@ export function getAgentSetupCatalog(
         },
       ],
       verifyCommands: {
-        unix: `curl ${origin}/v1/sub2api/key \\\n  -H "x-api-key: ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${origin}/v1/sub2api/key" \`\n  -Headers @{ "x-api-key" = "${apiKey}" }`,
-        cmd: `curl ${origin}/v1/sub2api/key -H "x-api-key: ${apiKey}"`,
+        unix: `curl ${origin}${keyCheckPath} \\\n  -H "x-api-key: ${apiKey}"`,
+        powershell: `Invoke-RestMethod -Uri "${origin}${keyCheckPath}" \`\n  -Headers @{ "x-api-key" = "${apiKey}" }`,
+        cmd: `curl ${origin}${keyCheckPath} -H "x-api-key: ${apiKey}"`,
       },
       examplePrompts: [
         l('把这份会议纪要整理成按负责人分组的行动清单。', 'Turn these meeting notes into an action list grouped by owner.'),
@@ -1085,8 +1501,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions & /v1/messages',
       baseUrl: v1Base,
       baseUrlRule: l('CCS 导入自动配置；手动写配置时 OpenAI 兼容用 /v1，Anthropic 用裸域名。', 'Handled by CCS; manually use /v1 for OpenAI-compatible or bare origin for Anthropic.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
+      defaultModel: codexDefault,
+      modelPresets: [codexDefault, claudeDefault, geminiDefault, grokDefault],
       officialDocsUrl: 'https://github.com/openclaw/openclaw',
       launchCommand: 'openclaw',
       firstLaunchNote: l('在 CC Switch 点「启用」写入配置后，记得重启 OpenClaw gateway 进程使其加载新供应商。', 'Restart the OpenClaw gateway process after clicking Activate in CC Switch.'),
@@ -1099,7 +1515,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」安装或启用 OpenClaw，使其出现在左侧栏。', 'Install or toggle on OpenClaw inside CC Switch → Apps.'),
         endpoint: origin,
         protocolLabel: 'Multi-protocol',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台点「导入到 CCS」→ 应用选 OpenClaw → 确认导入，再回到 CC Switch 启用并重启 OpenClaw 网关。',
           'Click "Import to CCS" → OpenClaw, activate in CC Switch, and restart the OpenClaw gateway.',
@@ -1118,7 +1534,7 @@ export function getAgentSetupCatalog(
                   provider: providerSlug,
                   baseUrl: v1Base,
                   apiKey,
-                  model: customModel || 'gpt-5.6-sol',
+                  model: customModel || codexDefault,
                 },
                 null,
                 2,
@@ -1147,7 +1563,7 @@ export function getAgentSetupCatalog(
       troubleshooting: [
         {
           question: l('返回 401 或 403', 'Getting 401 or 403'),
-          answer: l('用 GET /v1/sub2api/key 检查密钥是否过期、停用、超额或被 IP 白名单拦截。', 'Inspect key status, quota, expiry, and IP allow-list via GET /v1/sub2api/key.'),
+          answer: l(`用 GET ${keyCheckPath} 检查密钥是否过期、停用、超额或被 IP 白名单拦截。`, `Inspect key status, quota, expiry, and IP allow-list via GET ${keyCheckPath}.`),
         },
       ],
     },
@@ -1171,8 +1587,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/* & /v1beta/*',
       baseUrl: origin,
       baseUrlRule: l('全部由「导入到 CCS」按所选应用自动填充；注意 Pi 系列（pi / mcode / kimi / dsh / omp）导入时必须选定默认模型。', 'Filled automatically by "Import to CCS". Note: Pi-family apps (pi, mcode, kimi, dsh, omp) require a model ID.'),
-      defaultModel: 'gpt-5.6-sol',
-      modelPresets: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'deepseek-v4.1', 'gemini-2.5-pro', 'grok-4.6'],
+      defaultModel: codexDefault,
+      modelPresets: [codexDefault, claudeDefault, 'deepseek-v4.1-flash', geminiDefault, grokDefault],
       officialDocsUrl: ccSwitchUrl,
       launchCommand: 'hermes / pi / dsh / agy / omp',
       firstLaunchNote: l('在 CC Switch 左侧切到对应应用并点击本站配置右侧「启用」后，新开终端运行该工具命令即可。', 'Activate the imported provider under that app in CC Switch, then open a fresh terminal.'),
@@ -1185,7 +1601,7 @@ export function getAgentSetupCatalog(
         installNote: l('在 CC Switch 左下角「应用」里，这几款工具均提供一键「安装」按钮（自动跑官方脚本或 npm），装完后打开右侧开关即可在左侧栏看到。', 'In CC Switch → Apps, click Install next to any of these tools and flip its sidebar toggle on.'),
         endpoint: origin,
         protocolLabel: 'Auto per app',
-        defaultModel: 'gpt-5.6-sol',
+        defaultModel: codexDefault,
         importHint: l(
           '在控制台「API 密钥」点「导入到 CCS」，下拉框选择对应工具即可。Pi 系列（pi / mcode / kimi / dsh / omp）会强制要求填模型名，直接从弹窗自动拉取的下拉列表里选一个即可。',
           'Pick the app in Console → "Import to CCS". Pi-family apps (pi, mcode, kimi, dsh, omp) require a model—pick one from the auto-loaded dropdown.',
@@ -1205,19 +1621,19 @@ export function getAgentSetupCatalog(
               rows: [
                 { label: 'Base URL (7 款通用)', value: origin, kind: 'url', copyable: true, hint: l('7 款应用统一填本站裸域名', 'Shared bare origin for all 7 apps') },
                 { label: 'API Key', value: apiKey, kind: 'apiKey', copyable: true },
-                { label: 'hermes (Hermes Agent)', value: 'gpt-5.6-sol', kind: 'model', copyable: true, hint: l('也可选 claude-sonnet-4-6', 'or claude-sonnet-4-6') },
-                { label: 'pi / omp / mcode / kimi', value: 'gpt-5.6-sol', kind: 'model', copyable: true, hint: l('Pi 系列导入或添加时必填模型 ID', 'Model ID is required for Pi-family apps') },
-                { label: 'dsh (DeepSeek Harness)', value: 'deepseek-v4.1', kind: 'model', copyable: true, hint: l('也可选 gpt-5.6-sol', 'or gpt-5.6-sol') },
-                { label: 'agy (Antigravity)', value: 'gemini-2.5-pro', kind: 'model', copyable: true },
+                { label: 'hermes (Hermes Agent)', value: codexDefault, kind: 'model', copyable: true, hint: l(`也可选 ${claudeDefault}`, `or ${claudeDefault}`) },
+                { label: 'pi / omp / mcode / kimi', value: codexDefault, kind: 'model', copyable: true, hint: l('Pi 系列导入或添加时必填模型 ID', 'Model ID is required for Pi-family apps') },
+                { label: 'dsh (DeepSeek Harness)', value: 'deepseek-v4.1-flash', kind: 'model', copyable: true, hint: l(`也可选 ${codexDefault}`, `or ${codexDefault}`) },
+                { label: 'agy (Antigravity)', value: geminiDefault, kind: 'model', copyable: true },
               ],
             },
           ],
         },
       ],
       verifyCommands: {
-        unix: `curl ${v1Base}/sub2api/account \\\n  -H "Authorization: Bearer ${apiKey}"`,
-        powershell: `Invoke-RestMethod -Uri "${v1Base}/sub2api/account" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
-        cmd: `curl ${v1Base}/sub2api/account -H "Authorization: Bearer ${apiKey}"`,
+        unix: `curl ${origin}${accountSummaryPath} \\\n  -H "Authorization: Bearer ${apiKey}"`,
+        powershell: `Invoke-RestMethod -Uri "${origin}${accountSummaryPath}" \`\n  -Headers @{ Authorization = "Bearer ${apiKey}" }`,
+        cmd: `curl ${origin}${accountSummaryPath} -H "Authorization: Bearer ${apiKey}"`,
       },
       examplePrompts: [
         l('检查我当前目录的 git 状态，总结未提交的改动。', 'Check git status in this folder and summarize uncommitted changes.'),
@@ -1264,8 +1680,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions',
       baseUrl: v1Base,
       baseUrlRule: l('在 Override OpenAI Base URL 中填写完整的 <origin>/v1。', 'Enter the full <origin>/v1 URL in Override OpenAI Base URL.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault],
       officialDocsUrl: 'https://docs.cursor.com/',
       launchCommand: 'Cursor → Settings → Models',
       firstLaunchNote: l('点击 Verify 前，先在 Model Names 里添加并勾选你在本站有权限的模型 ID，关掉未绑定的默认模型。', 'Add a model ID from GET /v1/models and disable unavailable default models before clicking Verify.'),
@@ -1278,7 +1694,7 @@ export function getAgentSetupCatalog(
         installNote: l('Cursor 为独立桌面 IDE，在图形界面直接填入本站 /v1 地址与密钥即可。', 'Cursor is a standalone IDE configured directly inside Settings → Models.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI Compatible (/v1)',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: openCodeDefault,
         importHint: l('Cursor 不需要 CC Switch，直接在 Settings → Models 粘贴下方 Base URL 与本站密钥。', 'No CC Switch needed—paste the Base URL and key directly in Cursor Settings → Models.'),
       },
       manualSteps: [
@@ -1355,8 +1771,8 @@ export function getAgentSetupCatalog(
       endpointPath: '/v1/chat/completions or /v1/messages',
       baseUrl: v1Base,
       baseUrlRule: l('OpenAI Compatible 填 <origin>/v1；Anthropic Custom Base URL 填 <origin>。', 'Use <origin>/v1 for OpenAI Compatible, or <origin> for Anthropic Custom Base URL.'),
-      defaultModel: 'claude-sonnet-4-6',
-      modelPresets: ['claude-sonnet-4-6', 'gpt-5.6-sol', 'gemini-2.5-pro'],
+      defaultModel: openCodeDefault,
+      modelPresets: [claudeDefault, codexDefault, geminiDefault],
       officialDocsUrl: 'https://code.visualstudio.com/docs/copilot/overview',
       launchCommand: 'VS Code → Extensions → Cline / Roo Code',
       firstLaunchNote: l('使用 Claude 模型时，在 Cline / Roo Code 中选 Anthropic + 自定义 Base URL 可保留原生 Prompt 缓存。', 'Choose Anthropic + custom base URL in Cline/Roo for Claude models to preserve prompt caching.'),
@@ -1369,7 +1785,7 @@ export function getAgentSetupCatalog(
         installNote: l('Claude Code / Codex 插件直接继承 CC Switch 配置；Cline / Roo Code 在插件设置面板填下方参数。', 'Claude Code & Codex extensions reuse CC Switch; configure Cline/Roo directly in the extension settings.'),
         endpoint: v1Base,
         protocolLabel: 'OpenAI / Anthropic',
-        defaultModel: 'claude-sonnet-4-6',
+        defaultModel: openCodeDefault,
         importHint: l('在 VS Code 扩展设置粘贴下方 Base URL 与本站 API 密钥即可。', 'Paste the Base URL and your site API key into extension settings.'),
       },
       manualSteps: [
@@ -1525,9 +1941,681 @@ export function getAgentSetupCatalog(
     },
   ]
 
+  const chatboxSiteUrl = zh ? 'https://chatboxai.app/zh' : 'https://chatboxai.app/en'
+  const chatboxAndroidApkUrl = zh
+    ? 'https://chatboxai.app/zh/install?download=android_apk'
+    : 'https://chatboxai.app/en/install?download=android_apk'
+
+  const mobileWorkflowSteps: MobileWorkflowStep[] = [
+    {
+      step: '01',
+      title: l('获取并复制本站 API 密钥', 'Create or unlock & copy your API key'),
+      where: l('本页密钥条（无需跳转）', 'In-page key bar'),
+      description: l(
+        '在本页直接创建、解锁或粘贴密钥并点「复制密钥」。推荐开启「智能路由」通配多模型，并避开标注「仅限 Claude Code」的分组。',
+        'Create, unlock, or paste a key below and tap Copy Key. Turn on Smart Routing for multi-model access and avoid Claude Code-only groups.',
+      ),
+    },
+    {
+      step: '02',
+      title: l('安装一款手机聊天 App', 'Install a native mobile chat app'),
+      where: l('首推 Chatbox · 无需 CC Switch', 'Chatbox first · no CC Switch'),
+      description: l(
+        '手机端不需要 CC Switch。默认首选 Chatbox（iOS / Android 均支持）；也可选开源跨端 Kelivo、安卓旗舰 RikkaHub 或 Cherry Studio Mobile。',
+        'Mobile does not need CC Switch. Start with Chatbox (iOS & Android), or pick open-source Kelivo, Android-native RikkaHub, or Cherry Studio Mobile.',
+      ),
+    },
+    {
+      step: '03',
+      title: l('粘贴 Base URL 与密钥并开聊', 'Paste Base URL & key, then chat'),
+      where: l('App 内自定义服务商', 'App → Custom Provider'),
+      description: l(
+        '按下方速查表或详情页逐项复制 Base URL 与密钥；Chatbox 请务必开启「改善网络兼容性」，拉取模型即可发出第一条消息。',
+        'Copy the exact Base URL and key per field below. In Chatbox, turn ON "Improve Network Compatibility", fetch models, and start chatting.',
+      ),
+    },
+  ]
+
+  const mobileProtocolMatrix: MobileProtocolMatrixRow[] = [
+    {
+      appId: 'chatbox',
+      appName: 'Chatbox',
+      platformsLabel: 'iOS · Android',
+      openaiBaseUrl: v1Base,
+      claudeBaseUrl: v1Base,
+      geminiBaseUrl: origin,
+      geminiRuleNote: l('仅填裸域名！Chatbox 会自动拼接 /v1beta，严禁填 /v1 或 /v1beta', 'Bare origin ONLY! Chatbox auto-appends /v1beta — never add /v1 or /v1beta'),
+      geminiBareOrigin: true,
+    },
+    {
+      appId: 'kelivo',
+      appName: 'Kelivo',
+      platformsLabel: 'iOS · Android · HarmonyOS',
+      openaiBaseUrl: v1Base,
+      claudeBaseUrl: v1Base,
+      geminiBaseUrl: v1BetaBase,
+      geminiRuleNote: l('填 /v1beta（严禁填 /v1），内置请求地址实时预览', 'Use /v1beta (never /v1); live request URL preview built in'),
+    },
+    {
+      appId: 'rikkahub',
+      appName: 'RikkaHub',
+      platformsLabel: 'Android',
+      openaiBaseUrl: v1Base,
+      claudeBaseUrl: v1Base,
+      geminiBaseUrl: v1BetaBase,
+      geminiRuleNote: l('不做自动补全、末尾勿加 /；Gemini 必写 /v1beta', 'No auto version suffix and no trailing /; Gemini must end with /v1beta'),
+    },
+    {
+      appId: 'cherry-studio-mobile',
+      appName: 'Cherry Studio Mobile',
+      platformsLabel: 'iOS · Android',
+      openaiBaseUrl: v1Base,
+      claudeBaseUrl: v1Base,
+      geminiBaseUrl: v1BetaBase,
+      geminiRuleNote: l('填 /v1beta（严禁填 /v1），勿贴 /chat/completions 后缀', 'Use /v1beta (never /v1); do not paste /chat/completions'),
+    },
+  ]
+
+  const mobileAgents: MobileAppGuide[] = [
+    {
+      id: 'chatbox',
+      name: 'Chatbox',
+      vendor: 'Chatbox',
+      iconKey: 'chatbox',
+      device: 'mobile',
+      recommended: true,
+      platforms: ['ios', 'android'],
+      platformsLabel: 'iOS · Android',
+      summary: l(
+        '默认首选手机客户端，iOS / 安卓全覆盖，上手最省心。',
+        'Default top pick for iOS & Android with the smoothest setup.',
+      ),
+      description: l(
+        '支持 OpenAI 兼容、Claude 与 Gemini 自定义提供商。请在手机安装原生 App，填好地址与密钥后务必开启「改善网络兼容性」。',
+        'Supports OpenAI-compatible, Claude, and Gemini custom providers. Install the native mobile app and enable "Improve Network Compatibility".',
+      ),
+      cardHighlight: l('全协议支持 · 官网免 Play 下 APK · 记得开「改善网络兼容性」', 'All protocols · Direct Android APK · Turn ON network compatibility'),
+      siteGroupAdvice: l('推荐「智能路由」（避开仅限 Claude Code 的分组）', 'Smart Routing (avoid Claude Code-only groups)'),
+      defaultProtocol: 'openai',
+      protocols: [
+        {
+          id: 'openai',
+          label: l('OpenAI 兼容', 'OpenAI Compatible'),
+          badge: l('默认推荐', 'Recommended'),
+          recommended: true,
+          apiModeLabel: l('OpenAI API 兼容', 'OpenAI API Compatible'),
+          baseUrl: v1Base,
+          apiPathHint: l('API 路径保持留空，Chatbox 会自动补全 /chat/completions', 'Leave API Path empty so Chatbox appends /chat/completions'),
+          endpointPath: '/v1/chat/completions',
+          defaultModel: claudeConcreteModel,
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
+          siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI / 对话分组（勿选仅限 Claude Code 的分组）', 'Smart Routing or general chat/OpenAI group (avoid Claude Code-only groups)'),
+          ruleNote: l('API 主机填带 /v1 的地址，API 路径留空；并打开「改善网络兼容性」。', 'Set API Host to the /v1 URL, leave API Path blank, and turn ON "Improve Network Compatibility".'),
+          extraRows: [
+            { label: l('API 路径', 'API Path'), value: l('留空（保持默认）', 'Leave blank (default)'), kind: 'select', copyable: false },
+            { label: l('改善网络兼容性', 'Improve Network Compatibility'), value: l('务必开启（原生直连绕过 CORS）', 'Turn ON (native direct, bypasses CORS)'), kind: 'select', copyable: false },
+          ],
+        },
+        {
+          id: 'claude',
+          label: l('Claude 原生', 'Claude Native'),
+          badge: l('Anthropic', 'Anthropic'),
+          apiModeLabel: l('Claude API 兼容', 'Claude API Compatible'),
+          baseUrl: v1Base,
+          apiPathHint: l('API 路径保持留空', 'Leave API Path empty'),
+          endpointPath: '/v1/messages',
+          defaultModel: claudeConcreteModel,
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
+          siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
+          ruleNote: l(`API 主机填 ${v1Base}，API 路径留空；即使多带 /v1，本站网关也会自动折叠。`, `Set API Host to ${v1Base} and leave API Path blank; this gateway folds duplicate /v1 prefixes automatically.`),
+          extraRows: [
+            { label: l('API 路径', 'API Path'), value: l('留空（保持默认）', 'Leave blank (default)'), kind: 'select', copyable: false },
+            { label: l('改善网络兼容性', 'Improve Network Compatibility'), value: l('务必开启', 'Turn ON'), kind: 'select', copyable: false },
+          ],
+        },
+        {
+          id: 'gemini',
+          label: l('Gemini 原生', 'Gemini Native'),
+          badge: l('仅填裸域名', 'Bare origin only'),
+          apiModeLabel: l('Google Gemini API 兼容', 'Google Gemini API Compatible'),
+          baseUrl: origin,
+          endpointPath: '/v1beta/models',
+          defaultModel: geminiModel,
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+          siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
+          ruleNote: l('Chatbox 内部会无条件为 Gemini 拼接 /v1beta，因此 API 主机必须只填裸域名！', 'Chatbox unconditionally appends /v1beta for Gemini—API Host MUST be the bare origin only!'),
+          pitfallNote: l('严禁填 /v1 或 /v1beta：填 /v1 会拼出 /v1/v1beta 报 404，填 /v1beta 会重复拼接导致失败。', 'Never enter /v1 or /v1beta: Chatbox appends /v1beta internally, so adding either suffix causes 404.'),
+          extraRows: [
+            { label: l('改善网络兼容性', 'Improve Network Compatibility'), value: l('务必开启', 'Turn ON'), kind: 'select', copyable: false },
+          ],
+        },
+      ],
+      downloads: [
+        { label: l('iOS App Store 下载', 'iOS App Store'), platform: 'ios', href: 'https://apps.apple.com/app/chatbox-ai/id6471368056', primary: true },
+        { label: l('Android 官网 APK（免 Play）', 'Android Official APK'), platform: 'android', href: chatboxAndroidApkUrl, primary: true },
+        { label: 'Google Play', platform: 'play', href: 'https://play.google.com/store/apps/details?id=xyz.chatboxapp.chatbox' },
+        { label: l('Chatbox 官网', 'Chatbox Website'), platform: 'web', href: chatboxSiteUrl },
+      ],
+      officialDocsUrl: chatboxSiteUrl,
+      setupSteps: [
+        {
+          title: l('下载并安装 Chatbox 原生手机 App', 'Install the native Chatbox mobile app'),
+          description: l(
+            'iPhone / iPad 前往 App Store 安装；Android 用户可直接通过官网安装页下载 APK（无需 Google Play），也可从 Google Play 安装。请优先使用原生 App，勿使用网页版。',
+            'Install from the iOS App Store, or download the direct Android APK from Chatbox’s install page (no Google Play required). Use the native mobile app rather than the web version.',
+          ),
+        },
+        {
+          title: l('进入自定义提供商页面', 'Open Add Custom Provider'),
+          description: l(
+            '打开 Chatbox → 点「设置」→「模型提供方」→ 点「添加」→ 滑到底部找到「自定义添加」→ 点击「添加自定义提供商」。',
+            'Open Chatbox → Settings → Model Providers → Add → scroll to "Add Custom Provider".',
+          ),
+        },
+        {
+          title: l('选择 API 模式、复制参数并开启「改善网络兼容性」', 'Pick API Mode, copy parameters & enable network compatibility'),
+          description: l(
+            '在上方切换你需要的协议（新手推荐默认 OpenAI 兼容），按下表逐项点「复制」粘贴到 Chatbox 对应栏位，并把「改善网络兼容性」开关打开。',
+            'Select your preferred protocol above (OpenAI Compatible recommended), copy each row into Chatbox, and turn ON "Improve Network Compatibility".',
+          ),
+          showProtocolParams: true,
+          calloutTone: 'warning',
+          calloutTitle: l('为什么必须打开「改善网络兼容性」？', 'Why enable "Improve Network Compatibility"?'),
+          calloutText: l(
+            '在原生手机 App 内开启该开关后，Chatbox 会使用 Capacitor 原生网络层直连本站网关，绕过 WebView 跨域（CORS）拦截，全程不经第三方中继服务器。如使用网页版则无法直连，因此请务必安装原生 App。',
+            'Inside the native mobile app, this switch routes requests through Capacitor’s native HTTP layer directly to this gateway—bypassing WebView CORS without any third-party relay. Avoid the web app.',
+          ),
+        },
+        {
+          title: l('拉取模型、检查连通并开始对话', 'Fetch models, check connection & start chatting'),
+          description: l(
+            '在当前提供商页面滑到「模型」区点「获取」，勾选你想用的模型（或手动输入模型 ID）；再点「检查」确认显示通过，最后回到新对话页面顶部选好模型即可开聊。',
+            'Scroll to Models, tap "Fetch" and enable the models you want (or enter a model ID), tap "Check" to verify, then pick the model in a new chat.',
+          ),
+        },
+      ],
+      examplePrompts: [
+        l('帮我把这段语音转文字的碎片想法整理成 3 条清晰的待办清单。', 'Turn these rough voice notes into 3 clear action items.'),
+        l('用通俗的例子解释一下 HTTP 缓存和 ETag 是怎么工作的。', 'Explain HTTP caching and ETag with a simple real-world analogy.'),
+      ],
+      tips: [
+        l('一套「智能路由」密钥 + Chatbox 的 OpenAI 兼容模式，即可同时调用你密钥下有权限的 Claude、GPT、Gemini、DeepSeek 等模型。', 'A single Smart Routing key in OpenAI Compatible mode lets you chat with all models permitted for that key.'),
+        l('想给 Gemini 单独配原生模式时，切记 API 主机只填裸域名，不要带 /v1 或 /v1beta。', 'If adding a separate Gemini Native provider, enter only the bare origin without /v1 or /v1beta.'),
+      ],
+      faq: [
+        {
+          question: l('开启「改善网络兼容性」会把密钥发给第三方服务器吗？', 'Does "Improve Network Compatibility" send my key to a third-party server?'),
+          answer: l(
+            '在官方原生 iOS / Android App 中不会。该选项会切换为 Capacitor 原生 HTTP 请求，由你的手机直接请求本站网关，仅用于绕过 WebView 的 CORS 限制。请勿把密钥填进第三方网页版。',
+            'Not in the official native iOS / Android app. It switches to Capacitor native networking so requests go straight from your phone to this gateway, bypassing WebView CORS.',
+          ),
+        },
+        {
+          question: l('Chatbox 选 Gemini 兼容模式一直 404 怎么办？', 'Why does Gemini mode in Chatbox return 404?'),
+          answer: l(
+            'Chatbox 源码（normalizeGeminiHost）会自动在 Gemini 主机后无条件拼 /v1beta。请把 API 主机改回裸域名（删掉末尾 /v1 或 /v1beta）再点「检查」。',
+            'Chatbox’s normalizeGeminiHost unconditionally appends /v1beta. Remove any /v1 or /v1beta suffix so API Host is the bare site origin, then Check again.',
+          ),
+        },
+        {
+          question: l('点「获取」拉不出模型或提示 403 / CLAUDE_CODE_ONLY？', 'Fetch fails or returns 403 / CLAUDE_CODE_ONLY?'),
+          answer: l(
+            '403 且提示 CLAUDE_CODE_ONLY 表示该密钥绑定了「仅限 Claude Code CLI 使用」的专属分组。请在本页新建一把绑定通用分组（或智能路由）的密钥再填回 Chatbox。',
+            'A 403 CLAUDE_CODE_ONLY error means the key is bound to a Claude Code CLI-only group. Create a key on a general or Smart Routing group and paste it into Chatbox.',
+          ),
+        },
+      ],
+      troubleshooting: [
+        {
+          question: l('点「检查」提示网络错误或 Failed to fetch', 'Check fails with Network Error or Failed to fetch'),
+          answer: l(
+            '先确认已打开「改善网络兼容性」且使用的是原生 App（非网页版）；再核对 API 主机以 https:// 开头且没有多余空格，并用下方「浏览器内一键测试连通」验证密钥本身正常。',
+            'Verify "Improve Network Compatibility" is ON in the native app, check for spaces or missing https:// in API Host, and run the in-browser connectivity test below.',
+          ),
+        },
+      ],
+    },
+    {
+      id: 'kelivo',
+      name: 'Kelivo',
+      vendor: 'Kelivo',
+      iconKey: 'kelivo',
+      device: 'mobile',
+      openSource: true,
+      platforms: ['ios', 'android', 'harmonyos'],
+      platformsLabel: 'iOS · Android · HarmonyOS',
+      summary: l(
+        '纯净开源跨端聊天客户端，支持 iOS / Android / 鸿蒙。',
+        'Clean open-source mobile client for iOS, Android & HarmonyOS.',
+      ),
+      description: l(
+        '界面清爽、原生支持 OpenAI Responses API 与 Claude Prompt Caching，内置请求地址实时预览与自定义余额查询。',
+        'Clean UI supporting OpenAI Responses API and Claude Prompt Caching, with live request URL preview and custom balance checks.',
+      ),
+      cardHighlight: l('开源纯净 · 支持 Responses API 与提示缓存 · 内置请求地址实时预览', 'Open-source · Responses API & Prompt Caching · Live URL preview'),
+      siteGroupAdvice: l('推荐「智能路由」或按协议选对应分组', 'Smart Routing or matching platform group'),
+      defaultProtocol: 'openai',
+      protocols: [
+        {
+          id: 'openai',
+          label: l('OpenAI 兼容', 'OpenAI Compatible'),
+          badge: l('支持 Responses', 'Responses API'),
+          recommended: true,
+          apiModeLabel: 'OpenAI',
+          baseUrl: v1Base,
+          endpointPath: '/v1/chat/completions',
+          defaultModel: codexModel,
+          modelPresets: [codexDefault, claudeDefault, geminiDefault, 'deepseek-v4.1-flash'],
+          siteGroupAdvice: l('OpenAI 分组 / 智能路由', 'OpenAI / Smart Routing'),
+          ruleNote: l(`API Base URL 填 ${v1Base}；Kelivo 支持同时切换 Chat Completions 与 Responses API，且页面实时预览完整请求地址。`, `Set API Base URL to ${v1Base}. Kelivo supports both Chat Completions and Responses API with a live URL preview.`),
+        },
+        {
+          id: 'claude',
+          label: l('Claude 原生', 'Claude Native'),
+          badge: l('支持 Prompt 缓存', 'Prompt Caching'),
+          apiModeLabel: 'Claude',
+          baseUrl: v1Base,
+          endpointPath: '/v1/messages',
+          defaultModel: claudeConcreteModel,
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
+          siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
+          ruleNote: l(`API Base URL 填 ${v1Base}，可保留原生 Claude Prompt Caching 降低多轮长对话成本。`, `Set API Base URL to ${v1Base} to keep native Claude Prompt Caching for multi-turn chats.`),
+        },
+        {
+          id: 'gemini',
+          label: l('Gemini 原生', 'Gemini Native'),
+          badge: l('必填 /v1beta', 'Use /v1beta'),
+          apiModeLabel: 'Gemini',
+          baseUrl: v1BetaBase,
+          endpointPath: '/v1beta/models',
+          defaultModel: geminiModel,
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+          siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
+          ruleNote: l(`Gemini 供应商的 API Base URL 必须填 ${v1BetaBase}，可通过 Kelivo 实时预览确认最终路径正确。`, `Gemini providers require ${v1BetaBase}—verify the full request path in Kelivo’s live URL preview.`),
+          pitfallNote: l('严禁填 /v1：多写或改写为 /v1 会导致 Gemini 请求 404。', 'Never use /v1 for Gemini native—doing so returns 404.'),
+        },
+      ],
+      downloads: [
+        { label: l('iOS App Store 下载', 'iOS App Store'), platform: 'ios', href: 'https://apps.apple.com/app/kelivo/id6752122930', primary: true },
+        { label: l('Android Releases APK', 'Android Releases APK'), platform: 'android', href: 'https://github.com/Chevey339/kelivo/releases/latest', primary: true },
+        { label: l('官方使用指南', 'Official Guide'), platform: 'web', href: 'https://kelivo.psycheas.top/guide' },
+      ],
+      officialDocsUrl: 'https://kelivo.psycheas.top/guide',
+      setupSteps: [
+        {
+          title: l('安装 Kelivo 客户端', 'Install Kelivo'),
+          description: l(
+            'iOS 用户在 App Store 搜索或点上方按钮安装；Android 用户前往 GitHub Releases 下载最新 APK 安装（同样支持 HarmonyOS）。',
+            'Install from the iOS App Store or grab the latest Android APK from GitHub Releases (HarmonyOS is also supported).',
+          ),
+        },
+        {
+          title: l('新增供应商并开启启用开关', 'Add a provider and enable it'),
+          description: l(
+            '打开 Kelivo →「设置」→「供应商」→ 点右上角「+」→ 选择对应的供应商类型（OpenAI / Claude / Gemini）→ 确认打开「是否启用」。',
+            'Open Kelivo → Settings → Providers → tap "+" in the top-right → pick provider type (OpenAI / Claude / Gemini) → toggle "Enabled" ON.',
+          ),
+        },
+        {
+          title: l('逐项填入 API Base URL 与 API Key', 'Copy API Base URL & API Key'),
+          description: l(
+            '在上方选好协议并逐项复制填入。填写时可留意 Kelivo 下方的「请求地址实时预览」，确认拼接出的完整地址无重复路径后再点「保存」。',
+            'Pick your protocol above and copy each row. Check Kelivo’s built-in live request URL preview to verify there are no duplicate path segments, then tap Save.',
+          ),
+          showProtocolParams: true,
+        },
+        {
+          title: l('获取模型、测试并开始对话', 'Fetch models, test & chat'),
+          description: l(
+            '保存后切换到该供应商的「模型」页 → 点「获取」拉取当前密钥可用模型并勾选 → 点「测试」确认通过 → 返回聊天界面选模型即可对话。',
+            'Switch to the provider’s Models tab → tap Fetch to import permitted models → tap Test to confirm → choose a model in chat.',
+          ),
+        },
+      ],
+      examplePrompts: [
+        l('帮我把下面这段英文产品说明润色成自然克制的中文介绍。', 'Polish this draft product description into clear, concise English.'),
+        l('列出我这周学习 TypeScript 泛型的 5 天练习清单。', 'Create a 5-day practice plan to master TypeScript generics.'),
+      ],
+      tips: [
+        l('Kelivo 支持配置自定义余额查询，可结合本站密钥自助查询接口随时在手机查看余额。', 'Kelivo supports custom balance queries so you can inspect your remaining balance directly on mobile.'),
+        l('使用 Claude 原生模式时，可直接在 Kelivo 中享受 Prompt Caching 缓存优惠。', 'Use Claude Native mode in Kelivo to benefit from native Prompt Caching.'),
+      ],
+      faq: [
+        {
+          question: l('Kelivo 保存后在聊天页找不到刚加的供应商？', 'Provider does not show up in chat after saving?'),
+          answer: l(
+            '请返回「设置 → 供应商」点进该供应商，确认「是否启用」开关已打开，并在「模型」页至少拉取并勾选了 1 个模型。',
+            'Reopen Settings → Providers, confirm "Enabled" is toggled ON, and ensure at least one model is fetched/enabled under Models.',
+          ),
+        },
+        {
+          question: l('Kelivo 配 Gemini 时实时预览出现 /v1/models 报错？', 'Gemini live preview shows /v1/models and fails?'),
+          answer: l(
+            `Gemini 原生协议走 /v1beta，请把 API Base URL 改为 ${v1BetaBase}（不要填 /v1）。`,
+            `Gemini native uses /v1beta—set API Base URL to ${v1BetaBase} instead of /v1.`,
+          ),
+        },
+      ],
+      troubleshooting: [
+        {
+          question: l('点「测试」报 401 或 403', 'Test fails with 401 or 403'),
+          answer: l(
+            '401 请确认粘贴的密钥完整无空格；403 请确认密钥余额充足且绑定的是普通通用分组（而非仅限 Claude Code 的分组）。',
+            '401 indicates an incomplete or disabled key; 403 means insufficient balance, quota cap, or a Claude Code-only group restriction.',
+          ),
+        },
+      ],
+    },
+    {
+      id: 'rikkahub',
+      name: 'RikkaHub',
+      vendor: 'RikkaHub',
+      iconKey: 'rikkahub',
+      device: 'mobile',
+      openSource: true,
+      platforms: ['android'],
+      platformsLabel: 'Android',
+      summary: l(
+        '安卓原生旗舰开源客户端，支持扫码导入、提示缓存与查余额。',
+        'Flagship native Android open-source client with QR import & caching.',
+      ),
+      description: l(
+        '专为 Android 打造的原生高性能 AI 聊天应用。注意 RikkaHub 不做自动版本号补全，请按协议准确填写 /v1 或 /v1beta 且末尾不加 /。',
+        'Native Android AI chat client with QR config import, Claude prompt caching, and balance checks. Note: RikkaHub does not auto-append version suffixes—enter exact /v1 or /v1beta with no trailing slash.',
+      ),
+      cardHighlight: l('仅 Android · 不自动补全路径（勿加尾斜杠）· 支持扫码导入与查余额', 'Android only · Exact path (no trailing /) · QR import & balance'),
+      siteGroupAdvice: l('推荐「智能路由」或按协议选对应分组', 'Smart Routing or matching platform group'),
+      defaultProtocol: 'openai',
+      protocols: [
+        {
+          id: 'openai',
+          label: l('OpenAI 兼容', 'OpenAI Compatible'),
+          badge: l('默认推荐', 'Recommended'),
+          recommended: true,
+          apiModeLabel: 'OpenAI',
+          baseUrl: v1Base,
+          endpointPath: '/v1/chat/completions',
+          defaultModel: claudeConcreteModel,
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
+          siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI 分组', 'Smart Routing or general OpenAI group'),
+          ruleNote: l(`RikkaHub 不做自动版本补全，必须完整填 ${v1Base} 且末尾不要加斜杠 /。`, `RikkaHub does not auto-complete version paths: enter ${v1Base} exactly with no trailing slash.`),
+        },
+        {
+          id: 'claude',
+          label: l('Claude 原生', 'Claude Native'),
+          badge: l('支持 Prompt 缓存', 'Prompt Caching'),
+          apiModeLabel: 'Claude',
+          baseUrl: v1Base,
+          endpointPath: '/v1/messages',
+          defaultModel: claudeConcreteModel,
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
+          siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
+          ruleNote: l(`必须完整填 ${v1Base} 且末尾不要加 /；原生支持 Claude 提示缓存。`, `Enter ${v1Base} with no trailing slash; native Claude prompt caching is supported.`),
+        },
+        {
+          id: 'gemini',
+          label: l('Gemini 原生', 'Gemini Native'),
+          badge: l('必写 /v1beta', 'Must be /v1beta'),
+          apiModeLabel: 'Gemini',
+          baseUrl: v1BetaBase,
+          endpointPath: '/v1beta/models',
+          defaultModel: geminiModel,
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+          siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
+          ruleNote: l(`RikkaHub 不会自动补 /v1beta，Gemini 模式必须显式填 ${v1BetaBase} 且末尾不加 /。`, `RikkaHub does not auto-append /v1beta—enter ${v1BetaBase} explicitly with no trailing slash.`),
+          pitfallNote: l('勿填裸域名或 /v1，也不要在末尾多加 /（例如写成 /v1beta/）。', 'Do not use bare origin, /v1, or a trailing slash like /v1beta/.'),
+        },
+      ],
+      downloads: [
+        { label: l('官网直下 APK', 'Official Direct Download'), platform: 'android', href: 'https://rikka-ai.com/download', primary: true },
+        { label: l('GitHub Releases APK', 'GitHub Releases APK'), platform: 'android', href: 'https://github.com/rikkahub/rikkahub/releases/latest', primary: true },
+        { label: 'Google Play', platform: 'play', href: 'https://play.google.com/store/apps/details?id=me.rerere.rikkahub' },
+      ],
+      officialDocsUrl: 'https://rikka-ai.com/download',
+      setupSteps: [
+        {
+          title: l('在 Android 手机安装 RikkaHub', 'Install RikkaHub on Android'),
+          description: l(
+            'RikkaHub 为 Android 专属原生应用，推荐从官网直下或 GitHub Releases 下载 APK，也可在 Google Play 安装。',
+            'RikkaHub is an Android-only native app—download directly from the official page, GitHub Releases, or Google Play.',
+          ),
+        },
+        {
+          title: l('进入提供商管理并添加提供商', 'Add a provider in Settings'),
+          description: l(
+            '打开左上角菜单 →「设置」→「提供商」→ 点击「添加提供商」→ 选择对应协议类型，并确认开启「启用」开关。',
+            'Open top-left menu → Settings → Providers → Add Provider → pick the protocol type and toggle "Enabled" ON.',
+          ),
+        },
+        {
+          title: l('准确复制 API Base Url 与 API Key（末尾勿加 /）', 'Copy API Base Url & API Key (no trailing /)'),
+          description: l(
+            '在上方选好协议，逐项点击复制粘贴到 RikkaHub。注意 RikkaHub 不会自动补全路径版本号，也不要在网址末尾多打斜杠。',
+            'Select your protocol above and copy each value into RikkaHub. RikkaHub does not auto-append /v1 or /v1beta, and expects no trailing slash.',
+          ),
+          showProtocolParams: true,
+          calloutTone: 'warning',
+          calloutTitle: l('路径填写提醒', 'Path formatting note'),
+          calloutText: l(
+            `RikkaHub 不做自动版本补全：OpenAI 与 Claude 填 ${v1Base}，Gemini 必须填 ${v1BetaBase}，末尾都不要加 /。`,
+            `No auto version completion: use ${v1Base} for OpenAI/Claude and ${v1BetaBase} for Gemini, with no trailing slash.`,
+          ),
+        },
+        {
+          title: l('拉取可用模型、测试连接并保存', 'Fetch models, test connection & save'),
+          description: l(
+            '在「可用模型」区点击获取或手动添加模型 → 点「测试连接」确认成功 → 点「保存」即可开始对话（后续也可用扫码导入快速同步多台安卓设备）。',
+            'Fetch or add models under Available Models → tap Test Connection → Save. You can also share configs across Android devices via QR code import.',
+          ),
+        },
+      ],
+      examplePrompts: [
+        l('帮我把这篇长文章提炼成 5 个要点，并标出最关键的数据。', 'Summarize this long article into 5 key takeaways with the main numbers.'),
+        l('用对比表格总结 JSON、YAML 和 TOML 各自的适用场景。', 'Compare JSON, YAML, and TOML in a concise table with best use cases.'),
+      ],
+      tips: [
+        l('RikkaHub 支持扫码导入配置、Claude 提示缓存与自定义余额查询，重度安卓用户非常顺手。', 'RikkaHub supports QR config import, Claude prompt caching, and balance lookup out of the box.'),
+      ],
+      faq: [
+        {
+          question: l('为什么 RikkaHub 填了裸域名报 404？', 'Why does entering the bare domain return 404 in RikkaHub?'),
+          answer: l(
+            'RikkaHub 不会自动拼接 /v1 或 /v1beta。请按协议补全为 /v1（OpenAI / Claude）或 /v1beta（Gemini），且末尾不要加 /。',
+            'RikkaHub does not auto-append /v1 or /v1beta. Include /v1 (OpenAI/Claude) or /v1beta (Gemini) without a trailing slash.',
+          ),
+        },
+        {
+          question: l('iPhone 可以安装 RikkaHub 吗？', 'Is RikkaHub available on iPhone / iOS?'),
+          answer: l(
+            '目前 RikkaHub 仅支持 Android。iPhone / iPad 用户请返回选择 Chatbox、Kelivo 或 Cherry Studio Mobile（苹果生态也可参考 OpenCat）。',
+            'RikkaHub is Android-only. On iOS/iPadOS, pick Chatbox, Kelivo, or Cherry Studio Mobile (or OpenCat for Apple ecosystem users).',
+          ),
+        },
+      ],
+      troubleshooting: [
+        {
+          question: l('地址末尾多打了 / 导致连接报错', 'Trailing slash causes connection errors'),
+          answer: l(
+            '删掉 API Base Url 末尾的 /（确保正好以 /v1 或 /v1beta 结尾）再点击测试连接。',
+            'Remove the trailing slash so API Base Url ends cleanly with /v1 or /v1beta, then test again.',
+          ),
+        },
+      ],
+    },
+    {
+      id: 'cherry-studio-mobile',
+      name: 'Cherry Studio Mobile',
+      vendor: 'Cherry Studio',
+      iconKey: 'cherry-studio',
+      device: 'mobile',
+      openSource: true,
+      statusBadge: l('v0.6.x 迭代中 · 桌面同步', 'v0.6.x · Desktop Sync'),
+      platforms: ['ios', 'android'],
+      platformsLabel: 'iOS · Android',
+      summary: l(
+        'Cherry Studio 官方移动端，适合桌面老用户配对同步配置。',
+        'Official Cherry Studio mobile app—great for syncing from desktop.',
+      ),
+      description: l(
+        '支持在单个自定义服务商里分别配置 OpenAI / Claude / Gemini 协议地址，并支持与电脑端 Cherry Studio 配对同步服务商与模型列表（当前 v0.6.x 快速迭代中）。',
+        'Supports per-protocol endpoints inside one custom provider and pairs with Cherry Studio Desktop to sync providers & models (actively iterating in v0.6.x).',
+      ),
+      cardHighlight: l('支持桌面配对同步 · 单服务商多协议分填 · v0.6.x 迭代中', 'Desktop pairing sync · Multi-protocol provider · v0.6.x iterating'),
+      siteGroupAdvice: l('推荐「智能路由」密钥（一把通配多协议）', 'Smart Routing key across protocols'),
+      defaultProtocol: 'openai',
+      protocols: [
+        {
+          id: 'openai',
+          label: l('OpenAI 兼容', 'OpenAI Compatible'),
+          badge: l('默认推荐', 'Recommended'),
+          recommended: true,
+          apiModeLabel: l('OpenAI 兼容', 'OpenAI Compatible'),
+          baseUrl: v1Base,
+          endpointPath: '/v1/chat/completions',
+          defaultModel: claudeConcreteModel,
+          modelPresets: [claudeDefault, codexDefault, geminiDefault, 'deepseek-v4.1-flash'],
+          siteGroupAdvice: l('推荐「智能路由」或通用 OpenAI 分组', 'Smart Routing or general OpenAI group'),
+          ruleNote: l(`填入 ${v1Base} 即可，切勿手动粘贴 /chat/completions 后缀。`, `Enter ${v1Base} only—do not paste /chat/completions at the end.`),
+        },
+        {
+          id: 'claude',
+          label: l('Claude 原生', 'Claude Native'),
+          badge: l('Anthropic', 'Anthropic'),
+          apiModeLabel: 'Anthropic / Claude',
+          baseUrl: v1Base,
+          endpointPath: '/v1/messages',
+          defaultModel: claudeConcreteModel,
+          modelPresets: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6'],
+          siteGroupAdvice: l('Anthropic 通用分组 / 智能路由（避开仅限 Claude Code 的分组）', 'General Anthropic / Smart Routing (avoid Claude Code-only groups)'),
+          ruleNote: l(`填入 ${v1Base}，勿附加 /messages 路径。`, `Enter ${v1Base} without appending /messages.`),
+        },
+        {
+          id: 'gemini',
+          label: l('Gemini 原生', 'Gemini Native'),
+          badge: l('必填 /v1beta', 'Use /v1beta'),
+          apiModeLabel: 'Gemini',
+          baseUrl: v1BetaBase,
+          endpointPath: '/v1beta/models',
+          defaultModel: geminiModel,
+          modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+          siteGroupAdvice: l('Gemini 分组 / 智能路由', 'Gemini / Smart Routing'),
+          ruleNote: l(`Gemini 协议地址请填写 ${v1BetaBase}（严禁填 /v1）。`, `Set the Gemini endpoint to ${v1BetaBase} (never /v1).`),
+          pitfallNote: l('严禁填 /v1，也不要粘贴具体模型或 :generateContent 后缀。', 'Never enter /v1 or paste a model/:generateContent suffix.'),
+        },
+      ],
+      downloads: [
+        { label: l('iOS App Store 下载', 'iOS App Store'), platform: 'ios', href: 'https://apps.apple.com/app/id6809783714', primary: true },
+        { label: l('Android Releases APK', 'Android Releases APK'), platform: 'android', href: 'https://github.com/CherryHQ/cherry-studio-app/releases/latest', primary: true },
+        { label: l('官网下载页', 'Official Download'), platform: 'web', href: 'https://www.cherry-ai.com/download' },
+      ],
+      officialDocsUrl: 'https://www.cherry-ai.com/download',
+      setupSteps: [
+        {
+          title: l('安装 Cherry Studio Mobile', 'Install Cherry Studio Mobile'),
+          description: l(
+            'iOS 前往 App Store 下载，Android 前往 GitHub Releases 下载 APK。当前移动端处于 v0.6.x 快速迭代期，建议保持更新到最新版本。',
+            'Install from the iOS App Store or Android GitHub Releases. Mobile is actively iterating in v0.6.x—keep it updated to the latest build.',
+          ),
+        },
+        {
+          title: l('方式 A：电脑端配对同步（老用户最省事）', 'Option A: Pair & sync from Cherry Studio Desktop'),
+          description: l(
+            '如果你已在电脑端 Cherry Studio 配好本站，直接打开桌面端同步/配对功能扫码导入，即可把服务商、API 密钥和模型清单一次性同步到手机。',
+            'Already configured on Cherry Studio Desktop? Use desktop pairing/sync to transfer your provider, key, and model list to mobile in one step.',
+          ),
+        },
+        {
+          title: l('方式 B：手机端手动新建自定义服务商', 'Option B: Manually add a custom provider on mobile'),
+          description: l(
+            '打开「设置」→「服务商」→ 新建自定义服务商。单个自定义服务商支持按 4 种协议分别填地址，请切换上方协议标签逐项复制（注意不要粘贴 /chat/completions 后缀）。',
+            'Open Settings → Providers → add a custom provider. One custom provider can hold separate URLs per protocol—copy each field below without /chat/completions.',
+          ),
+          showProtocolParams: true,
+        },
+        {
+          title: l('管理模型并验证连通', 'Manage models & verify connection'),
+          description: l(
+            '在服务商内点击拉取/管理模型，勾选可用模型并点检查连通，回到对话页选中模型即可开始使用。',
+            'Fetch or select permitted models under the provider, run the connection check, and pick a model in chat.',
+          ),
+        },
+      ],
+      examplePrompts: [
+        l('帮我把这两段中文草稿合并成一封简明礼貌的邮件。', 'Merge these two rough notes into one concise, polite email.'),
+      ],
+      tips: [
+        l('Cherry Studio Mobile 当前在 v0.6.x 持续迭代；如果你更看重长期稳定或首次在手机配置，优先推荐 Chatbox 或 Kelivo。', 'Cherry Studio Mobile is actively evolving in v0.6.x; if you want the simplest first-time mobile setup, start with Chatbox or Kelivo.'),
+      ],
+      faq: [
+        {
+          question: l('为什么粘贴了完整 /v1/chat/completions 地址后报错？', 'Why does pasting the full /v1/chat/completions URL fail?'),
+          answer: l(
+            `Cherry Studio 只需要基础前缀（OpenAI / Claude 填 ${v1Base}，Gemini 填 ${v1BetaBase}），请删掉末尾的 /chat/completions 后重试。`,
+            `Cherry Studio expects the base prefix only (${v1Base} for OpenAI/Claude, ${v1BetaBase} for Gemini)—remove /chat/completions.`,
+          ),
+        },
+      ],
+      troubleshooting: [
+        {
+          question: l('桌面同步后手机仍提示 403 或拉不出模型', 'Synced from desktop but still gets 403 or empty models'),
+          answer: l(
+            '确认电脑端导入的那把密钥不是「仅限 Claude Code」分组，且未设置仅限电脑出口的 IP 白名单。',
+            'Verify the synced key is not restricted to a Claude Code-only group or locked to a desktop-only IP allow-list.',
+          ),
+        },
+      ],
+    },
+  ]
+
+  const mobileGlobalFaq: AgentAccordionItem[] = [
+    {
+      question: l('手机上需要安装 CC Switch 吗？', 'Do I need CC Switch on my phone?'),
+      answer: l(
+        '不需要。CC Switch 是给电脑端编程 Agent（Claude Code / Codex / Gemini CLI 等）用的桌面工具；手机上只需安装 Chatbox、Kelivo、RikkaHub 或 Cherry Studio Mobile 等原生聊天 App，把本站 Base URL 与 API 密钥复制进去就能直接聊天。',
+        'No. CC Switch is only for desktop coding agents. On a phone, simply install a native chat app like Chatbox, Kelivo, RikkaHub, or Cherry Studio Mobile and paste your Base URL and API key.',
+      ),
+    },
+    {
+      question: l('Chatbox 的「改善网络兼容性」开关是什么原理？安全吗？', 'What does Chatbox’s "Improve Network Compatibility" switch do? Is it safe?'),
+      answer: l(
+        '在 Chatbox 原生手机 App 中打开「改善网络兼容性」后，请求会改走 Capacitor 原生网络层直接连接本站网关，用来绕过手机 WebView 的跨域（CORS）限制，不会把密钥发给第三方中继服务器。注意：该能力仅原生 App 具备，请勿使用网页版。',
+        'In the native Chatbox mobile app, it routes requests through Capacitor’s native HTTP layer directly to this gateway to bypass WebView CORS—without going through a third-party relay. Always use the native app rather than the web version.',
+      ),
+    },
+    {
+      question: l('为什么 Chatbox 的 Gemini 填裸域名，而 Kelivo / RikkaHub / Cherry Studio 填 /v1beta？', 'Why does Gemini take bare origin in Chatbox but /v1beta in Kelivo, RikkaHub, and Cherry Studio?'),
+      answer: l(
+        '因为客户端拼接逻辑不同：Chatbox 源码（normalizeGeminiHost）会无条件在 Gemini 主机后自动加 /v1beta，手动多写反而会 404；而 Kelivo、RikkaHub 与 Cherry Studio 要求显式填写 /v1beta。唯一共同铁律是：4 款 App 的 Gemini 原生模式都绝对不要填 /v1！',
+        'Client URL builders differ: Chatbox unconditionally appends /v1beta internally, so extra suffixes 404, whereas Kelivo, RikkaHub, and Cherry Studio expect /v1beta explicitly. One universal rule: NEVER enter /v1 for Gemini native in any app.',
+      ),
+    },
+    {
+      question: l('手机 App 测试连接返回 403 或提示 CLAUDE_CODE_ONLY 怎么解决？', 'How do I fix 403 or CLAUDE_CODE_ONLY in mobile apps?'),
+      answer: l(
+        '这说明当前密钥绑定了「仅限 Claude Code 客户端」的专属分组，普通手机聊天 App 无法使用该分组。请在上方密钥条新建一把密钥，选择通用对话分组或开启「智能路由」绑定可用通用分组，再把新密钥复制到手机 App。',
+        'Your key is bound to a group restricted to Claude Code CLI. Create a new key bound to a general group or Smart Routing (without Claude Code-only groups) and paste it into your mobile app.',
+      ),
+    },
+    {
+      question: l('为什么推荐原生手机 App，而不是把密钥填进第三方在线聊天网页？', 'Why use a native mobile app instead of a third-party web chat site?'),
+      answer: l(
+        '原生 App 将 API 密钥保存在手机本地并直接请求本站网关；很多第三方网页版会把请求和密钥先发到对方代理服务器，不仅多一层延迟和风控拦截，还存在密钥泄露风险。',
+        'Native mobile apps keep your API key locally on your device and connect directly to this gateway. Third-party web chat proxies often forward your key through their own servers, adding latency and security risk.',
+      ),
+    },
+    {
+      question: l('苹果全家桶（iPhone / iPad / Mac）还有其他推荐客户端吗？', 'Any other option for Apple ecosystem users (iPhone / iPad / Mac)?'),
+      answer: l(
+        `除了首推的 Chatbox、Kelivo 与 Cherry Studio Mobile，如果你深度使用苹果生态并需要 iCloud 跨设备同步，也可以在 App Store 选用 OpenCat，自定义 OpenAI 兼容填入 ${v1Base} 与本站密钥即可。`,
+        `Alongside Chatbox, Kelivo, and Cherry Studio Mobile, Apple ecosystem users who want iCloud sync can also use OpenCat from the App Store with an OpenAI-compatible custom endpoint (${v1Base}) and your site key.`,
+      ),
+    },
+  ]
+
   return {
     origin,
     v1BaseUrl: v1Base,
+    v1BetaBaseUrl: v1BetaBase,
     ccSwitchUrl,
     ccSwitchRepoUrl: CC_SWITCH_REPO_URL,
     ccSwitchApps: CC_SWITCH_APPS,
@@ -1536,7 +2624,38 @@ export function getAgentSetupCatalog(
     keyConcepts,
     tradeoffs,
     globalTroubleshooting,
+    mobileWorkflowSteps,
+    mobileProtocolMatrix,
+    mobileAgents,
+    mobileGlobalFaq,
   }
+}
+
+export function normalizeDeviceMode(value: unknown): AgentDeviceMode | null {
+  if (typeof value !== 'string') return null
+  const normalized = value.trim().toLowerCase()
+  if (normalized === 'desktop' || normalized === 'mobile') return normalized
+  return null
+}
+
+const MOBILE_UA_RE = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|HarmonyOS/i
+
+export function detectDefaultDeviceMode(): AgentDeviceMode {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return 'desktop'
+  const ua = navigator.userAgent || ''
+  if (MOBILE_UA_RE.test(ua)) return 'mobile'
+  if (typeof window.matchMedia === 'function') {
+    const isNarrow = window.matchMedia('(max-width: 767px)')?.matches === true
+    const isWide = window.matchMedia('(min-width: 768px)')?.matches === true
+    // Only trust matchMedia when complementary queries agree on one side,
+    // ignoring naive test stubs that return the same boolean for every query.
+    if (isNarrow && !isWide) return 'mobile'
+    if (isWide && !isNarrow) return 'desktop'
+  }
+  if (typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth < 768) {
+    return 'mobile'
+  }
+  return 'desktop'
 }
 
 export function resolveAgentGuide(agents: AgentGuide[], agentId: unknown): AgentGuide | null {
@@ -1544,6 +2663,22 @@ export function resolveAgentGuide(agents: AgentGuide[], agentId: unknown): Agent
   const normalized = agentId.trim().toLowerCase()
   if (!normalized) return null
   return agents.find((agent) => agent.id === normalized) ?? null
+}
+
+export function resolveMobileAgentGuide(mobileAgents: MobileAppGuide[], agentId: unknown): MobileAppGuide | null {
+  if (typeof agentId !== 'string') return null
+  const normalized = agentId.trim().toLowerCase()
+  if (!normalized) return null
+  return mobileAgents.find((agent) => agent.id === normalized) ?? null
+}
+
+export function resolveAgentDeviceForId(
+  catalog: Pick<AgentSetupCatalog, 'agents' | 'mobileAgents'>,
+  agentId: unknown,
+): AgentDeviceMode | null {
+  if (resolveMobileAgentGuide(catalog.mobileAgents, agentId)) return 'mobile'
+  if (resolveAgentGuide(catalog.agents, agentId)) return 'desktop'
+  return null
 }
 
 const HOME_AGENT_ORDER = ['claude-code', 'codex', 'gemini-cli', 'grok-build', 'opencode', 'ccswitch-ecosystem'] as const

@@ -116,6 +116,8 @@ func (h *OpsHandler) GetErrorLogs(c *gin.Context) {
 	filter.Owner = strings.TrimSpace(c.Query("error_owner"))
 	filter.Source = strings.TrimSpace(c.Query("error_source"))
 	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
+	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
+	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
 	filter.Query = strings.TrimSpace(c.Query("q"))
 	filter.UserQuery = strings.TrimSpace(c.Query("user_query"))
 	// Model 过滤：admin 走精确匹配（ModelFuzzy 默认 false，保持管理端语义）。
@@ -246,6 +248,8 @@ func (h *OpsHandler) ListRequestErrors(c *gin.Context) {
 	filter.Owner = strings.TrimSpace(c.Query("error_owner"))
 	filter.Source = strings.TrimSpace(c.Query("error_source"))
 	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
+	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
+	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
 	filter.Query = strings.TrimSpace(c.Query("q"))
 	filter.UserQuery = strings.TrimSpace(c.Query("user_query"))
 	// Model 过滤：admin 走精确匹配（ModelFuzzy 默认 false，保持管理端语义）。
@@ -478,6 +482,8 @@ func (h *OpsHandler) ListUpstreamErrors(c *gin.Context) {
 	filter.Owner = "provider"
 	filter.Source = strings.TrimSpace(c.Query("error_source"))
 	filter.RequestID = strings.TrimSpace(c.Query("request_id"))
+	filter.ClientRequestID = strings.TrimSpace(c.Query("client_request_id"))
+	filter.UpstreamRequestID = strings.TrimSpace(c.Query("upstream_request_id"))
 	filter.Query = strings.TrimSpace(c.Query("q"))
 
 	if platform := strings.TrimSpace(c.Query("platform")); platform != "" {
@@ -724,7 +730,7 @@ func parseOpsTimeRange(c *gin.Context, defaultRange string) (time.Time, time.Tim
 	// start/end explicitly provided (even partially)
 	if startStr != "" || endStr != "" {
 		if end.IsZero() {
-			end = time.Now()
+			end = time.Now().UTC().Truncate(time.Minute)
 		}
 		if start.IsZero() {
 			dur, _ := parseOpsDuration(defaultRange)
@@ -749,7 +755,11 @@ func parseOpsTimeRange(c *gin.Context, defaultRange string) (time.Time, time.Tim
 		dur, _ = parseOpsDuration(defaultRange)
 	}
 
-	end = time.Now()
+	step := time.Minute
+	if dur > 24*time.Hour {
+		step = 5 * time.Minute
+	}
+	end = time.Now().UTC().Truncate(step)
 	start = end.Add(-dur)
 	if end.Sub(start) > 30*24*time.Hour {
 		return time.Time{}, time.Time{}, fmt.Errorf("invalid time range: max window is 30 days")

@@ -4,7 +4,7 @@
 # Copy this file to /etc/sub2api/config.yaml and modify as needed
 # 复制此文件到 /etc/sub2api/config.yaml 并根据需要修改
 #
-# Documentation / 文档: https://github.com/Wei-Shaw/sub2api
+# Documentation / 文档: https://github.com/HsMirage/sub2api
 
 # =============================================================================
 # Server Configuration
@@ -333,6 +333,11 @@ gateway:
   # Opt out of OpenAI gateway transport cooldowns (30 seconds for network reachability, 10 minutes for rejected proxy credentials).
   # Env: GATEWAY_DISABLE_OPENAI_TRANSPORT_ERROR_COOLDOWN=true; default false retains protection.
   disable_openai_transport_error_cooldown: false
+  # Non-pool OpenAI capacity-shed 503s (HTTP or pre-output SSE) with Retry-After over 8 seconds.
+  # switch (default) fails over immediately. retry uses the existing same-account retry budget with an 8-second cap per wait.
+  # 非池模式 OpenAI 容量降载 503（HTTP 或 SSE 首次输出前）且 Retry-After 超过 8 秒时的策略。
+  # switch（默认）立即换号。retry 沿用现有同账号重试次数预算，单次最多等待 8 秒。
+  openai_capacity_shed_long_retry_after_policy: switch
   # Grok text Responses first-byte timeout (seconds, 0=disabled; default 120)
   # Grok 文本 Responses 首字节超时时间（秒，0=禁用；默认 120）
   grok_response_header_timeout: 120
@@ -618,9 +623,9 @@ gateway:
     error_rate: 0.95
     min_requests: 20
     cooldown_seconds: 60
-    # 可选：同一账号在窗口内连续再次熔断时，冷却时间按 2 倍递增（上限 max_cooldown_seconds）。默认关闭。
-    backoff_enabled: false
-    max_cooldown_seconds: 300
+    # 同一账号在窗口内连续再次熔断时，冷却时间按 2 倍递增（最多 2^4 倍并封顶 max_cooldown_seconds）。默认开启（封顶 15 分钟）。
+    backoff_enabled: true
+    max_cooldown_seconds: 900
     # 安全阀：同一平台参与统计的账号（含本账号、含 1 分钟内已被熔断的）不少于 valve_min_accounts，
     # 并且没有任何一个健康账号（仍在接流量、样本数达标、自己不满足熔断条件、最近 2 个桶里至少有一次成功）时，
     # 视为本机/网络问题而不是上游问题，不再继续熔断（并打 ERROR 日志）。
@@ -673,9 +678,9 @@ gateway:
   # Max connections per host
   # 每个主机的最大连接数
   max_conns_per_host: 1024
-  # Idle connection timeout (seconds)
-  # 空闲连接超时时间（秒）
-  idle_conn_timeout_seconds: 90
+  # Idle connection timeout (seconds; keep below upstream 60-65s keep-alive)
+  # 空闲连接超时时间（秒，建议小于上游常见的 60-65s keep-alive 阈值）
+  idle_conn_timeout_seconds: 45
   # Upstream client cache settings
   # 上游连接池客户端缓存配置
   # max_upstream_clients: Max cached clients, evicts least recently used when exceeded
@@ -690,6 +695,12 @@ gateway:
   # Stream data interval timeout (seconds), 0=disable
   # 流数据间隔超时（秒），0=禁用
   stream_data_interval_timeout: 180
+  # Non-streaming requests (Anthropic gateway): after the client disconnects, keep waiting
+  # for the upstream response up to this many seconds so usage is still billed; 0=cancel at once.
+  # The upstream response-header wait (response_header_timeout) still applies.
+  # 非流式请求（Anthropic 网关）客户端断开后继续等待上游并照常计费的上限（秒），0=断开即取消；
+  # 等待上游响应头仍受 response_header_timeout 约束。
+  non_stream_client_disconnect_timeout: 1800
   # Stream keepalive interval (seconds), 0=disable
   # 流式 keepalive 间隔（秒），0=禁用
   stream_keepalive_interval: 10
@@ -1423,6 +1434,11 @@ pricing:
   # 覆盖补丁文件（可选，优先级最高）：条目按字段浅合并覆盖目录/回退数据，
   # 字段值为 null 表示删除该字段。模型名须与目录键完全一致。
   # 修改后在下一次哈希检查时按内容哈希自动重载，无需重启。
+  # Explicit nonnegative DeepSeek input/output/cache-read token prices here,
+  # including zero, are final rates and do not receive the official peak multiplier.
+  # Omitted or null fields still use the official defaults and peak/off-peak rules.
+  # DeepSeek 的输入/输出/缓存读单价若在此显式设为非负值（含 0），按该价计费，
+  # 不叠加官方高峰倍率；省略或 null 的字段仍按官方默认价与峰谷规则计费。
   # override_file: "./data/model_pricing_overrides.json"
   # Update interval in hours
   # 更新间隔（小时）

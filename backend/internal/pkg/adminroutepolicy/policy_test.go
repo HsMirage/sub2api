@@ -129,6 +129,10 @@ func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 			t.Fatalf("POST /api/v1/admin/accounts/batch 必须保持 step-up，实际 %+v", write)
 		}
 	}
+	timerBatch, ok := Resolve("POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary")
+	if !ok || timerBatch.Class != ClassSecretFree || timerBatch.Reason != ReasonAccountTimerBatchSummary {
+		t.Fatalf("POST /api/v1/admin/accounts/schedulable-timers/batch-summary 应为 secret_free/%s，实际 %+v ok=%v", ReasonAccountTimerBatchSummary, timerBatch, ok)
+	}
 }
 
 // 凭证可读端点（上游凭证明文回读 / 导出）单独要求 step-up，即使所属资源的
@@ -187,7 +191,6 @@ func TestRedactedResourceReadsAreSecretFreeButWritesAreGated(t *testing.T) {
 		"/api/v1/admin/payment/orders",
 		"/api/v1/admin/backups",
 		"/api/v1/admin/data-management/config",
-		"/api/v1/admin/plugins",
 	}
 	for _, path := range reads {
 		resolved, ok := Resolve("GET", path)
@@ -205,7 +208,6 @@ func TestRedactedResourceReadsAreSecretFreeButWritesAreGated(t *testing.T) {
 		"/api/v1/admin/payment/providers",
 		"/api/v1/admin/backups",
 		"/api/v1/admin/data-management/backups",
-		"/api/v1/admin/plugins/upload",
 	} {
 		resolved, ok := Resolve("POST", path)
 		if !ok {
@@ -484,6 +486,7 @@ func TestLowRiskAdminProbesAreSecretFree(t *testing.T) {
 		{"POST", "/api/v1/admin/proxies/:id/quality-check", ReasonProxyConnectivityTest},
 		{"POST", "/api/v1/admin/accounts/check-mixed-channel", ReasonAccountBindingPreflight},
 		{"POST", "/api/v1/admin/accounts/:id/schedulable-timers/preview", ReasonAccountTimerPreview},
+		{"POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary", ReasonAccountTimerBatchSummary},
 		{"POST", "/api/v1/admin/accounts/:id/ollama-cloud-usage/refresh", ReasonAccountUsageAggregate},
 		// 「模型限制 → 模型白名单」的两个同步按钮：只拉上游模型元数据/一次预览，
 		// 同步仅写 accounts.extra[upstream_models] 模型能力快照（公开元数据）。
@@ -589,8 +592,6 @@ func TestSixHardenedAdminRouteFamiliesRequireStepUpForMutationsOnly(t *testing.T
 	}{
 		{"/api/v1/admin/risk-control", "/api/v1/admin/risk-control/config"},
 		{"/api/v1/admin/prompt-audit", "/api/v1/admin/prompt-audit/config"},
-		{"/api/v1/admin/channel-monitors", "/api/v1/admin/channel-monitors"},
-		{"/api/v1/admin/channel-monitor-templates", "/api/v1/admin/channel-monitor-templates"},
 		{"/api/v1/admin/channels", "/api/v1/admin/channels"},
 		{"/api/v1/admin/security-penalties", "/api/v1/admin/security-penalties/config"},
 	}
@@ -619,5 +620,90 @@ func TestSixHardenedAdminRouteFamiliesRequireStepUpForMutationsOnly(t *testing.T
 		if IsStepUpRequired("GET", f.readPath) {
 			t.Fatalf("GET %s 不应要求 step-up", f.readPath)
 		}
+	}
+}
+
+// 上游 OAuth 凭据家族（openai / gemini / antigravity / grok）的所有变更类操作必须
+// 命中 provider-credential-mutation 并要求 step-up，同时被 SensitiveResourceFor 识别；
+// 对应的只读 GET 保持 secret_free。回归防止前缀尾斜杠导致 pathHasPrefix 失效。
+func TestProviderCredentialMutationsRequireStepUpAndMarkSensitiveResource(t *testing.T) {
+	families := []struct {
+		mutationPaths []string
+		readPath      string
+	}{
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/openai/exchange-code",
+				"/api/v1/admin/openai/refresh-token",
+				"/api/v1/admin/openai/accounts/:id/refresh",
+				"/api/v1/admin/openai/create-from-oauth",
+				"/api/v1/admin/openai/create-from-codex-pat",
+			},
+			readPath: "/api/v1/admin/openai/accounts/:id/quota",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/gemini/oauth/auth-url",
+				"/api/v1/admin/gemini/oauth/exchange-code",
+			},
+			readPath: "/api/v1/admin/gemini/oauth/capabilities",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/antigravity/oauth/auth-url",
+				"/api/v1/admin/antigravity/oauth/exchange-code",
+				"/api/v1/admin/antigravity/oauth/refresh-token",
+			},
+			readPath: "/api/v1/admin/antigravity/oauth/status",
+		},
+		{
+			mutationPaths: []string{
+				"/api/v1/admin/grok/oauth/exchange-code",
+				"/api/v1/admin/grok/oauth/refresh-token",
+				"/api/v1/admin/grok/oauth/sso-token",
+				"/api/v1/admin/grok/oauth/password",
+				"/api/v1/admin/grok/sso-to-oauth",
+				"/api/v1/admin/grok/accounts/:id/refresh",
+			},
+			readPath: "/api/v1/admin/grok/oauth/capabilities",
+		},
+	}
+	for _, f := range families {
+		for _, path := range f.mutationPaths {
+			for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+				resolved, ok := Resolve(method, path)
+				if !ok {
+					t.Fatalf("%s %s 未归类", method, path)
+				}
+				if resolved.Class != ClassStepUpRequired || resolved.Resource != ResourceUpstreamAccounts {
+					t.Fatalf("%s %s 必须要求 step-up（upstream_accounts），实际 %+v", method, path, resolved)
+				}
+				if IsMachineAllowlisted(method, path) {
+					t.Fatalf("%s %s 不得进入机器白名单", method, path)
+				}
+			}
+			res, sensitive := SensitiveResourceFor(path)
+			if !sensitive || res != ResourceUpstreamAccounts {
+				t.Fatalf("SensitiveResourceFor(%s) 应返回 upstream_accounts，实际 %q ok=%v", path, res, sensitive)
+			}
+		}
+		read, ok := Resolve("GET", f.readPath)
+		if !ok || read.Class != ClassSecretFree {
+			t.Fatalf("GET %s 应保持 secret_free，实际 %+v ok=%v", f.readPath, read, ok)
+		}
+	}
+}
+
+func TestGroupAutoPriorityPolicy(t *testing.T) {
+	preview, ok := Resolve("GET", "/api/v1/admin/groups/:id/auto-priority/preview")
+	if !ok || preview.Class != ClassSecretFree {
+		t.Fatalf("GET auto-priority/preview 应为 secret_free，实际 %+v ok=%v", preview, ok)
+	}
+	apply, ok := Resolve("POST", "/api/v1/admin/groups/:id/auto-priority")
+	if !ok || apply.Class != ClassStepUpRequired || apply.Resource != ResourceUpstreamAccounts || apply.Rule != "exact:groups.auto-priority" {
+		t.Fatalf("POST auto-priority 必须要求 step-up（upstream_accounts），实际 %+v ok=%v", apply, ok)
+	}
+	if IsMachineAllowlisted("POST", "/api/v1/admin/groups/:id/auto-priority") {
+		t.Fatal("POST auto-priority 不得进入机器白名单")
 	}
 }

@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -53,6 +55,24 @@ type RateLimitService struct {
 
 	// circuitBreaker 是账号错误率断路器（可选，见 account_circuit_breaker.go）。
 	circuitBreaker *AccountCircuitBreaker
+
+	// Bounded async worker with per-account pending deduplication for
+	// ResetOpenAI403CounterAsync (enabled in production Wire bootstrap).
+	async403Mu          sync.Mutex
+	async403Queue       chan async403ResetTask
+	async403Pending     map[int64]int64
+	async403LastErrorNs map[int64]int64
+	async403DrainDone   chan struct{}
+	async403Started     bool
+	async403Stopped     bool
+	async403WG          sync.WaitGroup
+	async403Dropped     atomic.Uint64
+	async403LastDropNs  atomic.Int64
+}
+
+type async403ResetTask struct {
+	accountID  int64
+	enqueuedAt int64
 }
 
 type AccountRuntimeBlocker interface {
@@ -433,10 +453,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		fableCreditsRequired := s.persistAnthropicFableCreditsRequired(ctx, account, headers, responseBody, firstRequestedModel(requestedModel))
 		// 7d_oi 是 Fable 模型专属的 7d 窗口：只标记模型级限流，账号对其他模型仍可调度。
 		fableLimited := s.persistAnthropicFableWindowLimit(ctx, account, headers)
-		if s.persistAnthropicExhaustedWindowLimit(ctx, account, headers) {
-			return false
-		}
-		if fableCreditsRequired || fableLimited {
+		exhausted := s.persistAnthropicExhaustedWindowLimit(ctx, account, headers)
+		if exhausted || fableCreditsRequired || fableLimited {
+			// 429 也携带最新用量；在窗口限流分支提前返回前保留耗尽时的周额度。
+			s.writePassiveUsageNow(ctx, account.ID, headers)
 			return false
 		}
 	}
@@ -450,12 +470,17 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(responseBody))
-	if isUpstreamRouteNotFound(statusCode, responseBody) {
+	if isUpstreamRouteNotFound(statusCode, responseBody) || isUpstreamCorruptedGzipRequestBody400(statusCode, responseBody) {
 		return false
 	}
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 	if upstreamMsg != "" {
 		upstreamMsg = truncateForLog([]byte(upstreamMsg), 512)
+	}
+	if account.IsBedrock() {
+		if handled, disable := s.handleBedrockUpstreamError(ctx, account, statusCode, upstreamMsg, firstRequestedModel(requestedModel)); handled {
+			return disable
+		}
 	}
 
 	switch statusCode {
@@ -616,7 +641,7 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 		)
 		shouldDisable = s.handle403(ctx, account, upstreamMsg, responseBody)
 	case 429:
-		s.handle429(ctx, account, headers, responseBody)
+		s.handle429(ctx, account, headers, responseBody, requestedModel...)
 		shouldDisable = false
 	case 529:
 		// Handled after pool/custom-code policy gates above.
@@ -1110,12 +1135,14 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 		return true
 	}
 
+	s.recordOpenAI403Timestamp(account.ID)
 	count, err := s.openAI403CounterCache.IncrementOpenAI403Count(ctx, account.ID, openAI403CounterWindowMinutes)
 	if err != nil {
 		slog.Warn("openai_403_increment_failed", "account_id", account.ID, "error", err)
 		s.handleAuthError(ctx, account, msg)
 		return true
 	}
+	s.recordOpenAI403Timestamp(account.ID)
 
 	if count >= openAI403DisableThreshold {
 		msg = fmt.Sprintf("%s | consecutive_403=%d/%d", msg, count, openAI403DisableThreshold)
@@ -1209,7 +1236,7 @@ func (s *RateLimitService) handleCustomErrorCode(ctx context.Context, account *A
 
 // handle429 处理429限流错误
 // 解析响应头获取重置时间，标记账号为限流状态
-func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte) {
+func (s *RateLimitService) handle429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel ...string) {
 	// OpenAI OAuth stays on the same account for the gateway's bounded retry
 	// window. Persisting a rate-limit reset on the first 429 would make the next
 	// retry ineligible and silently turn same-account recovery into a switch.
@@ -1230,6 +1257,15 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 			notifyOpenAIAutoReset(*account.ParentAccountID)
 		}
 		return
+	}
+	if explicitModel := firstRequestedModel(requestedModel); explicitModel != "" {
+		if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, explicitModel, false) {
+			return
+		}
+	} else if ctxModel := tempUnschedulableModel(ctx, nil); ctxModel != "" {
+		if s.handleOpenAIAPIKeyModel429(ctx, account, headers, responseBody, ctxModel, true) {
+			return
+		}
 	}
 	// 国产供应商（kimi/zhipu/deepseek）的 429 走专用可恢复路径：余额不足 → 临时停调，
 	// Coding Plan 窗口耗尽 → 冷却到快照重置点。未命中则继续默认 429 逻辑。
@@ -1347,6 +1383,161 @@ func (s *RateLimitService) handle429(ctx context.Context, account *Account, head
 	s.writeRejectedSessionWindow(ctx, account.ID, windowStart, windowEnd)
 
 	slog.Info("account_rate_limited", "account_id", account.ID, "reset_at", resetAt)
+}
+
+func (s *RateLimitService) handleOpenAIAPIKeyModel429(ctx context.Context, account *Account, headers http.Header, responseBody []byte, requestedModel string, modelAlreadyMapped bool) bool {
+	if account == nil || !account.IsOpenAIApiKey() || !isOpenAIAPIKeyRateLimit429(headers, responseBody) {
+		return false
+	}
+	if !modelAlreadyMapped {
+		requestedModel = modelRateLimitKeyForUpstreamModelNotFound(ctx, account, requestedModel)
+	}
+	requestedModel = strings.TrimSpace(requestedModel)
+	if requestedModel == "" || s.accountRepo == nil {
+		return false
+	}
+
+	now := time.Now()
+	resetAt := openAIAPIKeyRateLimitResetAt(headers, responseBody, now)
+	if resetAt == nil {
+		cooldown, enabled := s.get429FallbackCooldown(ctx, account)
+		if !enabled || cooldown <= 0 {
+			return true
+		}
+		fallback := now.Add(cooldown)
+		resetAt = &fallback
+	}
+	// account_repo 以 time.RFC3339 秒级落库；对含纳秒余数的短冷却向上取整到整秒，
+	// 防止毫秒级冷却（如 100ms）截断回过去导致刚写入即过期，同时保持蓝绿滚动期间旧版读取兼容。
+	if resetAt.Nanosecond() > 0 {
+		rounded := resetAt.Truncate(time.Second).Add(time.Second)
+		resetAt = &rounded
+	}
+	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, requestedModel, *resetAt, openAIAPIKeyRateLimitReason); err != nil {
+		slog.Warn("openai_api_key_model_rate_limit_set_failed", "account_id", account.ID, "model", requestedModel, "error", err)
+	}
+	slog.Info("openai_api_key_model_rate_limited", "account_id", account.ID, "model", requestedModel, "reset_at", *resetAt)
+	return true
+}
+
+func isOpenAIAPIKeyRateLimit429(headers http.Header, responseBody []byte) bool {
+	var errorType, errorCode string
+	if len(responseBody) > 0 {
+		errorType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
+		errorCode = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.code").String()))
+		if errorType == "insufficient_quota" || errorCode == "insufficient_quota" ||
+			errorType == "usage_limit_reached" || errorCode == "usage_limit_reached" {
+			return false
+		}
+	}
+	if headers != nil && (strings.TrimSpace(headers.Get("x-ratelimit-remaining-requests")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-reset-requests")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-remaining-tokens")) != "" ||
+		strings.TrimSpace(headers.Get("x-ratelimit-reset-tokens")) != "") {
+		return true
+	}
+	if len(responseBody) == 0 {
+		return false
+	}
+	return errorType == "requests" || errorType == "tokens" || errorCode == "rate_limit_exceeded"
+}
+
+const maxOpenAIAPIKeyResetSeconds = float64(24 * time.Hour / time.Second)
+
+func openAIAPIKeyRateLimitResetAt(headers http.Header, responseBody []byte, now time.Time) *time.Time {
+	if headers == nil {
+		return nil
+	}
+	var errorType string
+	if len(responseBody) > 0 {
+		errorType = strings.ToLower(strings.TrimSpace(gjson.GetBytes(responseBody, "error.type").String()))
+	}
+	requestsExhausted := openAIHeaderRemainingZero(headers, "x-ratelimit-remaining-requests") || errorType == "requests"
+	tokensExhausted := openAIHeaderRemainingZero(headers, "x-ratelimit-remaining-tokens") || errorType == "tokens"
+
+	switch {
+	case tokensExhausted && !requestsExhausted:
+		for _, header := range []string{"x-ratelimit-reset-tokens", "Retry-After"} {
+			if resetAt := parseOpenAIAPIKeyResetHeader(headers.Get(header), now); resetAt != nil {
+				return resetAt
+			}
+		}
+		return nil
+	case requestsExhausted && !tokensExhausted:
+		for _, header := range []string{"x-ratelimit-reset-requests", "Retry-After"} {
+			if resetAt := parseOpenAIAPIKeyResetHeader(headers.Get(header), now); resetAt != nil {
+				return resetAt
+			}
+		}
+		return nil
+	default:
+		reqReset := parseOpenAIAPIKeyResetHeader(headers.Get("x-ratelimit-reset-requests"), now)
+		tokReset := parseOpenAIAPIKeyResetHeader(headers.Get("x-ratelimit-reset-tokens"), now)
+		if reqReset != nil || tokReset != nil {
+			if reqReset == nil {
+				return tokReset
+			}
+			if tokReset == nil || !tokReset.After(*reqReset) {
+				return reqReset
+			}
+			return tokReset
+		}
+		return parseOpenAIAPIKeyResetHeader(headers.Get("Retry-After"), now)
+	}
+}
+
+func openAIHeaderRemainingZero(headers http.Header, name string) bool {
+	if headers == nil {
+		return false
+	}
+	raw := strings.TrimSpace(headers.Get(name))
+	if raw == "" {
+		return false
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	return err == nil && n <= 0
+}
+
+func parseOpenAIAPIKeyResetHeader(raw string, now time.Time) *time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	maxResetDuration := time.Duration(maxOpenAIAPIKeyResetSeconds) * time.Second
+	if parsedTime, err := http.ParseTime(raw); err == nil {
+		if parsedTime.After(now) && parsedTime.Sub(now) <= maxResetDuration {
+			return &parsedTime
+		}
+		return nil
+	}
+	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(seconds) && !math.IsInf(seconds, 0) && seconds > 0 && seconds <= maxOpenAIAPIKeyResetSeconds {
+		duration := time.Duration(seconds * float64(time.Second))
+		if duration > 0 {
+			resetAt := now.Add(duration)
+			if resetAt.After(now) {
+				return &resetAt
+			}
+		}
+	}
+	if duration := parseOpenAIAPIKeyResetDuration(raw); duration > 0 {
+		resetAt := now.Add(duration)
+		if resetAt.After(now) {
+			return &resetAt
+		}
+	}
+	return nil
+}
+
+func parseOpenAIAPIKeyResetDuration(raw string) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return 0
+	}
+	duration, err := time.ParseDuration(strings.ToLower(raw))
+	if err != nil || duration <= 0 || duration > time.Duration(maxOpenAIAPIKeyResetSeconds)*time.Second {
+		return 0
+	}
+	return duration
 }
 
 func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, account *Account, reason string) {
@@ -1556,7 +1747,40 @@ func (s *RateLimitService) persistAnthropicExhaustedWindowLimit(ctx context.Cont
 const (
 	anthropicFableWindowReason          = "anthropic_7d_oi_window_exhausted"
 	anthropicFableCreditsRequiredReason = "anthropic_fable_credits_required"
+
+	// anthropicFableWindowRecoveredUtilization 是判定 7d_oi 窗口已恢复的用量上限。
+	anthropicFableWindowRecoveredUtilization = 0.95
 )
+
+// recoverAnthropicFableWindowLimit 在上游明确回报 7d_oi 用量已回落到耗尽线以下时，
+// 撤销此前由窗口耗尽写入的 claude-fable-5 模型级限流（仅清单个 scope，不影响 credits_required 或其他模型）。
+func recoverAnthropicFableWindowLimit(ctx context.Context, repo AccountRepository, account *Account, utilization float64) bool {
+	if repo == nil || account == nil || account.ID <= 0 {
+		return false
+	}
+	if utilization < 0 || utilization >= anthropicFableWindowRecoveredUtilization {
+		return false
+	}
+	if !account.isRateLimitActiveForKey(anthropicFableRateLimitKey) {
+		return false
+	}
+	if account.modelRateLimitReason(anthropicFableRateLimitKey) != anthropicFableWindowReason {
+		return false
+	}
+	if err := repo.ClearModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey); err != nil {
+		slog.Warn("anthropic_fable_window_recovery_clear_failed",
+			"account_id", account.ID,
+			"utilization", utilization,
+			"error", err)
+		return false
+	}
+	clearAccountModelRateLimitSnapshot(account, anthropicFableRateLimitKey)
+	slog.Info("anthropic_fable_window_recovered",
+		"account_id", account.ID,
+		"scope", anthropicFableRateLimitKey,
+		"utilization", utilization)
+	return true
+}
 
 // persistAnthropicFableCreditsRequired handles Anthropic's credits_required
 // response for Fable. Although the upstream status is 429, this response only
@@ -1655,10 +1879,6 @@ func (s *RateLimitService) persistAnthropicFableWindowLimit(ctx context.Context,
 	if limit == nil {
 		return false
 	}
-	// 429 响应头本身携带最新的窗口用量（7d_oi utilization=1.0）。限流期内
-	// Fable 请求不再调度到该账号，若不在此处采样，7d F 进度条会冻结在
-	// 限流前的旧值直到窗口重置。之后不会再有响应来补这一次，所以绕过去抖强制写。
-	s.writePassiveUsageNow(ctx, account.ID, headers)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, anthropicFableRateLimitKey, limit.resetAt, limit.reason); err != nil {
 		slog.Warn("anthropic_fable_window_rate_limit_set_failed",
 			"account_id", account.ID,
@@ -2022,6 +2242,8 @@ func (s *RateLimitService) handle529(ctx context.Context, account *Account) {
 func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Account, headers http.Header) {
 	status := headers.Get("anthropic-ratelimit-unified-5h-status")
 	if status == "" {
+		// Ultra 等账号可能仅返回周窗口；不能因缺少 5h 状态而丢弃真实的 7d 用量。
+		s.samplePassiveUsageWithoutFiveHour(ctx, account, headers)
 		return
 	}
 
@@ -2071,9 +2293,11 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 	// 不去抖就是每个响应整行重写两次。
 	id := account.ID
 	writeWindow := s.sessionWindowWrites.Allow(id, newSessionWindowWrite(windowStart, windowEnd, status))
-	// 窗口重置时清除旧的 utilization 和被动采样数据，避免残留上个窗口的数据
+	// 窗口重置时清除上个 5h 窗口的 utilization；周窗口只清除已过期的周读数。
 	clearSamples := writeWindow && windowEnd != nil && needInitWindow
+	var rolloverClears map[string]any
 	if clearSamples {
+		rolloverClears = rolloverPassiveUsageClears(account.Extra, time.Now())
 		// 清空之后的第一次采样必须落库，不能被「和上次差不多」挡掉
 		s.passiveUsageWrites.Forget(id)
 	}
@@ -2095,14 +2319,7 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 		accepted := s.accountWrites.Go(ctx, id, func(ctx context.Context) {
 			// 三步在同一个闭包里按顺序执行：清空必须先于采样写入，否则新采样会被清掉。
 			if clearSamples {
-				_ = s.accountRepo.UpdateExtra(ctx, id, map[string]any{
-					"session_window_utilization":      nil,
-					"passive_usage_7d_utilization":    nil,
-					"passive_usage_7d_reset":          nil,
-					"passive_usage_7d_oi_utilization": nil,
-					"passive_usage_7d_oi_reset":       nil,
-					"passive_usage_sampled_at":        nil,
-				})
+				_ = s.accountRepo.UpdateExtra(ctx, id, rolloverClears)
 			}
 			if writeWindow {
 				if err := s.accountRepo.UpdateSessionWindow(ctx, id, windowStart, windowEnd, status); err != nil {
@@ -2123,12 +2340,69 @@ func (s *RateLimitService) UpdateSessionWindow(ctx context.Context, account *Acc
 		}
 	}
 
+	if hasSample && sample.util7dOI.ok && !isAnthropicWindowRejected(headers, "7d_oi") && !isAnthropicWindowExceeded(headers, "7d_oi") {
+		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, sample.util7dOI.v)
+	}
+
 	// 如果状态为allowed且之前有限流，说明窗口已重置，清除限流状态
 	if status == "allowed" && account.IsRateLimited() {
 		if err := s.ClearRateLimit(ctx, account.ID); err != nil {
 			slog.Warn("rate_limit_clear_failed", "account_id", account.ID, "error", err)
 		}
 	}
+}
+
+// samplePassiveUsageWithoutFiveHour 仅在响应缺少 5h 状态头时采样周窗口用量，并检查 Fable 恢复。
+func (s *RateLimitService) samplePassiveUsageWithoutFiveHour(ctx context.Context, account *Account, headers http.Header) {
+	if s == nil || account == nil {
+		return
+	}
+	sample, hasSample := parsePassiveUsageSample(headers)
+	if !hasSample {
+		return
+	}
+	id := account.ID
+	if s.passiveUsageWrites.Allow(id, sample) {
+		forget := func() { s.passiveUsageWrites.Forget(id) }
+		accepted := s.accountWrites.Go(ctx, id, func(ctx context.Context) {
+			if err := s.accountRepo.UpdateExtra(ctx, id, sample.extraUpdates(time.Now())); err != nil {
+				slog.Warn("passive_usage_update_failed", "account_id", id, "error", err)
+				s.passiveUsageWrites.Forget(id)
+			}
+		}, forget)
+		if !accepted {
+			forget()
+		}
+	}
+	if sample.util7dOI.ok && !isAnthropicWindowRejected(headers, "7d_oi") && !isAnthropicWindowExceeded(headers, "7d_oi") {
+		recoverAnthropicFableWindowLimit(ctx, s.accountRepo, account, sample.util7dOI.v)
+	}
+}
+
+// passiveWeeklyUsageWindows lists the sampled weekly windows as utilization/reset Extra keys.
+var passiveWeeklyUsageWindows = [...][2]string{
+	{"passive_usage_7d_utilization", "passive_usage_7d_reset"},
+	{"passive_usage_7d_oi_utilization", "passive_usage_7d_oi_reset"},
+}
+
+// rolloverPassiveUsageClears returns the Extra updates for a 5h window rollover.
+// The 5h utilization always belongs to the previous window, while weekly
+// readings are kept as long as their own reset timestamp is still in the future.
+func rolloverPassiveUsageClears(extra map[string]any, now time.Time) map[string]any {
+	updates := map[string]any{"session_window_utilization": nil}
+	kept := false
+	for _, keys := range passiveWeeklyUsageWindows {
+		if reset := parseExtraFloat64(extra[keys[1]]); reset > 0 && time.Unix(int64(reset), 0).After(now) {
+			kept = true
+			continue
+		}
+		updates[keys[0]] = nil
+		updates[keys[1]] = nil
+	}
+	if !kept {
+		updates["passive_usage_sampled_at"] = nil
+	}
+	return updates
 }
 
 // writeRejectedSessionWindow 是 429 路径：把库里的会话窗口写成 rejected。与后台异步写入互斥，
@@ -2181,6 +2455,184 @@ func (s *RateLimitService) ClearRateLimit(ctx context.Context, accountID int64) 
 	s.ResetOpenAI403Counter(ctx, accountID)
 	s.notifyAccountSchedulingBlockCleared(accountID)
 	return nil
+}
+
+const (
+	asyncOpenAI403ResetWorkers        = 16
+	asyncOpenAI403ResetQueueSize      = 2048
+	asyncOpenAI403ResetTimeout        = 2 * time.Second
+	asyncOpenAI403DropLogInterval     = 5 * time.Second
+	asyncOpenAI403LastErrorMaxEntries = 4096
+)
+
+func (s *RateLimitService) recordOpenAI403Timestamp(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	now := time.Now().UnixNano()
+	s.async403Mu.Lock()
+	if s.async403LastErrorNs == nil {
+		s.async403LastErrorNs = make(map[int64]int64, 64)
+	}
+	if len(s.async403LastErrorNs) >= asyncOpenAI403LastErrorMaxEntries {
+		cutoff := now - int64(time.Duration(openAI403CounterWindowMinutes)*time.Minute)
+		for id, ts := range s.async403LastErrorNs {
+			if ts < cutoff {
+				delete(s.async403LastErrorNs, id)
+			}
+		}
+		if len(s.async403LastErrorNs) >= asyncOpenAI403LastErrorMaxEntries {
+			clear(s.async403LastErrorNs)
+		}
+	}
+	s.async403LastErrorNs[accountID] = now
+	s.async403Mu.Unlock()
+}
+
+func (s *RateLimitService) processAsync403ResetTask(t async403ResetTask) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			slog.Error("openai_403_async_reset_panic", "account_id", t.accountID, "panic", recovered)
+		}
+	}()
+	s.async403Mu.Lock()
+	latestSuccess := t.enqueuedAt
+	if pendingTs, ok := s.async403Pending[t.accountID]; ok && pendingTs > latestSuccess {
+		latestSuccess = pendingTs
+	}
+	delete(s.async403Pending, t.accountID)
+	lastErr := s.async403LastErrorNs[t.accountID]
+	if lastErr > latestSuccess {
+		s.async403Mu.Unlock()
+		return
+	}
+	if lastErr > 0 {
+		delete(s.async403LastErrorNs, t.accountID)
+	}
+	s.async403Mu.Unlock()
+	resetCtx, cancel := context.WithTimeout(context.Background(), asyncOpenAI403ResetTimeout)
+	s.ResetOpenAI403Counter(resetCtx, t.accountID)
+	cancel()
+}
+
+// EnableAsync403Reset starts the bounded background worker pool that coalesces
+// per-account OpenAI 403 counter resets off the RecordUsage critical path.
+func (s *RateLimitService) EnableAsync403Reset() {
+	if s == nil {
+		return
+	}
+	s.async403Mu.Lock()
+	defer s.async403Mu.Unlock()
+	if s.async403Started || s.async403Stopped {
+		return
+	}
+	q := make(chan async403ResetTask, asyncOpenAI403ResetQueueSize)
+	s.async403Queue = q
+	s.async403Pending = make(map[int64]int64, 128)
+	s.async403DrainDone = make(chan struct{})
+	s.async403Started = true
+	for range asyncOpenAI403ResetWorkers {
+		s.async403WG.Add(1)
+		go func() {
+			defer s.async403WG.Done()
+			for task := range q {
+				s.processAsync403ResetTask(task)
+			}
+		}()
+	}
+}
+
+// StopAsync403Reset drains queued OpenAI 403 resets before Redis closes,
+// bounded by ctx. Concurrent Stop callers all wait on the shared drain channel.
+func (s *RateLimitService) StopAsync403Reset(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.async403Mu.Lock()
+	done := s.async403DrainDone
+	if !s.async403Stopped {
+		s.async403Stopped = true
+		q := s.async403Queue
+		s.async403Queue = nil
+		if q != nil {
+			close(q)
+		}
+		if done != nil {
+			go func() {
+				s.async403WG.Wait()
+				close(done)
+			}()
+		}
+	}
+	s.async403Mu.Unlock()
+
+	if done == nil {
+		return
+	}
+	if ctx == nil {
+		<-done
+		return
+	}
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+func (s *RateLimitService) logAsync403Drop(accountID int64) {
+	s.async403Dropped.Add(1)
+	now := time.Now().UnixNano()
+	last := s.async403LastDropNs.Load()
+	if now-last < int64(asyncOpenAI403DropLogInterval) {
+		return
+	}
+	if !s.async403LastDropNs.CompareAndSwap(last, now) {
+		return
+	}
+	dropped := s.async403Dropped.Swap(0)
+	if dropped > 0 {
+		slog.Warn("openai_403_async_reset_queue_full",
+			"latest_account_id", accountID,
+			"dropped", dropped,
+			"window", asyncOpenAI403DropLogInterval.String(),
+		)
+	}
+}
+
+// ResetOpenAI403CounterAsync queues a deduplicated background reset when async
+// mode is enabled, falling back to synchronous execution in unit tests.
+func (s *RateLimitService) ResetOpenAI403CounterAsync(ctx context.Context, accountID int64) {
+	if s == nil || s.openAI403CounterCache == nil || accountID <= 0 {
+		return
+	}
+	s.async403Mu.Lock()
+	if !s.async403Started {
+		s.async403Mu.Unlock()
+		s.ResetOpenAI403Counter(ctx, accountID)
+		return
+	}
+	if s.async403Stopped || s.async403Queue == nil {
+		s.async403Mu.Unlock()
+		return
+	}
+	now := time.Now().UnixNano()
+	if prevTs, alreadyQueued := s.async403Pending[accountID]; alreadyQueued {
+		if now > prevTs {
+			s.async403Pending[accountID] = now
+		}
+		s.async403Mu.Unlock()
+		return
+	}
+	task := async403ResetTask{accountID: accountID, enqueuedAt: now}
+	select {
+	case s.async403Queue <- task:
+		s.async403Pending[accountID] = now
+		s.async403Mu.Unlock()
+		return
+	default:
+		s.async403Mu.Unlock()
+	}
+	s.logAsync403Drop(accountID)
 }
 
 func (s *RateLimitService) ResetOpenAI403Counter(ctx context.Context, accountID int64) {
@@ -2514,6 +2966,72 @@ func parseRetryAfterResetTime(headers http.Header, now time.Time) *time.Time {
 	return nil
 }
 
+func parseRetryAfterSecondsOrDate(raw string) (time.Duration, bool) {
+	if seconds, err := strconv.ParseFloat(raw, 64); err == nil && seconds > 0 {
+		return time.Duration(seconds * float64(time.Second)), true
+	}
+	if resetAt, err := http.ParseTime(raw); err == nil {
+		if delay := time.Until(resetAt); delay > 0 {
+			return delay, true
+		}
+	}
+	return 0, false
+}
+
+func parseRetryAfterMilliseconds(raw string) (time.Duration, bool) {
+	if millis, err := strconv.ParseFloat(raw, 64); err == nil && millis > 0 {
+		return time.Duration(millis * float64(time.Millisecond)), true
+	}
+	return 0, false
+}
+
+// parseUpstreamRetryAfterDelay extracts the first positive retry delay hint from
+// HTTP headers (Retry-After / Retry-After-Ms) or structured JSON error headers.
+func parseUpstreamRetryAfterDelay(headers http.Header, body []byte) (time.Duration, bool) {
+	if headers != nil {
+		if raw := strings.TrimSpace(headers.Get("Retry-After")); raw != "" {
+			if d, ok := parseRetryAfterSecondsOrDate(raw); ok {
+				return d, true
+			}
+		}
+		if raw := strings.TrimSpace(headers.Get("Retry-After-Ms")); raw != "" {
+			if d, ok := parseRetryAfterMilliseconds(raw); ok {
+				return d, true
+			}
+		}
+	}
+	if len(body) == 0 {
+		return 0, false
+	}
+	for _, spec := range [...]struct {
+		path string
+		ms   bool
+	}{
+		{"error.headers.retry-after", false},
+		{"response.error.headers.retry-after", false},
+		{"error.headers.retry-after-ms", true},
+		{"response.error.headers.retry-after-ms", true},
+	} {
+		raw := strings.TrimSpace(gjson.GetBytes(body, spec.path).String())
+		if raw == "" {
+			continue
+		}
+		var (
+			d  time.Duration
+			ok bool
+		)
+		if spec.ms {
+			d, ok = parseRetryAfterMilliseconds(raw)
+		} else {
+			d, ok = parseRetryAfterSecondsOrDate(raw)
+		}
+		if ok && d > 0 {
+			return d, true
+		}
+	}
+	return 0, false
+}
+
 func parseOpenAIImageTryAgainCooldown(body []byte) time.Duration {
 	if len(body) == 0 {
 		return 0
@@ -2579,6 +3097,16 @@ func (s *RateLimitService) HandleUpstreamModelNotFound(ctx context.Context, acco
 	}
 	if shouldSkipCodexPlanGatedImageModelCooldown(ctx, reason, requestedModel, modelKey) {
 		return true
+	}
+	if account.IsPoolMode() && !account.IsCustomErrorCodesEnabled() {
+		// Pool mode only skips the default cooldown. An explicitly configured
+		// temporary-unschedulable rule still applies, matching HandleUpstreamError.
+		ruleCtx := withTempUnschedulableModel(ctx, []string{requestedModel})
+		if statusCode != http.StatusUnauthorized && s.tryTempUnschedulable(ruleCtx, account, statusCode, responseBody) {
+			return true
+		}
+		slog.Info("upstream_model_not_found_pool_mode_cooldown_skipped", "account_id", account.ID, "model", modelKey, "reason", reason)
+		return false
 	}
 	resetAt := time.Now().Add(cooldown)
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, resetAt, reason); err != nil {

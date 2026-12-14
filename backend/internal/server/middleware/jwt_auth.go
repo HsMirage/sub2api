@@ -164,9 +164,15 @@ func jwtAuthWithPersonalKey(
 			return
 		}
 
+		var subsiteIDCopy *int64
+		if user.SubsiteID != nil && *user.SubsiteID > 0 {
+			id := *user.SubsiteID
+			subsiteIDCopy = &id
+		}
 		c.Set(string(ContextKeyUser), AuthSubject{
 			UserID:      user.ID,
 			Concurrency: user.Concurrency,
+			SubsiteID:   subsiteIDCopy,
 		})
 		c.Set(string(ContextKeyUserRole), user.Role)
 		c.Set(ContextKeyAuthEmail, user.Email)
@@ -184,7 +190,7 @@ func jwtAuthWithPersonalKey(
 func abortSubsiteLoginForbidden(c *gin.Context, err error) {
 	code := strings.TrimSpace(infraerrors.Reason(err))
 	if code == "" {
-		code = "ADMIN_SUBSITE_LOGIN_FORBIDDEN"
+		code = "ACCOUNT_LOGIN_FORBIDDEN"
 	}
 	msg := strings.TrimSpace(infraerrors.Message(err))
 	if msg == "" {

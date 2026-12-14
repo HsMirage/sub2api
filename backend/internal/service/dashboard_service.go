@@ -6,21 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"golang.org/x/sync/singleflight"
 )
 
 const (
 	defaultDashboardStatsFreshTTL = 15 * time.Second
 	defaultDashboardStatsCacheTTL = 30 * time.Second
-	// Dashboard aggregation may scan a large usage history.  Keep this bounded,
-	// but align it with the 180s report-request budget instead of aborting cold
-	// refreshes at the old 30s limit.
-	defaultDashboardStatsRefreshTimeout = 180 * time.Second
+	// Keep cold dashboard refreshes bounded under the interactive report load
+	// budget so a slow scan cannot pin DB connections or stall refreshes.
+	defaultDashboardStatsRefreshTimeout   = 15 * time.Second
+	defaultDashboardManualRefreshCooldown = 2 * time.Second
 )
 
 // ErrDashboardStatsCacheMiss 标记仪表盘缓存未命中。
@@ -44,17 +46,23 @@ type dashboardStatsCacheEntry struct {
 
 // DashboardService 提供管理员仪表盘统计服务。
 type DashboardService struct {
-	usageRepo      UsageLogRepository
-	aggRepo        DashboardAggregationRepository
-	cache          DashboardStatsCache
-	cacheFreshTTL  time.Duration
-	cacheTTL       time.Duration
-	refreshTimeout time.Duration
-	refreshing     int32
-	aggEnabled     bool
-	aggInterval    time.Duration
-	aggLookback    time.Duration
-	aggUsageDays   int
+	usageRepo              UsageLogRepository
+	aggRepo                DashboardAggregationRepository
+	cache                  DashboardStatsCache
+	cacheFreshTTL          time.Duration
+	cacheTTL               time.Duration
+	refreshTimeout         time.Duration
+	manualRefreshCooldown  time.Duration
+	lastManualRefreshMu    sync.RWMutex
+	lastManualRefreshAt    time.Time
+	lastManualRefreshStats *usagestats.DashboardStats
+	cacheGen               atomic.Uint64
+	refreshing             int32
+	statsSF                singleflight.Group
+	aggEnabled             bool
+	aggInterval            time.Duration
+	aggLookback            time.Duration
+	aggUsageDays           int
 }
 
 func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregationRepository, cache DashboardStatsCache, cfg *config.Config) *DashboardService {
@@ -104,16 +112,17 @@ func NewDashboardService(usageRepo UsageLogRepository, aggRepo DashboardAggregat
 		}
 	}
 	return &DashboardService{
-		usageRepo:      usageRepo,
-		aggRepo:        aggRepo,
-		cache:          cache,
-		cacheFreshTTL:  freshTTL,
-		cacheTTL:       cacheTTL,
-		refreshTimeout: refreshTimeout,
-		aggEnabled:     aggEnabled,
-		aggInterval:    aggInterval,
-		aggLookback:    aggLookback,
-		aggUsageDays:   aggUsageDays,
+		usageRepo:             usageRepo,
+		aggRepo:               aggRepo,
+		cache:                 cache,
+		cacheFreshTTL:         freshTTL,
+		cacheTTL:              cacheTTL,
+		refreshTimeout:        refreshTimeout,
+		manualRefreshCooldown: defaultDashboardManualRefreshCooldown,
+		aggEnabled:            aggEnabled,
+		aggInterval:           aggInterval,
+		aggLookback:           aggLookback,
+		aggUsageDays:          aggUsageDays,
 	}
 }
 
@@ -132,11 +141,128 @@ func (s *DashboardService) GetDashboardStats(ctx context.Context) (*usagestats.D
 		}
 	}
 
-	stats, err := s.refreshDashboardStats(ctx)
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", err)
+		}
+	}
+	res, err, _ := s.statsSF.Do("dashboard-stats-load", func() (any, error) {
+		base := context.Background()
+		if ctx != nil {
+			base = context.WithoutCancel(ctx)
+		}
+		timeout := s.refreshTimeout
+		if timeout <= 0 {
+			timeout = defaultDashboardStatsRefreshTimeout
+		}
+		loadCtx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		return s.refreshDashboardStats(loadCtx)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("get dashboard stats: %w", err)
 	}
-	return stats, nil
+	stats, ok := res.(*usagestats.DashboardStats)
+	if !ok {
+		return nil, errors.New("get dashboard stats: unexpected response type")
+	}
+	if stats == nil {
+		return nil, nil
+	}
+	copied := *stats
+	return &copied, nil
+}
+
+// InvalidateDashboardStatsCache clears cached dashboard overview counts so
+// admin entity mutations (such as deleting, creating, or toggling accounts or
+// users) are reflected immediately on subsequent reads across all replicas.
+func (s *DashboardService) InvalidateDashboardStatsCache(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.cacheGen.Add(1)
+	s.lastManualRefreshMu.Lock()
+	s.lastManualRefreshStats = nil
+	s.lastManualRefreshAt = time.Time{}
+	s.lastManualRefreshMu.Unlock()
+	if s.cache == nil {
+		return
+	}
+	cacheCtx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
+	defer cancel()
+	if err := s.cache.DeleteDashboardStats(cacheCtx); err != nil {
+		logger.LegacyPrintf("service.dashboard", "[Dashboard] 仪表盘缓存主动失效失败: %v", err)
+	}
+}
+
+func (s *DashboardService) recentManualRefreshStats() (*usagestats.DashboardStats, bool) {
+	if s.manualRefreshCooldown <= 0 {
+		return nil, false
+	}
+	s.lastManualRefreshMu.RLock()
+	refreshedAt := s.lastManualRefreshAt
+	lastStats := s.lastManualRefreshStats
+	s.lastManualRefreshMu.RUnlock()
+	if lastStats == nil || time.Since(refreshedAt) >= s.manualRefreshCooldown {
+		return nil, false
+	}
+	copied := *lastStats
+	s.refreshAggregationStaleness(&copied)
+	return &copied, true
+}
+
+// RefreshDashboardStats bypasses the dashboard stats cache and loads fresh
+// statistics while coalescing concurrent refreshes via singleflight and a
+// short manual-refresh cooldown to protect PostgreSQL from rapid clicks.
+func (s *DashboardService) RefreshDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", err)
+		}
+	}
+	if cached, ok := s.recentManualRefreshStats(); ok {
+		return cached, nil
+	}
+	res, err, _ := s.statsSF.Do("dashboard-stats-refresh", func() (any, error) {
+		if cached, ok := s.recentManualRefreshStats(); ok {
+			return cached, nil
+		}
+		base := context.Background()
+		if ctx != nil {
+			base = context.WithoutCancel(ctx)
+		}
+		timeout := s.refreshTimeout
+		if timeout <= 0 {
+			timeout = defaultDashboardStatsRefreshTimeout
+		}
+		startGen := s.cacheGen.Load()
+		loadCtx, cancel := context.WithTimeout(base, timeout)
+		defer cancel()
+		stats, loadErr := s.refreshDashboardStats(loadCtx)
+		if loadErr != nil {
+			return nil, fmt.Errorf("get dashboard stats: %w", loadErr)
+		}
+		if stats != nil && s.cacheGen.Load() == startGen {
+			copied := *stats
+			s.lastManualRefreshMu.Lock()
+			s.lastManualRefreshStats = &copied
+			s.lastManualRefreshAt = time.Now()
+			s.lastManualRefreshMu.Unlock()
+		}
+		return stats, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	stats, ok := res.(*usagestats.DashboardStats)
+	if !ok {
+		return nil, errors.New("get dashboard stats: unexpected response type")
+	}
+	if stats == nil {
+		return nil, nil
+	}
+	copied := *stats
+	return &copied, nil
 }
 
 func (s *DashboardService) GetUsageTrendWithFilters(ctx context.Context, startTime, endTime time.Time, granularity string, userID, apiKeyID, accountID, groupID int64, model string, requestType *int16, stream *bool, billingType *int8) ([]usagestats.TrendDataPoint, error) {
@@ -271,14 +397,17 @@ func (s *DashboardService) getCachedDashboardStats(ctx context.Context) (*usages
 }
 
 func (s *DashboardService) refreshDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error) {
+	startGen := s.cacheGen.Load()
 	stats, err := s.fetchDashboardStats(ctx)
 	if err != nil {
 		return nil, err
 	}
 	s.applyAggregationStatus(ctx, stats)
-	cacheCtx, cancel := s.cacheOperationContext()
-	defer cancel()
-	s.saveDashboardStatsCache(cacheCtx, stats)
+	if s.cacheGen.Load() == startGen {
+		cacheCtx, cancel := s.cacheOperationContext()
+		defer cancel()
+		s.saveDashboardStatsCache(cacheCtx, stats)
+	}
 	return stats, nil
 }
 
@@ -293,6 +422,7 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 	go func() {
 		defer atomic.StoreInt32(&s.refreshing, 0)
 
+		startGen := s.cacheGen.Load()
 		ctx, cancel := context.WithTimeout(context.Background(), s.refreshTimeout)
 		defer cancel()
 
@@ -302,9 +432,11 @@ func (s *DashboardService) refreshDashboardStatsAsync() {
 			return
 		}
 		s.applyAggregationStatus(ctx, stats)
-		cacheCtx, cancel := s.cacheOperationContext()
-		defer cancel()
-		s.saveDashboardStatsCache(cacheCtx, stats)
+		if s.cacheGen.Load() == startGen {
+			cacheCtx, cancel := s.cacheOperationContext()
+			defer cancel()
+			s.saveDashboardStatsCache(cacheCtx, stats)
+		}
 	}()
 }
 

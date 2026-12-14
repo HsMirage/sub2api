@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -23,12 +24,7 @@ import (
 const (
 	subsiteMaxRedeemBatchCount    = 100
 	subsiteMaxGroupBatchSize      = 500
-	subsiteTempPasswordLength     = 16
 	subsiteRedeemCodeAlphabet     = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	subsiteTempUpperAlphabet      = "ABCDEFGHJKLMNPQRSTUVWXYZ"
-	subsiteTempLowerAlphabet      = "abcdefghjkmnpqrstuvwxyz"
-	subsiteTempDigitAlphabet      = "23456789"
-	subsiteTempSymbolAlphabet     = "!@#$%^&*-_=+"
 	subsiteClosePolicyFallback    = "fallback_main_standard"
 	subsiteClosePolicyKeepDisable = "keep_disabled"
 )
@@ -52,6 +48,29 @@ type SubsiteConsoleService struct {
 	accountRepo              AccountRepository
 	groupRepo                GroupRepository
 	schedulerSnapshot        *SchedulerSnapshotService
+	accountTestSvc           *AccountTestService
+	upstreamBillingProbeSvc  *UpstreamBillingProbeService
+	rateLimitSvc             *RateLimitService
+	concurrencySvc           SubsiteAccountLoadReader
+	paymentSvc               SubsitePaymentRefundService
+}
+
+// SetConcurrencyService attaches the live concurrency reader used to enrich
+// subsite self-operated account lists with current_concurrency.
+func (s *SubsiteConsoleService) SetConcurrencyService(svc SubsiteAccountLoadReader) {
+	if s == nil {
+		return
+	}
+	s.concurrencySvc = svc
+}
+
+// SetPaymentService attaches the platform PaymentService for subsite-scoped
+// order detail audit inspection and idempotent refund/clawback execution.
+func (s *SubsiteConsoleService) SetPaymentService(svc SubsitePaymentRefundService) {
+	if s == nil {
+		return
+	}
+	s.paymentSvc = svc
 }
 
 // SetSelfOperatedDeps attaches repositories and scheduler snapshot invalidation
@@ -67,6 +86,30 @@ func (s *SubsiteConsoleService) SetSelfOperatedDeps(
 	s.accountRepo = accountRepo
 	s.groupRepo = groupRepo
 	s.schedulerSnapshot = schedulerSnapshot
+}
+
+// SetSelfOperatedR4Deps attaches account connectivity/model testing, upstream
+// billing probe, and rate-limit recovery services for R4 self-operated endpoints.
+func (s *SubsiteConsoleService) SetSelfOperatedR4Deps(
+	accountTestSvc *AccountTestService,
+	upstreamBillingProbeSvc *UpstreamBillingProbeService,
+	rateLimitSvc *RateLimitService,
+) {
+	if s == nil {
+		return
+	}
+	s.accountTestSvc = accountTestSvc
+	s.upstreamBillingProbeSvc = upstreamBillingProbeSvc
+	s.rateLimitSvc = rateLimitSvc
+}
+
+// UpstreamBillingProbeService exposes the attached UpstreamBillingProbeService
+// for read-only self-operated channel upstream pricing sync.
+func (s *SubsiteConsoleService) UpstreamBillingProbeService() *UpstreamBillingProbeService {
+	if s == nil {
+		return nil
+	}
+	return s.upstreamBillingProbeSvc
 }
 
 func NewSubsiteConsoleService(
@@ -158,6 +201,9 @@ var subsiteAuditForbiddenKeys = map[string]struct{}{
 	"access_token":     {},
 	"private_key":      {},
 	"verify_token_raw": {},
+	"verify_code":      {},
+	"email_code":       {},
+	"admin_note":       {},
 }
 
 func sanitizeSubsiteAuditDetail(in map[string]any) map[string]any {
@@ -405,18 +451,108 @@ func (s *SubsiteConsoleService) CheckOwnerDomainHTTPS(ctx context.Context, subsi
 // --- Owner Group Pricing ---
 
 type SubsiteOwnerGroupView struct {
-	GroupID             int64
-	GroupName           string
-	Platform            string
-	FloorRateMultiplier float64
-	MaxRateMultiplier   float64
-	RateMultiplier      float64
-	Enabled             bool
-	Configured          bool
-	DisplayName         string
-	Description         string
-	SortOrder           int
-	UpdatedAt           *time.Time
+	GroupID                        int64
+	GroupName                      string
+	GroupDescription               string
+	Platform                       string
+	FloorRateMultiplier            float64
+	BaseFloorRateMultiplier        float64
+	OwnerDiscountRateMultiplier    *float64
+	MaxRateMultiplier              float64
+	RateMultiplier                 float64
+	Enabled                        bool
+	Configured                     bool
+	DisplayName                    string
+	Description                    string
+	HideDescription                bool
+	SortOrder                      int
+	GroupAllowImageGeneration      bool
+	GroupAllowBatchImageGeneration bool
+	GroupImageRateIndependent      bool
+	GroupImageRateMultiplier       float64
+	ImageFloorRateMultiplier       float64
+	GroupImagePrice1K              *float64
+	GroupImagePrice2K              *float64
+	GroupImagePrice4K              *float64
+	AllowImageGeneration           *bool
+	EffectiveAllowImageGeneration  bool
+	ImageRateMultiplier            *float64
+	EffectiveImageRateMultiplier   float64
+	DisabledModels                 []string
+	UpdatedAt                      *time.Time
+}
+
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+
+func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupConfig, ownerPersonalRate *float64) SubsiteOwnerGroupView {
+	baseFloor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
+	ownerDiscount := activeOwnerDiscountRate(baseFloor, ownerPersonalRate)
+	floor := ComputeSubsiteFloorRateWithOwnerDiscount(dg.RateMultiplier, dg.SubsiteMinRateMultiplier, ownerPersonalRate)
+	imageFloor := ComputeSubsiteImageFloorRateWithOwnerDiscount(dg.RateMultiplier, dg.SubsiteMinRateMultiplier, ownerPersonalRate, dg.ImageRateIndependent, dg.ImageRateMultiplier)
+	item := SubsiteOwnerGroupView{
+		GroupID:                        dg.ID,
+		GroupName:                      dg.Name,
+		GroupDescription:               dg.Description,
+		Platform:                       dg.Platform,
+		FloorRateMultiplier:            floor,
+		BaseFloorRateMultiplier:        baseFloor,
+		OwnerDiscountRateMultiplier:    ownerDiscount,
+		MaxRateMultiplier:              0,
+		RateMultiplier:                 floor,
+		Enabled:                        false,
+		DisplayName:                    dg.Name,
+		Description:                    "",
+		HideDescription:                false,
+		SortOrder:                      0,
+		GroupAllowImageGeneration:      dg.AllowImageGeneration,
+		GroupAllowBatchImageGeneration: dg.AllowBatchImageGeneration,
+		GroupImageRateIndependent:      dg.ImageRateIndependent,
+		GroupImageRateMultiplier:       dg.ImageRateMultiplier,
+		ImageFloorRateMultiplier:       imageFloor,
+		GroupImagePrice1K:              cloneFloat64Ptr(dg.ImagePrice1K),
+		GroupImagePrice2K:              cloneFloat64Ptr(dg.ImagePrice2K),
+		GroupImagePrice4K:              cloneFloat64Ptr(dg.ImagePrice4K),
+		EffectiveAllowImageGeneration:  dg.AllowImageGeneration,
+	}
+	if cfg != nil {
+		item.Enabled = cfg.Enabled
+		item.Configured = true
+		if strings.TrimSpace(cfg.DisplayName) != "" {
+			item.DisplayName = cfg.DisplayName
+		}
+		item.Description = cfg.Description
+		item.HideDescription = cfg.HideDescription
+		item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
+		item.SortOrder = cfg.SortOrder
+		item.AllowImageGeneration = cloneBoolPtr(cfg.AllowImageGeneration)
+		if !dg.AllowImageGeneration || (cfg.AllowImageGeneration != nil && !*cfg.AllowImageGeneration) {
+			item.EffectiveAllowImageGeneration = false
+		}
+		if cfg.ImageRateMultiplier != nil && !math.IsNaN(*cfg.ImageRateMultiplier) && !math.IsInf(*cfg.ImageRateMultiplier, 0) && *cfg.ImageRateMultiplier > 0 {
+			raw := *cfg.ImageRateMultiplier
+			item.ImageRateMultiplier = &raw
+		}
+		item.DisabledModels = cloneStringSlice(cfg.DisabledModels)
+		updatedAt := cfg.UpdatedAt
+		if updatedAt.IsZero() {
+			updatedAt = time.Now().UTC()
+		}
+		item.UpdatedAt = &updatedAt
+	}
+	if item.ImageRateMultiplier != nil {
+		item.EffectiveImageRateMultiplier = ComputeSubsiteEffectiveRate(imageFloor, *item.ImageRateMultiplier, 0)
+	} else if dg.ImageRateIndependent {
+		item.EffectiveImageRateMultiplier = dg.ImageRateMultiplier
+	} else {
+		item.EffectiveImageRateMultiplier = item.RateMultiplier
+	}
+	return item
 }
 
 // listOwnerAuthorizedDistributableGroups returns active distributable groups visible
@@ -484,6 +620,34 @@ func (s *SubsiteConsoleService) listOwnerAuthorizedDistributableGroups(ctx conte
 	return filtered, nil
 }
 
+// loadOwnerPersonalGroupRates loads the subsite owner's personal group rate
+// multipliers from user_group_rate_multipliers for discount-only wholesale floor
+// calculation. Fails closed on DB errors when the repository supports reading them.
+func (s *SubsiteConsoleService) loadOwnerPersonalGroupRates(ctx context.Context, subsite *Subsite) (map[int64]float64, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil || subsite.OwnerUserID <= 0 {
+		return nil, nil
+	}
+	rateReader, ok := repo.(subsiteOwnerGroupRatesReader)
+	if !ok {
+		return nil, nil
+	}
+	rawRates, err := rateReader.GetUserGroupRateMultipliers(ctx, subsite.OwnerUserID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rawRates) == 0 {
+		return nil, nil
+	}
+	out := make(map[int64]float64, len(rawRates))
+	for gid, rate := range rawRates {
+		if gid > 0 && !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate > 0 {
+			out[gid] = rate
+		}
+	}
+	return out, nil
+}
+
 func filterSubsiteUserSummaryAuthorizedGroups(u *SubsiteUserSummary, authorizedSet map[int64]struct{}) {
 	if u == nil {
 		return
@@ -508,8 +672,164 @@ func filterSubsiteUserSummaryAuthorizedGroups(u *SubsiteUserSummary, authorizedS
 	}
 }
 
+type subsiteOwnerAssignableGroup struct {
+	ID                       int64
+	Name                     string
+	Description              string
+	Platform                 string
+	RateMultiplier           float64
+	SubsiteMinRateMultiplier *float64
+	IsExclusive              bool
+	IsSelfOperated           bool
+}
+
+// SubsiteAssignableGroupView describes a group a subsite owner may assign to
+// downstream users (allowed_groups allowlist or L2 per-user rate override),
+// combining authorized distributable groups and active self-operated groups.
+type SubsiteAssignableGroupView struct {
+	GroupID                     int64    `json:"group_id"`
+	GroupName                   string   `json:"group_name"`
+	DisplayName                 string   `json:"display_name"`
+	Platform                    string   `json:"platform"`
+	FloorRateMultiplier         float64  `json:"floor_rate_multiplier"`
+	BaseFloorRateMultiplier     float64  `json:"base_floor_rate_multiplier,omitempty"`
+	OwnerDiscountRateMultiplier *float64 `json:"owner_discount_rate_multiplier,omitempty"`
+	RateMultiplier              float64  `json:"rate_multiplier"`
+	Enabled                     bool     `json:"enabled"`
+	IsSelfOperated              bool     `json:"is_self_operated"`
+}
+
+// listOwnerAssignableGroups returns the union of authorized platform distributable
+// groups and active self-operated groups owned by subsite.ID. It deliberately keeps
+// ListDistributableGroups untouched so wholesale pricing/caches stay isolated.
+func (s *SubsiteConsoleService) listOwnerAssignableGroups(ctx context.Context, subsite *Subsite) ([]subsiteOwnerAssignableGroup, error) {
+	if s == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]subsiteOwnerAssignableGroup, 0, len(distGroups))
+	seen := make(map[int64]struct{}, len(distGroups))
+	for _, dg := range distGroups {
+		if dg.ID <= 0 {
+			continue
+		}
+		if _, dup := seen[dg.ID]; dup {
+			continue
+		}
+		seen[dg.ID] = struct{}{}
+		out = append(out, subsiteOwnerAssignableGroup{
+			ID:                       dg.ID,
+			Name:                     dg.Name,
+			Description:              dg.Description,
+			Platform:                 dg.Platform,
+			RateMultiplier:           dg.RateMultiplier,
+			SubsiteMinRateMultiplier: dg.SubsiteMinRateMultiplier,
+			IsExclusive:              dg.IsExclusive,
+			IsSelfOperated:           false,
+		})
+	}
+	if scoped := s.scopedGroupRepo(); scoped != nil {
+		selfGroups, sErr := scoped.ListSelfOperatedActiveBySubsite(ctx, subsite.ID)
+		if sErr != nil {
+			return nil, sErr
+		}
+		for i := range selfGroups {
+			g := selfGroups[i]
+			if g.ID <= 0 || g.SubsiteID == nil || *g.SubsiteID != subsite.ID {
+				continue
+			}
+			if g.Status != StatusActive || g.IsSubscriptionType() {
+				continue
+			}
+			if _, dup := seen[g.ID]; dup {
+				continue
+			}
+			seen[g.ID] = struct{}{}
+			out = append(out, subsiteOwnerAssignableGroup{
+				ID:             g.ID,
+				Name:           g.Name,
+				Description:    g.Description,
+				Platform:       g.Platform,
+				RateMultiplier: g.RateMultiplier,
+				IsExclusive:    g.IsExclusive,
+				IsSelfOperated: true,
+			})
+		}
+	}
+	return out, nil
+}
+
+// ListOwnerAssignableGroups returns owner-facing group options for downstream user
+// allowlists and L2 user-specific rates (distributable + active self-operated groups).
+func (s *SubsiteConsoleService) ListOwnerAssignableGroups(ctx context.Context, subsite *Subsite) ([]SubsiteAssignableGroupView, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	assignable, err := s.listOwnerAssignableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	configs, err := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+	if err != nil {
+		return nil, err
+	}
+	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	cfgByGroup := make(map[int64]SubsiteGroupConfig, len(configs))
+	for _, cfg := range configs {
+		cfgByGroup[cfg.GroupID] = cfg
+	}
+
+	out := make([]SubsiteAssignableGroupView, 0, len(assignable))
+	for _, ag := range assignable {
+		if ag.IsSelfOperated {
+			out = append(out, SubsiteAssignableGroupView{
+				GroupID:             ag.ID,
+				GroupName:           ag.Name,
+				DisplayName:         ag.Name,
+				Platform:            ag.Platform,
+				FloorRateMultiplier: 0,
+				RateMultiplier:      ag.RateMultiplier,
+				Enabled:             true,
+				IsSelfOperated:      true,
+			})
+			continue
+		}
+		ownerRate := ownerPersonalRatePtr(ownerRates, ag.ID)
+		baseFloor := ComputeSubsiteFloorRate(ag.RateMultiplier, ag.SubsiteMinRateMultiplier)
+		floor := ComputeSubsiteFloorRateWithOwnerDiscount(ag.RateMultiplier, ag.SubsiteMinRateMultiplier, ownerRate)
+		item := SubsiteAssignableGroupView{
+			GroupID:                     ag.ID,
+			GroupName:                   ag.Name,
+			DisplayName:                 ag.Name,
+			Platform:                    ag.Platform,
+			FloorRateMultiplier:         floor,
+			BaseFloorRateMultiplier:     baseFloor,
+			OwnerDiscountRateMultiplier: activeOwnerDiscountRate(baseFloor, ownerRate),
+			RateMultiplier:              floor,
+			Enabled:                     false,
+			IsSelfOperated:              false,
+		}
+		if cfg, ok := cfgByGroup[ag.ID]; ok {
+			item.Enabled = cfg.Enabled
+			if strings.TrimSpace(cfg.DisplayName) != "" {
+				item.DisplayName = cfg.DisplayName
+			}
+			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
 func (s *SubsiteConsoleService) ownerAuthorizedGroupIDSet(ctx context.Context, subsite *Subsite) (map[int64]struct{}, error) {
-	groups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	groups, err := s.listOwnerAssignableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
@@ -569,6 +889,10 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 	if err != nil {
 		return nil, err
 	}
+	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
 	cfgByGroup := make(map[int64]SubsiteGroupConfig, len(configs))
 	for _, cfg := range configs {
 		cfgByGroup[cfg.GroupID] = cfg
@@ -576,51 +900,53 @@ func (s *SubsiteConsoleService) ListOwnerGroups(ctx context.Context, subsite *Su
 
 	out := make([]SubsiteOwnerGroupView, 0, len(distGroups))
 	for _, dg := range distGroups {
-		floor := ComputeSubsiteFloorRate(dg.RateMultiplier, dg.SubsiteMinRateMultiplier)
-		item := SubsiteOwnerGroupView{
-			GroupID:             dg.ID,
-			GroupName:           dg.Name,
-			Platform:            dg.Platform,
-			FloorRateMultiplier: floor,
-			MaxRateMultiplier:   0,
-			RateMultiplier:      floor,
-			Enabled:             false,
-			DisplayName:         dg.Name,
-			Description:         "",
-			SortOrder:           0,
-		}
+		var cfgPtr *SubsiteGroupConfig
 		if cfg, ok := cfgByGroup[dg.ID]; ok {
-			item.Enabled = cfg.Enabled
-			item.Configured = true
-			if strings.TrimSpace(cfg.DisplayName) != "" {
-				item.DisplayName = cfg.DisplayName
-			}
-			item.Description = cfg.Description
-			item.RateMultiplier = ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0)
-			item.SortOrder = cfg.SortOrder
-			t := cfg.UpdatedAt
-			item.UpdatedAt = &t
+			copied := cfg
+			cfgPtr = &copied
 		}
-		out = append(out, item)
+		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr, ownerPersonalRatePtr(ownerRates, dg.ID)))
 	}
 	return out, nil
 }
 
 type SubsiteOwnerGroupUpdateInput struct {
-	Enabled        bool
-	DisplayName    string
-	Description    string
-	RateMultiplier float64
-	SortOrder      int
+	Enabled                 bool
+	DisplayName             string
+	Description             string
+	DescriptionPatch        *string
+	HideDescription         *bool
+	RateMultiplier          float64
+	AllowImageGenerationSet bool
+	AllowImageGeneration    *bool
+	ImageRateMultiplierSet  bool
+	ImageRateMultiplier     *float64
+	DisabledModelsSet       bool
+	DisabledModels          []string
+	SortOrder               int
+}
+
+type SubsiteOwnerGroupDisplayInput struct {
+	DisplayName     *string
+	Description     *string
+	HideDescription *bool
 }
 
 type SubsiteOwnerGroupBatchUpdateItem struct {
-	GroupID        int64
-	Enabled        bool
-	DisplayName    string
-	Description    string
-	RateMultiplier float64
-	SortOrder      int
+	GroupID                 int64
+	Enabled                 bool
+	DisplayName             string
+	Description             string
+	DescriptionPatch        *string
+	HideDescription         *bool
+	RateMultiplier          float64
+	AllowImageGenerationSet bool
+	AllowImageGeneration    *bool
+	ImageRateMultiplierSet  bool
+	ImageRateMultiplier     *float64
+	DisabledModelsSet       bool
+	DisabledModels          []string
+	SortOrder               int
 }
 
 type SubsiteDistributableGroupBatchUpdateItem struct {
@@ -634,8 +960,207 @@ type subsiteBatchGroupRepository interface {
 	BatchUpdateGroupSubsiteDistribution(ctx context.Context, items []SubsiteDistributableGroupBatchUpdateItem) error
 }
 
-type subsiteGroupDisplayNameRepository interface {
-	UpsertGroupDisplayName(ctx context.Context, subsiteID, groupID int64, displayName string, defaultRateMultiplier float64) (*SubsiteGroupConfig, error)
+func resolveOwnerGroupDescriptionFields(descPatch *string, legacyDesc string, hidePatch *bool, existing *SubsiteGroupConfig) (string, bool) {
+	desc := ""
+	hide := false
+	if existing != nil {
+		desc = existing.Description
+		hide = existing.HideDescription
+	}
+	hasExplicitDesc := false
+	if descPatch != nil {
+		desc = SanitizeSubsitePlainText(*descPatch, 500)
+		hasExplicitDesc = true
+	} else if legacyDesc != "" {
+		desc = SanitizeSubsitePlainText(legacyDesc, 500)
+		hasExplicitDesc = true
+	}
+	if hidePatch != nil {
+		hide = *hidePatch
+	} else if hasExplicitDesc && desc != "" {
+		hide = false
+	}
+	return desc, hide
+}
+
+func resolveOwnerGroupImageFields(
+	target SubsiteDistributableGroup,
+	ownerPersonalRate *float64,
+	allowSet bool,
+	allowVal *bool,
+	rateSet bool,
+	rateVal *float64,
+	existing *SubsiteGroupConfig,
+) (*bool, *float64, error) {
+	var resolvedAllow *bool
+	var resolvedRate *float64
+	if existing != nil {
+		resolvedAllow = cloneBoolPtr(existing.AllowImageGeneration)
+		resolvedRate = cloneFloat64Ptr(existing.ImageRateMultiplier)
+	}
+	if allowSet {
+		if allowVal == nil {
+			resolvedAllow = nil
+		} else {
+			if *allowVal && !target.AllowImageGeneration {
+				return nil, nil, infraerrors.BadRequest("SUBSITE_IMAGE_GENERATION_NOT_SUPPORTED", "image generation is disabled on the main-site group")
+			}
+			v := *allowVal
+			resolvedAllow = &v
+		}
+	}
+	if rateSet {
+		if rateVal == nil {
+			resolvedRate = nil
+		} else {
+			if !target.AllowImageGeneration {
+				return nil, nil, infraerrors.BadRequest("SUBSITE_IMAGE_GENERATION_NOT_SUPPORTED", "image generation is disabled on the main-site group")
+			}
+			imageFloor := ComputeSubsiteImageFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerPersonalRate, target.ImageRateIndependent, target.ImageRateMultiplier)
+			v := *rateVal
+			if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v < imageFloor-1e-9 || v > subsiteMaxDBRateMultiplier {
+				return nil, nil, ErrSubsiteRateOutOfBounds
+			}
+			resolvedRate = &v
+		}
+	}
+	return resolvedAllow, resolvedRate, nil
+}
+
+func resolveOwnerGroupDisabledModels(
+	disabledSet bool,
+	raw []string,
+	existing *SubsiteGroupConfig,
+) ([]string, error) {
+	if disabledSet {
+		return NormalizeSubsiteDisabledModels(raw)
+	}
+	if existing != nil {
+		return cloneStringSlice(existing.DisabledModels), nil
+	}
+	return nil, nil
+}
+
+// GetOwnerGroupAvailableModels returns the sorted, deduplicated list of concrete
+// model IDs available on a distributable group authorized for this subsite owner.
+// Respects main-site Group.ModelAllowlist and never exposes unauthorized exclusive groups.
+func (s *SubsiteConsoleService) GetOwnerGroupAvailableModels(ctx context.Context, subsite *Subsite, groupID int64) ([]string, error) {
+	return s.GetOwnerGroupAvailableModelsWithChannel(ctx, subsite, groupID, nil)
+}
+
+// GetOwnerGroupAvailableModelsWithChannel enriches group model candidates with
+// active main-site channel supported models when channelSvc is available.
+func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx context.Context, subsite *Subsite, groupID int64, channelSvc *ChannelService) ([]string, error) {
+	if s.repo() == nil || subsite == nil {
+		return nil, ErrServiceUnavailable
+	}
+	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	var target *SubsiteDistributableGroup
+	for i := range distGroups {
+		if distGroups[i].ID == groupID {
+			target = &distGroups[i]
+			break
+		}
+	}
+	if target == nil {
+		return nil, ErrSubsiteGroupNotDistributable
+	}
+
+	platform := strings.TrimSpace(target.Platform)
+	var group *Group
+	if s.schedulerSnapshot != nil {
+		if g, gErr := s.schedulerSnapshot.GetGroupByIDLite(ctx, groupID); gErr == nil && g != nil {
+			group = g
+		}
+	}
+	if group == nil && s.groupRepo != nil {
+		if g, gErr := s.groupRepo.GetByIDLite(ctx, groupID); gErr == nil && g != nil {
+			group = g
+		}
+	}
+
+	seen := make(map[string]struct{})
+	candidates := make([]string, 0)
+	add := func(model string) {
+		model = strings.TrimSpace(model)
+		if model == "" || strings.Contains(model, "*") {
+			return
+		}
+		if platform == PlatformDeepseek && IsDeepSeekToolAlias(model) {
+			return
+		}
+		key := strings.ToLower(model)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		candidates = append(candidates, model)
+	}
+
+	if channelSvc != nil {
+		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive && ch.SubsiteID == nil {
+			for _, m := range ch.SupportedModels() {
+				if platform == PlatformComposite {
+					if !isConcreteRequestPlatform(m.Platform) {
+						continue
+					}
+				} else if m.Platform != platform {
+					continue
+				}
+				add(m.Name)
+			}
+		}
+	}
+
+	if s.accountRepo != nil {
+		if accounts, accErr := s.accountRepo.ListSchedulableByGroupID(ctx, groupID); accErr == nil {
+			for _, acc := range accounts {
+				if platform == PlatformComposite {
+					if !isConcreteRequestPlatform(acc.Platform) {
+						continue
+					}
+				} else if platform == PlatformGemini {
+					if acc.Platform != PlatformGemini && acc.Platform != PlatformAntigravity && !isOpenAICompatibleUpstreamPlatform(acc.Platform) {
+						continue
+					}
+				} else if platform == PlatformAnthropic {
+					if acc.Platform != PlatformAnthropic && acc.Platform != PlatformAntigravity && !isOpenAICompatibleUpstreamPlatform(acc.Platform) {
+						continue
+					}
+				} else if acc.Platform != platform {
+					continue
+				}
+				for model := range acc.GetModelMapping() {
+					add(model)
+				}
+			}
+		}
+	}
+
+	switch platform {
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformTypeSafe, PlatformComposite:
+		for _, model := range defaultModelsListCandidateIDs(platform) {
+			add(model)
+		}
+	}
+
+	if group != nil && group.ModelAllowlistEnabled() {
+		candidates = group.ModelAllowlist.FilterForListing(candidates)
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		li, lj := strings.ToLower(candidates[i]), strings.ToLower(candidates[j])
+		if li != lj {
+			return li < lj
+		}
+		return candidates[i] < candidates[j]
+	})
+	if candidates == nil {
+		return []string{}, nil
+	}
+	return candidates, nil
 }
 
 type subsiteDistributionRevokeRepository interface {
@@ -732,38 +1257,88 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		return nil, ErrSubsiteGroupNotDistributable
 	}
 
-	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
+	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	ownerRate := ownerPersonalRatePtr(ownerRates, target.ID)
+	floor := ComputeSubsiteFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerRate)
 	if math.IsNaN(input.RateMultiplier) || math.IsInf(input.RateMultiplier, 0) ||
 		input.RateMultiplier < floor-1e-9 || input.RateMultiplier <= 0 ||
 		input.RateMultiplier > subsiteMaxDBRateMultiplier {
 		return nil, ErrSubsiteRateOutOfBounds
 	}
 
-	cfg := &SubsiteGroupConfig{
-		SubsiteID:      subsite.ID,
-		GroupID:        groupID,
-		Enabled:        input.Enabled,
-		DisplayName:    SanitizeSubsitePlainText(input.DisplayName, 120),
-		Description:    SanitizeSubsitePlainText(input.Description, 500),
-		RateMultiplier: input.RateMultiplier,
-		SortOrder:      input.SortOrder,
-	}
-
+	needsPreserve := (input.DescriptionPatch == nil && input.Description == "") ||
+		input.HideDescription == nil ||
+		!input.AllowImageGenerationSet ||
+		!input.ImageRateMultiplierSet ||
+		!input.DisabledModelsSet
 	var (
-		priceChange  SubsiteGroupPriceChangeInput
-		shouldNotify bool
+		existingByGroup map[int64]SubsiteGroupConfig
+		existingCfg     *SubsiteGroupConfig
+		priceChange     SubsiteGroupPriceChangeInput
+		shouldNotify    bool
 	)
-	if s.groupPriceChangeNotifier != nil {
+	if needsPreserve || s.groupPriceChangeNotifier != nil {
 		if existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr != nil {
+			if needsPreserve {
+				return nil, cfgErr
+			}
 			slog.Warn("subsite group update: failed to snapshot prior configs for group watch",
 				"subsite_id", subsite.ID, "group_id", groupID, "error", cfgErr)
 		} else {
-			existingByGroup := make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+			existingByGroup = make(map[int64]SubsiteGroupConfig, len(existingCfgs))
 			for _, ec := range existingCfgs {
 				existingByGroup[ec.GroupID] = ec
 			}
-			priceChange, shouldNotify = computeSubsiteGroupPriceChange(subsite, *target, existingByGroup, cfg, floor, 0)
+			if ec, ok := existingByGroup[groupID]; ok {
+				copied := ec
+				existingCfg = &copied
+			}
 		}
+	}
+
+	resolvedDesc, resolvedHide := resolveOwnerGroupDescriptionFields(input.DescriptionPatch, input.Description, input.HideDescription, existingCfg)
+	resolvedAllowImage, resolvedImageRate, imgErr := resolveOwnerGroupImageFields(
+		*target,
+		ownerRate,
+		input.AllowImageGenerationSet,
+		input.AllowImageGeneration,
+		input.ImageRateMultiplierSet,
+		input.ImageRateMultiplier,
+		existingCfg,
+	)
+	if imgErr != nil {
+		return nil, imgErr
+	}
+	resolvedDisabledModels, disabledErr := resolveOwnerGroupDisabledModels(
+		input.DisabledModelsSet,
+		input.DisabledModels,
+		existingCfg,
+	)
+	if disabledErr != nil {
+		return nil, disabledErr
+	}
+	cfg := &SubsiteGroupConfig{
+		SubsiteID:               subsite.ID,
+		GroupID:                 groupID,
+		Enabled:                 input.Enabled,
+		DisplayName:             SanitizeSubsitePlainText(input.DisplayName, 120),
+		Description:             resolvedDesc,
+		HideDescription:         resolvedHide,
+		RateMultiplier:          input.RateMultiplier,
+		AllowImageGeneration:    resolvedAllowImage,
+		ImageRateMultiplier:     resolvedImageRate,
+		DisabledModels:          resolvedDisabledModels,
+		AllowImageGenerationSet: input.AllowImageGenerationSet,
+		ImageRateMultiplierSet:  input.ImageRateMultiplierSet,
+		DisabledModelsSet:       input.DisabledModelsSet,
+		SortOrder:               input.SortOrder,
+	}
+
+	if existingByGroup != nil && s.groupPriceChangeNotifier != nil {
+		priceChange, shouldNotify = computeSubsiteGroupPriceChange(subsite, *target, existingByGroup, cfg, floor, 0)
 	}
 
 	if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
@@ -771,40 +1346,32 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 
-	displayName := cfg.DisplayName
-	if displayName == "" {
-		displayName = target.Name
-	}
-	updatedAt := cfg.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
+	view := buildSubsiteOwnerGroupView(*target, cfg, ownerRate)
 	if shouldNotify {
-		priceChange.UpdatedAt = updatedAt
+		priceChange.UpdatedAt = *view.UpdatedAt
 		s.dispatchSubsiteGroupPriceChanges(ctx, []SubsiteGroupPriceChangeInput{priceChange})
 	}
-	return &SubsiteOwnerGroupView{
-		GroupID:             target.ID,
-		GroupName:           target.Name,
-		Platform:            target.Platform,
-		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   0,
-		RateMultiplier:      cfg.RateMultiplier,
-		Enabled:             cfg.Enabled,
-		Configured:          true,
-		DisplayName:         displayName,
-		Description:         cfg.Description,
-		SortOrder:           cfg.SortOrder,
-		UpdatedAt:           &updatedAt,
-	}, nil
+	return &view, nil
 }
 
 // UpdateOwnerGroupDisplayName updates only the subsite custom display_name for groupID
-// without overwriting rate_multiplier, enabled, description, or sort_order.
+// without overwriting rate_multiplier, enabled, description, hide_description, or sort_order.
 func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context, subsite *Subsite, groupID int64, rawDisplayName string) (*SubsiteOwnerGroupView, error) {
+	return s.UpdateOwnerGroupDisplay(ctx, subsite, groupID, SubsiteOwnerGroupDisplayInput{
+		DisplayName: &rawDisplayName,
+	})
+}
+
+// UpdateOwnerGroupDisplay selectively updates display metadata (display_name, description,
+// hide_description) on subsite_group_configs without overwriting rate_multiplier, enabled,
+// sort_order, or unspecified display columns.
+func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, subsite *Subsite, groupID int64, input SubsiteOwnerGroupDisplayInput) (*SubsiteOwnerGroupView, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if input.DisplayName == nil && input.Description == nil && input.HideDescription == nil {
+		return nil, infraerrors.BadRequest("INVALID_REQUEST", "at least one display field must be provided")
 	}
 	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
@@ -821,34 +1388,71 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context,
 		return nil, ErrSubsiteGroupNotDistributable
 	}
 
-	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	sanitizedName := SanitizeSubsitePlainText(rawDisplayName, 120)
+	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
+	if err != nil {
+		return nil, err
+	}
+	ownerRate := ownerPersonalRatePtr(ownerRates, target.ID)
+	floor := ComputeSubsiteFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerRate)
+	patch := SubsiteGroupDisplayPatch{}
+	if input.DisplayName != nil {
+		sanitizedName := SanitizeSubsitePlainText(*input.DisplayName, 120)
+		patch.DisplayName = &sanitizedName
+	}
+	if input.Description != nil {
+		sanitizedDesc := SanitizeSubsitePlainText(*input.Description, 500)
+		patch.Description = &sanitizedDesc
+	}
+	if input.HideDescription != nil {
+		hide := *input.HideDescription
+		patch.HideDescription = &hide
+	} else if patch.Description != nil && *patch.Description != "" {
+		// Setting a non-empty custom description implicitly un-hides so it takes effect immediately.
+		hide := false
+		patch.HideDescription = &hide
+	}
 
 	var cfg *SubsiteGroupConfig
-	if nameRepo, ok := repo.(subsiteGroupDisplayNameRepository); ok {
-		cfg, err = nameRepo.UpsertGroupDisplayName(ctx, subsite.ID, groupID, sanitizedName, floor)
+	if displayRepo, ok := repo.(SubsiteGroupDisplayRepository); ok {
+		cfg, err = displayRepo.UpsertGroupDisplay(ctx, subsite.ID, groupID, patch, floor)
 		if err != nil {
 			return nil, err
 		}
 	} else {
-		existing, getErr := repo.GetGroupConfig(ctx, subsite.ID, groupID)
-		if getErr != nil && !errors.Is(getErr, ErrSubsiteNotFound) {
-			return nil, getErr
+		existingCfgs, listErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+		if listErr != nil && !errors.Is(listErr, ErrSubsiteNotFound) {
+			return nil, listErr
+		}
+		var existing *SubsiteGroupConfig
+		for i := range existingCfgs {
+			if existingCfgs[i].GroupID == groupID {
+				copied := existingCfgs[i]
+				existing = &copied
+				break
+			}
 		}
 		if existing != nil {
-			copied := *existing
-			copied.DisplayName = sanitizedName
-			cfg = &copied
+			cfg = existing
 		} else {
 			cfg = &SubsiteGroupConfig{
-				SubsiteID:      subsite.ID,
-				GroupID:        groupID,
-				Enabled:        false,
-				DisplayName:    sanitizedName,
-				Description:    "",
-				RateMultiplier: floor,
-				SortOrder:      0,
+				SubsiteID:       subsite.ID,
+				GroupID:         groupID,
+				Enabled:         false,
+				DisplayName:     "",
+				Description:     "",
+				HideDescription: false,
+				RateMultiplier:  floor,
+				SortOrder:       0,
 			}
+		}
+		if patch.DisplayName != nil {
+			cfg.DisplayName = *patch.DisplayName
+		}
+		if patch.Description != nil {
+			cfg.Description = *patch.Description
+		}
+		if patch.HideDescription != nil {
+			cfg.HideDescription = *patch.HideDescription
 		}
 		if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
 			return nil, err
@@ -856,101 +1460,121 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplayName(ctx context.Context,
 	}
 	s.subsiteService.InvalidateCaches(ctx)
 
-	displayName := cfg.DisplayName
-	if displayName == "" {
-		displayName = target.Name
-	}
-	updatedAt := cfg.UpdatedAt
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
-	return &SubsiteOwnerGroupView{
-		GroupID:             target.ID,
-		GroupName:           target.Name,
-		Platform:            target.Platform,
-		FloorRateMultiplier: floor,
-		MaxRateMultiplier:   0,
-		RateMultiplier:      ComputeSubsiteEffectiveRate(floor, cfg.RateMultiplier, 0),
-		Enabled:             cfg.Enabled,
-		Configured:          true,
-		DisplayName:         displayName,
-		Description:         cfg.Description,
-		SortOrder:           cfg.SortOrder,
-		UpdatedAt:           &updatedAt,
-	}, nil
+	view := buildSubsiteOwnerGroupView(*target, cfg, ownerRate)
+	return &view, nil
 }
 
 func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) error {
+	_, err := s.BatchUpdateOwnerGroupsWithViews(ctx, subsite, items)
+	return err
+}
+
+// BatchUpdateOwnerGroupsWithViews persists the batch group update and builds
+// the refreshed group views from the already-validated distributable groups,
+// owner personal rates, and committed configs so a committed batch is never
+// reported as a failed save by a redundant post-commit read.
+func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Context, subsite *Subsite, items []SubsiteOwnerGroupBatchUpdateItem) ([]SubsiteOwnerGroupView, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
-		return ErrServiceUnavailable
+		return nil, ErrServiceUnavailable
 	}
 	if len(items) == 0 {
-		return infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
+		return nil, infraerrors.BadRequest("EMPTY_BATCH", "items must not be empty")
 	}
 	if len(items) > subsiteMaxGroupBatchSize {
-		return infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
+		return nil, infraerrors.BadRequest("BATCH_TOO_LARGE", fmt.Sprintf("items count exceeds maximum %d", subsiteMaxGroupBatchSize))
 	}
 
 	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	ownerRates, err := s.loadOwnerPersonalGroupRates(ctx, subsite)
+	if err != nil {
+		return nil, err
 	}
 	distByID := make(map[int64]SubsiteDistributableGroup, len(distGroups))
 	for _, g := range distGroups {
 		distByID[g.ID] = g
 	}
 
-	var (
-		existingByGroup     map[int64]SubsiteGroupConfig
-		hasExistingSnapshot bool
-	)
-	if s.groupPriceChangeNotifier != nil {
-		if existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID); cfgErr != nil {
-			slog.Warn("subsite batch group update: failed to snapshot prior configs for group watch",
-				"subsite_id", subsite.ID, "error", cfgErr)
-		} else {
-			existingByGroup = make(map[int64]SubsiteGroupConfig, len(existingCfgs))
-			for _, ec := range existingCfgs {
-				existingByGroup[ec.GroupID] = ec
-			}
-			hasExistingSnapshot = true
-		}
+	existingCfgs, cfgErr := repo.ListGroupConfigsBySubsiteID(ctx, subsite.ID)
+	if cfgErr != nil {
+		return nil, cfgErr
 	}
+	existingByGroup := make(map[int64]SubsiteGroupConfig, len(existingCfgs))
+	for _, ec := range existingCfgs {
+		existingByGroup[ec.GroupID] = ec
+	}
+	hasExistingSnapshot := true
 
 	seen := make(map[int64]struct{}, len(items))
 	cfgs := make([]*SubsiteGroupConfig, 0, len(items))
 	pendingPriceChanges := make([]SubsiteGroupPriceChangeInput, 0)
 	for _, item := range items {
 		if item.GroupID <= 0 {
-			return ErrSubsiteGroupNotDistributable
+			return nil, ErrSubsiteGroupNotDistributable
 		}
 		if _, dup := seen[item.GroupID]; dup {
-			return infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
+			return nil, infraerrors.BadRequest("DUPLICATE_GROUP_ID", fmt.Sprintf("duplicate group_id %d in batch", item.GroupID))
 		}
 		seen[item.GroupID] = struct{}{}
 
 		target, ok := distByID[item.GroupID]
 		if !ok {
-			return ErrSubsiteGroupNotDistributable
+			return nil, ErrSubsiteGroupNotDistributable
 		}
-		floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
+		ownerRate := ownerPersonalRatePtr(ownerRates, target.ID)
+		floor := ComputeSubsiteFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerRate)
 		if math.IsNaN(item.RateMultiplier) || math.IsInf(item.RateMultiplier, 0) ||
 			item.RateMultiplier < floor-1e-9 || item.RateMultiplier <= 0 ||
 			item.RateMultiplier > subsiteMaxDBRateMultiplier {
-			return ErrSubsiteRateOutOfBounds
+			return nil, ErrSubsiteRateOutOfBounds
+		}
+		var existingPtr *SubsiteGroupConfig
+		if ec, exists := existingByGroup[item.GroupID]; exists {
+			copied := ec
+			existingPtr = &copied
+		}
+		resolvedDesc, resolvedHide := resolveOwnerGroupDescriptionFields(item.DescriptionPatch, item.Description, item.HideDescription, existingPtr)
+		resolvedAllowImage, resolvedImageRate, imgErr := resolveOwnerGroupImageFields(
+			target,
+			ownerRate,
+			item.AllowImageGenerationSet,
+			item.AllowImageGeneration,
+			item.ImageRateMultiplierSet,
+			item.ImageRateMultiplier,
+			existingPtr,
+		)
+		if imgErr != nil {
+			return nil, imgErr
+		}
+		resolvedDisabledModels, disabledErr := resolveOwnerGroupDisabledModels(
+			item.DisabledModelsSet,
+			item.DisabledModels,
+			existingPtr,
+		)
+		if disabledErr != nil {
+			return nil, disabledErr
 		}
 		cfg := &SubsiteGroupConfig{
-			SubsiteID:      subsite.ID,
-			GroupID:        item.GroupID,
-			Enabled:        item.Enabled,
-			DisplayName:    SanitizeSubsitePlainText(item.DisplayName, 120),
-			Description:    SanitizeSubsitePlainText(item.Description, 500),
-			RateMultiplier: item.RateMultiplier,
-			SortOrder:      item.SortOrder,
+			SubsiteID:               subsite.ID,
+			GroupID:                 item.GroupID,
+			Enabled:                 item.Enabled,
+			DisplayName:             SanitizeSubsitePlainText(item.DisplayName, 120),
+			Description:             resolvedDesc,
+			HideDescription:         resolvedHide,
+			RateMultiplier:          item.RateMultiplier,
+			AllowImageGeneration:    resolvedAllowImage,
+			ImageRateMultiplier:     resolvedImageRate,
+			DisabledModels:          resolvedDisabledModels,
+			AllowImageGenerationSet: item.AllowImageGenerationSet,
+			ImageRateMultiplierSet:  item.ImageRateMultiplierSet,
+			DisabledModelsSet:       item.DisabledModelsSet,
+			SortOrder:               item.SortOrder,
 		}
 		cfgs = append(cfgs, cfg)
-		if hasExistingSnapshot {
+		if hasExistingSnapshot && s.groupPriceChangeNotifier != nil {
 			if change, shouldNotify := computeSubsiteGroupPriceChange(subsite, target, existingByGroup, cfg, floor, 0); shouldNotify {
 				pendingPriceChanges = append(pendingPriceChanges, change)
 			}
@@ -959,18 +1583,18 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 
 	if batchRepo, ok := repo.(subsiteBatchGroupRepository); ok {
 		if err := batchRepo.BatchUpsertGroupConfigs(ctx, cfgs); err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		for _, cfg := range cfgs {
 			if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
-				return err
+				return nil, err
 			}
 		}
 	}
 	s.subsiteService.InvalidateCaches(ctx)
+	committedAt := time.Now().UTC()
 	if len(pendingPriceChanges) > 0 {
-		committedAt := time.Now().UTC()
 		cfgUpdatedAt := make(map[int64]time.Time, len(cfgs))
 		for _, cfg := range cfgs {
 			if !cfg.UpdatedAt.IsZero() {
@@ -986,7 +1610,28 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroups(ctx context.Context, subs
 		}
 		s.dispatchSubsiteGroupPriceChanges(ctx, pendingPriceChanges)
 	}
-	return nil
+
+	mergedByGroup := make(map[int64]SubsiteGroupConfig, len(existingByGroup)+len(cfgs))
+	for gid, ec := range existingByGroup {
+		mergedByGroup[gid] = ec
+	}
+	for _, cfg := range cfgs {
+		copied := *cfg
+		if copied.UpdatedAt.IsZero() {
+			copied.UpdatedAt = committedAt
+		}
+		mergedByGroup[cfg.GroupID] = copied
+	}
+	out := make([]SubsiteOwnerGroupView, 0, len(distGroups))
+	for _, dg := range distGroups {
+		var cfgPtr *SubsiteGroupConfig
+		if cfg, ok := mergedByGroup[dg.ID]; ok {
+			copied := cfg
+			cfgPtr = &copied
+		}
+		out = append(out, buildSubsiteOwnerGroupView(dg, cfgPtr, ownerPersonalRatePtr(ownerRates, dg.ID)))
+	}
+	return out, nil
 }
 
 // --- Owner Announcements (strictly scoped to subsite_id) ---
@@ -1087,7 +1732,7 @@ func (s *SubsiteConsoleService) ensureNonAdminSubsiteTarget(ctx context.Context,
 		if err != nil {
 			return err
 		}
-		if u == nil || u.IsAdmin() || (u.SubsiteID != nil && *u.SubsiteID != subsite.ID) {
+		if u == nil || u.IsAdmin() || u.SubsiteID == nil || *u.SubsiteID != subsite.ID {
 			return ErrSubsiteUserNotMember
 		}
 	}
@@ -1138,17 +1783,17 @@ func (s *SubsiteConsoleService) UpdateOwnerUserAllowedGroups(ctx context.Context
 	restrictPublic := false
 	if allowedGroups != nil {
 		restrictPublic = true
-		distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+		assignableGroups, err := s.listOwnerAssignableGroups(ctx, subsite)
 		if err != nil {
 			return nil, err
 		}
-		distSet := make(map[int64]struct{}, len(distGroups))
-		for _, dg := range distGroups {
-			distSet[dg.ID] = struct{}{}
+		assignableSet := make(map[int64]struct{}, len(assignableGroups))
+		for _, ag := range assignableGroups {
+			assignableSet[ag.ID] = struct{}{}
 		}
 		seen := make(map[int64]struct{}, len(*allowedGroups))
 		for _, gid := range *allowedGroups {
-			if _, ok := distSet[gid]; !ok {
+			if _, ok := assignableSet[gid]; !ok {
 				return nil, ErrSubsiteGroupNotDistributable
 			}
 			if _, dup := seen[gid]; dup {
@@ -1176,25 +1821,36 @@ func (s *SubsiteConsoleService) SetOwnerUserGroupRate(ctx context.Context, subsi
 	if _, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID); err != nil {
 		return nil, err
 	}
-	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
+	assignableGroups, err := s.listOwnerAssignableGroups(ctx, subsite)
 	if err != nil {
 		return nil, err
 	}
-	var target *SubsiteDistributableGroup
-	for i := range distGroups {
-		if distGroups[i].ID == groupID {
-			target = &distGroups[i]
+	var target *subsiteOwnerAssignableGroup
+	for i := range assignableGroups {
+		if assignableGroups[i].ID == groupID {
+			target = &assignableGroups[i]
 			break
 		}
 	}
 	if target == nil {
 		return nil, ErrSubsiteGroupNotDistributable
 	}
-	floor := ComputeSubsiteFloorRate(target.RateMultiplier, target.SubsiteMinRateMultiplier)
-	if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
-		rateMultiplier < floor-1e-9 || rateMultiplier <= 0 ||
-		rateMultiplier > subsiteMaxDBRateMultiplier {
-		return nil, ErrSubsiteRateOutOfBounds
+	if target.IsSelfOperated {
+		if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
+			rateMultiplier <= 0 || rateMultiplier > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
+	} else {
+		ownerRates, rateErr := s.loadOwnerPersonalGroupRates(ctx, subsite)
+		if rateErr != nil {
+			return nil, rateErr
+		}
+		floor := ComputeSubsiteFloorRateWithOwnerDiscount(target.RateMultiplier, target.SubsiteMinRateMultiplier, ownerPersonalRatePtr(ownerRates, target.ID))
+		if math.IsNaN(rateMultiplier) || math.IsInf(rateMultiplier, 0) ||
+			rateMultiplier < floor-1e-9 || rateMultiplier <= 0 ||
+			rateMultiplier > subsiteMaxDBRateMultiplier {
+			return nil, ErrSubsiteRateOutOfBounds
+		}
 	}
 
 	rate := &SubsiteUserGroupRate{
@@ -1251,8 +1907,8 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		return nil, ErrServiceUnavailable
 	}
 	mode = strings.TrimSpace(strings.ToLower(mode))
-	if mode != "reset_link" && mode != "temp_password" {
-		return nil, infraerrors.BadRequest("INVALID_RESET_MODE", "mode must be reset_link or temp_password")
+	if mode != "reset_link" {
+		return nil, infraerrors.BadRequest("INVALID_RESET_MODE", "only reset_link mode is supported for subsite owners")
 	}
 	cleanReason := SanitizeSubsitePlainText(reason, 500)
 	if cleanReason == "" {
@@ -1299,48 +1955,23 @@ func (s *SubsiteConsoleService) ResetOwnerUserPassword(
 		subsiteCtx = WithSubsiteTenant(ctx, subsite.ToTenant(primaryDomain, domainStatus))
 	}
 
-	if mode == "reset_link" {
-		if s.emailService == nil {
-			return nil, ErrServiceUnavailable
-		}
-		if resetBaseURL == "" {
-			return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain configured for reset link")
-		}
-		// H-3: Deliver reset link via email ONLY (passing user.ID for subsite branding
-		// and enforcing cooldown); NEVER return plaintext reset_url token to the subsite owner.
-		if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(subsiteCtx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
-			return nil, linkErr
-		}
-		s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_password_reset_link")
-		return &SubsitePasswordResetResult{
-			Message:         "Password reset link sent via email and existing sessions revoked.",
-			ResetURL:        "",
-			EmailSent:       true,
-			SessionsRevoked: true,
-		}, nil
+	if s.emailService == nil {
+		return nil, ErrServiceUnavailable
 	}
-
-	// mode == "temp_password"
-	tempPassword, genErr := generateSubsiteTempPassword(subsiteTempPasswordLength)
-	if genErr != nil {
-		return nil, fmt.Errorf("generate temp password: %w", genErr)
+	if resetBaseURL == "" {
+		return nil, infraerrors.BadRequest("SUBSITE_ORIGIN_UNAVAILABLE", "no active subsite domain configured for reset link")
 	}
-	if err := user.SetPassword(tempPassword); err != nil {
-		return nil, fmt.Errorf("hash temp password: %w", err)
+	// H-3 / Account-takeover hardening: Deliver reset link via email ONLY (passing user.ID for
+	// subsite branding and enforcing cooldown); NEVER return plaintext credentials or reset tokens to the subsite owner.
+	if linkErr := s.emailService.SendPasswordResetLinkForSubsiteUser(subsiteCtx, user.ID, user.Email, siteName, resetBaseURL+"/reset-password", locale); linkErr != nil {
+		return nil, linkErr
 	}
-	if err := s.userRepo.Update(ctx, user, UserUpdateFields{PasswordHash: true}); err != nil {
-		return nil, err
-	}
-	s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_temp_password")
-
-	emailSent := false
-	if s.emailService != nil {
-		emailSent = s.emailService.SendSubsitePasswordResetNotice(subsiteCtx, user.Email, siteName, cleanReason)
-	}
+	s.revokeUserAccessEverywhere(ctx, user.ID, "subsite_owner_password_reset_link")
 	return &SubsitePasswordResetResult{
-		Message:         "Temporary password issued and all active sessions revoked.",
-		TempPassword:    tempPassword,
-		EmailSent:       emailSent,
+		Message:         "Password reset link sent via email and existing sessions revoked.",
+		ResetURL:        "",
+		TempPassword:    "",
+		EmailSent:       true,
 		SessionsRevoked: true,
 	}, nil
 }
@@ -1830,6 +2461,58 @@ func (s *SubsiteConsoleService) RevokeOwnerBonusRedeemCode(
 	return bonusRedeemRepo.RevokeUnusedSubsiteBonusRedeemCodeAtomic(ctx, subsite.ID, codeID)
 }
 
+const subsiteRedeemLookupMaxCodeLen = 128
+
+func isSubsiteLookupExcludedRedeemType(codeType string) bool {
+	switch strings.TrimSpace(codeType) {
+	case RedeemTypeCryptoRevoke,
+		RedeemTypeInvoiceFee,
+		RedeemTypeInvoiceFeeRefund,
+		RedeemTypePaymentBalance,
+		AdjustmentTypeAdminBalance,
+		AdjustmentTypeAdminConcurrency:
+		return true
+	default:
+		return false
+	}
+}
+
+// LookupOwnerRedeemCode resolves an exact redeem code belonging strictly to the
+// caller's owned subsite. Main-site codes (subsite_id IS NULL), other subsites'
+// codes, synthetic ledger rows, and nonexistent codes all yield ErrRedeemCodeNotFound
+// with zero existence oracle.
+func (s *SubsiteConsoleService) LookupOwnerRedeemCode(
+	ctx context.Context,
+	subsite *Subsite,
+	rawCode string,
+) (*SubsiteRedeemCodeSummary, error) {
+	repo := s.repo()
+	if repo == nil || subsite == nil || subsite.ID <= 0 {
+		return nil, ErrServiceUnavailable
+	}
+	lookupRepo, ok := repo.(SubsiteRedeemCodeLookupRepository)
+	if !ok {
+		return nil, ErrServiceUnavailable
+	}
+	normalized := NormalizeRedeemCode(rawCode)
+	if normalized == "" {
+		return nil, infraerrors.BadRequest("INVALID_REDEEM_CODE", "redeem code is required")
+	}
+	if len(normalized) > subsiteRedeemLookupMaxCodeLen {
+		return nil, infraerrors.BadRequest("INVALID_REDEEM_CODE", "redeem code is too long")
+	}
+
+	codeHash := HashRedeemCode(normalized)
+	item, err := lookupRepo.LookupSubsiteRedeemCodeByPlaintext(ctx, subsite.ID, codeHash, normalized)
+	if err != nil {
+		return nil, err
+	}
+	if item == nil || item.SubsiteID != subsite.ID || isSubsiteLookupExcludedRedeemType(item.Type) {
+		return nil, ErrRedeemCodeNotFound
+	}
+	return item, nil
+}
+
 func (s *SubsiteConsoleService) GetUserSubsiteBonusOverview(
 	ctx context.Context,
 	userID int64,
@@ -1847,11 +2530,11 @@ func (s *SubsiteConsoleService) GetUserSubsiteBonusOverview(
 		return nil, err
 	}
 	if user == nil || user.SubsiteID == nil || *user.SubsiteID <= 0 {
-		return nil, infraerrors.Forbidden("SUBSITE_USER_REQUIRED", "bonus wallet is not available for this account")
+		return nil, infraerrors.Forbidden("BONUS_WALLET_UNAVAILABLE", "bonus wallet is not available for this account")
 	}
 	subsiteID := *user.SubsiteID
 	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID > 0 && tenant.ID != subsiteID {
-		return nil, ErrRedeemCodeSubsiteMismatch
+		return nil, infraerrors.Forbidden("BONUS_WALLET_UNAVAILABLE", "bonus wallet is not available for this account")
 	}
 	wallet, err := bonusRepo.GetWallet(ctx, subsiteID, userID)
 	if err != nil {
@@ -2074,6 +2757,7 @@ type AdminCreateSubsiteInput struct {
 	SiteName             string
 	InitialDomain        string
 	RebateMode           string
+	MainSiteAffPolicy    string
 	MaxMarkupRatio       float64
 	CommissionFreezeDays *int
 	DailyTransferLimit   *float64
@@ -2197,6 +2881,10 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	if rebateMode != SubsiteRebateModeSpreadOnly && rebateMode != SubsiteRebateModeHybrid {
 		return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")
 	}
+	mainSiteAffPolicy, err := NormalizeSubsiteMainSiteAffPolicy(input.MainSiteAffPolicy)
+	if err != nil {
+		return nil, err
+	}
 
 	maxMarkup := input.MaxMarkupRatio
 	if math.IsNaN(maxMarkup) || math.IsInf(maxMarkup, 0) {
@@ -2252,17 +2940,19 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	now := time.Now().UTC()
 	approver := adminUserID
 	sub := &Subsite{
-		OwnerUserID:           owner.ID,
-		Status:                SubsiteStatusActive,
-		SiteName:              cleanName,
-		ShowMainAnnouncements: true,
-		AutoApproveDomains:    autoApproveDomains,
-		RebateMode:            rebateMode,
-		MaxMarkupRatio:        maxMarkup,
-		CommissionFreezeDays:  freezeDays,
-		DailyTransferLimit:    dailyTransferLimit,
-		ApprovedAt:            &now,
-		ApprovedBy:            &approver,
+		OwnerUserID:             owner.ID,
+		Status:                  SubsiteStatusActive,
+		SiteName:                cleanName,
+		ShowMainAnnouncements:   true,
+		ShowSelfOperatedMonitor: true,
+		AutoApproveDomains:      autoApproveDomains,
+		RebateMode:              rebateMode,
+		MainSiteAffPolicy:       mainSiteAffPolicy,
+		MaxMarkupRatio:          maxMarkup,
+		CommissionFreezeDays:    freezeDays,
+		DailyTransferLimit:      dailyTransferLimit,
+		ApprovedAt:              &now,
+		ApprovedBy:              &approver,
 	}
 	if err := repo.CreateSubsite(ctx, sub); err != nil {
 		return nil, err
@@ -2435,6 +3125,9 @@ func (s *SubsiteConsoleService) AdminUpdateDistributableGroup(ctx context.Contex
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
 	}
+	if !matchedGroup.SubsiteDistributable && distributable {
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, []int64{groupID}, "AdminUpdateDistributableGroup")
+	}
 	all, err := repo.ListAllGroupsForSubsiteAdmin(ctx)
 	if err != nil {
 		return nil, err
@@ -2525,15 +3218,53 @@ func (s *SubsiteConsoleService) AdminBatchUpdateDistributableGroups(ctx context.
 			s.authCache.InvalidateAuthCacheByUserID(ctx, uid)
 		}
 	}
+	enabledGroupIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		if item.SubsiteDistributable && !groupsByID[item.GroupID].SubsiteDistributable {
+			enabledGroupIDs = append(enabledGroupIDs, item.GroupID)
+		}
+	}
+	if len(enabledGroupIDs) > 0 {
+		s.subsiteService.TriggerAutoSyncDistributableGroups(ctx, enabledGroupIDs, "AdminBatchUpdateDistributableGroups")
+	}
 	return repo.ListAllGroupsForSubsiteAdmin(ctx)
 }
 
 // --- Self-service Subsite Application (R3 / PR2) ---
 
+func (s *SubsiteConsoleService) ensureSubsiteFeatureEnabled(ctx context.Context) error {
+	if s == nil {
+		return ErrServiceUnavailable
+	}
+	if s.settingService != nil {
+		enabled, err := s.settingService.IsSubsiteEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrSubsiteDisabled
+		}
+		return nil
+	}
+	if s.subsiteService != nil {
+		enabled, err := s.subsiteService.IsSubsiteEnabled(ctx)
+		if err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrSubsiteDisabled
+		}
+	}
+	return nil
+}
+
 func (s *SubsiteConsoleService) GetMySubsiteApplicationStatus(ctx context.Context, userID int64) (*SubsiteApplicationStatusView, error) {
 	repo := s.repo()
 	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureSubsiteFeatureEnabled(ctx); err != nil {
+		return nil, err
 	}
 	if userID <= 0 {
 		return nil, ErrUserNotFound
@@ -2627,6 +3358,9 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 	repo := s.repo()
 	if repo == nil || s.userRepo == nil || s.subsiteService == nil {
 		return nil, ErrServiceUnavailable
+	}
+	if err := s.ensureSubsiteFeatureEnabled(ctx); err != nil {
+		return nil, err
 	}
 	if userID <= 0 {
 		return nil, ErrUserNotFound
@@ -2954,45 +3688,6 @@ func generateSubsitePrefixedCode(prefix string) (string, error) {
 	return prefix + "-" + strings.Join(parts, "-"), nil
 }
 
-func generateSubsiteTempPassword(length int) (string, error) {
-	if length < 12 {
-		length = 12
-	}
-	pools := []string{
-		subsiteTempUpperAlphabet,
-		subsiteTempLowerAlphabet,
-		subsiteTempDigitAlphabet,
-		subsiteTempSymbolAlphabet,
-	}
-	all := strings.Join(pools, "")
-	chars := make([]byte, 0, length)
-	for _, pool := range pools {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(pool))))
-		if err != nil {
-			return "", err
-		}
-		chars = append(chars, pool[n.Int64()])
-	}
-	allMax := big.NewInt(int64(len(all)))
-	for len(chars) < length {
-		n, err := rand.Int(rand.Reader, allMax)
-		if err != nil {
-			return "", err
-		}
-		chars = append(chars, all[n.Int64()])
-	}
-	// Fisher-Yates shuffle using crypto/rand
-	for i := len(chars) - 1; i > 0; i-- {
-		jBig, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
-		if err != nil {
-			return "", err
-		}
-		j := int(jBig.Int64())
-		chars[i], chars[j] = chars[j], chars[i]
-	}
-	return string(chars), nil
-}
-
 // --- R1: Subsite Custom Invite Rebate Config & Per-User Rates ---
 
 type SubsiteOwnerAffiliateConfig struct {
@@ -3209,20 +3904,30 @@ func (s *SubsiteConsoleService) ListOwnerAffiliateUserRates(
 		if err != nil {
 			return nil, nil, err
 		}
+		parsedSearchID, hasParsedSearchID := parsePositiveSubsiteSearchID(filter.Search)
 		matched := make([]SubsiteAffiliateUserRateView, 0, len(hydrated))
+		var exactMatched []SubsiteAffiliateUserRateView
 		for _, item := range hydrated {
 			if statusTrim != "" && strings.ToLower(strings.TrimSpace(item.Status)) != statusTrim {
 				continue
 			}
 			if searchTrim != "" {
 				uidStr := strconv.FormatInt(item.UserID, 10)
-				if !strings.Contains(strings.ToLower(item.Email), searchTrim) &&
-					!strings.Contains(strings.ToLower(item.Username), searchTrim) &&
-					!strings.Contains(uidStr, searchTrim) {
+				idMatch := (hasParsedSearchID && item.UserID == parsedSearchID) || strings.Contains(uidStr, searchTrim)
+				if !idMatch &&
+					!strings.Contains(strings.ToLower(item.Email), searchTrim) &&
+					!strings.Contains(strings.ToLower(item.Username), searchTrim) {
 					continue
 				}
 			}
-			matched = append(matched, item)
+			if hasParsedSearchID && item.UserID == parsedSearchID {
+				exactMatched = append(exactMatched, item)
+			} else {
+				matched = append(matched, item)
+			}
+		}
+		if len(exactMatched) > 0 {
+			matched = append(exactMatched, matched...)
 		}
 		page := filter.Page
 		if page <= 0 {

@@ -196,6 +196,40 @@ describe('console navigation search', () => {
     expect(wrapper.text()).not.toContain('nav.teams')
   })
 
+  it('hides /subsite-apply, /subsite-admin, and /admin/subsites when subsite_enabled is false', async () => {
+    const { wrapper } = await render('admin')
+    const app = useAppStore()
+    const auth = useAuthStore()
+    app.cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      subsite_enabled: true,
+      subsite_self_apply_enabled: true,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = { id: 1, role: 'admin', owns_subsite: false } as NonNullable<typeof auth.user>
+    await flushPromises()
+
+    await search('/admin/subsites')
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('nav.subsiteManagement')
+    })
+    await search('/subsite-apply')
+    expect(wrapper.text()).toContain('nav.openSubsite')
+
+    app.cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      subsite_enabled: false,
+      subsite_self_apply_enabled: true,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = { id: 1, role: 'admin', owns_subsite: true } as NonNullable<typeof auth.user>
+
+    await search('subsite')
+    expect(wrapper.text()).not.toContain('nav.subsiteManagement')
+    expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
+    expect(wrapper.text()).not.toContain('nav.openSubsite')
+  })
+
   it('never exposes /subsite-admin or /subsite-apply on subsite domains or for subsite users', async () => {
     const { wrapper } = await render('user')
     const app = useAppStore()
@@ -212,5 +246,145 @@ describe('console navigation search', () => {
     expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
     expect(wrapper.text()).not.toContain('nav.subsiteAdmin')
     expect(wrapper.text()).not.toContain('nav.openSubsite')
+
+    // On main host, tenant-isolated users also hide /subscriptions, /available-channels, and disabled affiliate.
+    app.cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: true,
+      available_channels_enabled: true,
+      affiliate_enabled: true,
+      invoice_enabled: true,
+      tenant_isolated: false,
+    } as NonNullable<typeof app.cachedPublicSettings>
+    auth.user = {
+      id: 900002,
+      role: 'user',
+      tenant_isolated: true,
+      tenant_profile: {
+        site_name: 'Partner',
+        site_subtitle: '',
+        site_logo: '',
+        contact_url: '',
+        footer_text: '',
+        affiliate_enabled: false,
+        usage_user_ranking_enabled: false,
+        tenant_active: true,
+      },
+    } as NonNullable<typeof auth.user>
+
+    await search('/subscriptions')
+    expect(wrapper.text()).not.toContain('nav.mySubscriptions')
+    await search('/available-channels')
+    expect(wrapper.text()).not.toContain('nav.availableChannels')
+    await search('/affiliate')
+    expect(wrapper.text()).not.toContain('nav.affiliate')
+  })
+
+  it('hides /connect/cc-switch when hide_ccs_import_button is true while keeping /connect/magpie', async () => {
+    const { wrapper } = await render('user')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      hide_ccs_import_button: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+
+    await search('/connect/')
+    expect(wrapper.text()).not.toContain('nav.connectCcSwitch')
+    expect(wrapper.text()).toContain('nav.connectMagpie')
+  })
+
+  it('hides /billing in simple mode and hides personal navigation for simple-mode admin observers', async () => {
+    const { wrapper } = await render('admin', true, 2)
+    expect(wrapper.text()).toContain('admin.usage.title')
+    expect(wrapper.text()).not.toContain('nav.billing')
+    expect(wrapper.text()).not.toContain('nav.apiKeys')
+  })
+
+  it('indexes /admin/orders/invoices and /admin/ops-center for primary admins while honoring paymentEnabled', async () => {
+    const { wrapper, push } = await render('admin')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('/admin/ops-center')
+    expect(wrapper.text()).toContain('opsCenter.title')
+
+    useAdminSettingsStore().paymentEnabled = true
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+    expect(wrapper.text()).toContain('nav.invoiceManagement')
+    await wrapper.get('input').trigger('keydown.enter')
+    await flushPromises()
+    expect(push).toHaveBeenCalledWith('/admin/orders/invoices')
+
+    await pressCtrlK()
+    useAdminSettingsStore().paymentEnabled = false
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+  })
+
+  it('#870: drops the invoice review destination and invoice keywords while invoice_enabled is off', async () => {
+    const { wrapper } = await render('admin')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: false,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    useAdminSettingsStore().paymentEnabled = true
+
+    await search('/admin/orders/invoices')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+    await search('/admin/orders/plans')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+    await search('发票')
+    expect(wrapper.text()).not.toContain('nav.invoiceManagement')
+    expect(wrapper.text()).not.toContain('nav.billing')
+
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: true,
+      channel_monitor_enabled: false,
+      invoice_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('')
+    await search('发票')
+    expect(wrapper.text()).toContain('nav.invoiceManagement')
+    expect(wrapper.text()).toContain('nav.billing')
+  })
+
+  it('renders real monochrome brand SVGs for all 6 connect and quick-start search destinations', async () => {
+    const { wrapper } = await render('user')
+    await search('/connect/')
+    const brandIcons = wrapper
+      .findAll('[data-slot="item"] svg[data-brand-icon]')
+      .map((el) => el.attributes('data-brand-icon'))
+    expect(brandIcons).toEqual(['ccswitch', 'magpie', 'anthropic', 'openai', 'deepseek-harness', 'pi'])
+    for (const svg of wrapper.findAll('[data-slot="item"] svg[data-brand-icon]')) {
+      expect(svg.attributes('data-slot')).toBe('itemLeadingIcon')
+      expect(svg.html()).not.toMatch(/#[0-9a-fA-F]{3,8}/)
+    }
+  })
+
+  it('#953: hides AI tool destinations from command palette when ai_tools_enabled is false', async () => {
+    const { wrapper } = await render('user')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      ai_tools_enabled: false,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+
+    await search('/infinite-canvas')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+    await search('/batch-image')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      ai_tools_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('')
+    await search('/infinite-canvas')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
   })
 })

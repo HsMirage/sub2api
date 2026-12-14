@@ -2,7 +2,9 @@ import adminAccessKeys from './adminAccessKeys'
 import opsCenter from './opsCenter'
 import upstreamChannels from './upstreamChannels'
 import landing from './landing'
+import setup from './setup'
 import common from './common'
+import onboardingAdmin from './onboardingAdmin'
 import dashboard from './dashboard'
 import channelMonitorV2 from './channelMonitorV2'
 import channelMonitorV3 from './channelMonitorV3'
@@ -14,12 +16,15 @@ import admin from './admin'
 import misc from './misc'
 import deposit from './deposit'
 import docs from './docs'
+import connectHub from './connectHub'
+import billing from './billing'
 import connections from './connections'
 import requestTiming from './requestTiming'
 import traffic from './traffic'
 import subsiteAdmin from './subsiteAdmin'
 import subsiteApply from './subsiteApply'
 import teams from './teams'
+import invoice from './invoice'
 import ipAudit from '@/features/ip-audit/locale.en'
 import {en as moderationCategories} from '@/features/ip-risk/moderationCategories.locale'
 
@@ -37,6 +42,7 @@ export default {
   qualityOps: { refresh: 'Refresh', accounts: 'Accounts', loadMore: 'Load more' },
   adminAccessKeys,
   ...landing,
+  ...setup,
   ...common,
   ...dashboard,
   ...channelMonitorV2,
@@ -47,7 +53,13 @@ export default {
   ...tickets,
   admin,
   ...misc,
+  onboarding: {
+    ...misc.onboarding,
+    admin: onboardingAdmin,
+  },
   ...deposit,
   ...docs,
-  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,ipAudit,moderationCategories,
+  connectHub,
+  billing,
+  connections,requestTiming,traffic,subsiteAdmin,subsiteApply,teams,invoice,ipAudit,moderationCategories,
 }

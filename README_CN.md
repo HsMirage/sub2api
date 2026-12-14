@@ -4,7 +4,7 @@
 
 # Sub2API
 
-[![Go](https://img.shields.io/badge/Go-1.26.11-00ADD8.svg)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8.svg)](https://go.dev/)
 [![Nuxt UI](https://img.shields.io/badge/Nuxt_UI-4-00DC82.svg)](https://ui.nuxt.com/)
 [![Vue](https://img.shields.io/badge/Vue-3.5+-4FC08D.svg)](https://vuejs.org/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-15+-336791.svg)](https://www.postgresql.org/)
@@ -13,7 +13,7 @@
 
 **自建 AI API 网关，对接 Claude Code、Codex、Gemini CLI、Grok 与 DeepSeek。**
 
-本仓库是 [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api)，基于 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的维护分支。
+本仓库是 [HsMirage/sub2api](https://github.com/HsMirage/sub2api)，基于 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的维护分支。
 
 [English](README.md) | 中文 | [开发手册](DEV_GUIDE.md) | [术语表](GLOSSARY.md)
 
@@ -53,7 +53,7 @@
 
 | 层 | 技术 |
 |----|------|
-| 后端 | Go 1.26.11、Gin、Ent |
+| 后端 | Go 1.27.5、Gin、Ent |
 | 前端 | Vue 3、@nuxt/ui 4、Vite SPA、TailwindCSS、pnpm |
 | UI 打包 | 完整 SPA 嵌入 Go 二进制（`-tags=embed`） |
 | 数据库 | PostgreSQL 15+ |
@@ -78,10 +78,10 @@ sub2api/
 
 ## 从源码编译
 
-需要 Go 1.26+、Node.js 24.15+（CI 用 24.22）、pnpm 9、PostgreSQL、Redis。
+需要 Go 1.27+、Node.js 24.15+（CI 用 24.22）、pnpm 9、PostgreSQL、Redis。
 
 ```bash
-git clone https://github.com/kiss-kedaya/sub2api.git
+git clone https://github.com/HsMirage/sub2api.git
 cd sub2api
 pnpm --dir frontend install --frozen-lockfile
 ```
@@ -136,7 +136,7 @@ Release 压缩包包含内嵌完整 SPA 的 Go 二进制，并提供 `checksums.
 Linux 用 Release 安装：
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/install.sh | sudo bash
 sudo systemctl enable --now sub2api
 ```
 
@@ -144,7 +144,7 @@ Docker：
 
 ```bash
 mkdir -p sub2api-deploy && cd sub2api-deploy
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/docker-deploy.sh | bash
 docker compose up -d
 ```
 

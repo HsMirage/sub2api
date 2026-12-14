@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +33,99 @@ var upstreamMonitorStarted atomic.Bool
 // router setup in tests.
 var upstreamChannelStarted atomic.Bool
 
+var (
+	routerFallbackShutdownMu    sync.Mutex
+	routerFallbackShutdownHooks []func(context.Context)
+)
+
+// registerRouterShutdownHook wires a router-owned background task stop hook into
+// GatewayHandler's graceful shutdown registry (invoked by app.Cleanup before
+// Redis/PostgreSQL close). When GatewayHandler is absent (e.g. lightweight setup),
+// hooks are retained in a package fallback list drained by ShutdownRouterTasks.
+func registerRouterShutdownHook(handlers *handler.Handlers, fn func(context.Context)) {
+	if fn == nil {
+		return
+	}
+	var once sync.Once
+	wrapped := func(ctx context.Context) {
+		once.Do(func() {
+			fn(ctx)
+		})
+	}
+	if handlers != nil && handlers.Gateway != nil {
+		handlers.Gateway.RegisterShutdownHook(wrapped)
+		return
+	}
+	routerFallbackShutdownMu.Lock()
+	routerFallbackShutdownHooks = append(routerFallbackShutdownHooks, wrapped)
+	routerFallbackShutdownMu.Unlock()
+}
+
+// ShutdownRouterTasks drains any router-owned fallback shutdown hooks.
+// Production servers also invoke GatewayHandler-registered hooks during
+// app.Cleanup(); calling ShutdownRouterTasks on shutdown ensures background
+// router goroutines stop cleanly even if GatewayHandler was nil.
+func ShutdownRouterTasks(ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	routerFallbackShutdownMu.Lock()
+	hooks := routerFallbackShutdownHooks
+	routerFallbackShutdownHooks = nil
+	routerFallbackShutdownMu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, fn := range hooks {
+		if fn == nil {
+			continue
+		}
+		hook := fn
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hook(ctx)
+		}()
+	}
+	wg.Wait()
+}
+
+func startRouterLoopWithShutdown(handlers *handler.Handlers, started *atomic.Bool, start func(context.Context)) {
+	if started != nil && started.Swap(true) {
+		return
+	}
+	loopCtx, cancelLoop := context.WithCancel(context.Background())
+	start(loopCtx)
+	registerRouterShutdownHook(handlers, func(context.Context) {
+		cancelLoop()
+		if started != nil {
+			started.Store(false)
+		}
+	})
+}
+
+func startLegacyAdminAPIKeyNoticeWithShutdown(handlers *handler.Handlers, settingService *service.SettingService, run func(context.Context, *service.SettingService)) {
+	if settingService == nil || run == nil {
+		return
+	}
+	noticeCtx, cancelNotice := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		run(noticeCtx, settingService)
+	}()
+	registerRouterShutdownHook(handlers, func(shutdownCtx context.Context) {
+		cancelNotice()
+		if shutdownCtx == nil {
+			<-done
+			return
+		}
+		select {
+		case <-done:
+		case <-shutdownCtx.Done():
+		}
+	})
+}
+
 // configureAccountVerificationBudgets 装配账号维度的校验失败预算（Redis 滑动窗口，60 秒内
 // 最多 5 次，成功清零，按用户 ID 而不是 IP）：
 //   - 2FA 桶：/auth/login/2fa、/user/totp/step-up、/user/totp/enable、/user/totp/disable、
@@ -52,6 +146,7 @@ func configureAccountVerificationBudgets(handlers *handler.Handlers, redisClient
 	}
 	if handlers.Passkey != nil {
 		handlers.Passkey.SetTwoFactorRateLimiter(twoFactorLimiter)
+		handlers.Passkey.SetPasswordAttemptLimiter(middleware2.NewAPIKeyPasswordRateLimiter(redisClient))
 	}
 	if handlers.APIKey != nil {
 		handlers.APIKey.SetPasswordAttemptLimiter(middleware2.NewAPIKeyPasswordRateLimiter(redisClient))
@@ -61,6 +156,22 @@ func configureAccountVerificationBudgets(handlers *handler.Handlers, redisClient
 	}
 	if handlers.TeamAPIKey != nil {
 		handlers.TeamAPIKey.SetPasswordAttemptLimiter(middleware2.NewAPIKeyPasswordRateLimiter(redisClient))
+	}
+}
+
+// configureProfileFeatureGates 装配用户端个人设置与推送相关的系统功能开关依赖。
+func configureProfileFeatureGates(handlers *handler.Handlers, settingService *service.SettingService) {
+	if handlers == nil || settingService == nil {
+		return
+	}
+	if handlers.APIKey != nil {
+		handlers.APIKey.SetVerificationSettingService(settingService)
+	}
+	if handlers.Bark != nil {
+		handlers.Bark.SetSettingService(settingService)
+	}
+	if handlers.WebhookNotify != nil {
+		handlers.WebhookNotify.SetSettingService(settingService)
 	}
 }
 
@@ -91,7 +202,13 @@ func SetupRouter(
 		r.Use(middleware2.DelegatedPaymentRoutesGuard())
 	}
 	adminhandler.ConfigureReportCacheRedis(redisClient)
+	if handlers != nil && handlers.Admin != nil && handlers.Admin.Dashboard != nil {
+		adminhandler.ConfigureDashboardStatsInvalidator(handlers.Admin.Dashboard.InvalidateStatsCache)
+	} else {
+		adminhandler.ConfigureDashboardStatsInvalidator(nil)
+	}
 	configureAccountVerificationBudgets(handlers, redisClient)
+	configureProfileFeatureGates(handlers, settingService)
 	if handlers.Admin != nil && handlers.Admin.Setting != nil && settingService != nil {
 		regional, err := service.NewServerlessRouting(settingService, db, redisClient, cfg)
 		if err != nil {
@@ -130,8 +247,8 @@ func SetupRouter(
 		}
 		monitorService.SetNotificationHub(service.DefaultNotificationHub())
 		handlers.Admin.UpstreamMonitor = adminhandler.NewUpstreamMonitorHandler(monitorService)
-		if gin.Mode() != gin.TestMode && !upstreamMonitorStarted.Swap(true) {
-			monitorService.Start(context.Background())
+		if gin.Mode() != gin.TestMode {
+			startRouterLoopWithShutdown(handlers, &upstreamMonitorStarted, monitorService.Start)
 		}
 	}
 	if db != nil && handlers.Admin != nil && handlers.Admin.UpstreamChannel == nil && cfg != nil {
@@ -148,8 +265,8 @@ func SetupRouter(
 			channelService.SetNotificationHub(service.DefaultNotificationHub())
 			channelService.SetOutboundURLPolicy(cfg)
 			handlers.Admin.UpstreamChannel = adminhandler.NewUpstreamChannelHandler(channelService)
-			if gin.Mode() != gin.TestMode && !upstreamChannelStarted.Swap(true) {
-				channelService.Start(context.Background())
+			if gin.Mode() != gin.TestMode {
+				startRouterLoopWithShutdown(handlers, &upstreamChannelStarted, channelService.Start)
 			}
 		}
 	}
@@ -211,15 +328,29 @@ func SetupRouter(
 	} else {
 		r.Use(middleware2.CORS(cfg.CORS))
 	}
+	isAIToolsEnabled := func(ctx context.Context) bool {
+		if settingService == nil {
+			return true
+		}
+		enabled, err := settingService.IsAIToolsEnabled(ctx)
+		if err != nil {
+			return false
+		}
+		return enabled
+	}
 	r.Use(middleware2.SecurityHeaders(cfg.Security.CSP, func() []string {
 		if p := cachedFrameOrigins.Load(); p != nil {
 			return *p
 		}
 		return nil
-	}))
+	}, middleware2.WithAIToolsEnabledCheck(isAIToolsEnabled)))
 	r.Use(middleware2.ServerTiming(cfg.Server.EnableServerTiming))
 	r.Use(middleware2.Honeypot(redisClient, cfg.Security.HoneypotExemptNets...))
-	r.Use(web.InfiniteCanvasHandler())
+	var canvasOpts []web.InfiniteCanvasOption
+	if settingService != nil {
+		canvasOpts = append(canvasOpts, web.WithAIToolsEnabledProvider(settingService))
+	}
+	r.Use(web.InfiniteCanvasHandler(canvasOpts...))
 
 	// Serve embedded frontend with settings injection if available
 	if web.HasEmbeddedFrontend() {
@@ -289,6 +420,11 @@ func registerRoutes(
 	// 防止高频刷管理面接口打爆数据库（阈值可在系统设置中调整）。
 	panelRateLimiter := middleware2.NewPanelRateLimiter(redisClient, settingService)
 
+	// 公开 AI Agent 接入指引（按 Host 分租户动态渲染，零主站品牌泄漏）
+	agentSetupPrompt := handler.NewAgentSetupPromptHandler(settingService)
+	r.GET("/agent-setup/prompt.md", panelRateLimiter.PublicIP(), agentSetupPrompt.Get)
+	r.HEAD("/agent-setup/prompt.md", panelRateLimiter.PublicIP(), agentSetupPrompt.Get)
+
 	// 注册各模块路由
 	if h.Admin != nil && h.Admin.Serverless != nil {
 		r.GET("/internal/serverless/probe", h.Admin.Serverless.Engine().ProbeHandler)
@@ -299,7 +435,7 @@ func registerRoutes(
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, keyRotationGate, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
-	routes.RegisterSubsiteAdminRoutes(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter)
+	routes.RegisterSubsiteAdminRoutesWithSettings(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter, settingService)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	// 管理端 401/403 探测告警：Redis 轻量计数 + 复用 ops_alert 事件/审计日志。
 	// 依赖不齐（无 Redis / 无设置服务）时保持 nil，鉴权路径完全不受影响。
@@ -319,7 +455,7 @@ func registerRoutes(
 	}
 	routes.RegisterAdminRoutes(v1, h, adminAuth, auditLog, stepUpAuth, settingService, panelRateLimiter, adminAuthProbe)
 	// 旧版全权管理员 API Key 只保留读取与使用；启动时提示迁移，避免遗忘。
-	go routes.MigrateAndWarnLegacyAdminAPIKey(settingService)
+	startLegacyAdminAPIKeyNoticeWithShutdown(h, settingService, routes.MigrateAndWarnLegacyAdminAPIKeyContext)
 	routes.RegisterGatewayRoutes(r, h, apiKeyAuth, apiKeyService, subscriptionService, opsService, settingService, compositeResolver, cfg, redisClient)
 	routes.RegisterPaymentRoutes(v1, h.Payment, h.PaymentWebhook, h.Admin.Payment, jwtAuth, adminAuth, auditLog, stepUpAuth, keyRotationGate, settingService, panelRateLimiter)
 	routes.RegisterCryptoRoutes(v1, h.Crypto, h.CryptoDeposit, jwtAuth, keyRotationGate, settingService, panelRateLimiter)

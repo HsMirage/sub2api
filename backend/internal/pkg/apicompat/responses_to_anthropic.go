@@ -27,6 +27,7 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 	}
 
 	var blocks []AnthropicContentBlock
+	var refusalText strings.Builder
 
 	for _, item := range resp.Output {
 		switch item.Type {
@@ -47,11 +48,14 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 			}
 		case "message":
 			for _, part := range item.Content {
-				if part.Type == "output_text" && part.Text != "" {
+				switch {
+				case part.Type == "output_text" && part.Text != "":
 					blocks = append(blocks, AnthropicContentBlock{
 						Type: "text",
 						Text: part.Text,
 					})
+				case part.Type == "refusal" && part.Refusal != "":
+					_, _ = refusalText.WriteString(part.Refusal)
 				}
 			}
 		case "function_call":
@@ -98,12 +102,18 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 		}
 	}
 
-	if len(blocks) == 0 {
+	stopReason := responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks)
+	if stopReason == "refusal" {
+		if !containsAnthropicTextBlock(blocks) {
+			blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: ""})
+		}
+		out.StopDetails = newAnthropicRefusalStopDetails(refusalText.String())
+	} else if len(blocks) == 0 {
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: ""})
 	}
 	out.Content = blocks
 
-	out.StopReason = AnthropicStopReasonPtr(responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks))
+	out.StopReason = AnthropicStopReasonPtr(stopReason)
 
 	if resp.Usage != nil {
 		out.Usage = anthropicUsageFromResponsesUsage(resp.Usage)
@@ -127,20 +137,31 @@ func anthropicUsageFromResponsesUsage(usage *ResponsesUsage) AnthropicUsage {
 		inputTokens = 0
 	}
 
-	return AnthropicUsage{
+	out := AnthropicUsage{
 		InputTokens:              inputTokens,
 		OutputTokens:             usage.OutputTokens,
 		CacheReadInputTokens:     cachedTokens,
 		CacheCreationInputTokens: usage.CacheCreationInputTokens,
 		CacheCreation:            usage.CacheCreation,
 	}
+	if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.SafetyTokens > 0 {
+		out.OutputTokensDetails = &AnthropicOutputTokensDetails{
+			SafetyTokens: usage.OutputTokensDetails.SafetyTokens,
+		}
+	}
+	return out
 }
 
 func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncompleteDetails, blocks []AnthropicContentBlock) string {
 	switch status {
 	case "incomplete":
-		if details != nil && details.Reason == "max_output_tokens" {
-			return "max_tokens"
+		if details != nil {
+			switch details.Reason {
+			case "max_output_tokens":
+				return "max_tokens"
+			case "content_filter":
+				return "refusal"
+			}
 		}
 		return "end_turn"
 	case "completed":
@@ -151,6 +172,15 @@ func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncom
 	default:
 		return "end_turn"
 	}
+}
+
+func containsAnthropicTextBlock(blocks []AnthropicContentBlock) bool {
+	for _, block := range blocks {
+		if block.Type == "text" {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
@@ -164,6 +194,9 @@ func containsAnthropicToolUseBlock(blocks []AnthropicContentBlock) bool {
 
 func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
 	if name != "Read" || raw == "" {
+		return json.RawMessage(raw)
+	}
+	if !strings.Contains(raw, `"pages"`) && !strings.Contains(raw, `\u`) {
 		return json.RawMessage(raw)
 	}
 
@@ -184,6 +217,72 @@ func sanitizeAnthropicToolUseInput(name string, raw string) json.RawMessage {
 	return sanitized
 }
 
+// jsonChunkTracker incrementally tracks string state and container nesting depth
+// across streaming argument deltas so Read tool buffering only invokes json.Valid
+// once the top-level JSON object/array closes (O(N) instead of O(N²)).
+type jsonChunkTracker struct {
+	started     bool
+	isContainer bool
+	inString    bool
+	escaped     bool
+	malformed   bool
+	depth       int
+}
+
+func (t *jsonChunkTracker) feed(delta string) {
+	for i := 0; i < len(delta); i++ {
+		b := delta[i]
+		if !t.started {
+			switch b {
+			case ' ', '\t', '\r', '\n':
+				continue
+			case '{', '[':
+				t.started = true
+				t.isContainer = true
+				t.depth = 1
+			default:
+				t.started = true
+				t.isContainer = false
+			}
+			continue
+		}
+		if !t.isContainer || t.malformed {
+			continue
+		}
+		if t.inString {
+			if t.escaped {
+				t.escaped = false
+			} else if b == '\\' {
+				t.escaped = true
+			} else if b == '"' {
+				t.inString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			t.inString = true
+		case '{', '[':
+			t.depth++
+		case '}', ']':
+			t.depth--
+			if t.depth < 0 {
+				t.malformed = true
+			}
+		}
+	}
+}
+
+func (t *jsonChunkTracker) maybeComplete() bool {
+	if !t.started || t.malformed {
+		return false
+	}
+	if !t.isContainer {
+		return true
+	}
+	return !t.inString && t.depth == 0
+}
+
 // ---------------------------------------------------------------------------
 // Streaming: ResponsesStreamEvent → []AnthropicStreamEvent (stateful converter)
 // ---------------------------------------------------------------------------
@@ -201,6 +300,8 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolName     string
 	CurrentToolArgs     string
 	CurrentToolHadDelta bool
+	currentToolArgsBuf  strings.Builder
+	currentToolArgsTrk  jsonChunkTracker
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
@@ -216,6 +317,8 @@ type ResponsesEventToAnthropicState struct {
 	OutputTokens             int
 	CacheReadInputTokens     int
 	CacheCreationInputTokens int
+	OutputSafetyTokens       int
+	RefusalText              strings.Builder
 
 	ResponseID string
 	Model      string
@@ -243,6 +346,21 @@ func ResponsesEventToAnthropicEvents(
 		return resToAnthHandleOutputItemAdded(evt, state)
 	case "response.output_text.delta":
 		return resToAnthHandleTextDelta(evt, state)
+	case "response.refusal.delta":
+		if evt.Delta != "" {
+			_, _ = state.RefusalText.WriteString(evt.Delta)
+		}
+		return nil
+	case "response.refusal.done":
+		if state.RefusalText.Len() == 0 && evt.Refusal != "" {
+			_, _ = state.RefusalText.WriteString(evt.Refusal)
+		}
+		return nil
+	case "response.content_part.done":
+		if state.RefusalText.Len() == 0 && evt.Part != nil && evt.Part.Type == "refusal" && evt.Part.Refusal != "" {
+			_, _ = state.RefusalText.WriteString(evt.Part.Refusal)
+		}
+		return nil
 	case "response.output_text.done":
 		return resToAnthHandleBlockDone(state)
 	case "response.function_call_arguments.delta",
@@ -370,7 +488,7 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 			name = defaultLocalShellToolName
 		}
 		state.CurrentToolName = name
-		state.CurrentToolArgs = ""
+		state.resetCurrentToolArgs()
 		state.CurrentToolHadDelta = false
 		state.HasToolCall = true
 
@@ -457,17 +575,30 @@ func resToAnthHandleFuncArgsDelta(evt *ResponsesStreamEvent, state *ResponsesEve
 	}
 
 	if state.CurrentBlockType == "tool_use" && state.CurrentToolName == "Read" {
-		state.CurrentToolArgs += evt.Delta
-		if state.CurrentToolHadDelta || !json.Valid([]byte(state.CurrentToolArgs)) {
+		if state.currentToolArgsBuf.Len() == 0 && state.CurrentToolArgs != "" {
+			_, _ = state.currentToolArgsBuf.WriteString(state.CurrentToolArgs)
+			state.currentToolArgsTrk.feed(state.CurrentToolArgs)
+		}
+		_, _ = state.currentToolArgsBuf.WriteString(evt.Delta)
+		if state.CurrentToolHadDelta {
 			return nil
 		}
+		state.currentToolArgsTrk.feed(evt.Delta)
+		if !state.currentToolArgsTrk.maybeComplete() {
+			return nil
+		}
+		args := state.currentToolArgsBuf.String()
+		if !json.Valid([]byte(args)) {
+			return nil
+		}
+		state.CurrentToolArgs = args
 
 		blockIdx, ok := state.OutputIndexToBlockIdx[evt.OutputIndex]
 		if !ok {
 			return nil
 		}
 		state.CurrentToolHadDelta = true
-		sanitized := sanitizeAnthropicToolUseInput(state.CurrentToolName, state.CurrentToolArgs)
+		sanitized := sanitizeAnthropicToolUseInput(state.CurrentToolName, args)
 		return []AnthropicStreamEvent{{
 			Type:  "content_block_delta",
 			Index: &blockIdx,
@@ -507,7 +638,7 @@ func resToAnthHandleFuncArgsDone(evt *ResponsesStreamEvent, state *ResponsesEven
 
 	raw := evt.Arguments
 	if raw == "" {
-		raw = state.CurrentToolArgs
+		raw = state.currentToolArgsValue()
 	}
 	if raw == "" || state.CurrentToolHadDelta {
 		return closeCurrentBlock(state)
@@ -646,6 +777,14 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 		return events
 	}
 
+	if evt.Item.Type == "message" && state.RefusalText.Len() == 0 {
+		for _, part := range evt.Item.Content {
+			if part.Type == "refusal" && part.Refusal != "" {
+				_, _ = state.RefusalText.WriteString(part.Refusal)
+			}
+		}
+	}
+
 	if state.ContentBlockOpen {
 		return closeCurrentBlock(state)
 	}
@@ -778,12 +917,16 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	events = append(events, closeCurrentBlock(state)...)
 
 	stopReason := "end_turn"
+	var stopDetails *AnthropicStopDetails
 	if evt.Usage != nil {
 		usage := anthropicUsageFromResponsesUsage(evt.Usage)
 		state.InputTokens = usage.InputTokens
 		state.OutputTokens = usage.OutputTokens
 		state.CacheReadInputTokens = usage.CacheReadInputTokens
 		state.CacheCreationInputTokens = usage.CacheCreationInputTokens
+		if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.SafetyTokens > 0 {
+			state.OutputSafetyTokens = usage.OutputTokensDetails.SafetyTokens
+		}
 	}
 	if evt.Response != nil {
 		if evt.Response.Usage != nil {
@@ -792,11 +935,25 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			state.OutputTokens = usage.OutputTokens
 			state.CacheReadInputTokens = usage.CacheReadInputTokens
 			state.CacheCreationInputTokens = usage.CacheCreationInputTokens
+			if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.SafetyTokens > 0 {
+				state.OutputSafetyTokens = usage.OutputTokensDetails.SafetyTokens
+			}
 		}
 		switch evt.Response.Status {
 		case "incomplete":
-			if evt.Response.IncompleteDetails != nil && evt.Response.IncompleteDetails.Reason == "max_output_tokens" {
-				stopReason = "max_tokens"
+			if evt.Response.IncompleteDetails != nil {
+				switch evt.Response.IncompleteDetails.Reason {
+				case "max_output_tokens":
+					stopReason = "max_tokens"
+				case "content_filter":
+					stopReason = "refusal"
+					if state.RefusalText.Len() == 0 {
+						if refusal := responsesTerminalRefusal(evt); refusal != "" {
+							_, _ = state.RefusalText.WriteString(refusal)
+						}
+					}
+					stopDetails = newAnthropicRefusalStopDetails(state.RefusalText.String())
+				}
 			}
 		case "completed":
 			if state.HasToolCall {
@@ -805,18 +962,47 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 		}
 	}
 
+	if stopReason == "refusal" && !state.SawText {
+		events = append(events, resToAnthHandleCreated(evt, state)...)
+		idx := state.ContentBlockIndex
+		state.ContentBlockIndex++
+		state.SawText = true
+		events = append(events,
+			AnthropicStreamEvent{
+				Type:  "content_block_start",
+				Index: &idx,
+				ContentBlock: &AnthropicContentBlock{
+					Type: "text",
+					Text: "",
+				},
+			},
+			AnthropicStreamEvent{
+				Type:  "content_block_stop",
+				Index: &idx,
+			},
+		)
+	}
+
+	deltaUsage := &AnthropicUsage{
+		InputTokens:              state.InputTokens,
+		OutputTokens:             state.OutputTokens,
+		CacheReadInputTokens:     state.CacheReadInputTokens,
+		CacheCreationInputTokens: state.CacheCreationInputTokens,
+	}
+	if state.OutputSafetyTokens > 0 {
+		deltaUsage.OutputTokensDetails = &AnthropicOutputTokensDetails{
+			SafetyTokens: state.OutputSafetyTokens,
+		}
+	}
+
 	events = append(events,
 		AnthropicStreamEvent{
 			Type: "message_delta",
 			Delta: &AnthropicDelta{
-				StopReason: stopReason,
+				StopReason:  stopReason,
+				StopDetails: stopDetails,
 			},
-			Usage: &AnthropicUsage{
-				InputTokens:              state.InputTokens,
-				OutputTokens:             state.OutputTokens,
-				CacheReadInputTokens:     state.CacheReadInputTokens,
-				CacheCreationInputTokens: state.CacheCreationInputTokens,
-			},
+			Usage: deltaUsage,
 		},
 		AnthropicStreamEvent{Type: "message_stop"},
 	)
@@ -848,11 +1034,24 @@ func closeCurrentBlock(state *ResponsesEventToAnthropicState) []AnthropicStreamE
 	state.ContentBlockOpen = false
 	state.ContentBlockIndex++
 	state.CurrentToolName = ""
-	state.CurrentToolArgs = ""
+	state.resetCurrentToolArgs()
 	state.CurrentToolHadDelta = false
 	events = append(events, AnthropicStreamEvent{
 		Type:  "content_block_stop",
 		Index: &idx,
 	})
 	return events
+}
+
+func (state *ResponsesEventToAnthropicState) resetCurrentToolArgs() {
+	state.CurrentToolArgs = ""
+	state.currentToolArgsBuf.Reset()
+	state.currentToolArgsTrk = jsonChunkTracker{}
+}
+
+func (state *ResponsesEventToAnthropicState) currentToolArgsValue() string {
+	if state.currentToolArgsBuf.Len() > 0 {
+		state.CurrentToolArgs = state.currentToolArgsBuf.String()
+	}
+	return state.CurrentToolArgs
 }

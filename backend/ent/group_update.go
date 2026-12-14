@@ -4,7 +4,7 @@ package ent
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"time"
@@ -973,13 +973,13 @@ func (_u *GroupUpdate) SetNillableLongContextPricingEnabled(v *bool) *GroupUpdat
 }
 
 // SetModelPricing sets the "model_pricing" field.
-func (_u *GroupUpdate) SetModelPricing(v json.RawMessage) *GroupUpdate {
+func (_u *GroupUpdate) SetModelPricing(v jsontext.Value) *GroupUpdate {
 	_u.mutation.SetModelPricing(v)
 	return _u
 }
 
 // AppendModelPricing appends value to the "model_pricing" field.
-func (_u *GroupUpdate) AppendModelPricing(v json.RawMessage) *GroupUpdate {
+func (_u *GroupUpdate) AppendModelPricing(v jsontext.Value) *GroupUpdate {
 	_u.mutation.AppendModelPricing(v)
 	return _u
 }
@@ -1508,6 +1508,20 @@ func (_u *GroupUpdate) SetSubsiteDistributable(v bool) *GroupUpdate {
 func (_u *GroupUpdate) SetNillableSubsiteDistributable(v *bool) *GroupUpdate {
 	if v != nil {
 		_u.SetSubsiteDistributable(*v)
+	}
+	return _u
+}
+
+// SetSubsiteOnly sets the "subsite_only" field.
+func (_u *GroupUpdate) SetSubsiteOnly(v bool) *GroupUpdate {
+	_u.mutation.SetSubsiteOnly(v)
+	return _u
+}
+
+// SetNillableSubsiteOnly sets the "subsite_only" field if the given value is not nil.
+func (_u *GroupUpdate) SetNillableSubsiteOnly(v *bool) *GroupUpdate {
+	if v != nil {
+		_u.SetSubsiteOnly(*v)
 	}
 	return _u
 }
@@ -2393,6 +2407,9 @@ func (_u *GroupUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.SubsiteDistributable(); ok {
 		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SubsiteOnly(); ok {
+		_spec.SetField(group.FieldSubsiteOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
@@ -3668,13 +3685,13 @@ func (_u *GroupUpdateOne) SetNillableLongContextPricingEnabled(v *bool) *GroupUp
 }
 
 // SetModelPricing sets the "model_pricing" field.
-func (_u *GroupUpdateOne) SetModelPricing(v json.RawMessage) *GroupUpdateOne {
+func (_u *GroupUpdateOne) SetModelPricing(v jsontext.Value) *GroupUpdateOne {
 	_u.mutation.SetModelPricing(v)
 	return _u
 }
 
 // AppendModelPricing appends value to the "model_pricing" field.
-func (_u *GroupUpdateOne) AppendModelPricing(v json.RawMessage) *GroupUpdateOne {
+func (_u *GroupUpdateOne) AppendModelPricing(v jsontext.Value) *GroupUpdateOne {
 	_u.mutation.AppendModelPricing(v)
 	return _u
 }
@@ -4203,6 +4220,20 @@ func (_u *GroupUpdateOne) SetSubsiteDistributable(v bool) *GroupUpdateOne {
 func (_u *GroupUpdateOne) SetNillableSubsiteDistributable(v *bool) *GroupUpdateOne {
 	if v != nil {
 		_u.SetSubsiteDistributable(*v)
+	}
+	return _u
+}
+
+// SetSubsiteOnly sets the "subsite_only" field.
+func (_u *GroupUpdateOne) SetSubsiteOnly(v bool) *GroupUpdateOne {
+	_u.mutation.SetSubsiteOnly(v)
+	return _u
+}
+
+// SetNillableSubsiteOnly sets the "subsite_only" field if the given value is not nil.
+func (_u *GroupUpdateOne) SetNillableSubsiteOnly(v *bool) *GroupUpdateOne {
+	if v != nil {
+		_u.SetSubsiteOnly(*v)
 	}
 	return _u
 }
@@ -5118,6 +5149,9 @@ func (_u *GroupUpdateOne) sqlSave(ctx context.Context) (_node *Group, err error)
 	}
 	if value, ok := _u.mutation.SubsiteDistributable(); ok {
 		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.SubsiteOnly(); ok {
+		_spec.SetField(group.FieldSubsiteOnly, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.SubsiteMinRateMultiplier(); ok {
 		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)

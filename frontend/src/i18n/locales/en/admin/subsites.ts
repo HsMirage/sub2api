@@ -5,6 +5,7 @@ export default {
     tabs: {
       subsites: 'Subsites & Domains',
       applications: 'Applications',
+      withdrawals: 'Withdrawals',
       groups: 'Groups',
       selfOperated: 'Self-Operated',
       ledger: 'Ledger',
@@ -12,16 +13,18 @@ export default {
     },
     selfApplyConfig: {
       title: 'Self-Service Application Rules',
-      description: 'Configure main-site subsite self-application toggle, instant auto-approval, and the either-or threshold (cumulative recharge waiver vs balance fee).',
+      description: 'Configure main-site subsite self-application toggle, instant auto-approval, onboarding thresholds, and minimum subsite commission withdrawal amount.',
       enabledLabel: 'Allow Self-Application',
       autoApproveLabel: 'Auto-Approve on Submit',
       autoApproveOnBadge: 'Auto-Approve · Instant',
       autoApproveOffBadge: 'Manual Review',
       minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
       balanceFeeLabel: 'Fallback Balance Fee ($)',
+      minWithdrawalAmountLabel: 'Min Withdrawal Amount ($)',
       save: 'Save Rules',
       saveSuccess: 'Self-application rules updated',
-      validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000'
+      validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000',
+      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000'
     },
     cnameConfig: {
       title: 'CNAME Target',
@@ -58,6 +61,7 @@ export default {
       create: 'Create Subsite',
       approve: 'Approve',
       policy: 'Edit',
+      migrateUsers: 'Migrate Invitees',
       domains: 'Domains',
       security: 'Security',
       suspend: 'Suspend',
@@ -109,6 +113,13 @@ export default {
       siteNameLabel: 'Site Name',
       siteNamePlaceholder: 'e.g. Partner AI',
       rebateModeLabel: 'Rebate Mode',
+      mainSiteAffPolicyLabel: 'Main-Site Affiliate Sign-Up Policy',
+      mainSiteAffPolicyHint: 'When set to Auto-Bind, new users signing up via the owner’s main-site affiliate link automatically join this subsite. Historical main-site users are unaffected.',
+      mainSiteAffPolicies: {
+        keep_main_site: 'Keep on Main Site (Default)',
+        auto_bind_subsite: 'Auto-Bind to Subsite'
+      },
+      autoBindBadge: 'Auto-Bind Aff',
       maxMarkupLabel: 'Max Markup Ratio',
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',
@@ -327,7 +338,7 @@ export default {
       },
       filters: {
         subsiteIdPlaceholder: 'Subsite ID',
-        searchPlaceholder: 'Search name...',
+        searchPlaceholder: 'Search name or ID...',
         allPlatforms: 'All Platforms',
         allTypes: 'All Types',
         allStatuses: 'All Statuses'
@@ -376,6 +387,268 @@ export default {
         confirmEnable: 'Confirm Enable',
         confirmDisable: 'Confirm Disable',
         success: 'Self-operated resource status updated'
+      }
+    },
+    withdrawals: {
+      empty: 'No subsite withdrawal requests yet.',
+      kpi: {
+        pending: 'Pending Review',
+        approved: 'Approved · Awaiting Payout',
+        obligation: 'Total Pending Obligation',
+        paidTotal: 'Total Paid Out',
+        pendingCount: '{count} pending',
+        approvedCount: '{count} awaiting payout',
+        obligationCount: '{count} awaiting manual payout',
+        paidHint: 'Cumulative completed payouts'
+      },
+      filters: {
+        statusAll: 'All Statuses',
+        methodAll: 'All Payout Methods',
+        subsiteIdPlaceholder: 'Subsite ID',
+        searchPlaceholder: 'Search request no, subsite, owner email, or address...',
+        reset: 'Reset Filters',
+        emptyFiltered: 'No withdrawal requests match the current filters'
+      },
+      statuses: {
+        pending: 'Pending',
+        approved: 'Awaiting Payout',
+        paid: 'Paid',
+        rejected: 'Rejected',
+        cancelled: 'Cancelled'
+      },
+      methods: {
+        usdt: 'USDT On-Chain',
+        alipay: 'Alipay QR Code'
+      },
+      networks: {
+        trc20: 'TRC20',
+        erc20: 'ERC20',
+        bep20: 'BEP20',
+        polygon: 'Polygon',
+        solana: 'Solana'
+      },
+      networkFullNames: {
+        trc20: 'TRC20 (TRON)',
+        erc20: 'ERC20 (Ethereum)',
+        bep20: 'BEP20 (BNB Smart Chain)',
+        polygon: 'Polygon (PoS)',
+        solana: 'Solana (SPL)'
+      },
+      columns: {
+        request: 'Request & Time',
+        subsite: 'Subsite & Owner',
+        amount: 'Amount',
+        payout: 'Payout Snapshot',
+        status: 'Status',
+        actions: 'Actions'
+      },
+      actions: {
+        reviewAndPay: 'Review / Pay',
+        viewDetails: 'Details',
+        scanOrView: 'Scan / View',
+        copyRequestNo: 'Copy request number',
+        copyAddress: 'Copy Address',
+        copyReference: 'Copy Reference',
+        copySha256: 'Copy SHA-256',
+        copied: 'Copied',
+        downloadQr: 'Download Original',
+        retryQr: 'Retry'
+      },
+      modal: {
+        titleReview: 'Withdrawal Review & Manual Payout',
+        titleDetail: 'Withdrawal Request Details',
+        amountLabel: 'Payout Amount',
+        submittedAt: 'Submitted {time}',
+        snapshotTitle: 'Locked Payout Snapshot',
+        snapshotImmutableHint: 'Captured on submission; immune to later account edits',
+        usdtChainWarningTitle: 'Verify Network Before Sending: {network}',
+        usdtChainWarningDesc: 'Always verify the exact chain network before sending funds. Transfers on the wrong network are irreversible.',
+        usdtAddressLabel: 'Destination Wallet Address',
+        usdtLabelField: 'Wallet Label',
+        alipayRecipientLabel: 'Recipient Name / Note',
+        alipayRecipientFallback: 'No recipient name provided',
+        alipayShaLabel: 'Original SHA-256 Fingerprint',
+        alipayScanHint: 'Scan the QR code above with Alipay to complete the manual transfer, then record the reference number and mark as paid.',
+        alipayQrAlt: 'Alipay payout QR snapshot',
+        alipayQrMissing: 'No Alipay QR image snapshot attached to this request',
+        alipayQrLoadError: 'Failed to load QR image. Please retry.',
+        ownerNoteLabel: 'Owner Note',
+        actionSectionTitle: 'Review & Payout Actions',
+        modePayApproved: 'Confirm Manual Payout',
+        modeApproveOnly: 'Approve & Lock for Payout',
+        modeReject: 'Reject & Refund Commission',
+        modeRejectApproved: 'Confirm Unpaid & Refund',
+        claimedByOtherNotice: 'This withdrawal is locked by administrator {admin}. Only the claimant can confirm payout or release it as unpaid.',
+        modePayApprovedDesc: 'This request is locked to you (owner cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
+        modeApproveOnlyDesc: 'Approve and exclusively claim this request first so the owner cannot cancel or trigger a concurrent refund while you transfer funds manually.',
+        rejectWarning: 'Rejecting immediately refunds the frozen withdrawal amount back to the subsite available commission (offsetting any debt balance first).',
+        payoutReferenceLabel: 'Payout Reference / On-Chain TxHash (Recommended)',
+        payoutReferencePlaceholder: 'e.g. On-chain TxHash or Alipay transfer reference for owner reconciliation',
+        adminNoteLabel: 'Internal Admin Note (Optional)',
+        adminNotePlaceholder: 'Internal note visible only to administrators',
+        rejectReasonLabel: 'Rejection Reason (Required, Visible to Owner)',
+        rejectReasonPlaceholder: 'Explain why this withdrawal is rejected (e.g. unreadable QR image or address mismatch)',
+        rejectReasonRequired: 'Please enter a rejection reason before submitting',
+        confirmMarkPaid: 'Confirm Paid',
+        confirmApproveOnly: 'Approve & Lock',
+        confirmReject: 'Reject & Refund',
+        auditTitle: 'Review & Settlement Trail',
+        reviewedBy: 'Claimed / Reviewed By',
+        reviewedAt: 'Claimed At',
+        paidBy: 'Paid Confirmed By',
+        paidAt: 'Paid At',
+        payoutReferenceValue: 'Payout Reference / TxHash',
+        adminNoteValue: 'Admin Note',
+        rejectReasonValue: 'Rejection Reason',
+        noReference: 'No reference recorded',
+        approveSuccess: 'Withdrawal approved and locked for manual payout',
+        markPaidSuccess: 'Withdrawal marked as paid',
+        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet'
+      }
+    },
+    migrationModal: {
+      title: 'Migrate Invited Users: {name}',
+      subtitle: 'Dry-run risk bucket checks before migrating main-site direct invitees into this subsite, with full audit ledger and guarded rollback.',
+      tabs: {
+        preview: 'Dry-Run & Migrate',
+        history: 'Ledger & Rollback'
+      },
+      inactiveSubsiteWarning: 'Subsite status is {status}. Read-only preview and rollback remain available, but execution requires Active status.',
+      filters: {
+        registeredAfter: 'Registered After (Optional)',
+        registeredBefore: 'Registered Before (Optional)',
+        customRatePolicy: 'Main-Site Custom Rate Policy',
+        ratePolicies: {
+          drop_to_subsite_l1: 'Use Subsite L1 Default Rates (Default)',
+          carry_over_clamped_to_floor: 'Carry Over Custom Rates (Clamped to Floor)'
+        },
+        limit: 'Batch Limit (Max 100)',
+        includeNegativeBalance: 'Include negative-balance users',
+        includeDownstreamInviters: 'Include users with main-site invitees',
+        skipIncompatibleKeyUsers: 'Skip users with incompatible API keys',
+        noteLabel: 'Migration Note (Optional)',
+        notePlaceholder: 'e.g. Initial direct-invitee migration wave',
+        runPreview: 'Run Preview'
+      },
+      summary: {
+        totalMatched: 'Matched',
+        eligible: 'Eligible',
+        excluded: 'Excluded / Skipped',
+        warningUsers: 'With Warnings',
+        incompatibleKeys: 'Incompatible Keys',
+        preMigrationBalance: 'Protected Pre-Migration Balance'
+      },
+      sections: {
+        exclusionBuckets: 'Exclusion & Skip Buckets',
+        incompatibleKeys: 'Incompatible API Keys (Must Re-bind Group After Migration)',
+        rateComparisons: 'Group Rate Comparison',
+        candidates: 'Candidate Users',
+        truncatedNotice: 'Candidates exceeded preview row cap; showing first {returned} of {total}.'
+      },
+      exclusionReasons: {
+        non_standard_role: 'Non-standard role',
+        owns_subsite: 'Owns a subsite',
+        already_in_subsite: 'Already in a subsite',
+        in_main_team: 'Active main-site team / pending invite',
+        has_active_subscription: 'Active main-site subscription',
+        has_frozen_balance: 'Has frozen balance',
+        has_inflight_order: 'In-flight payment order',
+        has_pending_refund_or_invoice: 'Pending refund / invoice / provisional credit',
+        negative_balance: 'Negative balance (not opted in)',
+        has_downstream_invitees: 'Has main-site invitees (not opted in)',
+        has_incompatible_api_keys: 'Has incompatible API keys (skip enabled)'
+      },
+      keyReasons: {
+        group_inactive: 'Group inactive / deleted',
+        group_not_distributable: 'Group not distributable',
+        group_not_enabled_on_subsite: 'Group not enabled on subsite'
+      },
+      warnings: {
+        incompatible_api_keys: 'Incompatible Keys',
+        passkey_only_no_totp: 'Passkey-Only (No TOTP)',
+        has_custom_main_rates: 'Custom Main Rates',
+        uninvoiced_main_orders: 'Uninvoiced Main Orders'
+      },
+      columns: {
+        user: 'User',
+        status: 'Result',
+        balance: 'Balance / Recharged',
+        warnings: 'Warnings / Exclusion',
+        apiKey: 'API Key',
+        group: 'Group',
+        reason: 'Reason',
+        mainRate: 'Main Rate',
+        subsiteRate: 'Subsite L1',
+        floorRate: 'Floor Rate',
+        affectedKeys: 'Affected Keys / Users',
+        batch: 'Batch',
+        counts: 'Counts',
+        actor: 'Actor / Note',
+        snapshot: 'Pre-Migration Snapshot',
+        appliedRates: 'Applied Rates'
+      },
+      badges: {
+        eligible: 'Eligible',
+        hardExcluded: 'Hard Excluded',
+        softSkipped: 'Skipped',
+        enabled: 'Enabled',
+        disabled: 'Disabled',
+        idempotentReplay: 'Idempotent Replay'
+      },
+      execute: {
+        button: 'Execute Migration (Up to {count})',
+        confirmTitle: 'Execute Batch User Migration?',
+        confirmMessage: 'Migrate up to {count} eligible direct invitees into "{name}" (max 100 per batch). Pre-migration balances are protected and auth caches are invalidated immediately.',
+        confirmButton: 'Confirm Migration',
+        successTitle: 'Migration Batch #{id} Completed',
+        successSummary: 'Matched {matched}, migrated {migrated}, skipped {skipped}.',
+        noEligible: 'No eligible users under current filters',
+        pendingAttemptTitle: 'Unconfirmed Migration Attempt Pending (Key: {key})',
+        pendingAttemptDesc: 'The previous submission ended with a network/timeout error. Retry with the exact same idempotency key to safely recover the original batch, or explicitly discard it before starting a new batch.',
+        retryPendingButton: 'Retry & Recover Original Batch',
+        discardPendingButton: 'Discard Pending Attempt'
+      },
+      history: {
+        empty: 'No migration batches recorded for this subsite yet.',
+        refresh: 'Refresh Ledger',
+        expandItems: 'Inspect Items',
+        collapseItems: 'Hide Items',
+        selectAllMigrated: 'Select All Rollbackable',
+        rollbackBatch: 'Rollback Batch',
+        rollbackSelected: 'Rollback Selected ({count})',
+        prevPage: 'Previous',
+        nextPage: 'Next',
+        batchStatuses: {
+          completed: 'Completed',
+          partially_rolled_back: 'Partially Rolled Back',
+          rolled_back: 'Rolled Back'
+        },
+        itemStatuses: {
+          migrated: 'Migrated',
+          skipped: 'Skipped',
+          rolled_back: 'Rolled Back'
+        }
+      },
+      rollback: {
+        title: 'Rollback Migration Batch #{id}',
+        scopeAll: 'Rollback all {count} currently migrated users in this batch.',
+        scopeSelected: 'Rollback the {count} selected user(s) in this batch.',
+        reasonLabel: 'Rollback Reason (Required)',
+        reasonPlaceholder: 'Explain why this migration is being rolled back (stored in audit logs)',
+        skipBlockedLabel: 'Automatically skip blocked users and rollback the rest',
+        reasonRequired: 'Please provide a rollback reason',
+        confirmButton: 'Confirm Rollback',
+        success: 'Rolled back {count} user(s) and invalidated auth caches',
+        blockedTitle: 'Rollback Blocked by Safety Guards ({count} user(s))',
+        blockedHint: 'These users hold subsite bonus balance, unsettled owner funding, in-flight subsite orders, or active subsite team memberships. Settle them first or enable "Skip blocked users".',
+        blockedReasons: {
+          user_not_in_subsite: 'User no longer belongs to this subsite',
+          membership_superseded: 'Membership was superseded by a later migration or rebinding',
+          has_subsite_bonus_balance: 'Remaining subsite bonus balance',
+          has_owner_net_funded: 'Unsettled owner net funding (transfer/redeem)',
+          has_inflight_subsite_order: 'In-flight subsite payment order',
+          in_subsite_team: 'Active subsite team membership/ownership'
+        }
       }
     }
   }

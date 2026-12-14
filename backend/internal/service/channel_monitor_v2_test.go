@@ -231,6 +231,7 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 	require.Contains(t, got, "kimi")
 	require.Contains(t, got, "zhipu")
 	require.Contains(t, got, "deepseek")
+	require.Contains(t, got, "minimax")
 	require.Len(t, cfg.Platforms, len(ChannelMonitorV2KnownPlatforms))
 
 	// Existing operator choices stay put.
@@ -239,6 +240,9 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 			cfg.Platforms[i].Enabled = false
 			cfg.Platforms[i].Models = []string{"kimi-k2"}
 		}
+		if cfg.Platforms[i].Platform == "minimax" {
+			cfg.Platforms[i].Enabled = false
+		}
 	}
 	ensureChannelMonitorV2KnownPlatforms(&cfg)
 	for _, p := range cfg.Platforms {
@@ -246,7 +250,27 @@ func TestEnsureChannelMonitorV2KnownPlatformsAddsCNProviders(t *testing.T) {
 			require.False(t, p.Enabled)
 			require.Equal(t, []string{"kimi-k2"}, p.Models)
 		}
+		if p.Platform == "minimax" {
+			require.False(t, p.Enabled)
+		}
 	}
+
+	// Mixed-case or whitespace-padded platform names from legacy configs normalize in place.
+	mixed := ChannelMonitorV2Config{
+		Platforms: []ChannelMonitorV2PlatformConfig{
+			{Platform: " DeepSeek ", Enabled: true, Models: []string{"deepseek-chat"}},
+		},
+	}
+	ensureChannelMonitorV2KnownPlatforms(&mixed)
+	deepseekCount := 0
+	for _, p := range mixed.Platforms {
+		if p.Platform == "deepseek" {
+			deepseekCount++
+			require.True(t, p.Enabled)
+			require.Equal(t, []string{"deepseek-chat"}, p.Models)
+		}
+	}
+	require.Equal(t, 1, deepseekCount)
 }
 
 func TestChannelMonitorV2GetConfigSurfacesKnownPlatforms(t *testing.T) {
@@ -265,7 +289,42 @@ func TestChannelMonitorV2GetConfigSurfacesKnownPlatforms(t *testing.T) {
 	require.Contains(t, names, "kimi")
 	require.Contains(t, names, "zhipu")
 	require.Contains(t, names, "deepseek")
+	require.Contains(t, names, "minimax")
 	require.Contains(t, names, "openai")
+}
+
+// TestChannelMonitorV2KnownPlatformsCoversAllConcreteAndMonitorPlatforms prevents
+// newly added providers from silently disappearing from V2 channel status and
+// settings when a platform is added to domain/scheduler/V1 constants.
+func TestChannelMonitorV2KnownPlatformsCoversAllConcreteAndMonitorPlatforms(t *testing.T) {
+	seen := make(map[string]struct{}, len(ChannelMonitorV2KnownPlatforms))
+	for _, p := range ChannelMonitorV2KnownPlatforms {
+		require.NotEmpty(t, p)
+		require.NotEqual(t, PlatformComposite, p, "composite groups resolve to concrete account platforms")
+		_, dup := seen[p]
+		require.False(t, dup, "duplicate platform %q in ChannelMonitorV2KnownPlatforms", p)
+		seen[p] = struct{}{}
+	}
+	for _, p := range AllowedQuotaPlatforms {
+		require.Contains(t, seen, p, "AllowedQuotaPlatforms member %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
+	for _, p := range schedulerSnapshotPlatforms() {
+		require.Contains(t, seen, p, "schedulerSnapshotPlatforms member %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
+	for _, p := range []string{
+		PlatformOpenAI,
+		PlatformAnthropic,
+		PlatformGemini,
+		PlatformGrok,
+		PlatformAntigravity,
+		PlatformKimi,
+		PlatformZhipu,
+		PlatformDeepseek,
+		PlatformMiniMax,
+		PlatformKiro,
+	} {
+		require.Contains(t, seen, p, "monitor platform %q missing from ChannelMonitorV2KnownPlatforms", p)
+	}
 }
 
 func TestChannelMonitorV2ErrorTaxonomyPriority(t *testing.T) {
@@ -614,6 +673,93 @@ func TestChannelMonitorV2HealthCacheThirtyPercentStaysScored(t *testing.T) {
 		CacheRateDenominator: 100,
 	}, ChannelMonitorV2HealthThresholds{WarningCacheRate: 0.85, CriticalCacheRate: 0.6})
 	require.NotEqual(t, "critical", health.Overall)
+}
+
+func TestChannelMonitorV2HealthScoringBlindSpots(t *testing.T) {
+	t.Run("disabled_cache_scoring_does_not_inflate_overall_score", func(t *testing.T) {
+		p50 := int64(2500)
+		// WarningCacheRate=0 & CriticalCacheRate=0 -> cache scoring disabled.
+		// ErrorRate=0.065 with CriticalErrorRate=0.15 -> errorScore=56.67; TTFT=100.
+		// Without free cache weight: (0.60*56.67 + 0.20*100) / 0.80 = 67.5 (warning).
+		health := ChannelMonitorV2HealthForWithThresholds(ChannelMonitorV2Metric{
+			RequestCount:         100,
+			ErrorRate:            0.065,
+			CacheRate:            0,
+			CacheRateDenominator: 100,
+			TTFT:                 ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50},
+		}, ChannelMonitorV2HealthThresholds{
+			MinimumSample:     20,
+			WarningErrorRate:  0.05,
+			CriticalErrorRate: 0.15,
+			TargetTTFTMs:      2500,
+			WarningTTFTMs:     5000,
+			CriticalTTFTMs:    15000,
+			WarningCacheRate:  0,
+			CriticalCacheRate: 0,
+			ErrorWeight:       0.60,
+			TTFTWeight:        0.20,
+			CacheWeight:       0.20,
+		})
+		require.Equal(t, "warning", health.Overall)
+		require.NotNil(t, health.Score)
+		require.InDelta(t, 67.5, *health.Score, 0.2)
+		require.NotNil(t, health.CacheScore)
+		require.InDelta(t, 100.0, *health.CacheScore, 0.01)
+	})
+
+	t.Run("critical_ttft_forces_overall_not_healthy", func(t *testing.T) {
+		p50 := int64(20000)
+		// Even with 0% error rate and 100% cache rate (weighted score = 80.0),
+		// TTFT == "critical" must prevent Overall from showing green/healthy.
+		health := ChannelMonitorV2HealthForWithThresholds(ChannelMonitorV2Metric{
+			RequestCount:         100,
+			ErrorRate:            0,
+			CacheRate:            1.0,
+			CacheRateDenominator: 100,
+			TTFT:                 ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50},
+		}, ChannelMonitorV2HealthThresholds{
+			MinimumSample:     20,
+			WarningErrorRate:  0.05,
+			CriticalErrorRate: 0.15,
+			TargetTTFTMs:      2500,
+			WarningTTFTMs:     5000,
+			CriticalTTFTMs:    15000,
+			WarningCacheRate:  0.50,
+			CriticalCacheRate: 0.30,
+			ErrorWeight:       0.60,
+			TTFTWeight:        0.20,
+			CacheWeight:       0.20,
+		})
+		require.Equal(t, "critical", health.TTFT)
+		require.Equal(t, "warning", health.Overall)
+		require.NotNil(t, health.Score)
+		require.LessOrEqual(t, *health.Score, channelMonitorV2TTFTP95WarningOverallCap)
+	})
+
+	t.Run("p95_exact_histogram_bucket_boundaries_30s_and_60s", func(t *testing.T) {
+		p50 := int64(5000)
+		p95Warn := int64(30000)
+		hWarn := ChannelMonitorV2HealthFor(ChannelMonitorV2Metric{
+			RequestCount: 100,
+			ErrorRate:    0,
+			TTFT:         ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50, P95Ms: &p95Warn},
+		})
+		require.Equal(t, "warning", hWarn.TTFT)
+		require.Equal(t, "warning", hWarn.Overall)
+		require.NotNil(t, hWarn.Score)
+		require.LessOrEqual(t, *hWarn.Score, channelMonitorV2TTFTP95WarningOverallCap)
+
+		p95Crit := int64(60000)
+		hCrit := ChannelMonitorV2HealthFor(ChannelMonitorV2Metric{
+			RequestCount: 100,
+			ErrorRate:    0,
+			TTFT:         ChannelMonitorV2Latency{SampleCount: 100, P50Ms: &p50, P95Ms: &p95Crit},
+		})
+		require.Equal(t, "critical", hCrit.TTFT)
+		require.Equal(t, "critical", hCrit.Overall)
+		require.NotNil(t, hCrit.Score)
+		require.LessOrEqual(t, *hCrit.Score, channelMonitorV2TTFTP95CriticalOverallCap)
+	})
 }
 
 type channelMonitorV2CountingRepoStub struct {
@@ -1088,7 +1234,8 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 		Bucket: 5 * time.Minute,
 	}
 
-	// Call 1: quality lookup fails -> returns base matrix gracefully without caching incomplete enrichment.
+	// Call 1: quality lookup fails -> returns base matrix gracefully and caches with short degraded TTL
+	// so concurrent/subsequent refreshes do not trigger a 0s cache-bypass storm on GetMatrix.
 	m1, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
 	require.Len(t, m1.Items, 1)
@@ -1096,10 +1243,19 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 	require.Empty(t, m1.Items[0].QualityBuckets)
 	require.Equal(t, int32(1), repo.matrixCalls.Load())
 
-	// Call 2: quality service recovers -> must NOT be stuck on undecorated cached matrix.
+	// Call 2 (within degraded TTL): serves degraded cache without hammering GetMatrix or quality service.
 	qualityRepo.mu.Lock()
 	qualityRepo.failBuckets = false
 	qualityRepo.mu.Unlock()
+
+	m1Cached, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
+	require.NoError(t, err)
+	require.Len(t, m1Cached.Items, 1)
+	require.False(t, m1Cached.Items[0].QualityEnabled)
+	require.Equal(t, int32(1), repo.matrixCalls.Load())
+
+	// Call 3 (after degraded TTL expires): reloads and caches full enriched matrix for standard TTL.
+	now = now.Add(channelMonitorV2DegradedCacheTTL + time.Second)
 
 	m2, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
@@ -1109,7 +1265,7 @@ func TestChannelMonitorV2MatrixDoesNotCacheFailedQualityBucketsLookup(t *testing
 	require.Equal(t, 2, m2.Items[0].QualityBuckets[0].Degraded)
 	require.Equal(t, int32(2), repo.matrixCalls.Load())
 
-	// Call 3: enriched matrix is now cached -> hits cache without hitting repo or quality service again.
+	// Call 4: enriched matrix is now cached -> hits cache without hitting repo or quality service again.
 	m3, err := svc.Matrix(context.Background(), filter, ChannelMonitorV2GroupByPlatformGroup, true)
 	require.NoError(t, err)
 	require.True(t, m3.Items[0].QualityEnabled)

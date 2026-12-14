@@ -8,6 +8,24 @@ import type { BillingMode, ChannelStatus, BillingModelSource } from '@/constants
 
 export type { BillingMode } from '@/constants/channel'
 
+export type PricingCurrency = 'USD' | 'CNY'
+export type ChannelVideoUnit = 'per_second' | 'per_request'
+
+export interface ChannelVideoDurationTier {
+  resolution?: string
+  duration_seconds?: number
+  with_audio?: boolean | null
+  price: number
+  unit?: ChannelVideoUnit | ''
+}
+
+export interface ChannelVideoPricing {
+  unit?: ChannelVideoUnit | ''
+  audio_price?: number | null
+  audio_multiplier?: number | null
+  duration_tiers?: ChannelVideoDurationTier[]
+}
+
 export interface PricingInterval {
   id?: number
   min_tokens: number
@@ -44,6 +62,8 @@ export interface ChannelModelPricing {
   platform: string
   models: string[]
   billing_mode: BillingMode
+  pricing_currency?: PricingCurrency
+  cny_exchange_rate?: number | null
   input_price: number | null
   output_price: number | null
   cache_write_price: number | null
@@ -52,12 +72,14 @@ export interface ChannelModelPricing {
   cache_read_price: number | null
   fast_multiplier?: number | null
   flex_multiplier?: number | null
+  ultrafast_multiplier?: number | null
   max_reasoning_effort_multiplier?: number | null
   image_input_price: number | null
   image_output_price: number | null
   per_request_price: number | null
   intervals: PricingInterval[]
   time_pricing: ChannelTimePricing | null
+  video_pricing?: ChannelVideoPricing | null
 }
 
 export interface AccountStatsPricingRule {
@@ -75,12 +97,15 @@ export interface Channel {
   status: ChannelStatus
   billing_model_source: BillingModelSource
   restrict_models: boolean
-  features_config?: Record<string, unknown>
+  features_config?: Record<string, unknown> | null
   group_ids: number[]
   model_pricing: ChannelModelPricing[]
   model_mapping: Record<string, Record<string, string>> // platform → {src→dst}
   apply_pricing_to_account_stats: boolean
   account_stats_pricing_rules: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
   created_at: string
   updated_at: string
 }
@@ -96,6 +121,9 @@ export interface CreateChannelRequest {
   features_config?: Record<string, unknown>
   apply_pricing_to_account_stats?: boolean
   account_stats_pricing_rules?: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
 }
 
 export interface UpdateChannelRequest {
@@ -110,6 +138,9 @@ export interface UpdateChannelRequest {
   features_config?: Record<string, unknown>
   apply_pricing_to_account_stats?: boolean
   account_stats_pricing_rules?: AccountStatsPricingRule[]
+  domestic_default_pricing_enabled?: boolean
+  domestic_cny_exchange_rate?: number | null
+  domestic_official_peak_enabled?: boolean
 }
 
 interface PaginatedResponse<T> {
@@ -167,10 +198,30 @@ export async function update(id: number, req: UpdateChannelRequest): Promise<Cha
 }
 
 /**
+ * Duplicate a channel
+ */
+export async function duplicate(id: number, req?: { name?: string }): Promise<Channel> {
+  const { data } = await apiClient.post<Channel>(`/admin/channels/${id}/duplicate`, req ?? {})
+  return data
+}
+
+/**
  * Delete a channel
  */
 export async function remove(id: number): Promise<void> {
   await apiClient.delete(`/admin/channels/${id}`)
+}
+
+export interface ModelDefaultCNYPricing {
+  input_price?: number | null
+  output_price?: number | null
+  cache_write_price?: number | null
+  cache_read_price?: number | null
+  image_input_price?: number | null
+  image_output_price?: number | null
+  per_request_price?: number | null
+  intervals?: PricingInterval[]
+  video_pricing?: ChannelVideoPricing | null
 }
 
 export interface ModelDefaultPricing {
@@ -184,6 +235,13 @@ export interface ModelDefaultPricing {
   image_input_price?: number
   image_output_price?: number
   max_reasoning_effort_multiplier?: number | null
+  is_domestic?: boolean
+  vendor?: string
+  billing_mode?: BillingMode
+  suggested_currency?: PricingCurrency
+  cny_exchange_rate?: number
+  cny_pricing?: ModelDefaultCNYPricing | null
+  official_time_pricing?: ChannelTimePricing | null
 }
 
 export async function getModelDefaultPricing(model: string): Promise<ModelDefaultPricing> {
@@ -207,5 +265,77 @@ export async function syncPricingModels(platform: string): Promise<SyncPricingMo
   return data
 }
 
-const channelsAPI = { list, getById, create, update, remove, getModelDefaultPricing, syncPricingModels }
+export interface SyncUpstreamTimePricingRequest {
+  platform?: string
+  group_ids: number[]
+  models?: string[]
+}
+
+export interface SyncUpstreamTimePricingResult {
+  matched_models: Record<string, ChannelTimePricing>
+  unscheduled_models?: string[]
+  ambiguous_models?: string[]
+  default_time_pricing?: ChannelTimePricing | null
+  source: 'billing_probe' | 'model_plaza' | 'group_peak_rate' | 'none' | string
+  upstream_host?: string
+  scanned_accounts: number
+  warnings?: string[]
+}
+
+/**
+ * Probe bound upstream relays for peak/valley time pricing schedules (read-only preview)
+ */
+export async function syncUpstreamTimePricing(
+  req: SyncUpstreamTimePricingRequest
+): Promise<SyncUpstreamTimePricingResult> {
+  const { data } = await apiClient.post<SyncUpstreamTimePricingResult>(
+    '/admin/channels/pricing/sync-upstream-time-pricing',
+    req
+  )
+  return data
+}
+
+export interface DomesticPricingBatchRequest {
+  group_ids: number[]
+  cny_exchange_rate?: number
+}
+
+export interface DomesticPricingBatchEntry extends ChannelModelPricing {
+  source_model?: string
+  matched_provider?: string
+}
+
+export interface DomesticPricingBatchResult {
+  exchange_rate: number
+  matched_count: number
+  unmatched_models: string[]
+  entries: DomesticPricingBatchEntry[]
+}
+
+/**
+ * Resolve official pricing drafts (CNY for domestic models, exact USD for non-domestic models)
+ * belonging to selected groups (read-only)
+ */
+export async function getDomesticPricingBatch(
+  req: DomesticPricingBatchRequest
+): Promise<DomesticPricingBatchResult> {
+  const { data } = await apiClient.post<DomesticPricingBatchResult>(
+    '/admin/channels/domestic-pricing-batch',
+    req
+  )
+  return data
+}
+
+const channelsAPI = {
+  list,
+  getById,
+  create,
+  update,
+  duplicate,
+  remove,
+  getModelDefaultPricing,
+  syncPricingModels,
+  syncUpstreamTimePricing,
+  getDomesticPricingBatch
+}
 export default channelsAPI

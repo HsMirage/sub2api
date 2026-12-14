@@ -508,11 +508,12 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 			} else {
 				_, rErr = consoleSvc.AdminCloseSubsiteApplication(ctx, latest102.ID, 1, "超时关闭")
 			}
-			if rErr == nil {
+			switch rErr {
+			case nil:
 				atomic.AddInt64(&reviewOK, 1)
-			} else if rErr == ErrSubsiteApplicationNotPending {
+			case ErrSubsiteApplicationNotPending:
 				atomic.AddInt64(&reviewNotPending, 1)
-			} else {
+			default:
 				t.Errorf("unexpected error: %v", rErr)
 			}
 		}()
@@ -818,4 +819,42 @@ func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t
 	require.NoError(t, err)
 	require.NotNil(t, res304.Application)
 	require.InDelta(t, 5.0, userRepo.users[304].Balance, 1e-9)
+}
+
+func TestSubsiteFeatureToggleDefaultsTrueAndBlocksApplicationsWhenDisabled(t *testing.T) {
+	ctx := context.Background()
+	userRepo := &appTestUserRepo{
+		users: map[int64]*User{
+			401: {ID: 401, Email: "toggle@example.test", Username: "toggle", Status: StatusActive, Balance: 500, TotalRecharged: 2000},
+		},
+	}
+	repo := newAppTestSubsiteRepo(userRepo)
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{}}
+	settingSvc := NewSettingService(settingRepo, &config.Config{})
+	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+
+	// Default when unset in DB must be true for production backwards compatibility.
+	enabled, err := settingSvc.IsSubsiteEnabled(ctx)
+	require.NoError(t, err)
+	require.True(t, enabled)
+	subEnabled, err := subSvc.IsSubsiteEnabled(ctx)
+	require.NoError(t, err)
+	require.True(t, subEnabled)
+
+	status, err := consoleSvc.GetMySubsiteApplicationStatus(ctx, 401)
+	require.NoError(t, err)
+	require.True(t, status.CanApply)
+
+	// Turning subsite_enabled off blocks application status and submission with ErrSubsiteDisabled.
+	settingRepo.values[SettingKeySubsiteEnabled] = "false"
+	enabled, err = settingSvc.IsSubsiteEnabled(ctx)
+	require.NoError(t, err)
+	require.False(t, enabled)
+
+	_, err = consoleSvc.GetMySubsiteApplicationStatus(ctx, 401)
+	require.ErrorIs(t, err, ErrSubsiteDisabled)
+
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 401, "BlockedSite", "Should fail when disabled", appTestPtrFloat64(0))
+	require.ErrorIs(t, err, ErrSubsiteDisabled)
 }

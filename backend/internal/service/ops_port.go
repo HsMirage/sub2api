@@ -67,7 +67,9 @@ type OpsRepository interface {
 	// over usage_logs, bounded by the caller's window.
 	GetLatencyPercentiles(ctx context.Context, filter *OpsDashboardFilter, start, end time.Time) (*OpsLatencyPercentiles, error)
 
-	// Pre-aggregation (hourly/daily) used for long-window dashboard performance.
+	// Pre-aggregation (minute/hourly/daily) used for dashboard and alert query performance.
+	UpsertMinuteTrafficMetrics(ctx context.Context, startTime, endTime time.Time) error
+	GetLatestMinuteBucketStart(ctx context.Context) (time.Time, bool, error)
 	UpsertHourlyMetrics(ctx context.Context, startTime, endTime time.Time) error
 	UpsertDailyMetrics(ctx context.Context, startTime, endTime time.Time) error
 	GetLatestHourlyBucketStart(ctx context.Context) (time.Time, bool, error)
@@ -79,8 +81,9 @@ type OpsRepository interface {
 const OpsMinimumInputPolicyMessagePrefix = "Context length requirement (minimum input): "
 
 type OpsInsertErrorLogInput struct {
-	RequestID       string
-	ClientRequestID string
+	RequestID         string
+	ClientRequestID   string
+	UpstreamRequestID string
 
 	UserID    *int64
 	APIKeyID  *int64
@@ -141,6 +144,9 @@ type OpsInsertErrorLogInput struct {
 	UpstreamLatencyMs  *int64
 	ResponseLatencyMs  *int64
 	TimeToFirstTokenMs *int64
+	DurationMs         *int
+	ProviderErrorCode  string
+	NetworkErrorType   string
 
 	CreatedAt time.Time
 

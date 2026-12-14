@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -26,7 +27,53 @@ const (
 	openAIResponsesInputItemTokenOverhead = 3
 	openAIResponsesContentPartOverhead    = 1
 	openAIInputTokensFallbackMinimum      = 1
+	// openAIInputTokensMaxCodecChunkBytes bounds each slice passed to
+	// tiktoken's BPE codec so pathological whitespace-free megabyte strings
+	// cannot trigger O(N^2) pair-merge CPU stalls.
+	openAIInputTokensMaxCodecChunkBytes = 4 << 10
 )
+
+func countTokensWithBoundedChunks(codec tokenizer.Codec, text string) (int, error) {
+	if text == "" {
+		return 0, nil
+	}
+	if len(text) <= openAIInputTokensMaxCodecChunkBytes {
+		return codec.Count(text)
+	}
+	total := 0
+	for len(text) > 0 {
+		if len(text) <= openAIInputTokensMaxCodecChunkBytes {
+			n, err := codec.Count(text)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+			break
+		}
+		cut := openAIInputTokensMaxCodecChunkBytes
+		if ws := strings.LastIndexAny(text[:cut], " \t\r\n"); ws > cut/2 {
+			cut = ws + 1
+		} else {
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				_, size := utf8.DecodeRuneInString(text)
+				if size <= 0 {
+					size = 1
+				}
+				cut = size
+			}
+		}
+		n, err := codec.Count(text[:cut])
+		if err != nil {
+			return 0, err
+		}
+		total += n
+		text = text[cut:]
+	}
+	return total, nil
+}
 
 type openAIInputTokensCountRequest struct {
 	Model        string                    `json:"model"`
@@ -77,7 +124,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 	}
 
 	upstreamBody := ReplaceModelInBody(body, prepared.UpstreamModel)
-	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, err := s.buildInputTokensUpstreamRequest(exchangeCtx, c, account, upstreamBody, token)
 	if err != nil {
 		writeOpenAIResponsesInputTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("responses input_tokens: build upstream request: %w", err)
@@ -107,9 +156,9 @@ func (s *OpenAIGatewayService) ForwardResponsesInputTokens(
 			writeOpenAIResponsesInputTokensFallback(c, account, prepared, resp.StatusCode, "upstream_unsupported")
 			return nil
 		}
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
+		// Do NOT call rateLimitService.HandleUpstreamError here: unbilled
+		// input_tokens probes must never poison shared account cooldown or
+		// error state for paid generation traffic.
 		upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
 		writeOpenAIResponsesInputTokensError(c, resp.StatusCode, "upstream_error", "Upstream request failed")
@@ -350,7 +399,9 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 		return fmt.Errorf("get access token: %w", err)
 	}
 
-	upstreamReq, err := s.buildInputTokensUpstreamRequest(ctx, c, account, upstreamBody, token)
+	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
+	defer cancelExchange()
+	upstreamReq, err := s.buildInputTokensUpstreamRequest(exchangeCtx, c, account, upstreamBody, token)
 	if err != nil {
 		writeAnthropicCountTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
 		return fmt.Errorf("build input_tokens request: %w", err)
@@ -382,14 +433,14 @@ func (s *OpenAIGatewayService) ForwardCountTokensAsAnthropic(
 			return nil
 		}
 
-		if s.rateLimitService != nil {
-			s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody)
-		}
-
 		if isOpenAIInputTokensUnsupported(resp.StatusCode, respBody) {
 			writeAnthropicCountTokensError(c, http.StatusNotFound, "not_found_error", "Token counting is not supported by upstream")
 			return nil
 		}
+
+		// Do NOT call rateLimitService.HandleUpstreamError here: unbilled
+		// count_tokens probes must never poison shared account cooldown or
+		// error state for paid generation traffic.
 
 		upstreamDetail := ""
 		if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
@@ -615,7 +666,7 @@ func estimateOpenAIInputTokens(req openAIInputTokensCountRequest) (int, error) {
 		if text == "" {
 			return nil
 		}
-		n, err := codec.Count(text)
+		n, err := countTokensWithBoundedChunks(codec, text)
 		if err != nil {
 			return err
 		}
@@ -664,7 +715,7 @@ func estimateOpenAIInputTokensForInput(codec tokenizer.Codec, raw json.RawMessag
 
 	var plainText string
 	if err := json.Unmarshal(raw, &plainText); err == nil {
-		return codec.Count(plainText)
+		return countTokensWithBoundedChunks(codec, plainText)
 	}
 
 	var items []apicompat.ResponsesInputItem
@@ -676,7 +727,7 @@ func estimateOpenAIInputTokensForInput(codec tokenizer.Codec, raw json.RawMessag
 	if err != nil {
 		return 0, err
 	}
-	return codec.Count(compacted)
+	return countTokensWithBoundedChunks(codec, compacted)
 }
 
 func estimateOpenAIInputTokensForInputItems(codec tokenizer.Codec, items []apicompat.ResponsesInputItem) (int, error) {
@@ -686,7 +737,7 @@ func estimateOpenAIInputTokensForInputItems(codec tokenizer.Codec, items []apico
 		if text == "" {
 			return nil
 		}
-		n, err := codec.Count(text)
+		n, err := countTokensWithBoundedChunks(codec, text)
 		if err != nil {
 			return err
 		}

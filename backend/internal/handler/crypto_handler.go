@@ -10,6 +10,7 @@ import (
 	"encoding/csv"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -22,6 +23,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -40,12 +42,18 @@ type CryptoHandler struct {
 	privateKeyExporter cryptoAddressPrivateKeyExporter
 	operationNotifier  cryptoWalletOperationNotifier
 	depositConfirmer   cryptoDepositConfirmer
-	// signer and sweepGate are optional test seams for handler contract tests.
-	// In production sweepGate is wired from cryptopay.Service in the constructor.
-	signer    cryptoSignerService
-	sweepGate cryptoSweepGateReader
+	// signer, sweepGate and poolTopUpper are optional test seams for handler
+	// contract tests. In production they are backed by cryptopay.Service.
+	signer       cryptoSignerService
+	sweepGate    cryptoSweepGateReader
+	poolTopUpper cryptoPoolTopUpper
 	// reloader is an optional test seam; production applies config through service.
-	reloader cryptoConfigReloader
+	reloader                    cryptoConfigReloader
+	staleCursorResetter         cryptoStaleCursorResetter
+	sharedOrders                cryptoAdminSharedOrderService
+	sharedAddressChecker        cryptoSharedAddressCollisionChecker
+	sharedActiveOrderRPCChecker cryptoSharedActiveOrderRPCChecker
+	sharedConfigSaver           cryptoSharedConfigAtomicSaver
 }
 
 func NewCryptoHandler(addressService *addresses.Service, settings *service.SettingService, cryptoSvc *cryptopay.Service, totpService *service.TotpService, cfg *config.Config) *CryptoHandler {
@@ -300,14 +308,54 @@ func (h *CryptoHandler) AdminUpdateConfig(c *gin.Context) {
 	if cryptoConfigRequiresRisk(existing, merged) && !h.requireCryptoRisk(c) {
 		return
 	}
+	if merged.SharedAddress != nil {
+		if err := h.checkSharedAddressCollisions(c.Request.Context(), merged.SharedAddress); err != nil {
+			if errors.Is(err, cryptopay.ErrSharedAddressCollision) {
+				response.ErrorWithDetails(c, http.StatusBadRequest,
+					"共享收款地址不能与 HD 地址池、用户专属地址或 Gas 钱包地址冲突",
+					"CRYPTO_SHARED_ADDRESS_COLLISION", nil)
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if existing.SharedAddress != nil || merged.SharedAddress != nil || cryptoRPCEndpointsRemoved(existing.RPC, merged.RPC) {
+		if err := h.checkSharedActiveOrderRPCs(c.Request.Context(), merged); err != nil {
+			if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+				response.ErrorWithDetails(c, http.StatusBadRequest,
+					"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+					"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
+				return
+			}
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
 	if (!strings.EqualFold(strings.TrimSpace(existing.HotWalletEVM), strings.TrimSpace(merged.HotWalletEVM)) ||
 		strings.TrimSpace(existing.HotWalletSolana) != strings.TrimSpace(merged.HotWalletSolana)) &&
 		!h.notifyWalletAction(c, "destination_change", "verified") {
 		return
 	}
-	if err := cryptopay.SaveConfigIfUnchanged(c.Request.Context(), h.store, merged, expected); err != nil {
+	if sharedAddressConfigChanged(existing.SharedAddress, merged.SharedAddress) &&
+		!h.notifyWalletAction(c, "shared_address_change", "verified") {
+		return
+	}
+	if err := h.saveCryptoConfigWithSharedAdmission(c.Request.Context(), existing, merged, expected); err != nil {
+		if errors.Is(err, cryptopay.ErrSharedActiveOrdersNeedRPC) {
+			response.ErrorWithDetails(c, http.StatusBadRequest,
+				"存在进行中的共享地址订单，请保留对应链的 RPC 节点直至订单结束",
+				"CRYPTO_SHARED_ACTIVE_ORDERS_NEED_RPC", nil)
+			return
+		}
 		response.ErrorFrom(c, err)
 		return
+	}
+	if newlyEnabled := cryptopay.NewlyEnabledScanChains(existing, merged); len(newlyEnabled) > 0 {
+		if err := h.resetStaleReenabledCursors(c.Request.Context(), newlyEnabled); err != nil {
+			slog.Warn("[cryptopay] failed to reset stale cursors on chain re-enable; scanner will fast-forward on next pass",
+				"chains", newlyEnabled, "error", err)
+		}
 	}
 	// The save is durable now; applied only says whether the running service
 	// already uses it. A sweep or scan in progress delays the apply, and the
@@ -324,6 +372,23 @@ var cryptoConfigApplyWait = 3 * time.Second
 // cryptoConfigReloader applies the stored crypto config to the running service.
 type cryptoConfigReloader interface {
 	ReloadWithin(ctx context.Context, wait time.Duration) bool
+}
+
+// cryptoStaleCursorResetter clears stale scan cursors for long-disabled chains
+// right after they are re-enabled so neither the status UI nor the scanner
+// tries to backfill days/weeks of historical blocks.
+type cryptoStaleCursorResetter interface {
+	ResetStaleReenabledCursors(ctx context.Context, chains []string) error
+}
+
+func (h *CryptoHandler) resetStaleReenabledCursors(ctx context.Context, chains []string) error {
+	if h.staleCursorResetter != nil {
+		return h.staleCursorResetter.ResetStaleReenabledCursors(ctx, chains)
+	}
+	if h.service != nil {
+		return h.service.ResetStaleReenabledCursors(ctx, chains)
+	}
+	return nil
 }
 
 func (h *CryptoHandler) configReloader() cryptoConfigReloader {
@@ -429,6 +494,18 @@ func (h *CryptoHandler) AdminInitializeWallet(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"data": gin.H{"saved": true}})
 }
 
+type cryptoPoolTopUpper interface {
+	TopUpAddressPool(context.Context, int) (*addresses.PoolStatus, error)
+}
+
+func (h *CryptoHandler) poolTopUpService() (cryptoPoolTopUpper, bool) {
+	if h.poolTopUpper != nil {
+		return h.poolTopUpper, true
+	}
+	svc, ok := any(h.service).(cryptoPoolTopUpper)
+	return svc, ok && h.service != nil
+}
+
 // AdminPoolStatus reports remaining unassigned addresses per family.
 // GET /api/v1/admin/crypto/pool
 func (h *CryptoHandler) AdminPoolStatus(c *gin.Context) {
@@ -439,6 +516,40 @@ func (h *CryptoHandler) AdminPoolStatus(c *gin.Context) {
 	st, err := h.addresses.PoolStatus(c.Request.Context())
 	if err != nil {
 		response.ErrorFrom(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": st})
+}
+
+// AdminTopUpPool derives a batch of new deposit addresses (default/max 500)
+// while the wallet vault is unlocked and returns the updated free pool counts.
+// POST /api/v1/admin/crypto/pool/top-up
+func (h *CryptoHandler) AdminTopUpPool(c *gin.Context) {
+	cryptoVaultHeaders(c)
+	svc, ok := h.poolTopUpService()
+	if !ok {
+		response.Error(c, http.StatusServiceUnavailable, "crypto channel unavailable")
+		return
+	}
+	var req struct {
+		Count int `json:"count"`
+	}
+	if !decodeCryptoRequest(c, &req, 4<<10, "invalid pool top-up request") {
+		return
+	}
+	if req.Count == 0 {
+		req.Count = cryptopay.SignerPoolTarget
+	}
+	if req.Count < 1 || req.Count > cryptopay.SignerPoolTarget {
+		response.BadRequest(c, "count must be between 1 and 500")
+		return
+	}
+	middleware2.SetAuditExtra(c, map[string]any{"requested_count": req.Count})
+	st, err := svc.TopUpAddressPool(cryptoAuditContext(c), req.Count)
+	if writeCryptoSignerError(c, err) {
+		return
+	}
+	if response.ErrorFrom(c, err) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": st})
@@ -479,14 +590,7 @@ func (h *CryptoHandler) AdminHotWalletAddress(c *gin.Context) {
 // csvCell neutralises spreadsheet formula injection: a wallet-controlled
 // address starting with = + - @ would otherwise execute on open.
 func csvCell(value string) string {
-	if value == "" {
-		return value
-	}
-	switch value[0] {
-	case '=', '+', '-', '@', '\t', '\r':
-		return "'" + value
-	}
-	return value
+	return admin.SanitizeCSVCell(value)
 }
 
 // AdminExportDeposits prepares the ledger before sending the attachment. A

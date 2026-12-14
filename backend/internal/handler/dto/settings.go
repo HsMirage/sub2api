@@ -30,10 +30,12 @@ type CustomEndpoint struct {
 	MinRecharge *float64 `json:"min_recharge,omitempty"`
 }
 
-// SMTPRelayConfig represents one backup SMTP relay in API responses (never returns plaintext password).
+// SMTPRelayConfig represents one backup email relay in API responses (never returns plaintext password/token).
 type SMTPRelayConfig struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
+	Provider           string `json:"provider"`
+	AccountID          string `json:"account_id,omitempty"`
 	Enabled            bool   `json:"enabled"`
 	Priority           int    `json:"priority"`
 	Weight             int    `json:"weight"`
@@ -48,10 +50,12 @@ type SMTPRelayConfig struct {
 	MaxPerHour         int    `json:"max_per_hour"`
 }
 
-// SMTPRelayInput represents one backup SMTP relay submitted in PUT /api/v1/admin/settings.
+// SMTPRelayInput represents one backup email relay submitted in PUT /api/v1/admin/settings.
 type SMTPRelayInput struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
+	Provider     string `json:"provider"`
+	AccountID    string `json:"account_id"`
 	Enabled      bool   `json:"enabled"`
 	Priority     *int   `json:"priority"`
 	Weight       int    `json:"weight"`
@@ -66,10 +70,12 @@ type SMTPRelayInput struct {
 	MaxPerHour   int    `json:"max_per_hour"`
 }
 
-// SMTPRelayStatus represents live runtime health metrics for an SMTP relay.
+// SMTPRelayStatus represents live runtime health metrics for an email relay.
 type SMTPRelayStatus struct {
 	ID                  string `json:"id"`
 	Name                string `json:"name"`
+	Provider            string `json:"provider"`
+	AccountID           string `json:"account_id,omitempty"`
 	Host                string `json:"host"`
 	Port                int    `json:"port"`
 	Priority            int    `json:"priority"`
@@ -367,6 +373,17 @@ type SystemSettings struct {
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	PaymentAlipayMobilePrecreateDeepLink bool `json:"payment_alipay_mobile_precreate_deep_link"`
 
+	// Invoice integration configuration (default disabled; main-site only).
+	InvoiceEnabled                 bool    `json:"invoice_enabled"`
+	InvoiceAPIBaseURL              string  `json:"invoice_api_base_url"`
+	InvoiceAPIKeyConfigured        bool    `json:"invoice_api_key_configured"`
+	InvoiceFeeSurchargePercent     float64 `json:"invoice_fee_surcharge_percent"`
+	InvoiceCNYToBalanceRate        float64 `json:"invoice_cny_to_balance_rate"`
+	InvoiceDefaultItem             string  `json:"invoice_default_item"`
+	InvoiceMinAmountCNY            float64 `json:"invoice_min_amount_cny"`
+	InvoiceWebhookURL              string  `json:"invoice_webhook_url"`
+	InvoiceWebhookSecretConfigured bool    `json:"invoice_webhook_secret_configured"`
+
 	// 余额、订阅到期与账号限额通知
 	BalanceLowNotifyEnabled         bool               `json:"balance_low_notify_enabled"`
 	BalanceLowNotifyThreshold       float64            `json:"balance_low_notify_threshold"`
@@ -376,12 +393,9 @@ type SystemSettings struct {
 	AccountQuotaNotifyEmails        []NotifyEmailEntry `json:"account_quota_notify_emails"`
 
 	// Channel Monitor feature switch
-	ChannelMonitorEnabled                bool   `json:"channel_monitor_enabled"`
-	ChannelMonitorMode                   string `json:"channel_monitor_mode"`
-	ChannelMonitorDefaultIntervalSeconds int    `json:"channel_monitor_default_interval_seconds"`
-	ChannelMonitorHideThroughput         bool   `json:"channel_monitor_hide_throughput"`
-	ChannelMonitorShowQuota              bool   `json:"channel_monitor_show_quota"`
-	ChannelMonitorHideUserRanking        bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`
+	ChannelMonitorHideThroughput  bool `json:"channel_monitor_hide_throughput"`
+	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
 
 	// Grok model mapping policy (admin settings; empty account mapping falls back to these).
 	GrokDefaultTextModel           string `json:"grok_default_text_model"`
@@ -392,10 +406,9 @@ type SystemSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string `json:"model_plaza_description"`
-	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
+	ModelPlazaEnabled     bool   `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool   `json:"model_plaza_require_auth"`
+	ModelPlazaDescription string `json:"model_plaza_description"`
 
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`
@@ -419,8 +432,38 @@ type SystemSettings struct {
 	// 允许终端用户在用量页查看自己的失败请求
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
 
+	// 允许终端用户在用量页查看脱敏用户排行
+	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
+
 	// 团队协作功能开关（默认开启）
 	TeamsEnabled bool `json:"teams_enabled"`
+
+	// 分站功能开关（默认开启，兼容已有现网分站）
+	SubsiteEnabled bool `json:"subsite_enabled"`
+
+	// AI 工具入口开关（默认开启）
+	AIToolsEnabled bool `json:"ai_tools_enabled"`
+
+	// 个人接口密钥开关（默认开启）
+	PersonalAPIKeyEnabled bool `json:"personal_api_key_enabled"`
+
+	// 创建 API Key 身份验证开关（默认开启）
+	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+
+	// 用户端 Bark 推送通知开关（默认开启）
+	BarkNotifyEnabled bool `json:"bark_notify_enabled"`
+
+	// 用户端飞书机器人通知开关（默认开启）
+	FeishuNotifyEnabled bool `json:"feishu_notify_enabled"`
+
+	// 用户端企业微信机器人通知开关（默认开启）
+	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
+
+	// 零输出客户端取消默认计费策略与 1h 高撤单软保护
+	ZeroOutputClientCancelDefaultPolicy  string  `json:"zero_output_client_cancel_default_policy"`
+	ZeroOutputCancelGuardEnabled         bool    `json:"zero_output_cancel_guard_enabled"`
+	ZeroOutputCancelGuardHourlyThreshold int     `json:"zero_output_cancel_guard_hourly_threshold"`
+	ZeroOutputCancelGuardRatioThreshold  float64 `json:"zero_output_cancel_guard_ratio_threshold"`
 }
 
 type DefaultSubscriptionSetting struct {
@@ -481,8 +524,10 @@ type PublicSettings struct {
 	GoogleOAuthEnabled                  bool                     `json:"google_oauth_enabled"`
 	BackendModeEnabled                  bool                     `json:"backend_mode_enabled"`
 	PaymentEnabled                      bool                     `json:"payment_enabled"`
+	InvoiceEnabled                      bool                     `json:"invoice_enabled"`
 	CryptoEnabled                       bool                     `json:"crypto_enabled"`
-	Version                             string                   `json:"version"`
+	Version                             string                   `json:"version,omitempty"`
+	CodexClientVersion                  string                   `json:"codex_client_version"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移，如 "Asia/Shanghai" / "+08:00"）。
 	// 高峰时段等按服务器本地时间判定的窗口，前端展示时据此标注，避免用户按浏览器本地时间误读。
 	ServerTimezone              string  `json:"server_timezone"`
@@ -492,18 +537,14 @@ type PublicSettings struct {
 	BalanceLowNotifyThreshold   float64 `json:"balance_low_notify_threshold"`
 	BalanceLowNotifyRechargeURL string  `json:"balance_low_notify_recharge_url"`
 
-	ChannelMonitorEnabled                bool   `json:"channel_monitor_enabled"`
-	ChannelMonitorMode                   string `json:"channel_monitor_mode"`
-	ChannelMonitorDefaultIntervalSeconds int    `json:"channel_monitor_default_interval_seconds"`
-	ChannelMonitorHideThroughput         bool   `json:"channel_monitor_hide_throughput"`
-	ChannelMonitorShowQuota              bool   `json:"channel_monitor_show_quota"`
-	ChannelMonitorHideUserRanking        bool   `json:"channel_monitor_hide_user_ranking"`
+	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`
+	ChannelMonitorHideThroughput  bool `json:"channel_monitor_hide_throughput"`
+	ChannelMonitorHideUserRanking bool `json:"channel_monitor_hide_user_ranking"`
 
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 
-	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	ModelPlazaEnabled     bool `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth bool `json:"model_plaza_require_auth"`
 
 	AffiliateEnabled bool `json:"affiliate_enabled"`
 
@@ -511,7 +552,15 @@ type PublicSettings struct {
 
 	AllowUserViewErrorRequests bool `json:"allow_user_view_error_requests"`
 
-	TeamsEnabled bool `json:"teams_enabled"`
+	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
+
+	TeamsEnabled                    bool `json:"teams_enabled"`
+	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
+	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
+	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
 
 	// Site theme (read-only here; the primary admin edits it via /admin/settings/theme).
 	ThemePrimary     string  `json:"theme_primary"`
@@ -520,13 +569,19 @@ type PublicSettings struct {
 	ThemeFont        string  `json:"theme_font"`
 	ThemeDefaultMode string  `json:"theme_default_mode"`
 
+	TenantIsolated bool     `json:"tenant_isolated,omitempty"`
+	SiteFooterText string   `json:"site_footer_text,omitempty"`
+	SiteContactURL string   `json:"site_contact_url,omitempty"`
+	OAuthProviders []string `json:"oauth_providers,omitempty"`
+
 	SubsiteID               *int64   `json:"subsite_id,omitempty"`
 	SubsiteDomain           string   `json:"subsite_domain,omitempty"`
 	OAuthBrokerOrigin       string   `json:"oauth_broker_origin,omitempty"`
 	OAuthCustomProviders    []string `json:"oauth_custom_providers,omitempty"`
 	SubsiteFooterText       string   `json:"subsite_footer_text,omitempty"`
 	SubsiteContactURL       string   `json:"subsite_contact_url,omitempty"`
-	SubsiteSelfApplyEnabled bool     `json:"subsite_self_apply_enabled"`
+	SubsiteEnabled          *bool    `json:"subsite_enabled,omitempty"`
+	SubsiteSelfApplyEnabled *bool    `json:"subsite_self_apply_enabled,omitempty"`
 }
 
 type LoginAgreementDocument struct {

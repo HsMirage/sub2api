@@ -27,25 +27,26 @@ import (
 )
 
 const (
-	wechatOAuthCookiePath           = "/api/v1/auth/oauth/wechat"
-	wechatOAuthCookieMaxAgeSec      = 10 * 60
-	wechatOAuthStateCookieName      = "wechat_oauth_state"
-	wechatOAuthRedirectCookieName   = "wechat_oauth_redirect"
-	wechatOAuthIntentCookieName     = "wechat_oauth_intent"
-	wechatOAuthModeCookieName       = "wechat_oauth_mode"
-	wechatOAuthBindUserCookieName   = "wechat_oauth_bind_user"
-	wechatOAuthDefaultRedirectTo    = "/dashboard"
-	wechatOAuthDefaultFrontendCB    = "/auth/wechat/callback"
-	wechatOAuthProviderKey          = "wechat-main"
-	wechatOAuthLegacyProviderKey    = "wechat"
-	wechatPaymentOAuthCookiePath    = "/api/v1/auth/oauth/wechat/payment"
-	wechatPaymentOAuthStateName     = "wechat_payment_oauth_state"
-	wechatPaymentOAuthRedirect      = "wechat_payment_oauth_redirect"
-	wechatPaymentOAuthContextName   = "wechat_payment_oauth_context"
-	wechatPaymentOAuthScope         = "wechat_payment_oauth_scope"
-	wechatPaymentOAuthSubsiteOrigin = "wechat_payment_oauth_subsite_origin"
-	wechatPaymentOAuthDefaultTo     = "/purchase"
-	wechatPaymentOAuthFrontendCB    = "/auth/wechat/payment/callback"
+	wechatOAuthCookiePath                 = "/api/v1/auth/oauth/wechat"
+	wechatOAuthCookieMaxAgeSec            = 10 * 60
+	wechatOAuthStateCookieName            = "wechat_oauth_state"
+	wechatOAuthRedirectCookieName         = "wechat_oauth_redirect"
+	wechatOAuthIntentCookieName           = "wechat_oauth_intent"
+	wechatOAuthModeCookieName             = "wechat_oauth_mode"
+	wechatOAuthBindUserCookieName         = "wechat_oauth_bind_user"
+	wechatOAuthDefaultRedirectTo          = "/dashboard"
+	wechatOAuthDefaultFrontendCB          = "/auth/wechat/callback"
+	wechatOAuthProviderKey                = "wechat-main"
+	wechatOAuthLegacyProviderKey          = "wechat"
+	wechatPaymentOAuthCookiePath          = "/api/v1/auth/oauth/wechat/payment"
+	wechatPaymentOAuthStateName           = "wechat_payment_oauth_state"
+	wechatPaymentOAuthRedirect            = "wechat_payment_oauth_redirect"
+	wechatPaymentOAuthContextName         = "wechat_payment_oauth_context"
+	wechatPaymentOAuthScope               = "wechat_payment_oauth_scope"
+	wechatPaymentOAuthSubsiteOrigin       = "wechat_payment_oauth_origin"
+	legacyWechatPaymentOAuthSubsiteOrigin = "wechat_payment_oauth_subsite_origin"
+	wechatPaymentOAuthDefaultTo           = "/purchase"
+	wechatPaymentOAuthFrontendCB          = "/auth/wechat/payment/callback"
 
 	wechatOAuthIntentLogin      = "login"
 	wechatOAuthIntentBind       = "bind_current_user"
@@ -364,6 +365,13 @@ func (h *AuthHandler) WeChatOAuthCallback(c *gin.Context) {
 // WeChatPaymentOAuthStart starts the WeChat payment OAuth flow.
 // GET /api/v1/auth/oauth/wechat/payment/start?payment_type=wxpay&redirect=/purchase
 func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
+	// Zero-trace white-label isolation: never redirect subsite visitors to the
+	// main-site payment OAuth broker or expose subsite_domain errors.
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.NotFound(c, "Not found")
+		return
+	}
+
 	cfg, err := h.getPlatformWeChatPaymentOAuthConfig(c.Request.Context(), c)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -398,42 +406,6 @@ func (h *AuthHandler) WeChatPaymentOAuthStart(c *gin.Context) {
 	}
 
 	scope := normalizeWeChatPaymentScope(c.Query("scope"))
-	// N-7: When payment OAuth starts directly on a custom subsite domain (for example
-	// via the relative authorize_url returned by CreateOrder), WeChat's registered
-	// callback URI still lands on the main-site broker origin. Hop to the broker
-	// start URL BEFORE writing any cookies so state and oauth_subsite_origin cookies
-	// live on the callback origin instead of getting stranded on the subsite host.
-	if ctxTenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && ctxTenant != nil && ctxTenant.IsActive() {
-		tenantDomain := strings.TrimSpace(ctxTenant.Domain)
-		if rawSubsite := strings.TrimSpace(c.Query("subsite_domain")); rawSubsite != "" && !strings.EqualFold(rawSubsite, tenantDomain) {
-			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
-			return
-		}
-		if tenantDomain != "" {
-			brokerStartURL := h.resolveWeChatOAuthCallbackURL(c.Request.Context(), c, "/api/v1/auth/oauth/wechat/payment/start")
-			if parsedBroker, parseErr := url.Parse(brokerStartURL); parseErr == nil &&
-				parsedBroker.IsAbs() && parsedBroker.Host != "" &&
-				!strings.EqualFold(parsedBroker.Hostname(), tenantDomain) {
-				q := parsedBroker.Query()
-				q.Set("payment_type", paymentType)
-				if amount := strings.TrimSpace(c.Query("amount")); amount != "" {
-					q.Set("amount", amount)
-				}
-				if orderType := strings.TrimSpace(c.Query("order_type")); orderType != "" {
-					q.Set("order_type", orderType)
-				}
-				if planID := parseWeChatPaymentPlanID(c.Query("plan_id")); planID > 0 {
-					q.Set("plan_id", strconv.FormatInt(planID, 10))
-				}
-				q.Set("scope", scope)
-				q.Set("redirect", redirectTo)
-				q.Set("subsite_domain", tenantDomain)
-				parsedBroker.RawQuery = q.Encode()
-				c.Redirect(http.StatusFound, parsedBroker.String())
-				return
-			}
-		}
-	}
 
 	secureCookie := h.isRequestHTTPS(c)
 	// N-7: Bind optional subsite origin to a payment-specific signed cookie so an
@@ -486,6 +458,9 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 		wechatPaymentClearCookie(c, wechatPaymentOAuthContextName, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthScope, secureCookie)
 		wechatPaymentClearCookie(c, wechatPaymentOAuthSubsiteOrigin, secureCookie)
+		if requestHasCookie(c, legacyWechatPaymentOAuthSubsiteOrigin) {
+			wechatPaymentClearCookie(c, legacyWechatPaymentOAuthSubsiteOrigin, secureCookie)
+		}
 	}()
 
 	expectedStateRaw, err := readCookieDecoded(c, wechatPaymentOAuthStateName)
@@ -1913,7 +1888,9 @@ func entUserMatchesSubsiteContext(ctx context.Context, user *dbent.User) bool {
 	if hasTenant && tenant != nil && tenant.IsActive() {
 		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
 	}
-	return user.SubsiteID == nil
+	// On the main host (tenant == nil), both main-site and subsite-attributed users
+	// are allowed to bind/claim an unbound WeChat identity.
+	return true
 }
 
 func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) bool {
@@ -1924,7 +1901,7 @@ func serviceUserMatchesSubsiteContext(ctx context.Context, user *service.User) b
 	if hasTenant && tenant != nil && tenant.IsActive() {
 		return user.SubsiteID != nil && *user.SubsiteID == tenant.ID
 	}
-	return user.SubsiteID == nil
+	return true
 }
 
 func wechatFallbackUsername(subject string) string {

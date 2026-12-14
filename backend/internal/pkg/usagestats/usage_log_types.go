@@ -117,8 +117,9 @@ type EndpointStat struct {
 	Endpoint    string  `json:"endpoint"`
 	Requests    int64   `json:"requests"`
 	TotalTokens int64   `json:"total_tokens"`
-	Cost        float64 `json:"cost"`        // 标准计费
-	ActualCost  float64 `json:"actual_cost"` // 实际扣除
+	Cost        float64 `json:"cost"`                   // 标准计费
+	ActualCost  float64 `json:"actual_cost"`            // 实际扣除
+	AccountCost float64 `json:"account_cost,omitempty"` // 账号成本（仅管理员接口返回）
 }
 
 // GroupUsageSummary represents today's, yesterday's, and cumulative cost for a single group.
@@ -205,6 +206,11 @@ type UserBreakdownDimension struct {
 	BillingType        *int8  // filter by billing_type (non-nil to enable)
 	// SortBy 指定排序列(空 = 默认按 actual_cost)。合法值由 repo 层 allowlist 校验。
 	SortBy string
+	// Tenant isolation scopes (mutually exclusive):
+	// UserSubsiteID > 0 restricts aggregation to users belonging to that subsite.
+	// MainSiteOnly restricts aggregation to main-site users (u.subsite_id IS NULL).
+	UserSubsiteID *int64
+	MainSiteOnly  bool
 }
 
 // APIKeyUsageTrendPoint represents API key usage trend data point
@@ -299,13 +305,14 @@ type PlatformDashboardStats struct {
 
 // UsageLogFilters represents filters for usage log queries
 type UsageLogFilters struct {
-	UserID       int64
-	TeamID       *int64
-	PersonalOnly bool
-	APIKeyID     int64
-	AccountID    int64
-	GroupID      int64
-	RequestID    string
+	UserID        int64
+	UserSubsiteID int64
+	TeamID        *int64
+	PersonalOnly  bool
+	APIKeyID      int64
+	AccountID     int64
+	GroupID       int64
+	RequestID     string
 	// ExcludeUpstreamRequestIDSearch restricts RequestID filtering to user-visible
 	// identifiers (request_id, response_request_id, client_request_id, response_msg_id)
 	// and skips admin-only upstream_request_id.

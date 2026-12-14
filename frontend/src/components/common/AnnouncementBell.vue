@@ -18,6 +18,7 @@
       v-model:open="isModalOpen"
       :title="t('announcements.title')"
       :description="activeUnreadCount > 0 ? `${activeUnreadCount} ${t('announcements.unread')}` : undefined"
+      :ui="{ header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
     >
       <template #actions>
         <UButton
@@ -225,7 +226,7 @@
     <UModal
       v-model:open="detailModalOpen"
       :title="selectedAnnouncement?.title"
-      :ui="{ content: 'sm:max-w-3xl', body: 'max-h-[60dvh] overflow-y-auto', footer: 'justify-between gap-3' }"
+      :ui="{ content: 'sm:max-w-3xl', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1', body: 'max-h-[60dvh] overflow-y-auto', footer: 'justify-between gap-3' }"
       @after:leave="onDetailClosed"
     >
       <template #description>
@@ -292,6 +293,7 @@ import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { marked } from 'marked'
 import { useAppStore } from '@/stores/app'
+import { useAuthStore } from '@/stores/auth'
 import { useAnnouncementStore } from '@/stores/announcements'
 import { formatRelativeTime, formatRelativeWithDateTime } from '@/utils/format'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
@@ -303,6 +305,7 @@ import '@/styles/announcement-markdown.css'
 const { t } = useI18n()
 const router = useRouter()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const announcementStore = useAnnouncementStore()
 
 // Configure marked
@@ -361,7 +364,10 @@ function renderMarkdown(
 ): string {
   if (!content) return ''
   const html = marked.parse(content) as string
-  const isSubsiteScoped = Boolean(item?.subsite_id && item.subsite_id > 0) || appStore.subsiteId > 0
+  const isSubsiteScoped =
+    Boolean(item?.subsite_id && item.subsite_id > 0) ||
+    appStore.isSubsite ||
+    authStore.isSubsiteUser
   return sanitizeMarkdownHtml(html, { forbidExternalImages: isSubsiteScoped })
 }
 

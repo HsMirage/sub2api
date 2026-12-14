@@ -24,7 +24,7 @@ services:
   # Sub2API Application
   # ===========================================================================
   sub2api:
-    image: ghcr.io/kiss-kedaya/sub2api:${SUB2API_VERSION:-0.1.237}
+    image: ghcr.io/hsmirage/sub2api:${SUB2API_VERSION:-2.4.64}
     container_name: sub2api
     restart: unless-stopped
     logging:
@@ -50,6 +50,8 @@ services:
       # Optional: Mount custom config.yaml (uncomment and create the file first)
       # Copy config.example.yaml to config.yaml, modify it, then uncomment:
       # - ./config.yaml:/app/data/config.yaml
+      # Optional: Mount Infinite Canvas static build directory (containing index.html)
+      # - /opt/infinite-canvas/html/canvas:/opt/infinite-canvas/html/canvas:ro
     environment:
       # =======================================================================
       # Auto Setup (REQUIRED for Docker deployment)
@@ -178,7 +180,7 @@ services:
       - UPDATE_RUNTIME_BINARY_PATH=${UPDATE_RUNTIME_BINARY_PATH:-}
       - SUB2API_UPDATE_MODE=${SUB2API_UPDATE_MODE:-image}
       - SUB2API_UPDATE_RUNTIME_PATH=${SUB2API_UPDATE_RUNTIME_PATH:-}
-      - SUB2API_UPDATE_REPOSITORY=${SUB2API_UPDATE_REPOSITORY:-kiss-kedaya/sub2api}
+      - SUB2API_UPDATE_REPOSITORY=${SUB2API_UPDATE_REPOSITORY:-HsMirage/sub2api}
       - SUB2API_UPDATE_COMPOSE_FILE=${SUB2API_UPDATE_COMPOSE_FILE:-}
       - SUB2API_UPDATE_PROJECT=${SUB2API_UPDATE_PROJECT:-}
       - SUB2API_UPDATE_SERVICES=${SUB2API_UPDATE_SERVICES:-sub2api}
@@ -247,6 +249,12 @@ services:
       - GATEWAY_IMAGE_CONCURRENCY_OVERFLOW_MODE=${GATEWAY_IMAGE_CONCURRENCY_OVERFLOW_MODE:-reject}
       - GATEWAY_IMAGE_CONCURRENCY_WAIT_TIMEOUT_SECONDS=${GATEWAY_IMAGE_CONCURRENCY_WAIT_TIMEOUT_SECONDS:-30}
       - GATEWAY_IMAGE_CONCURRENCY_MAX_WAITING_REQUESTS=${GATEWAY_IMAGE_CONCURRENCY_MAX_WAITING_REQUESTS:-100}
+
+      # =======================================================================
+      # Infinite Canvas (Optional standalone companion app served at /canvas/)
+      # =======================================================================
+      - INFINITE_CANVAS_STATIC_DIR=${INFINITE_CANVAS_STATIC_DIR:-}
+      - INFINITE_CANVAS_UPSTREAM=${INFINITE_CANVAS_UPSTREAM:-}
     depends_on:
       postgres:
         condition: service_healthy

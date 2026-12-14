@@ -49,3 +49,25 @@ func (c *redisBalanceNotifyCooldownCache) AcquireCooldown(ctx context.Context, k
 	}
 	return res[0] == 1, time.Duration(res[1]) * time.Millisecond, nil
 }
+
+// HasCooldown reports whether a cluster cooldown key currently exists in Redis
+// without creating or extending it.
+func (c *redisBalanceNotifyCooldownCache) HasCooldown(ctx context.Context, key string) (bool, error) {
+	if c == nil || c.rdb == nil {
+		return false, nil
+	}
+	n, err := c.rdb.Exists(ctx, key).Result()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ReleaseCooldown deletes a short-lived reservation/lease key in Redis so failed
+// or skipped deliveries do not hold the reservation until TTL expiry.
+func (c *redisBalanceNotifyCooldownCache) ReleaseCooldown(ctx context.Context, key string) error {
+	if c == nil || c.rdb == nil || key == "" {
+		return nil
+	}
+	return c.rdb.Del(ctx, key).Err()
+}

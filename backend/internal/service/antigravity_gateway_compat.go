@@ -34,6 +34,13 @@ const (
 	AntigravityCredentialRejectedReason GatewayFailureReason = "antigravity_oauth_credential_rejected"
 )
 
+func (p antigravityCompatProtocol) incompleteProtocol() incompleteRequestProtocol {
+	if p == antigravityCompatResponses {
+		return incompleteProtocolOpenAIResponses
+	}
+	return incompleteProtocolOpenAIChat
+}
+
 type antigravityCompatRequest struct {
 	protocol        antigravityCompatProtocol
 	originalBody    []byte
@@ -78,11 +85,14 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 	}
 
+	mappedModel := s.getMappedModel(account, request.Model)
 	responsesRequest, err := apicompat.ChatCompletionsToResponses(&request)
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
-	claudeRequest, err := apicompat.ResponsesToAnthropicRequest(responsesRequest)
+	claudeRequest, err := apicompat.ResponsesToAnthropicRequestWithOptions(responsesRequest, &apicompat.ResponsesToAnthropicOptions{
+		TargetModel: mappedModel,
+	})
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
@@ -138,10 +148,14 @@ func (s *AntigravityGatewayService) ForwardAsResponses(
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 	}
 
-	claudeRequest, err := apicompat.ResponsesToAnthropicRequest(&request)
+	mappedModel := s.getMappedModel(account, request.Model)
+	claudeRequest, err := apicompat.ResponsesToAnthropicRequestWithOptions(&request, &apicompat.ResponsesToAnthropicOptions{
+		TargetModel: mappedModel,
+	})
 	if err != nil {
 		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 	}
+	clampAntigravityCompatMaxTokens(claudeRequest)
 	claudeRequest.Stream = request.Stream
 	claudeBody, err := json.Marshal(claudeRequest)
 	if err != nil {
@@ -172,6 +186,19 @@ func (s *AntigravityGatewayService) validateAntigravityCompatAccount(c *gin.Cont
 	)
 }
 
+func clampAntigravityCompatMaxTokens(claudeRequest *apicompat.AnthropicRequest) {
+	if claudeRequest == nil {
+		return
+	}
+	if claudeRequest.MaxTokens > antigravityCompatMaxTokens {
+		claudeRequest.MaxTokens = antigravityCompatMaxTokens
+	}
+	if claudeRequest.Thinking != nil && claudeRequest.Thinking.Type == "enabled" &&
+		claudeRequest.Thinking.BudgetTokens >= claudeRequest.MaxTokens && claudeRequest.MaxTokens > 1 {
+		claudeRequest.Thinking.BudgetTokens = claudeRequest.MaxTokens - 1
+	}
+}
+
 func preserveChatCompletionTokenLimit(request *apicompat.ChatCompletionsRequest, claudeRequest *apicompat.AnthropicRequest) {
 	if request == nil || claudeRequest == nil {
 		return
@@ -182,7 +209,9 @@ func preserveChatCompletionTokenLimit(request *apicompat.ChatCompletionsRequest,
 	}
 	if limit != nil && *limit > 0 {
 		claudeRequest.MaxTokens = min(*limit, antigravityCompatMaxTokens)
+		return
 	}
+	clampAntigravityCompatMaxTokens(claudeRequest)
 }
 
 func (s *AntigravityGatewayService) forwardAntigravityCompat(
@@ -221,7 +250,7 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 			if clientErr == nil && c != nil && c.Request != nil {
 				clientErr = c.Request.Context().Err()
 			}
-			return geminiClientGoneForwardResult(
+			return geminiClientGoneForwardResultForProtocol(
 				"antigravity_usage.client_gone_estimated",
 				account,
 				call.request.originalBody,
@@ -229,6 +258,7 @@ func (s *AntigravityGatewayService) forwardAntigravityCompat(
 				call.billingModel,
 				call.request.clientStream,
 				call.request.startTime,
+				call.request.protocol.incompleteProtocol(),
 			), clientErr
 		}
 		return nil, s.handleAntigravityCompatTransportError(ctx, c, err)
@@ -438,10 +468,12 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 	balanceAborted := false
 	streamResult, err := s.consumeAntigravityCompatSuccess(c, call, resp)
 	if err != nil {
-		if streamResult == nil || (!streamResult.balanceAborted && !isBalanceHoldTopUpError(err)) {
+		isBalanceAbort := isBalanceHoldTopUpError(err) || (streamResult != nil && streamResult.balanceAborted)
+		hasObservedWork := antigravityStreamHasSettledWork(streamResult, err, 0)
+		if !isBalanceAbort && !hasObservedWork {
 			return nil, err
 		}
-		balanceAborted = true
+		balanceAborted = isBalanceAbort
 		responseErr = err
 	}
 	if streamResult.usage == nil {
@@ -452,7 +484,7 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 		if balanceAborted {
 			event = "antigravity_usage.balance_abort_estimated"
 		}
-		applyIncompleteGeminiUsage(
+		applyIncompleteGeminiUsageForProtocol(
 			event,
 			account,
 			call.billingModel,
@@ -460,6 +492,22 @@ func (s *AntigravityGatewayService) consumeAntigravityCompatResponse(
 			streamResult.outputTokens,
 			call.request.originalBody,
 			streamResult.hasFinalOutput,
+			call.request.protocol.incompleteProtocol(),
+			call.request.originalModel,
+		)
+	} else if responseErr != nil {
+		// Attached client hit an upstream deadline after output was observed:
+		// preserve observed usage and metered output without applying
+		// client-disconnect input estimation.
+		preserveAntigravityMeteredOutput(
+			streamResult.usage,
+			streamResult.outputTokens,
+			call.request.originalBody,
+			0,
+			streamResult.hasFinalOutput,
+			account,
+			call.billingModel,
+			call.request.originalModel,
 		)
 	}
 
@@ -694,7 +742,7 @@ func (s *AntigravityGatewayService) mapAntigravityCompatCollectionError(c *gin.C
 	if errors.As(err, &failoverError) {
 		return err
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if isGinClientContextErrorMatch(c, err) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	if strings.Contains(err.Error(), "stream data interval timeout") {

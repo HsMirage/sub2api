@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	mathrand "math/rand"
@@ -182,14 +183,26 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 
 	var stickyAccountID int64
 	var stickySource string
-	if prefetch := prefetchedStickyAccountIDFromContext(ctx, groupID); prefetch > 0 {
+	if sessionHash != "" {
+		gid := derefGroupID(groupID)
+		if cachedID, ok := lookupPrefetchedStickyAccount(ctx, gid, sessionHash); ok {
+			stickyAccountID = cachedID
+			stickySource = "prefetch"
+		} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
+			stickyAccountID = prefetch
+			stickySource = "prefetch"
+		} else if s.cache != nil {
+			if accountID, err := s.cache.GetSessionAccountID(ctx, gid, sessionHash); err == nil {
+				stickyAccountID = accountID
+				stickySource = "cache"
+				setPrefetchedStickyAccount(ctx, gid, sessionHash, accountID)
+			} else if errors.Is(err, ErrStickySessionNotFound) {
+				setPrefetchedStickyAccount(ctx, gid, sessionHash, 0)
+			}
+		}
+	} else if prefetch, prefetched := prefetchedStickyAccountIDLookup(ctx, groupID); prefetched {
 		stickyAccountID = prefetch
 		stickySource = "prefetch"
-	} else if sessionHash != "" && s.cache != nil {
-		if accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil {
-			stickyAccountID = accountID
-			stickySource = "cache"
-		}
 	}
 
 	// [DEBUG-STICKY] 调度器入口日志
@@ -486,7 +499,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 								stickyCacheMissReason, stickyAccountID, shortSessionHash(sessionHash), currentRPM, baseRPM)
 						}
 					} else {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 						logger.LegacyPrintf("service.gateway", "[StickyCacheMiss] reason=account_cleared account_id=%d session=%s current_rpm=0 base_rpm=0",
 							stickyAccountID, shortSessionHash(sessionHash))
 					}
@@ -594,7 +607,7 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 						"reason", "should_clear_sticky_session",
 						"session", shortSessionHash(sessionHash),
 					)
-					_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+					s.deleteStickySession(ctx, groupID, sessionHash)
 				}
 
 				// 注意：不再检查 isAccountInGroup，因为 accountByID 已经从按分组过滤的
@@ -643,7 +656,10 @@ func (s *GatewayService) selectAccountWithLoadAwarenessOnce(ctx context.Context,
 								"result", "slot_acquired",
 							)
 							if s.cache != nil {
-								_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTL)
+								gid := derefGroupID(groupID)
+								_ = s.asyncSessionWrites.DispatchOrSyncKeyed(ctx, stickySessionShardKey(gid, sessionHash), "refresh_sticky_session_ttl", func(writeCtx context.Context) error {
+									return s.cache.RefreshSessionTTL(writeCtx, gid, sessionHash, stickySessionTTL)
+								})
 							}
 							return s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
 						}
@@ -934,6 +950,14 @@ func (s *GatewayService) GroupPolicyForRequest(ctx context.Context, groupID int6
 	return s.schedulingGroupForRequest(ctx, &groupID)
 }
 
+// HasGroupPolicySource reports whether the gateway service is wired with a group
+// policy source (scheduler snapshot or group repository). When true, a nil result
+// from GroupPolicyForRequest indicates an unresolved/failed lookup rather than an
+// unwired test harness.
+func (s *GatewayService) HasGroupPolicySource() bool {
+	return s != nil && (s.schedulerSnapshot != nil || s.groupRepo != nil)
+}
+
 func (s *GatewayService) schedulingGroupForRequest(ctx context.Context, groupID *int64) *Group {
 	if groupID == nil || *groupID <= 0 {
 		return nil
@@ -1053,6 +1077,23 @@ func (s *GatewayService) routingAccountIDsForRequest(ctx context.Context, groupI
 	return ids
 }
 
+func callerSubsiteIDFromContext(ctx context.Context) *int64 {
+	if ctx == nil {
+		return nil
+	}
+	if id, ok := ctx.Value(ctxkey.CallerSubsiteID).(int64); ok && id > 0 {
+		return &id
+	}
+	if id, ok := ctx.Value(ctxkey.TeamSubsiteID).(int64); ok && id > 0 {
+		return &id
+	}
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() && tenant.ID > 0 {
+		id := tenant.ID
+		return &id
+	}
+	return nil
+}
+
 func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64) (*Group, *int64, error) {
 	if err := CheckSecurityPenaltySchedulingGroup(ctx, groupID); err != nil {
 		return nil, nil, err
@@ -1063,6 +1104,11 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 
 	currentID := *groupID
 	visited := map[int64]struct{}{}
+	callerSubsiteID := callerSubsiteIDFromContext(ctx)
+	var callerUserID int64
+	if uid, ok := ctx.Value(ctxkey.UserID).(int64); ok && uid > 0 {
+		callerUserID = uid
+	}
 	for {
 		if err := CheckSecurityPenaltySchedulingGroup(ctx, &currentID); err != nil {
 			return nil, nil, err
@@ -1070,11 +1116,24 @@ func (s *GatewayService) resolveGatewayGroup(ctx context.Context, groupID *int64
 		if _, seen := visited[currentID]; seen {
 			return nil, nil, fmt.Errorf("fallback group cycle detected")
 		}
+		isOrigin := len(visited) == 0
 		visited[currentID] = struct{}{}
 
 		group, err := s.resolveGroupByID(ctx, currentID)
 		if err != nil {
 			return nil, nil, err
+		}
+		if !isOrigin && group.IsSubsiteOnly() {
+			if callerSubsiteID == nil || *callerSubsiteID <= 0 {
+				// Main-site callers must never fall back into a subsite_only group.
+				return nil, nil, ErrClaudeCodeOnly
+			}
+			if s.subsiteService != nil && !group.IsSubscriptionType() {
+				checkUser := &User{ID: callerUserID, SubsiteID: callerSubsiteID}
+				if !s.subsiteService.IsGroupAllowedForSubsiteUser(ctx, checkUser, group) {
+					return nil, nil, ErrClaudeCodeOnly
+				}
+			}
 		}
 
 		if !group.ClaudeCodeOnly || IsClaudeCodeClient(ctx) {
@@ -1925,7 +1984,7 @@ func (s *GatewayService) ReleaseAccountSession(ctx context.Context, account *Acc
 }
 
 func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
-	if account, ok := schedulerHydratedAccount(ctx, accountID); ok {
+	if account, ok := schedulerHydratedAccountReadOnly(ctx, accountID); ok {
 		if s.isAccountBlockedBySchedulingThreshold(ctx, account) {
 			return nil, nil
 		}
@@ -1941,7 +2000,7 @@ func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID in
 		err     error
 	)
 	if s.schedulerSnapshot != nil {
-		account, err = s.schedulerSnapshot.getAccountForRequest(ctx, accountID)
+		account, err = s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, accountID)
 	} else {
 		account, err = s.accountRepo.GetByID(ctx, accountID)
 	}
@@ -1964,7 +2023,7 @@ func (s *GatewayService) getSchedulableAccount(ctx context.Context, accountID in
 			return nil, nil
 		}
 	}
-	rememberSchedulerHydratedAccount(ctx, account)
+	rememberSchedulerHydratedAccountReadOnly(ctx, account)
 	return account, nil
 }
 
@@ -1993,6 +2052,13 @@ func (s *GatewayService) isAccountBlockedBySchedulingThreshold(ctx context.Conte
 	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
 }
 
+func (s *GatewayService) isolateSelectedAccount(account *Account) *Account {
+	if account == nil || s == nil || s.schedulerSnapshot == nil {
+		return account
+	}
+	return isolateSelectedSnapshotAccount(account)
+}
+
 func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
@@ -2000,7 +2066,7 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 	if hydrated, ok := schedulerHydratedAccount(ctx, account.ID); ok {
 		return hydrated, nil
 	}
-	hydrated, err := s.schedulerSnapshot.getAccountForRequest(ctx, account.ID)
+	hydrated, err := s.schedulerSnapshot.getAccountForRequestReadOnly(ctx, account.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -2014,21 +2080,27 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 		}
 		hydrated = fresh
 	}
-	rememberSchedulerHydratedAccount(ctx, hydrated)
-	return hydrated, nil
+	rememberSchedulerHydratedAccountReadOnly(ctx, hydrated)
+	return isolateSelectedSnapshotAccount(hydrated), nil
 }
 
 func (s *GatewayService) newSelectionResult(ctx context.Context, account *Account, acquired bool, release func(), waitPlan *AccountWaitPlan) (*AccountSelectionResult, error) {
 	hydrated, err := s.hydrateSelectedAccount(ctx, account)
 	if err != nil {
+		// release 仅随成功结果交给调用方；hydrate 失败时必须立即归还已占用的并发槽位，
+		// 否则 Redis 槽位会一直泄漏到 TTL 到期。
+		if release != nil {
+			release()
+		}
 		return nil, err
 	}
-	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
+	res := &AccountSelectionResult{
 		Account:     hydrated,
 		Acquired:    acquired,
 		ReleaseFunc: release,
 		WaitPlan:    waitPlan,
-	}), nil
+	}
+	return attachSelectionProfitGate(ctx, res), nil
 }
 
 // filterByMinPriority 过滤出优先级最小的账号集合
@@ -2403,13 +2475,13 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 					if err == nil {
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
-							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							s.deleteStickySession(ctx, groupID, sessionHash)
 						}
 						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
 							if s.debugModelRoutingEnabled() {
 								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
-							return account, nil
+							return s.isolateSelectedAccount(account), nil
 						}
 					}
 				}
@@ -2533,10 +2605,10 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 				if err == nil {
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
-						return account, nil
+						return s.isolateSelectedAccount(account), nil
 					}
 				}
 			}
@@ -2676,13 +2748,13 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					if err == nil {
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
-							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							s.deleteStickySession(ctx, groupID, sessionHash)
 						}
 						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
 							if s.debugModelRoutingEnabled() {
 								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
-							return account, nil
+							return s.isolateSelectedAccount(account), nil
 						}
 					}
 				}
@@ -2801,10 +2873,10 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 				if err == nil {
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
-						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						s.deleteStickySession(ctx, groupID, sessionHash)
 					}
 					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
-						return account, nil
+						return s.isolateSelectedAccount(account), nil
 					}
 				}
 			}
@@ -3121,6 +3193,22 @@ func summarizeSelectionFailureStats(stats selectionFailureStats) string {
 // isModelSupportedByAccountWithContext 根据账户平台检查模型支持（带 context）
 // 对于 Antigravity 平台，会先获取映射后的最终模型名（包括 thinking 后缀）再检查支持
 func (s *GatewayService) isModelSupportedByAccountWithContext(ctx context.Context, account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithContextAndChecker(ctx, account, requestedModel, (*Account).IsModelSupported)
+}
+
+// isModelConfiguredByAccountWithContext checks persistent model configuration
+// with full context/platform/thinking semantics while ignoring transient
+// runtime model pauses (used by model-availability diagnosis).
+func (s *GatewayService) isModelConfiguredByAccountWithContext(ctx context.Context, account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithContextAndChecker(ctx, account, requestedModel, (*Account).isModelConfigured)
+}
+
+func (s *GatewayService) isModelSupportedByAccountWithContextAndChecker(
+	ctx context.Context,
+	account *Account,
+	requestedModel string,
+	checkModel func(*Account, string) bool,
+) bool {
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok && source == CompositeRouteSourceAccount {
 		if publicModel, modelOK := RequestedPublicModelFromContext(ctx); modelOK && !explicitModelMappingClaims(*account, publicModel) {
 			return false
@@ -3141,15 +3229,23 @@ func (s *GatewayService) isModelSupportedByAccountWithContext(ctx context.Contex
 			if finalModel == mapped {
 				return true // thinking 后缀未改变模型名，映射已通过
 			}
-			return account.IsModelSupported(finalModel)
+			return checkModel(account, finalModel)
 		}
 		return true
 	}
-	return s.isModelSupportedByAccount(account, requestedModel)
+	return s.isModelSupportedByAccountWithChecker(account, requestedModel, checkModel)
 }
 
 // isModelSupportedByAccount 根据账户平台检查模型支持（无 context，用于非 Antigravity 平台）
 func (s *GatewayService) isModelSupportedByAccount(account *Account, requestedModel string) bool {
+	return s.isModelSupportedByAccountWithChecker(account, requestedModel, (*Account).IsModelSupported)
+}
+
+func (s *GatewayService) isModelSupportedByAccountWithChecker(
+	account *Account,
+	requestedModel string,
+	checkModel func(*Account, string) bool,
+) bool {
 	if account.Platform == PlatformAntigravity {
 		if strings.TrimSpace(requestedModel) == "" {
 			return true
@@ -3166,11 +3262,11 @@ func (s *GatewayService) isModelSupportedByAccount(account *Account, requestedMo
 	}
 	// OAuth/SetupToken 账号使用 Anthropic 标准映射（短ID → 长ID）
 	if account.Platform == PlatformAnthropic && account.Type != AccountTypeAPIKey {
-		if account.IsModelSupported(requestedModel) {
+		if checkModel(account, requestedModel) {
 			return true
 		}
 		requestedModel = normalizeRequestedModelForAccountLookup(*account, requestedModel)
 	}
 	// 其他平台使用账户的模型支持检查
-	return account.IsModelSupported(requestedModel)
+	return checkModel(account, requestedModel)
 }

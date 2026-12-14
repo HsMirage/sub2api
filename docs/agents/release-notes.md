@@ -45,7 +45,7 @@ scripts/release/gen-release-notes.sh 2.3.153 --publish --dry-run
 | `--publish` | 回填 GitHub Release 说明（`gh release edit --notes-file`） |
 | `--dry-run` | 配合 `--publish`，只打印将写入的内容 |
 | `--no-verify` | 跳过读取 PR 验证章节 |
-| `--repo <owner/repo>` | gh 目标仓库，默认 `kiss-kedaya/sub2api` |
+| `--repo <owner/repo>` | gh 目标仓库，默认 `HsMirage/sub2api` |
 | `--force` | 覆盖有未提交改动的手写 notes（防误删） |
 
 ## 2. 标准发版步骤

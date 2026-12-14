@@ -639,6 +639,11 @@ export interface SystemSettings {
   // 两套预扣费系统的运行时开关（默认都关）
   billing_balance_preauthorization_enabled: boolean;
   billing_inflight_reservation_enabled: boolean;
+  // 零输出客户端撤单计费策略与防刷守卫
+  zero_output_client_cancel_default_policy?: 'waive_always' | 'bill_after_accepted' | 'bill_always' | string;
+  zero_output_cancel_guard_enabled?: boolean;
+  zero_output_cancel_guard_hourly_threshold?: number;
+  zero_output_cancel_guard_ratio_threshold?: number;
   rewrite_message_cache_control: boolean;
   enable_client_dateline_normalization: boolean;
   antigravity_user_agent_version: string;
@@ -689,6 +694,15 @@ export interface SystemSettings {
   payment_cancel_rate_limit_window_mode: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  invoice_enabled?: boolean;
+  invoice_api_base_url?: string;
+  invoice_api_key_configured?: boolean;
+  invoice_fee_surcharge_percent?: number;
+  invoice_cny_to_balance_rate?: number;
+  invoice_default_item?: string;
+  invoice_min_amount_cny?: number;
+  invoice_webhook_url?: string;
+  invoice_webhook_secret_configured?: boolean;
   payment_visible_method_alipay_source?: string;
   payment_visible_method_wxpay_source?: string;
   payment_visible_method_alipay_enabled?: boolean;
@@ -733,10 +747,7 @@ export interface SystemSettings {
 
   // Channel Monitor feature switch
   channel_monitor_enabled: boolean;
-  channel_monitor_mode?: 'v1' | 'v2';
-  channel_monitor_default_interval_seconds: number;
   channel_monitor_hide_throughput?: boolean;
-  channel_monitor_show_quota?: boolean;
   channel_monitor_hide_user_ranking?: boolean;
 
   // Available Channels feature switch
@@ -746,7 +757,6 @@ export interface SystemSettings {
   model_plaza_enabled: boolean;
   model_plaza_require_auth: boolean;
   model_plaza_description: string;
-  plugin_management_enabled: boolean;
 
   // Affiliate (邀请返利) feature switch
   affiliate_enabled: boolean;
@@ -754,11 +764,24 @@ export interface SystemSettings {
   // Teams collaboration feature switch
   teams_enabled?: boolean;
 
+  // Subsite feature switch
+  subsite_enabled?: boolean;
+
+  // AI tools & user profile feature switches
+  ai_tools_enabled?: boolean;
+  personal_api_key_enabled?: boolean;
+  api_key_create_verification_enabled?: boolean;
+  bark_notify_enabled?: boolean;
+  feishu_notify_enabled?: boolean;
+  wecom_notify_enabled?: boolean;
+
   // OpenAI fast/flex policy
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   // Allow user view error requests
   allow_user_view_error_requests: boolean;
+  // Allow user view masked usage ranking
+  usage_user_ranking_enabled: boolean;
 }
 
 export interface UpdateSettingsRequest {
@@ -972,6 +995,10 @@ export interface UpdateSettingsRequest {
   enable_anthropic_cache_ttl_1h_injection?: boolean;
   billing_balance_preauthorization_enabled?: boolean;
   billing_inflight_reservation_enabled?: boolean;
+  zero_output_client_cancel_default_policy?: 'waive_always' | 'bill_after_accepted' | 'bill_always';
+  zero_output_cancel_guard_enabled?: boolean;
+  zero_output_cancel_guard_hourly_threshold?: number;
+  zero_output_cancel_guard_ratio_threshold?: number;
   rewrite_message_cache_control?: boolean;
   enable_client_dateline_normalization?: boolean;
   antigravity_user_agent_version?: string;
@@ -992,6 +1019,13 @@ export interface UpdateSettingsRequest {
   payment_recharge_center_enabled?: boolean;
   risk_control_enabled?: boolean;
   teams_enabled?: boolean;
+  subsite_enabled?: boolean;
+  ai_tools_enabled?: boolean;
+  personal_api_key_enabled?: boolean;
+  api_key_create_verification_enabled?: boolean;
+  bark_notify_enabled?: boolean;
+  feishu_notify_enabled?: boolean;
+  wecom_notify_enabled?: boolean;
 
   // Cyber session block
   cyber_session_block_enabled?: boolean;
@@ -1019,6 +1053,15 @@ export interface UpdateSettingsRequest {
   payment_cancel_rate_limit_window_mode?: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  invoice_enabled?: boolean;
+  invoice_api_base_url?: string;
+  invoice_api_key?: string;
+  invoice_clear_api_key?: boolean;
+  invoice_fee_surcharge_percent?: number;
+  invoice_cny_to_balance_rate?: number;
+  invoice_default_item?: string;
+  invoice_min_amount_cny?: number;
+  invoice_webhook_secret?: string;
   payment_visible_method_alipay_source?: string;
   payment_visible_method_wxpay_source?: string;
   payment_visible_method_alipay_enabled?: boolean;
@@ -1051,10 +1094,7 @@ export interface UpdateSettingsRequest {
 
   // Channel Monitor feature switch
   channel_monitor_enabled?: boolean;
-  channel_monitor_mode?: 'v1' | 'v2';
-  channel_monitor_default_interval_seconds?: number;
   channel_monitor_hide_throughput?: boolean;
-  channel_monitor_show_quota?: boolean;
   channel_monitor_hide_user_ranking?: boolean;
 
   // Available Channels feature switch
@@ -1064,7 +1104,6 @@ export interface UpdateSettingsRequest {
   model_plaza_enabled?: boolean;
   model_plaza_require_auth?: boolean;
   model_plaza_description?: string;
-  plugin_management_enabled?: boolean;
 
   // Affiliate (邀请返利) feature switch
   affiliate_enabled?: boolean;
@@ -1073,6 +1112,7 @@ export interface UpdateSettingsRequest {
   openai_fast_policy_settings?: OpenAIFastPolicySettings;
 
   allow_user_view_error_requests?: boolean;
+  usage_user_ranking_enabled?: boolean;
 }
 
 /**
@@ -1100,10 +1140,13 @@ export async function updateSettings(
 }
 
 export type SmtpDispatchStrategy = "failover" | "weighted_round_robin";
+export type EmailRelayProvider = "smtp" | "cloudflare";
 
 export interface SmtpRelayConfig {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -1121,6 +1164,8 @@ export interface SmtpRelayConfig {
 export interface SmtpRelayInput {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   enabled: boolean;
   priority: number;
   weight: number;
@@ -1138,6 +1183,8 @@ export interface SmtpRelayInput {
 export interface SmtpRelayStatus {
   id: string;
   name: string;
+  provider?: EmailRelayProvider;
+  account_id?: string;
   host: string;
   port: number;
   priority: number;
@@ -1153,15 +1200,18 @@ export interface SmtpRelayStatus {
 }
 
 /**
- * Test SMTP connection request
+ * Test SMTP or Cloudflare email connection request
  */
 export interface TestSmtpRequest {
   relay_id?: string;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_username: string;
+  provider?: EmailRelayProvider;
+  cloudflare_account_id?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_username?: string;
   smtp_password: string;
-  smtp_use_tls: boolean;
+  smtp_from_email?: string;
+  smtp_use_tls?: boolean;
 }
 
 /**
@@ -1184,14 +1234,16 @@ export async function testSmtpConnection(
  */
 export interface SendTestEmailRequest {
   relay_id?: string;
+  provider?: EmailRelayProvider;
+  cloudflare_account_id?: string;
   email: string;
-  smtp_host: string;
-  smtp_port: number;
-  smtp_username: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_username?: string;
   smtp_password: string;
   smtp_from_email: string;
   smtp_from_name: string;
-  smtp_use_tls: boolean;
+  smtp_use_tls?: boolean;
 }
 
 /**

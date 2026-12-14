@@ -17,11 +17,72 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 const (
-	openAIFirstOutputStageMemoryLimit        = 64 * 1024
+	openAIPersistentRequestContextKey      = "openai_persistent_request"
+	openAIExtendedResponseStickyContextKey = "openai_extended_response_sticky_ttl"
+	openAIPersistentResponseStickyTTL      = 25 * time.Hour
+)
+
+func isOpenAIPersistentExperimentalField(top BodyTop) bool {
+	p := top.Get("reasoning.experimental.persistent")
+	return p.Exists() && p.Type != gjson.Null
+}
+
+// isOpenAIPersistentRequest reports whether an OpenAI Responses request uses
+// Persistent Mode: either direct Responses API reasoning.experimental.persistent
+// or Codex CLI's GPT-6.3 wire encoding reasoning.effort == "disabled".
+func isOpenAIPersistentRequest(body []byte, model string) bool {
+	if len(body) == 0 {
+		return false
+	}
+	if p := gjson.GetBytes(body, "reasoning.experimental.persistent"); p.Exists() && p.Type != gjson.Null {
+		return true
+	}
+	targetModel := strings.TrimSpace(model)
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	}
+	if openai.GPT63ModelID(targetModel) != "" {
+		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String()), "disabled") {
+			return true
+		}
+	}
+	return false
+}
+
+func markOpenAIPersistentContext(c *gin.Context, body []byte, model string) bool {
+	persistent := isOpenAIPersistentRequest(body, model)
+	if c != nil {
+		extendedSticky := persistent || (len(body) > 0 && gjson.GetBytes(body, "background").Bool())
+		c.Set(openAIPersistentRequestContextKey, persistent)
+		c.Set(openAIExtendedResponseStickyContextKey, extendedSticky)
+	}
+	return persistent
+}
+
+func isOpenAIPersistentRequestContext(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(openAIPersistentRequestContextKey)
+	return ok && v == true
+}
+
+func hasOpenAIExtendedResponseStickyContext(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	v, ok := c.Get(openAIExtendedResponseStickyContextKey)
+	return ok && v == true
+}
+
+const (
+	openAIFirstOutputStageMemoryLimit        = 512 * 1024
 	openAIFirstOutputStageMaxBytes           = 8 * 1024 * 1024
 	openAIFirstOutputScannerFramingAllowance = 64
 	openAIFirstOutputGuardQueueSize          = 1
@@ -290,12 +351,37 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	}
 	seconds := s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max":
+	case "high", "xhigh", "max", "persistent":
 		if override := s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds; override > 0 {
 			seconds = override
 		}
 	}
 	return time.Duration(seconds) * time.Second
+}
+
+const openAIPreOutputTimeoutFailoverTurnKey = "openai_pre_output_timeout_failover_turn"
+
+// claimOpenAIPreOutputTimeoutFailover enforces the request/turn budget of at
+// most one account switch for OpenAI pre-output timeouts (both first-output
+// deadline and pre-output stream idle timeout), preventing 3+ silent accounts
+// from chaining full timeout waits back-to-back.
+func claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
+	currentTurn := 0
+	if raw, ok := c.Get(OpsStreamTurnKey); ok {
+		if turn, ok := raw.(int); ok && turn > 0 {
+			currentTurn = turn
+		}
+	}
+	if raw, ok := c.Get(openAIPreOutputTimeoutFailoverTurnKey); ok {
+		if claimedTurn, ok := raw.(int); ok && claimedTurn == currentTurn {
+			return false
+		}
+	}
+	c.Set(openAIPreOutputTimeoutFailoverTurnKey, currentTurn)
+	return true
 }
 
 // newOpenAIFirstOutputTimeoutError records the timeout as an upstream attempt
@@ -333,50 +419,105 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 	if s.rateLimitService != nil {
 		s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 	}
-	return &UpstreamFailoverError{
-		StatusCode:      http.StatusGatewayTimeout,
-		ResponseBody:    []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
-		ResponseHeaders: responseHeaders.Clone(), SafeToFailoverAfterWrite: true,
+	failoverErr := &UpstreamFailoverError{
+		StatusCode:               http.StatusGatewayTimeout,
+		ResponseBody:             []byte(`{"error":{"type":"first_output_timeout","message":"Upstream produced no output before the deadline"}}`),
+		ResponseHeaders:          responseHeaders.Clone(),
+		SafeToFailoverAfterWrite: true,
 	}
+	if !claimOpenAIPreOutputTimeoutFailover(c) {
+		failoverErr.NextAccountAction = NextAccountStop
+	}
+	return failoverErr
 }
 
+const (
+	openAIFirstOutputWinnerPending int32 = 0
+	openAIFirstOutputWinnerTimer   int32 = 1
+	openAIFirstOutputWinnerClient  int32 = 2
+)
+
 type openAIFirstOutputHeaderGuard struct {
-	cancel  context.CancelFunc
-	release context.CancelFunc
-	timer   *time.Timer
-	fired   chan struct{}
-	once    sync.Once
+	clientCtx  context.Context
+	cancel     context.CancelFunc
+	release    context.CancelFunc
+	stopTimer  func() bool
+	fired      chan struct{}
+	stopClient func() bool
+	winner     atomic.Int32
+	once       sync.Once
 }
 
 func newOpenAIFirstOutputHeaderGuard(
 	ctx context.Context,
+	clientCtx context.Context,
 	release context.CancelFunc,
 	deadline time.Time,
 ) (context.Context, *openAIFirstOutputHeaderGuard) {
+	return newOpenAIFirstOutputHeaderGuardWithScheduler(ctx, clientCtx, release, deadline, func(d time.Duration, fn func()) func() bool {
+		return time.AfterFunc(d, fn).Stop
+	})
+}
+
+func newOpenAIFirstOutputHeaderGuardWithScheduler(
+	ctx context.Context,
+	clientCtx context.Context,
+	release context.CancelFunc,
+	deadline time.Time,
+	afterFunc func(time.Duration, func()) func() bool,
+) (context.Context, *openAIFirstOutputHeaderGuard) {
 	guardedCtx, cancel := context.WithCancel(ctx)
-	guard := &openAIFirstOutputHeaderGuard{cancel: cancel, release: release, fired: make(chan struct{})}
+	guard := &openAIFirstOutputHeaderGuard{
+		clientCtx: clientCtx,
+		cancel:    cancel,
+		release:   release,
+		fired:     make(chan struct{}),
+	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
 		remaining = time.Nanosecond
 	}
-	guard.timer = time.AfterFunc(remaining, func() {
+	guard.stopTimer = afterFunc(remaining, func() {
+		if clientCtx != nil && clientCtx.Err() != nil {
+			guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient)
+		} else if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerTimer) {
+			cancel()
+		}
 		close(guard.fired)
-		cancel()
 	})
+	if clientCtx != nil {
+		guard.stopClient = context.AfterFunc(clientCtx, func() {
+			if guard.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient) {
+				guard.stopTimer()
+			}
+		})
+	}
 	return guardedCtx, guard
 }
 
 func (g *openAIFirstOutputHeaderGuard) stopHeaderWait() bool {
-	if g.timer.Stop() {
+	if g.stopClient != nil {
+		g.stopClient()
+	}
+	if g.clientCtx != nil && g.clientCtx.Err() != nil {
+		g.winner.CompareAndSwap(openAIFirstOutputWinnerPending, openAIFirstOutputWinnerClient)
+	}
+	if g.stopTimer() {
+		return false
+	}
+	if g.winner.Load() == openAIFirstOutputWinnerClient {
 		return false
 	}
 	<-g.fired
-	return true
+	return g.winner.Load() == openAIFirstOutputWinnerTimer
 }
 
 func (g *openAIFirstOutputHeaderGuard) close() {
 	g.once.Do(func() {
-		g.timer.Stop()
+		if g.stopClient != nil {
+			g.stopClient()
+		}
+		g.stopTimer()
 		g.cancel()
 		g.release()
 	})

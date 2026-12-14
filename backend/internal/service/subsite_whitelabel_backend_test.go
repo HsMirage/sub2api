@@ -235,8 +235,16 @@ func TestSubsiteWhiteLabel_PasswordResetAndSubsiteConsoleIsolation(t *testing.T)
 	require.Equal(t, "https://eu.nova.example.test/reset-password", resetURL)
 	require.Equal(t, "eu.nova.example.test", tenant.Domain)
 
-	// 3. Subsite user whose subsite has NO active domain fails closed (never falls back to main frontend_url).
-	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	// 3. Subsite user whose active subsite has NO active domain falls back to main
+	//    frontendBaseURL for the reset link while preserving the subsite's brand name
+	//    (and still fails closed when no fallback URL is configured).
+	siteName, resetURL, tenant, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "https://main.example.test")
+	require.True(t, ok)
+	require.NotNil(t, tenant)
+	require.Equal(t, subNoDomainID, tenant.ID)
+	require.Equal(t, "Orphan Sub", siteName)
+	require.Equal(t, "https://main.example.test/reset-password", resetURL)
+	_, _, _, ok = authSvc.preparePasswordResetWithSubsite(ctx, "u3@orphan.example.test", "")
 	require.False(t, ok)
 
 	// 4. Suspended subsite user falls back to main platform recovery (preserving stranded-user recovery contract).
@@ -440,6 +448,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ID:                   subUserID,
 		Email:                "u@orbit-user.example.com",
 		Username:             "orbituser",
+		Status:               StatusActive,
 		SubsiteID:            &subID,
 		BalanceNotifyEnabled: true,
 	}
@@ -461,6 +470,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ID:                   mainUserID,
 		Email:                "main@main-user.example.com",
 		Username:             "mainuser",
+		Status:               StatusActive,
 		BalanceNotifyEnabled: true,
 	}
 	beforeCount = smtpSrv.messageCount()
@@ -476,14 +486,17 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 
 	// 8. BalanceNotifyService merge-settlement worker (ObserveBalanceSettlements, background ctx):
 	//    subsite user gets Orbit Studio + https://orbit.example.test/purchase (never main site).
+	//    Use a fresh BalanceNotifyService instance so step 6's 1-minute per-user email cooldown
+	//    on subUserID does not suppress step 8's independent settlement-worker assertion.
+	settlementBalSvc := NewBalanceNotifyService(fallbackEmailSvc, settingRepo, nil)
 	settlementUserRepo := &wlUserRepoStub{
 		byID: map[int64]*User{
 			subUserID: subUser,
 		},
 	}
-	balSvc.SetUserReader(settlementUserRepo)
+	settlementBalSvc.SetUserReader(settlementUserRepo)
 	beforeCount = smtpSrv.messageCount()
-	balSvc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{
+	settlementBalSvc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{
 		{
 			UserID:        subUserID,
 			Amount:        6.0,
@@ -552,7 +565,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		},
 	}
 	require.NoError(t, ticketSvc.sendTicketUserReplyEmail(context.Background(), ticketDetail, 1))
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Orbit Studio")
 	require.Contains(t, body, "https://orbit.example.test/tickets/777")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -567,7 +580,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		},
 	}
 	require.NoError(t, ticketSvcWithMain.sendTicketUserReplyEmail(context.Background(), ticketDetailNoDom, 2))
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Domainless Sub")
 	require.NotContains(t, body, "main.example.test")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -580,7 +593,7 @@ func TestSubsiteWhiteLabel_OutboundEmailsFromNameAndFallbacks(t *testing.T) {
 		ResetAt: time.Now().UTC(),
 	})
 	require.True(t, okNotice)
-	fromHdr, subjHdr, body = parseLastSMTPMessage(t, smtpSrv)
+	fromHdr, _, body = parseLastSMTPMessage(t, smtpSrv)
 	require.Contains(t, fromHdr, "Orbit Studio")
 	require.Contains(t, body, "https://orbit.example.test/profile")
 	require.NotContains(t, body, "Main Secret Brand")
@@ -672,7 +685,7 @@ func TestSubsiteWhiteLabel_TotpIssuerAndVerifyCodeQueue(t *testing.T) {
 	subCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subNamedID, Status: SubsiteStatusActive, Domain: "apex.example.test", DomainStatus: SubsiteDomainStatusActive, SiteName: "Apex Cloud",
 	})
-	resp, err = totpSvc.initiateSetup(subCtx, 505, "", "CorrectPass123!", "", true)
+	_, err = totpSvc.initiateSetup(subCtx, 505, "", "CorrectPass123!", "", true)
 	// Admin requires encryptor; check resolveTotpIssuer directly for admin.
 	require.Error(t, err)
 	require.Equal(t, "Main Secret Brand", totpSvc.resolveTotpIssuer(subCtx, userRepo.byID[505]))
@@ -763,18 +776,18 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 		ID: subID, Status: SubsiteStatusActive, Domain: "prism.example.test", DomainStatus: SubsiteDomainStatusActive, SiteName: "Prism Cloud",
 	})
 	subUser := &User{ID: 601, SubsiteID: &subID}
-	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "", subUser)
+	gotURL, matched, err := paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(subCtx, "/payment/result", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(subCtx, "/payment/result", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
 
 	// 6. Missing return_url for subsite user without tenant in ctx defaults to user's subsite domain.
-	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(ctx, "", subUser)
+	gotURL, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx, "", "", subUser)
 	require.NoError(t, err)
 	require.True(t, matched)
 	require.Equal(t, "https://prism.example.test/payment/result", gotURL)
@@ -783,7 +796,7 @@ func TestSubsiteWhiteLabel_PaymentSubjectAndDefaultReturnURL(t *testing.T) {
 	spoofCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
 		ID: subID, Status: SubsiteStatusActive, Domain: "evil.example.test", DomainStatus: SubsiteDomainStatusActive,
 	})
-	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURL(spoofCtx, "", &User{ID: 999})
+	_, matched, err = paySvc.tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(spoofCtx, "", "", &User{ID: 999})
 	require.NoError(t, err)
 	require.False(t, matched)
 }
@@ -826,7 +839,7 @@ func TestSubsiteWhiteLabel_PublicSettingsAndAnnouncementsHardening(t *testing.T)
 
 	injAny, err := settingSvc.GetPublicSettingsForInjection(subCtx)
 	require.NoError(t, err)
-	inj := injAny.(*PublicSettingsInjectionPayload)
+	inj := mustType[*PublicSettingsInjectionPayload](t, injAny)
 	require.False(t, inj.LoginAgreementEnabled)
 	require.Empty(t, inj.LoginAgreementDocuments)
 	require.Empty(t, inj.OIDCOAuthProviderName)

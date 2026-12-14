@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"golang.org/x/net/http2"
 	"golang.org/x/sync/singleflight"
 )
@@ -84,8 +85,8 @@ func FilterCodexModelIDsForGroup(modelIDs []string, group *Group) []string {
 		}
 		filtered = append(filtered, modelID)
 	}
-	if group != nil && group.ModelAllowlistEnabled() {
-		filtered = group.ModelAllowlist.FilterForListing(filtered)
+	if group != nil && group.HasModelRestrictions() {
+		filtered = group.FilterModelsForListing(filtered)
 	}
 	return filtered
 }
@@ -149,14 +150,21 @@ func (s *OpenAIGatewayService) BuildGroupConfiguredCodexModelsManifest(
 	if err != nil {
 		return nil, false, fmt.Errorf("initialize group configured Codex models: %w", err)
 	}
-	body, _, err = mergeConfiguredCodexModelsManifest(
+	body, _, err = mergeConfiguredCodexModelsManifestWithOptions(
 		body,
 		nil,
 		group.ModelAllowlist.Models,
 		group.ModelAllowlistEnabled(),
+		false,
 	)
 	if err != nil {
 		return nil, false, fmt.Errorf("build group configured Codex models: %w", err)
+	}
+	if group.HasSubsiteModelRestrictions() {
+		body, _, err = filterCodexManifestBodyBySubsiteDisabledModels(body, group)
+		if err != nil {
+			return nil, false, fmt.Errorf("filter group configured Codex models: %w", err)
+		}
 	}
 	manifest := &OpenAIModelsResponse{
 		Body: body,
@@ -210,6 +218,16 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		}
 		changed = true
 	}
+	if group.HasSubsiteModelRestrictions() {
+		filteredBody, subsiteChanged, filterErr := filterCodexManifestBodyBySubsiteDisabledModels(body, group)
+		if filterErr != nil {
+			return fmt.Errorf("filter Codex models by subsite blacklist: %w", filterErr)
+		}
+		if subsiteChanged {
+			body = filteredBody
+			changed = true
+		}
+	}
 	if changed {
 		manifest.Body = body
 		manifest.ETag = codexModelsManifestBodyETag(body)
@@ -219,6 +237,62 @@ func (s *OpenAIGatewayService) MergeGroupConfiguredCodexModels(
 		manifest.NotModified = true
 	}
 	return nil
+}
+
+func filterCodexManifestBodyBySubsiteDisabledModels(body []byte, group *Group) ([]byte, bool, error) {
+	if group == nil || !group.HasSubsiteModelRestrictions() || len(body) == 0 {
+		return body, false, nil
+	}
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, false, err
+	}
+	rawModels, hasModels := envelope["models"]
+	if !hasModels {
+		return body, false, nil
+	}
+	var models []json.RawMessage
+	if err := json.Unmarshal(rawModels, &models); err != nil {
+		return nil, false, err
+	}
+	kept := make([]json.RawMessage, 0, len(models))
+	for _, rawModel := range models {
+		var descriptor struct {
+			Slug string `json:"slug"`
+		}
+		if err := json.Unmarshal(rawModel, &descriptor); err != nil {
+			if group.SubsiteModelsFailClosed {
+				continue
+			}
+			kept = append(kept, rawModel)
+			continue
+		}
+		slug := strings.TrimSpace(descriptor.Slug)
+		if slug == "" {
+			if group.SubsiteModelsFailClosed {
+				continue
+			}
+			kept = append(kept, rawModel)
+			continue
+		}
+		if group.IsModelDisabledBySubsite(slug) {
+			continue
+		}
+		kept = append(kept, rawModel)
+	}
+	if len(kept) == len(models) {
+		return body, false, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return nil, false, err
+	}
+	envelope["models"] = encoded
+	out, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func (s *OpenAIGatewayService) groupConfiguredCodexModelIDs(ctx context.Context, group *Group) ([]string, error) {
@@ -332,7 +406,7 @@ func openAIConfiguredCodexModelIDsForGroup(accounts []Account, group *Group) []s
 
 const (
 	configuredCodexModelPriority       = 50
-	configuredCodexCustomDescription   = "Custom model routed through Sub2API."
+	configuredCodexCustomDescription   = "Custom model routed through the API gateway."
 	configuredCodexFallbackContext     = 272_000
 	configuredCodexDeepSeekV4Context   = 1_000_000
 	configuredCodexGrokContext         = 500_000
@@ -456,10 +530,21 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		InputModalities:                   []string{"text"},
 	}
 
+	// K3.1 Pro requires thinking; the generic "none" default is rejected upstream.
+	if isKimiK31Model(modelID) {
+		defaultReasoningLevel := "high"
+		descriptor.DefaultReasoningLevel = &defaultReasoningLevel
+		descriptor.SupportedReasoningLevels = []configuredCodexReasoningLevel{
+			{Effort: "low", Description: configuredCodexReasoningLevelDescription("low")},
+			{Effort: "high", Description: configuredCodexReasoningLevelDescription("high")},
+			{Effort: "max", Description: configuredCodexReasoningLevelDescription("max")},
+		}
+	}
+
 	if isDeepSeekCodexModel(modelID) {
 		defaultReasoningLevel := "high"
 		descriptor.DisplayName = deepSeekCodexDisplayName(modelID)
-		descriptor.Description = "DeepSeek coding and reasoning model routed through Sub2API."
+		descriptor.Description = "DeepSeek coding and reasoning model routed through the API gateway."
 		descriptor.DefaultReasoningLevel = &defaultReasoningLevel
 		descriptor.SupportedReasoningLevels = []configuredCodexReasoningLevel{
 			{Effort: "none", Description: configuredCodexReasoningLevelDescription("none")},
@@ -498,7 +583,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 
 	if isGrokCodexModel(modelID) {
 		descriptor.DisplayName = grokCodexDisplayName(modelID)
-		descriptor.Description = "Grok coding and reasoning model routed through Sub2API."
+		descriptor.Description = "Grok coding and reasoning model routed through the API gateway."
 		descriptor.SupportsParallelToolCalls = true
 		descriptor.ContextWindow = grokCodexContextWindow(modelID)
 		descriptor.MaxContextWindow = descriptor.ContextWindow
@@ -511,7 +596,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 
 	if isClaudeCodexModel(modelID) {
 		descriptor.DisplayName = claudeCodexDisplayName(modelID)
-		descriptor.Description = "Claude coding and reasoning model routed through Sub2API."
+		descriptor.Description = "Claude coding and reasoning model routed through the API gateway."
 		descriptor.SupportsParallelToolCalls = true
 		if levels := configuredCodexClaudeReasoningLevels(modelID); len(levels) > 0 {
 			defaultReasoningLevel := claudeCodexDefaultReasoningLevel(levels)
@@ -522,12 +607,12 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 
 	if isOpenAICodexGPTModel(modelID) {
 		descriptor.DisplayName = openaiCodexDisplayName(modelID)
-		descriptor.Description = "OpenAI GPT coding model routed through Sub2API."
+		descriptor.Description = "OpenAI GPT coding model routed through the API gateway."
 		descriptor.SupportsParallelToolCalls = true
 		descriptor.ServiceTiers = configuredCodexServiceTiersForModel(modelID)
 		if isOpenAICodexReasoningGPTModel(modelID) {
 			defaultReasoningLevel := "medium"
-			if getNormalizedCodexModel(modelID) == "gpt-5.6-sol" || openai.IsGPT61SolModelSpelling(modelID) {
+			if getNormalizedCodexModel(modelID) == "gpt-5.6-sol" || openai.IsGPT61SolModelSpelling(modelID) || openai.GPT62ModelID(modelID) != "" || openai.GPT63ModelID(modelID) != "" {
 				defaultReasoningLevel = "low"
 			}
 			descriptor.DefaultReasoningLevel = &defaultReasoningLevel
@@ -536,7 +621,7 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 			descriptor.TruncationPolicy = configuredCodexTruncationPolicy{Mode: "tokens", Limit: configuredCodexToolOutputMaxTokens}
 			// GPT-6 Sol/Luna retain the existing 5.6 Codex window as an offline
 			// compatibility template; live account metadata remains authoritative.
-			if isOpenAIGPT56Model(modelID) || openai.IsGPT6SolOrLunaModelSpelling(modelID) || openai.IsGPT61SolModelSpelling(modelID) || openai.IsGPT61TerraModelSpelling(modelID) {
+			if isOpenAIGPT56Model(modelID) || openai.IsGPT6SolOrLunaModelSpelling(modelID) || openai.IsGPT61SolModelSpelling(modelID) || openai.IsGPT61TerraModelSpelling(modelID) || openai.GPT62ModelID(modelID) != "" || openai.GPT63ModelID(modelID) != "" {
 				descriptor.MaxContextWindow = configuredCodexGPT56MaxContext
 			}
 			if isOpenAIGPT6AstraModel(modelID) {
@@ -557,12 +642,12 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 	}
 
 	// 官方目录是完整描述符，离线清单以它为准，再把 slug 写回请求的模型名。
-	if openai.IsGPT61SolModelSpelling(modelID) {
-		if err := json.Unmarshal(openai.CodexGPT61SolMetadata, &descriptor); err != nil {
+	if officialMeta := openai.CodexOfficialModelMetadata(modelID); len(officialMeta) > 0 {
+		if err := json.Unmarshal(officialMeta, &descriptor); err != nil {
 			panic(err)
 		}
 		descriptor.Slug = modelID
-		descriptor.officialMetadata = openai.CodexGPT61SolMetadata
+		descriptor.officialMetadata = officialMeta
 	}
 
 	return descriptor
@@ -664,7 +749,7 @@ func configuredCodexGPTReasoningLevels(modelID string) []configuredCodexReasonin
 			Description: "Maximum reasoning depth for complex tasks",
 		})
 	}
-	if isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || normalized == "gpt-5.6-sol" || normalized == "gpt-5.6-terra" {
+	if isOpenAIGPT6AstraModel(modelID) || openai.IsGPT61SolModelSpelling(modelID) || openai.GPT62ModelID(modelID) != "" || normalized == "gpt-5.6-sol" || normalized == "gpt-5.6-terra" {
 		levels = append(levels, configuredCodexReasoningLevel{
 			Effort:      "ultra",
 			Description: "Maximum reasoning with automatic task delegation",
@@ -686,12 +771,13 @@ func isOpenAICodexGPTModel(modelID string) bool {
 
 func isOpenAICodexReasoningGPTModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
-	return isOpenAIGPT6AstraModel(normalized) || openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || strings.HasPrefix(normalized, "gpt-5")
+	return isOpenAIGPT6AstraModel(normalized) || openai.IsGPT6SolOrLunaModelSpelling(normalized) || openai.IsGPT61SolModelSpelling(normalized) || openai.IsGPT61TerraModelSpelling(normalized) || openai.GPT62ModelID(normalized) != "" || strings.HasPrefix(normalized, "gpt-5")
 }
 
 func isOpenAICodexImageInputModel(modelID string) bool {
 	normalized := canonicalizeOpenAIModelAliasSpelling(modelID)
 	return isOpenAIGPT6AstraModel(normalized) ||
+		openai.GPT62ModelID(normalized) != "" ||
 		strings.HasPrefix(normalized, "gpt-5") ||
 		strings.HasPrefix(normalized, "gpt-4o") ||
 		strings.HasPrefix(normalized, "gpt-4.1") ||
@@ -802,6 +888,12 @@ func grokCodexContextWindow(modelID string) int64 {
 func isClaudeCodexModel(modelID string) bool {
 	platform, detected := DetectModelPlatform(modelID)
 	return detected && platform == PlatformAnthropic
+}
+
+func isAnthropicClaudeImageInputModel(modelID string) bool {
+	bare := strings.ToLower(codexProviderQualifiedModelID(modelID))
+	bare = strings.TrimPrefix(bare, "anthropic.")
+	return bare == "claude" || strings.HasPrefix(bare, "claude-") || strings.HasPrefix(bare, "claude.")
 }
 
 func claudeCodexDisplayName(modelID string) string {
@@ -957,7 +1049,8 @@ func buildCodexModelsManifest(
 		descriptor := newConfiguredCodexModelDescriptor(metadataModelID)
 		descriptor.Slug = modelID
 		descriptor.SupportsSearchTool = searchToolModels[modelID]
-		if metadata, ok := modelMetadata[modelID]; ok {
+		metadata, hasMetadata := modelMetadata[modelID]
+		if hasMetadata {
 			applyUpstreamModelMetadataToCodexDescriptor(&descriptor, metadata)
 		}
 		if imageInputModels[modelID] {
@@ -973,7 +1066,22 @@ func buildCodexModelsManifest(
 		if err != nil {
 			return nil, err
 		}
-		if capabilities := modelMetadata[modelID].CodexToolCapabilities; len(capabilities) > 0 {
+		if !metadata.reasoningConflict {
+			gpt62Slug := openai.GPT62ModelID(metadataModelID)
+			if gpt62Slug == "" {
+				gpt62Slug = openai.GPT62ModelID(modelID)
+			}
+			if gpt62Slug != "" {
+				repaired, wasRepaired, err := repairDegradedGPT62CodexModelRaw(gpt62Slug, encoded)
+				if err != nil {
+					return nil, err
+				}
+				if wasRepaired {
+					encoded = repaired
+				}
+			}
+		}
+		if capabilities := metadata.CodexToolCapabilities; len(capabilities) > 0 {
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				return nil, err
@@ -1122,7 +1230,7 @@ func groupCodexModelSupportsImageInput(
 		}
 		return false
 	}
-	if platform != PlatformOpenAI && platform != PlatformGrok {
+	if platform != PlatformOpenAI && platform != PlatformGrok && platform != PlatformAnthropic {
 		return false
 	}
 
@@ -1292,6 +1400,18 @@ func accountCodexModelSupportsImageInput(account *Account, upstreamModel string)
 		}
 		canonical := xai.ResolveGrokTextResponsesModelID(upstreamModel)
 		return isGrokCodexImageInputModel(canonical)
+	case PlatformAnthropic:
+		// Anthropic platform accounts serve Claude models and, through
+		// Anthropic-compatible hosts, third-party models. Synced upstream
+		// metadata stays authoritative; the model name is only a fallback,
+		// because Claude 3 and later accept image input while a non-Claude
+		// name must keep the text-only default.
+		if metadata, ok := account.GetUpstreamModelMetadata(upstreamModel); ok {
+			if modalities := normalizeCodexInputModalities(metadata.InputModalities); len(modalities) > 0 {
+				return stringSliceContains(modalities, "image")
+			}
+		}
+		return isAnthropicClaudeImageInputModel(upstreamModel)
 	default:
 		return false
 	}
@@ -1342,6 +1462,22 @@ func mergeConfiguredCodexModelsManifest(
 	configuredModels []string,
 	selectedModels []string,
 	filterBySelection bool,
+) ([]byte, bool, error) {
+	return mergeConfiguredCodexModelsManifestWithOptions(
+		body,
+		configuredModels,
+		selectedModels,
+		filterBySelection,
+		true,
+	)
+}
+
+func mergeConfiguredCodexModelsManifestWithOptions(
+	body []byte,
+	configuredModels []string,
+	selectedModels []string,
+	filterBySelection bool,
+	repairUpstreamDegraded bool,
 ) ([]byte, bool, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -1398,6 +1534,16 @@ func mergeConfiguredCodexModelsManifest(
 			}
 			rawModel = visibleModel
 			changed = changed || visibilityChanged
+		}
+		if repairUpstreamDegraded && openai.GPT62ModelID(descriptor.Slug) != "" {
+			repairedModel, repaired, err := repairDegradedGPT62CodexModelRaw(descriptor.Slug, rawModel)
+			if err != nil {
+				return nil, false, err
+			}
+			if repaired {
+				rawModel = repairedModel
+				changed = true
+			}
 		}
 		seen[descriptor.Slug] = struct{}{}
 		merged = append(merged, rawModel)
@@ -1507,7 +1653,8 @@ func isRetryableCodexModelsManifestTransportError(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, net.ErrClosed) {
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, urlvalidator.ErrOutboundDNSLookupFailed) {
 		return true
 	}
 
@@ -1921,36 +2068,25 @@ func (s *OpenAIGatewayService) fetchOpenAIModelsUpstream(ctx context.Context, re
 		req = req.WithContext(reqCtxWithProfile)
 		resp, err = s.httpUpstream.Do(req, request.proxyURL, request.accountID, request.accountConcurrency)
 	} else {
-		handled := false
-		if s.pluginManager != nil {
-			oauthCtx := reqCtx
-			if isSelfOperated {
-				oauthCtx = WithHTTPUpstreamPublicHostsOnly(WithHTTPUpstreamRedirectsDisabled(oauthCtx))
-				req = req.WithContext(oauthCtx)
-			}
-			resp, handled, err = s.pluginManager.RoundTripOpenAIOAuth(oauthCtx, req, request.proxyURL, request.credentialAccount)
+		opts := httpclient.Options{
+			ProxyURL:              request.proxyURL,
+			Timeout:               codexModelsManifestRequestTimeout,
+			ResponseHeaderTimeout: 10 * time.Second,
 		}
-		if !handled {
-			opts := httpclient.Options{
-				ProxyURL:              request.proxyURL,
-				Timeout:               codexModelsManifestRequestTimeout,
-				ResponseHeaderTimeout: 10 * time.Second,
-			}
-			if isSelfOperated {
-				opts.ValidateResolvedIP = true
-				opts.AllowPrivateHosts = false
-			}
-			client, clientErr := httpclient.GetClient(opts)
-			if clientErr != nil {
-				return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_PROXY_INVALID", "invalid proxy configuration: %v", clientErr)
-			}
-			if isSelfOperated {
-				cloned := *client
-				cloned.CheckRedirect = disallowOpenAIWSRedirects
-				client = &cloned
-			}
-			resp, err = client.Do(req)
+		if isSelfOperated {
+			opts.ValidateResolvedIP = true
+			opts.AllowPrivateHosts = false
 		}
+		client, clientErr := httpclient.GetClient(opts)
+		if clientErr != nil {
+			return nil, infraerrors.Newf(http.StatusInternalServerError, "OPENAI_CODEX_MODELS_PROXY_INVALID", "invalid proxy configuration: %v", clientErr)
+		}
+		if isSelfOperated {
+			cloned := *client
+			cloned.CheckRedirect = disallowOpenAIWSRedirects
+			client = &cloned
+		}
+		resp, err = client.Do(req)
 	}
 	if err != nil {
 		return nil, &codexModelsManifestUpstreamError{
@@ -2078,6 +2214,9 @@ func CodexModelsManifestETag(body []byte) string {
 }
 
 var apiKeyCodexModelsWithoutResponsesLite = map[string]struct{}{
+	"gpt-6.3-astra": {},
+	"gpt-6.2-sol":   {},
+	"gpt-6.2-astra": {},
 	"gpt-6.1-sol":   {},
 	"gpt-6-astra":   {},
 	"gpt-5.6-sol":   {},
@@ -2113,7 +2252,11 @@ func adjustAPIKeyCodexModelsManifest(body []byte, account *Account) ([]byte, err
 		if account != nil {
 			target = account.GetMappedModel(slug)
 		}
-		if isOpenAIGPT6AstraModel(target) {
+		if base63 := openai.GPT63ModelID(target); base63 != "" {
+			target = base63
+		} else if base62 := openai.GPT62ModelID(target); base62 != "" {
+			target = base62
+		} else if isOpenAIGPT6AstraModel(target) {
 			target = "gpt-6-astra"
 		}
 		if _, targeted := apiKeyCodexModelsWithoutResponsesLite[target]; !targeted {
@@ -2414,12 +2557,22 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 		}
 
 		completeDescriptor := completeAll || isDeepSeekCodexModel(slug)
+		repairGPT62 := openai.GPT62ModelID(slug) != ""
 		forceOfficialImage := officialOpenAI && isOpenAICodexImageInputModel(slug)
-		if !completeDescriptor && !forceOfficialImage {
+		if !completeDescriptor && !repairGPT62 && !forceOfficialImage {
 			continue
 		}
 
+		capabilityModel := slug
+		if account != nil {
+			capabilityModel = account.GetMappedModel(slug)
+		}
 		descriptor := newConfiguredCodexModelDescriptor(slug)
+		// 别名按实际目标补齐模板，避免将 GPT-5.5 的默认提示词发给 Astra。
+		astra := openai.GPT63ModelID(capabilityModel) != ""
+		if capabilityModel != slug && (astra || openai.GPT63ModelID(slug) != "") {
+			descriptor.ModelMessages.InstructionsTemplate = openai.CodexBaseInstructionsForModel(capabilityModel)
+		}
 		descriptor.SupportsSearchTool = shouldForwardOpenAIResponsesViaRawChatCompletions(account)
 		if accountCodexModelSupportsImageInput(account, slug) {
 			descriptor.InputModalities = []string{"text", "image"}
@@ -2437,13 +2590,25 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 			return nil, fmt.Errorf("decode default model %q: %w", slug, err)
 		}
 
-		capabilityModel := slug
-		if account != nil {
-			capabilityModel = account.GetMappedModel(slug)
-		}
 		capabilities := accountCodexToolCapabilities(account, capabilityModel)
 		modelChanged := applyCodexToolCapabilities(model, capabilities, false)
+		if repairGPT62 {
+			// Repair degraded or absent GPT-6.2 reasoning fields BEFORE filling
+			// missing defaults so completeAll=true and completeAll=false both
+			// reset a stale default_reasoning_level to the official "low" when
+			// supported_reasoning_levels was missing upstream.
+			repaired, err := repairDegradedGPT62CodexModelFields(model, defaults)
+			if err != nil {
+				return nil, fmt.Errorf("repair gpt-6.2 model %q: %w", slug, err)
+			}
+			modelChanged = repaired || modelChanged
+		}
 		if completeDescriptor {
+			if astra {
+				if err := clearLegacyAstraTemplate(model); err != nil {
+					return nil, fmt.Errorf("更新 %q 的旧版提示词失败: %w", slug, err)
+				}
+			}
 			merged, err := mergeMissingCodexModelFields(model, defaults)
 			if err != nil {
 				return nil, fmt.Errorf("complete model %q: %w", slug, err)
@@ -2491,6 +2656,28 @@ func completeAPIKeyCodexModelsManifestMetadata(body []byte, completeAll bool, ac
 	return completed, nil
 }
 
+// 只移除空模板或与旧默认值完全一致的模板，交给清单补全逻辑填入官方内容。
+func clearLegacyAstraTemplate(model map[string]json.RawMessage) error {
+	var messages map[string]json.RawMessage
+	if json.Unmarshal(model["model_messages"], &messages) != nil || messages == nil {
+		return nil
+	}
+	var template string
+	if json.Unmarshal(messages["instructions_template"], &template) != nil {
+		return nil
+	}
+	if template != "" && template != openai.CodexBaseInstructionsForModel("gpt-5.5") {
+		return nil
+	}
+	delete(messages, "instructions_template")
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return err
+	}
+	model["model_messages"] = encoded
+	return nil
+}
+
 func mergeMissingCodexModelFields(current, defaults map[string]json.RawMessage) (bool, error) {
 	changed := false
 	for key, defaultValue := range defaults {
@@ -2528,6 +2715,174 @@ func mergeMissingCodexModelFields(current, defaults map[string]json.RawMessage) 
 		changed = true
 	}
 	return changed, nil
+}
+
+func isDegradedGPT62ReasoningLevels(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var levels []configuredCodexReasoningLevel
+	if err := json.Unmarshal(trimmed, &levels); err != nil || len(levels) == 0 {
+		return true
+	}
+	for _, level := range levels {
+		switch strings.ToLower(strings.TrimSpace(level.Effort)) {
+		case "", "none", "minimal":
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isDegradedGPT62DefaultReasoningLevel(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return true
+	}
+	var level string
+	if err := json.Unmarshal(trimmed, &level); err != nil {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "", "none", "minimal":
+		return true
+	default:
+		return false
+	}
+}
+
+func pickValidGPT62DefaultReasoningLevel(raw json.RawMessage) string {
+	var levels []configuredCodexReasoningLevel
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &levels); err != nil {
+		return ""
+	}
+	firstValid := ""
+	for _, level := range levels {
+		effort := strings.ToLower(strings.TrimSpace(level.Effort))
+		switch effort {
+		case "", "none", "minimal":
+			continue
+		case "low":
+			return "low"
+		default:
+			if firstValid == "" {
+				firstValid = effort
+			}
+		}
+	}
+	return firstValid
+}
+
+func isStaleOrEmptyGPT62InstructionsTemplate(tmpl string) bool {
+	trimmed := strings.TrimSpace(tmpl)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "based on gpt-6") {
+		return false
+	}
+	return strings.Contains(lower, "based on gpt-5") ||
+		strings.Contains(lower, "gpt-5.1 running in the codex cli") ||
+		strings.Contains(lower, "gpt-5.2 running in the codex cli")
+}
+
+// repairDegradedGPT62CodexModelFields repairs broken upstream GPT-6.2 entries
+// that report only ["none"] reasoning levels or fall back to legacy GPT-5
+// instructions_template, while preserving healthy upstream GPT-6 metadata.
+func repairDegradedGPT62CodexModelFields(current, defaults map[string]json.RawMessage) (bool, error) {
+	if current == nil || defaults == nil {
+		return false, nil
+	}
+	changed := false
+	if isDegradedGPT62ReasoningLevels(current["supported_reasoning_levels"]) {
+		if defLevels, ok := defaults["supported_reasoning_levels"]; ok && len(bytes.TrimSpace(defLevels)) > 0 {
+			if !bytes.Equal(bytes.TrimSpace(current["supported_reasoning_levels"]), bytes.TrimSpace(defLevels)) {
+				current["supported_reasoning_levels"] = defLevels
+				changed = true
+			}
+		}
+		if defLevel, ok := defaults["default_reasoning_level"]; ok && len(bytes.TrimSpace(defLevel)) > 0 {
+			if !bytes.Equal(bytes.TrimSpace(current["default_reasoning_level"]), bytes.TrimSpace(defLevel)) {
+				current["default_reasoning_level"] = defLevel
+				changed = true
+			}
+		}
+	} else if isDegradedGPT62DefaultReasoningLevel(current["default_reasoning_level"]) {
+		if preferred := pickValidGPT62DefaultReasoningLevel(current["supported_reasoning_levels"]); preferred != "" {
+			if encoded, err := json.Marshal(preferred); err == nil {
+				current["default_reasoning_level"] = encoded
+				changed = true
+			}
+		} else if defLevel, ok := defaults["default_reasoning_level"]; ok && len(bytes.TrimSpace(defLevel)) > 0 {
+			current["default_reasoning_level"] = defLevel
+			changed = true
+		}
+	}
+
+	if defMessagesRaw, ok := defaults["model_messages"]; ok {
+		var defMessages map[string]json.RawMessage
+		if err := json.Unmarshal(defMessagesRaw, &defMessages); err == nil && defMessages != nil {
+			if defTmplRaw, hasDefTmpl := defMessages["instructions_template"]; hasDefTmpl && len(bytes.TrimSpace(defTmplRaw)) > 0 {
+				var curMessages map[string]json.RawMessage
+				curRaw := bytes.TrimSpace(current["model_messages"])
+				if len(curRaw) == 0 || bytes.Equal(curRaw, []byte("null")) {
+					current["model_messages"] = defMessagesRaw
+					changed = true
+				} else if err := json.Unmarshal(curRaw, &curMessages); err == nil && curMessages != nil {
+					var curTmpl string
+					if tmplRaw, exists := curMessages["instructions_template"]; !exists ||
+						bytes.Equal(bytes.TrimSpace(tmplRaw), []byte("null")) ||
+						(json.Unmarshal(tmplRaw, &curTmpl) == nil && isStaleOrEmptyGPT62InstructionsTemplate(curTmpl)) {
+						curMessages["instructions_template"] = defTmplRaw
+						encoded, err := json.Marshal(curMessages)
+						if err != nil {
+							return false, fmt.Errorf("encode repaired model_messages: %w", err)
+						}
+						current["model_messages"] = encoded
+						changed = true
+					}
+				}
+			}
+		}
+	}
+
+	if defMinVer, ok := defaults["minimal_client_version"]; ok && len(bytes.TrimSpace(defMinVer)) > 0 {
+		curMinVer := bytes.TrimSpace(current["minimal_client_version"])
+		if len(curMinVer) == 0 || bytes.Equal(curMinVer, []byte("null")) {
+			current["minimal_client_version"] = defMinVer
+			changed = true
+		}
+	}
+
+	return changed, nil
+}
+
+func repairDegradedGPT62CodexModelRaw(slug string, rawModel json.RawMessage) (json.RawMessage, bool, error) {
+	var current map[string]json.RawMessage
+	if err := json.Unmarshal(rawModel, &current); err != nil || current == nil {
+		return rawModel, false, nil
+	}
+	defaultBody, err := json.Marshal(newConfiguredCodexModelDescriptor(slug))
+	if err != nil {
+		return nil, false, fmt.Errorf("encode default gpt-6.2 model %q: %w", slug, err)
+	}
+	var defaults map[string]json.RawMessage
+	if err := json.Unmarshal(defaultBody, &defaults); err != nil {
+		return nil, false, fmt.Errorf("decode default gpt-6.2 model %q: %w", slug, err)
+	}
+	repaired, err := repairDegradedGPT62CodexModelFields(current, defaults)
+	if err != nil || !repaired {
+		return rawModel, false, err
+	}
+	encoded, err := json.Marshal(current)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode repaired gpt-6.2 model %q: %w", slug, err)
+	}
+	return encoded, true, nil
 }
 
 func validateCodexModelsManifestEnvelope(body []byte) error {
@@ -2666,6 +3021,9 @@ func (d configuredCodexModelDescriptor) MarshalJSON() ([]byte, error) {
 		return nil, err
 	}
 	for key, value := range official {
+		if key == "default_reasoning_level" && d.DefaultReasoningLevel == nil {
+			continue
+		}
 		if _, exists := fields[key]; !exists {
 			fields[key] = value
 		}

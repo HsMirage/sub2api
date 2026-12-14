@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	oauthSubsiteOriginCookieName = "oauth_subsite_origin"
-	oauthSubsiteOriginCookiePath = oauthPendingBrowserCookiePath
-	oauthSubsiteCallbackPath     = "/auth/subsite-callback"
+	oauthSubsiteOriginCookieName       = "oauth_origin"
+	legacyOAuthSubsiteOriginCookieName = "oauth_subsite_origin"
+	oauthSubsiteOriginCookiePath       = oauthPendingBrowserCookiePath
+	oauthSubsiteCallbackPath           = "/auth/handoff-callback"
 
 	oauthSubsiteIDStateKey     = "subsite_id"
 	oauthSubsiteDomainStateKey = "subsite_domain"
@@ -74,8 +75,19 @@ func (h *AuthHandler) SetSubsiteServices(subsiteSvc *service.SubsiteService, bro
 	if h == nil {
 		return
 	}
+	if subsiteSvc != nil && h.subsiteService != subsiteSvc {
+		subsiteSvc.OnInvalidate(h.InvalidateCurrentUserCache)
+	}
 	h.subsiteService = subsiteSvc
 	h.subsiteOAuthBroker = broker
+}
+
+// InvalidateCurrentUserCache clears the short-lived /api/v1/auth/me cache on this node.
+func (h *AuthHandler) InvalidateCurrentUserCache() {
+	if h == nil {
+		return
+	}
+	h.currentUserCache.clear()
 }
 
 func buildSubsiteOriginCookieValue(subsiteID int64, domain, secret string) string {
@@ -123,6 +135,25 @@ func parseSubsiteOriginCookieValue(raw, secret string) (int64, string, bool) {
 	return id, domain, true
 }
 
+func requestHasCookie(c *gin.Context, cookieName string) bool {
+	if c == nil || c.Request == nil || cookieName == "" {
+		return false
+	}
+	_, err := c.Request.Cookie(cookieName)
+	return err == nil
+}
+
+func legacyOriginCookieAlias(cookieName string) string {
+	switch cookieName {
+	case oauthSubsiteOriginCookieName:
+		return legacyOAuthSubsiteOriginCookieName
+	case wechatPaymentOAuthSubsiteOrigin:
+		return legacyWechatPaymentOAuthSubsiteOrigin
+	default:
+		return ""
+	}
+}
+
 func clearSubsiteOriginCookie(c *gin.Context, cookieName, cookiePath string, secure bool) {
 	if c == nil || c.Writer == nil {
 		return
@@ -136,6 +167,17 @@ func clearSubsiteOriginCookie(c *gin.Context, cookieName, cookiePath string, sec
 		Secure:   secure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	if legacy := legacyOriginCookieAlias(cookieName); legacy != "" && requestHasCookie(c, legacy) {
+		http.SetCookie(c.Writer, &http.Cookie{
+			Name:     legacy,
+			Value:    "",
+			Path:     cookiePath,
+			MaxAge:   -1,
+			HttpOnly: true,
+			Secure:   secure,
+			SameSite: http.SameSiteLaxMode,
+		})
+	}
 }
 
 func clearOAuthSubsiteOriginCookie(c *gin.Context, secure bool) {
@@ -161,7 +203,7 @@ func (h *AuthHandler) captureSubsiteOriginCookieTenantForProvider(c *gin.Context
 	if ctxTenant, hasCtx := service.SubsiteTenantFromContext(ctx); hasCtx && ctxTenant != nil && ctxTenant.IsActive() {
 		if rawDomain != "" && !strings.EqualFold(rawDomain, ctxTenant.Domain) {
 			clearSubsiteOriginCookie(c, cookieName, cookiePath, secure)
-			response.ErrorFrom(c, service.ErrSubsiteDomainInvalid)
+			response.ErrorFrom(c, infraerrors.BadRequest("INVALID_REQUEST", "invalid request"))
 			return nil, false
 		}
 		if provider != "" && h != nil && h.settingSvc != nil {
@@ -317,21 +359,21 @@ func (h *AuthHandler) verifyAndBindOAuthCallbackState(
 	var boundTenant *service.SubsiteTenant
 	if subsiteID == 0 {
 		if hasActiveCtx {
-			redirectOAuthError(c, frontendCallback, "subsite_domain_mismatch", "oauth subsite domain mismatch", "")
+			redirectOAuthError(c, frontendCallback, "oauth_domain_mismatch", "oauth origin domain mismatch", "")
 			return false
 		}
 	} else {
 		if h == nil || h.subsiteService == nil {
-			redirectOAuthError(c, frontendCallback, "subsite_domain_mismatch", "oauth subsite domain mismatch", "")
+			redirectOAuthError(c, frontendCallback, "oauth_domain_mismatch", "oauth origin domain mismatch", "")
 			return false
 		}
 		resolved, resolveErr := h.subsiteService.ResolveActiveTenantByDomain(ctx, domain)
 		if resolveErr != nil || resolved == nil || !resolved.IsActive() || resolved.ID != subsiteID {
-			redirectOAuthError(c, frontendCallback, "subsite_domain_mismatch", "oauth subsite domain mismatch", "")
+			redirectOAuthError(c, frontendCallback, "oauth_domain_mismatch", "oauth origin domain mismatch", "")
 			return false
 		}
 		if hasActiveCtx && (ctxTenant.ID != resolved.ID || !strings.EqualFold(ctxTenant.Domain, resolved.Domain)) {
-			redirectOAuthError(c, frontendCallback, "subsite_domain_mismatch", "oauth subsite domain mismatch", "")
+			redirectOAuthError(c, frontendCallback, "oauth_domain_mismatch", "oauth origin domain mismatch", "")
 			return false
 		}
 		if provider != "wechat_payment" && h.settingSvc != nil {
@@ -380,7 +422,7 @@ func (h *AuthHandler) verifySubsiteOAuthCallbackTenant(c *gin.Context, frontendC
 	}
 	cookieTenant := h.readValidatedSubsiteOriginCookie(c, oauthSubsiteOriginCookieName, false)
 	if cookieTenant == nil || cookieTenant.ID != ctxTenant.ID || !strings.EqualFold(cookieTenant.Domain, ctxTenant.Domain) {
-		redirectOAuthError(c, frontendCallback, "subsite_domain_mismatch", "oauth subsite domain mismatch", "")
+		redirectOAuthError(c, frontendCallback, "oauth_domain_mismatch", "oauth origin domain mismatch", "")
 		return nil, false
 	}
 	return ctxTenant, true
@@ -428,7 +470,11 @@ func (h *AuthHandler) readValidatedSubsiteOriginCookie(c *gin.Context, cookieNam
 	if c == nil {
 		return nil
 	}
-	if raw, err := readCookieDecoded(c, cookieName); err == nil && strings.TrimSpace(raw) != "" {
+	raw, err := readCookieDecoded(c, cookieName)
+	if (err != nil || strings.TrimSpace(raw) == "") && legacyOriginCookieAlias(cookieName) != "" {
+		raw, err = readCookieDecoded(c, legacyOriginCookieAlias(cookieName))
+	}
+	if err == nil && strings.TrimSpace(raw) != "" {
 		subsiteID, domain, ok := parseSubsiteOriginCookieValue(raw, h.oauthBindCookieSecret())
 		if !ok || h == nil || h.subsiteService == nil {
 			return nil
@@ -478,7 +524,7 @@ func (h *AuthHandler) pendingOAuthSubsiteTenantStrict(ctx context.Context, sessi
 	}
 	if ctxTenant, ok := service.SubsiteTenantFromContext(ctx); ok && ctxTenant != nil && ctxTenant.IsActive() {
 		if ctxTenant.ID != subsiteID {
-			return nil, true, infraerrors.Forbidden("SUBSITE_TENANT_MISMATCH", "pending oauth session does not belong to active subsite")
+			return nil, true, infraerrors.Forbidden("AUTH_SESSION_MISMATCH", "pending oauth session does not belong to current site")
 		}
 	}
 	if h == nil || h.subsiteService == nil {
@@ -562,7 +608,7 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 		if tokenPair != nil && h.authService != nil {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
-		redirectOAuthError(c, frontendCallback, "subsite_handoff_failed", "failed to issue subsite login ticket", "")
+		redirectOAuthError(c, frontendCallback, "oauth_handoff_failed", "failed to issue login ticket", "")
 		return true
 	}
 	safeRedirect := sanitizeFrontendRedirectPath(redirectTo)
@@ -582,7 +628,7 @@ func (h *AuthHandler) tryRedirectSubsiteOAuthDirectHandoff(
 		if tokenPair != nil && h.authService != nil {
 			_ = h.authService.RevokeRefreshToken(c.Request.Context(), tokenPair.RefreshToken)
 		}
-		redirectOAuthError(c, frontendCallback, "subsite_handoff_failed", "failed to issue subsite login ticket", "")
+		redirectOAuthError(c, frontendCallback, "oauth_handoff_failed", "failed to issue login ticket", "")
 		return true
 	}
 	if tokenPair != nil && h.authService != nil {
@@ -776,6 +822,10 @@ func (h *AuthHandler) IssueSubsiteOAuthTicket(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")
 
+	if tenant, ok := service.SubsiteTenantFromContext(c.Request.Context()); ok && tenant != nil && tenant.IsActive() {
+		response.NotFound(c, "Not found")
+		return
+	}
 	if c.GetString("auth_method") == service.AuditAuthMethodUserAPIKey {
 		response.ErrorFrom(c, infraerrors.Forbidden(
 			"PERSONAL_API_KEY_FORBIDDEN",
@@ -846,12 +896,18 @@ func (h *AuthHandler) ExchangeSubsiteOAuthTicket(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("Pragma", "no-cache")
 
+	ctx := c.Request.Context()
+	tenant, ok := service.SubsiteTenantFromContext(ctx)
+	if ok && tenant != nil && tenant.IsActive() {
+		if h != nil && h.settingSvc != nil && h.settingSvc.HasSubsiteSecurityReader() && !h.settingSvc.SubsiteAllowsBrokerExchange(ctx, tenant.ID) {
+			response.NotFound(c, "Not found")
+			return
+		}
+	}
 	if h == nil || h.authService == nil || h.subsiteOAuthBroker == nil || !h.subsiteOAuthBroker.Available() {
 		response.ErrorFrom(c, service.ErrSubsiteOAuthUnavailable)
 		return
 	}
-	ctx := c.Request.Context()
-	tenant, ok := service.SubsiteTenantFromContext(ctx)
 	if !ok || tenant == nil || !tenant.IsActive() {
 		response.ErrorFrom(c, service.ErrSubsiteOAuthTicketInvalid)
 		return
@@ -859,7 +915,7 @@ func (h *AuthHandler) ExchangeSubsiteOAuthTicket(c *gin.Context) {
 
 	var req SubsiteOAuthExchangeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		response.BadRequest(c, "Invalid request: "+err.Error())
+		response.BadRequest(c, "Invalid request")
 		return
 	}
 

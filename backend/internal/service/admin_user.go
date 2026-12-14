@@ -176,7 +176,22 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 			input.ActorAdminID, user.ID)
 	}
 	s.assignDefaultSubscriptions(ctx, user.ID)
+	s.assignDefaultPlatformQuotas(ctx, user)
 	return user, nil
+}
+
+func (s *adminServiceImpl) assignDefaultPlatformQuotas(ctx context.Context, user *User) {
+	if user == nil || user.Role != RoleUser || s.settingService == nil || s.userPlatformQuotaRepo == nil {
+		return
+	}
+	quotas, err := s.settingService.GetDefaultPlatformQuotas(ctx)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "failed to load default platform quotas: user_id=%d err=%v", user.ID, err)
+		return
+	}
+	if err := snapshotUserPlatformQuotaDefaults(ctx, s.userPlatformQuotaRepo, user.ID, quotas); err != nil {
+		logger.LegacyPrintf("service.admin", "failed to snapshot default platform quotas: user_id=%d err=%v (fail-open)", user.ID, err)
+	}
 }
 
 // ensureNotLastAdmin 降级管理员前确认系统中仍存在其他管理员，防止零 admin 锁死。
@@ -346,6 +361,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 	if input.GroupRates != nil && s.userGroupRateRepo != nil {
 		if err := s.userGroupRateRepo.SyncUserGroupRates(ctx, user.ID, input.GroupRates); err != nil {
 			logger.LegacyPrintf("service.admin", "failed to sync user group rates: user_id=%d err=%v", user.ID, err)
+		} else if s.subsiteService != nil {
+			// Owner personal discounted rates act as subsite wholesale floor; broadcast invalidation cluster-wide.
+			s.subsiteService.InvalidateCaches(ctx)
 		}
 	}
 
@@ -368,6 +386,9 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 			for _, uid := range revokedUsers {
 				s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, uid)
 			}
+		}
+		if addedGroupIDs := addedInt64IDs(oldAllowedGroups, user.AllowedGroups); len(addedGroupIDs) > 0 {
+			s.subsiteService.TriggerAutoSyncForOwnerExclusiveGrant(ctx, user.ID, addedGroupIDs, "UpdateUser")
 		}
 	}
 
@@ -413,6 +434,34 @@ func sameInt64Set(a, b []int64) bool {
 		counts[v]--
 	}
 	return true
+}
+
+func addedInt64IDs(before, after []int64) []int64 {
+	if len(after) == 0 {
+		return nil
+	}
+	existing := make(map[int64]struct{}, len(before))
+	for _, id := range before {
+		if id > 0 {
+			existing[id] = struct{}{}
+		}
+	}
+	seen := make(map[int64]struct{}, len(after))
+	added := make([]int64, 0)
+	for _, id := range after {
+		if id <= 0 {
+			continue
+		}
+		if _, had := existing[id]; had {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		added = append(added, id)
+	}
+	return added
 }
 
 func (s *adminServiceImpl) DeleteUser(ctx context.Context, id int64) error {
@@ -1471,13 +1520,15 @@ func (s *adminServiceImpl) GenerateRedeemCodes(ctx context.Context, input *Gener
 }
 
 func (s *adminServiceImpl) DeleteRedeemCode(ctx context.Context, id int64) error {
+	// redeemCodeRepo.Delete atomically guards against deleting status='used' rows
+	// (returning ErrRedeemCodeDeleteUsed) to preserve funding/redemption history.
 	return s.redeemCodeRepo.Delete(ctx, id)
 }
 
 func (s *adminServiceImpl) BatchDeleteRedeemCodes(ctx context.Context, ids []int64) (int64, error) {
 	var deleted int64
 	for _, id := range ids {
-		if err := s.redeemCodeRepo.Delete(ctx, id); err == nil {
+		if err := s.DeleteRedeemCode(ctx, id); err == nil {
 			deleted++
 		}
 	}
@@ -1488,6 +1539,9 @@ func (s *adminServiceImpl) ExpireRedeemCode(ctx context.Context, id int64) (*Red
 	code, err := s.redeemCodeRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if code.IsUsed() || code.UsedBy != nil || code.UsedAt != nil {
+		return nil, ErrRedeemCodeUsed
 	}
 	code.Status = StatusExpired
 	if err := s.redeemCodeRepo.Update(ctx, code); err != nil {

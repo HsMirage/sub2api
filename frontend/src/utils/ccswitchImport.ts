@@ -1,10 +1,22 @@
 import type { GroupPlatform } from '@/types'
 import { extractHostname } from '@/utils/siteBrand'
+import { hasUnsafeControlOrBackslash } from '@/utils/url'
+import {
+  hasControlChars,
+  hasExplicitHttpAuthority,
+  hasNonCanonicalIPv4Authority,
+  isLocalOrPrivateHost,
+  isUnsafeNonRoutableHost,
+  stripControlChars,
+} from '@/utils/magpieImport'
 
-export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-5.6-sol'
-export const GROK_CC_SWITCH_MODEL = 'grok-4.6'
-export const CLAUDE_CC_SWITCH_MODEL = 'claude-sonnet-4-6'
-export const GEMINI_CC_SWITCH_MODEL = 'gemini-2.5-pro'
+export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.2-sol'
+export const GROK_CC_SWITCH_MODEL = 'grok-4.7'
+export const CLAUDE_CC_SWITCH_MODEL = 'claude-sonnet-5-5'
+export const GEMINI_CC_SWITCH_MODEL = 'gemini-4-neon'
+export const MINIMAX_CC_SWITCH_MODEL = 'MiniMax-M4'
+export const KIMI_CC_SWITCH_MODEL = 'kimi-k3.1-pro'
+export const DEEPSEEK_CC_SWITCH_MODEL = 'deepseek-v4.1-flash'
 
 export type CcSwitchClientType = 'claude' | 'gemini'
 
@@ -66,20 +78,20 @@ export const CC_SWITCH_APP_LABEL_KEYS: Record<CcSwitchApp, string> = {
 export const CC_SWITCH_PROVIDER_DEEPLINK_APPS: readonly CcSwitchApp[] = CC_SWITCH_APPS
 
 export const CC_SWITCH_MODEL_SUGGESTIONS: Record<CcSwitchApp, string[]> = {
-  claude: ['claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-haiku-4-5-20251001'],
-  'claude-desktop': ['claude-sonnet-4-6', 'claude-sonnet-5', 'claude-opus-4-6', 'claude-haiku-4-5-20251001'],
-  gemini: ['gemini-2.5-pro', 'gemini-3-pro-preview'],
-  codex: ['gpt-5.6-sol', 'gpt-5.6', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
-  grokbuild: ['grok-4.6', 'grok-4.5', 'grok-build-0.1'],
-  opencode: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  openclaw: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  hermes: ['gpt-5.6-sol', 'claude-sonnet-4-6'],
-  pi: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  mcode: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  kimi: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6'],
-  dsh: ['gpt-5.6-sol', 'deepseek-v4.1', 'claude-sonnet-4-6'],
-  agy: ['gemini-2.5-pro', 'gemini-3-pro-preview'],
-  omp: ['gpt-5.6-sol', 'claude-sonnet-4-6', 'grok-4.6']
+  claude: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
+  'claude-desktop': ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-sonnet-4-6', 'claude-opus-4-6'],
+  gemini: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
+  codex: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol', 'gpt-5.6-sol'],
+  grokbuild: ['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5'],
+  opencode: ['claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-neon', 'grok-4.7'],
+  openclaw: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7'],
+  hermes: ['gpt-6.2-sol', 'claude-sonnet-5-5'],
+  pi: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7'],
+  mcode: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'gpt-6.2-sol'],
+  kimi: ['kimi-k3.1-pro', 'kimi-k3', 'gpt-6.2-sol'],
+  dsh: ['deepseek-v4.1-flash', 'deepseek-v4-pro', 'gpt-6.2-sol'],
+  agy: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-3.8-flash'],
+  omp: ['gpt-6.2-sol', 'claude-sonnet-5-5', 'grok-4.7']
 }
 
 export interface CcSwitchImportConfig {
@@ -99,8 +111,49 @@ export interface CcSwitchImportDeeplinkInput {
   model?: string
 }
 
+const MAX_PROVIDER_NAME_LENGTH = 80
+
+function encodeBase64Utf8(value: string): string {
+  if (!value) return ''
+  const bytes = new TextEncoder().encode(value)
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+export function normalizeCcSwitchBaseUrl(baseUrl: string): string {
+  if (typeof baseUrl !== 'string' || hasUnsafeControlOrBackslash(baseUrl)) return ''
+  const trimmed = baseUrl.trim()
+  if (!trimmed || !hasExplicitHttpAuthority(trimmed) || hasNonCanonicalIPv4Authority(trimmed)) return ''
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return ''
+  }
+  const protocol = url.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return ''
+  if (isUnsafeNonRoutableHost(url.hostname)) return ''
+  if (protocol === 'http:' && !isLocalOrPrivateHost(url.hostname)) return ''
+  url.username = ''
+  url.password = ''
+  url.hash = ''
+  if (url.pathname === '/' && !url.search) {
+    return url.origin
+  }
+  if (url.pathname.length > 1) {
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/'
+  }
+  return url.toString()
+}
+
 function withV1Endpoint(baseUrl: string, path = ''): string {
-  const url = new URL(baseUrl)
+  const normalized = normalizeCcSwitchBaseUrl(baseUrl)
+  if (!normalized) return ''
+  const url = new URL(normalized)
   const pathname = url.pathname.replace(/\/+$/, '')
   url.pathname = `${pathname.endsWith('/v1') ? pathname : `${pathname}/v1`}${path}`
   url.hash = ''
@@ -128,6 +181,12 @@ export function defaultCcSwitchApp(
       return 'gemini'
     case 'grok':
       return 'grokbuild'
+    case 'kimi':
+      return 'kimi'
+    case 'deepseek':
+      return 'dsh'
+    case 'minimax':
+      return 'mcode'
     default:
       return 'claude'
   }
@@ -139,18 +198,19 @@ export function defaultCcSwitchModel(app: CcSwitchApp): string {
     case 'claude-desktop':
       return CLAUDE_CC_SWITCH_MODEL
     case 'codex':
+    case 'omp':
       return OPENAI_CC_SWITCH_CODEX_MODEL
     case 'gemini':
+    case 'agy':
       return GEMINI_CC_SWITCH_MODEL
     case 'grokbuild':
       return GROK_CC_SWITCH_MODEL
-    case 'agy':
-      return GEMINI_CC_SWITCH_MODEL
     case 'mcode':
+      return MINIMAX_CC_SWITCH_MODEL
     case 'kimi':
+      return KIMI_CC_SWITCH_MODEL
     case 'dsh':
-    case 'omp':
-      return OPENAI_CC_SWITCH_CODEX_MODEL
+      return DEEPSEEK_CC_SWITCH_MODEL
     default:
       return CLAUDE_CC_SWITCH_MODEL
   }
@@ -212,7 +272,14 @@ export async function fetchCcSwitchModels(
   apiKey: string,
   signal?: AbortSignal
 ): Promise<string[]> {
-  const response = await fetch(withV1Endpoint(baseUrl, '/models'), {
+  if (typeof apiKey !== 'string' || hasControlChars(apiKey)) {
+    throw new Error('Invalid API key')
+  }
+  const endpoint = withV1Endpoint(baseUrl, '/models')
+  if (!endpoint) {
+    throw new Error('Invalid base URL')
+  }
+  const response = await fetch(endpoint, {
     headers: { Authorization: `Bearer ${apiKey}` },
     signal
   })
@@ -227,13 +294,19 @@ export function resolveCcSwitchEndpoint(
   app: CcSwitchApp,
   baseUrl: string
 ): string {
+  const normalized = normalizeCcSwitchBaseUrl(baseUrl)
+  if (!normalized) return ''
   if ((platform || 'anthropic') === 'antigravity') {
-    return `${baseUrl}/antigravity`
+    const url = new URL(normalized)
+    const pathname = url.pathname.replace(/\/+$/, '')
+    url.pathname = pathname.endsWith('/antigravity') ? pathname : `${pathname}/antigravity`
+    url.hash = ''
+    return url.toString()
   }
   if (app === 'grokbuild') {
-    return withV1Endpoint(baseUrl)
+    return withV1Endpoint(normalized)
   }
-  return baseUrl
+  return normalized
 }
 
 export function resolveCcSwitchImportConfig(
@@ -255,23 +328,36 @@ export function resolveCcSwitchImportConfig(
 }
 
 export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput): string {
+  const normalizedBaseUrl = normalizeCcSwitchBaseUrl(input.baseUrl)
+  if (!normalizedBaseUrl) return ''
+  if (typeof input.apiKey !== 'string' || hasUnsafeControlOrBackslash(input.apiKey)) {
+    return ''
+  }
+
   const clientType = input.clientType ?? 'claude'
   const app = input.app ?? defaultCcSwitchApp(input.platform, clientType)
   const model =
-    input.model !== undefined ? input.model.trim() : defaultCcSwitchModel(app)
-  const endpoint = resolveCcSwitchEndpoint(input.platform, app, input.baseUrl)
-  const providerName =
-    input.providerName.trim() || extractHostname(input.baseUrl) || 'API Gateway'
+    input.model !== undefined ? stripControlChars(input.model).trim() : defaultCcSwitchModel(app)
+  const endpoint = resolveCcSwitchEndpoint(input.platform, app, normalizedBaseUrl)
+  if (!endpoint) return ''
+
+  const cleanedName = stripControlChars(input.providerName ?? '').trim()
+  const providerName = (
+    cleanedName ||
+    extractHostname(normalizedBaseUrl) ||
+    'API Gateway'
+  ).slice(0, MAX_PROVIDER_NAME_LENGTH)
+
   const entries: [string, string][] = [
     ['resource', 'provider'],
     ['app', app],
     ['name', providerName],
-    ['homepage', input.baseUrl],
+    ['homepage', normalizedBaseUrl],
     ['endpoint', endpoint],
     ['apiKey', input.apiKey],
     ['configFormat', 'json'],
     ['usageEnabled', 'true'],
-    ['usageScript', btoa(input.usageScript)],
+    ['usageScript', encodeBase64Utf8(input.usageScript ?? '')],
     ['usageAutoInterval', '30']
   ]
 

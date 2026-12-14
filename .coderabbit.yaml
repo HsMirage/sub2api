@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: zh-CN
+reviews:
+  profile: assertive
+  high_level_summary: true
+  poem: false
+  review_status: true
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches: [main]
+  path_instructions:
+    - path: 'backend/**'
+      instructions: '重点检查登录用户的数据隔离、分组权限、余额扣款与容量校验是否在并发和重试时保持一致。'
+    - path: 'frontend/**'
+      instructions: '检查小手机是否只调用站内接口，刷新、换账号、离线和多设备同时编辑时能否保留用户数据。检查手机端的布局和操作。'
+    - path: 'deploy/**'
+      instructions: '核对更新源、镜像、安装命令、校验和及回滚路径是否对应本仓库的正式版本。'
+chat:
+  auto_reply: true

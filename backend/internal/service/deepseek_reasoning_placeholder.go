@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
 
@@ -20,6 +21,14 @@ import (
 // slot that is still empty after the cache attempt.
 const deepSeekReasoningPlaceholderText = " "
 
+var defaultDeepseekHostname = func() string {
+	u, err := url.Parse(DefaultDeepseekBaseURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}()
+
 // targetsDeepSeekAPIHost reports whether the account's real upstream follows
 // DeepSeek thinking-mode semantics. platform=deepseek covers our relay accounts;
 // platform=openai with base_url on api.deepseek.com is the classic mapped
@@ -31,15 +40,18 @@ func targetsDeepSeekAPIHost(account *Account) bool {
 	if account.Platform == PlatformDeepseek {
 		return true
 	}
-	u, err := url.Parse(strings.TrimSpace(account.GetOpenAIBaseURL()))
+	if defaultDeepseekHostname == "" {
+		return false
+	}
+	rawBase := strings.TrimSpace(account.GetOpenAIBaseURL())
+	if rawBase == "" {
+		return false
+	}
+	u, err := url.Parse(rawBase)
 	if err != nil || u.Hostname() == "" {
 		return false
 	}
-	ds, err := url.Parse(DefaultDeepseekBaseURL)
-	if err != nil {
-		return false
-	}
-	return strings.EqualFold(u.Hostname(), ds.Hostname())
+	return strings.EqualFold(u.Hostname(), defaultDeepseekHostname)
 }
 
 // JSON fragments the placeholder patches write. They are built from the
@@ -49,6 +61,7 @@ const (
 	deepSeekReasoningPlaceholderMember = `"reasoning_content":` + deepSeekReasoningPlaceholderJSON
 	deepSeekNativeReasoningContentJSON = `[{"type":"reasoning_text","text":` + deepSeekReasoningPlaceholderJSON + `}]`
 	deepSeekNativeReasoningMember      = `"content":` + deepSeekNativeReasoningContentJSON
+	deepSeekNativeReasoningItemJSON    = `{"type":"reasoning","content":` + deepSeekNativeReasoningContentJSON + `}`
 )
 
 // ensureDeepSeekChatReasoningPlaceholders fills an empty reasoning_content on
@@ -63,12 +76,12 @@ func ensureDeepSeekChatReasoningPlaceholders(account *Account, body []byte) []by
 		return body
 	}
 	messages := gjson.Get(openAIWSPayloadStringView(body), "messages")
-	if !messages.IsArray() {
+	if !messages.IsArray() || !jsonMayContainText(messages.Raw, "assistant") {
 		return body
 	}
 	patch := newJSONSpanPatcher(body)
 	messages.ForEach(func(_, msg gjson.Result) bool {
-		if strings.TrimSpace(msg.Get("role").String()) != "assistant" {
+		if !jsonMayContainText(msg.Raw, "assistant") || strings.TrimSpace(msg.Get("role").String()) != "assistant" {
 			return true
 		}
 		reasoning := msg.Get("reasoning_content")
@@ -93,33 +106,70 @@ func ensureDeepSeekChatReasoningPlaceholders(account *Account, body []byte) []by
 // attempt gets a single-space placeholder. Items with client-provided text and
 // items of other types are untouched.
 func ensureDeepSeekNativeReasoningPlaceholders(account *Account, body []byte) []byte {
+	return ensureDeepSeekNativeReasoningPlaceholdersCtx(nil, account, body)
+}
+
+func isDeepSeekNativeReasoningBoundaryItem(item gjson.Result, itemType string) bool {
+	switch itemType {
+	case "function_call_output", "custom_tool_call_output", "local_shell_call_output", "tool_search_output":
+		return true
+	case "message", "":
+		return strings.TrimSpace(item.Get("role").String()) != "assistant"
+	default:
+		return false
+	}
+}
+
+func ensureDeepSeekNativeReasoningPlaceholdersCtx(c *gin.Context, account *Account, body []byte) []byte {
 	if account == nil || account.Platform != PlatformDeepseek || !account.UsesNativeCNResponses() {
 		return body
 	}
-	input := gjson.Get(openAIWSPayloadStringView(body), "input")
-	if !input.IsArray() {
+	var input gjson.Result
+	if top := RequestBodyTop(c, body); top.idx != nil {
+		input = top.Get("input")
+	} else {
+		input = gjson.Get(openAIWSPayloadStringView(body), "input")
+	}
+	if !input.IsArray() || (!jsonMayContainText(input.Raw, "reasoning") && !jsonMayContainText(input.Raw, "function_call")) {
 		return body
 	}
 	patch := newJSONSpanPatcher(body)
+	turnHasReasoning := false
 	input.ForEach(func(_, item gjson.Result) bool {
-		if strings.TrimSpace(item.Get("type").String()) != "reasoning" {
+		if !item.IsObject() {
+			turnHasReasoning = false
 			return true
 		}
-		content := item.Get("content")
-		if hasDeepSeekNativeReasoningText(content) {
-			return true
-		}
-		// A non-array vendor shape belongs to the client; do not rewrite it.
-		if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
-			return true
-		}
-		if content.IsArray() && len(content.Array()) > 0 && strings.TrimSpace(gjson.Get(item.Raw, "content.0.text").String()) != "" {
-			return true
-		}
-		if content.Exists() {
-			patch.replace(content, deepSeekNativeReasoningContentJSON)
-		} else {
-			patch.appendMember(item, deepSeekNativeReasoningMember)
+		itemType := strings.TrimSpace(item.Get("type").String())
+		switch itemType {
+		case "reasoning":
+			turnHasReasoning = true
+			content := item.Get("content")
+			if hasDeepSeekNativeReasoningText(content) {
+				return true
+			}
+			// A non-array vendor shape belongs to the client; do not rewrite it.
+			if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
+				return true
+			}
+			if content.Exists() {
+				patch.replace(content, deepSeekNativeReasoningContentJSON)
+			} else {
+				patch.appendMember(item, deepSeekNativeReasoningMember)
+			}
+		case "function_call":
+			if !turnHasReasoning {
+				if start, _, ok := jsonResultSpan(body, item); ok {
+					patch.insertAt(start, deepSeekNativeReasoningItemJSON+",")
+				} else {
+					patch.bad = true
+				}
+				turnHasReasoning = true
+			}
+		default:
+			if isDeepSeekNativeReasoningBoundaryItem(item, itemType) {
+				turnHasReasoning = false
+			}
 		}
 		return true
 	})

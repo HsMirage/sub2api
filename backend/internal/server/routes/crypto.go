@@ -30,14 +30,19 @@ func RegisterCryptoRoutes(
 	authenticated.Use(cryptoHandler.CryptoUserAccess)
 	authenticated.Use(middleware.BackendModeUserGuard(settingService))
 	authenticated.Use(panelRateLimiter.Global())
-	// 密钥轮换门禁：USDT / 链上充值入口（地址、充值说明、充值记录）全部拦截。
-	applyKeyRotationGate(authenticated, keyRotationGate)
+	// 密钥轮换门禁：仅拦截链上充值地址分配、充值说明与网络状态等发起入口；
+	// 历史充值记录（deposit-history）保持只读可查，避免用户账单页空白。
 	{
-		authenticated.GET("/deposit-addresses", cryptoHandler.GetDepositAddresses)
+		authenticated.GET("/deposit-addresses", withKeyRotationGate(keyRotationGate, cryptoHandler.GetDepositAddresses)...)
 		if depositHandler != nil {
-			authenticated.GET("/deposit-info", depositHandler.GetDepositInfo)
-			authenticated.GET("/deposit-network-status", depositHandler.GetDepositNetworkStatus)
+			authenticated.GET("/deposit-info", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositInfo)...)
+			authenticated.GET("/deposit-network-status", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositNetworkStatus)...)
 			authenticated.GET("/deposit-history", depositHandler.GetDepositHistory)
+			authenticated.POST("/shared-orders", withKeyRotationGate(keyRotationGate, depositHandler.CreateSharedOrder)...)
+			authenticated.GET("/shared-orders/active", depositHandler.GetActiveSharedOrders)
+			authenticated.GET("/shared-orders", depositHandler.ListUserSharedOrders)
+			authenticated.GET("/shared-orders/:id", depositHandler.GetUserSharedOrder)
+			authenticated.POST("/shared-orders/:id/cancel", depositHandler.CancelUserSharedOrder)
 		}
 	}
 }
@@ -75,6 +80,9 @@ func RegisterCryptoAdminRoutes(admin *gin.RouterGroup, cryptoHandler *handler.Cr
 		crypto.POST("/sweep/records/:id/reconcile", cryptoHandler.AdminReconcileSweep)
 		crypto.GET("/deposits", cryptoHandler.AdminListDeposits)
 		crypto.POST("/deposits/confirm", cryptoHandler.AdminConfirmDeposits)
+		crypto.GET("/shared-orders", cryptoHandler.AdminListSharedOrders)
+		crypto.POST("/shared-orders/:id/confirm", cryptoHandler.AdminConfirmSharedOrder)
+		crypto.POST("/shared-orders/:id/cancel", cryptoHandler.AdminCancelSharedOrder)
 		crypto.POST("/scan/run", cryptoHandler.AdminRunScan)
 		crypto.GET("/scan/runs", cryptoHandler.AdminScanRuns)
 		crypto.GET("/scan/runs/:id", cryptoHandler.AdminScanRunStatus)
@@ -86,6 +94,7 @@ func RegisterCryptoAdminRoutes(admin *gin.RouterGroup, cryptoHandler *handler.Cr
 		crypto.POST("/wallet/export-mnemonics", cryptoHandler.AdminExportMnemonics)
 		crypto.POST("/wallet/hot-mnemonic", cryptoHandler.AdminImportHotMnemonic)
 		crypto.GET("/pool", cryptoHandler.AdminPoolStatus)
+		crypto.POST("/pool/top-up", cryptoHandler.AdminTopUpPool)
 		crypto.GET("/chains/status", cryptoHandler.AdminChainStatus)
 		crypto.GET("/hot-wallet", cryptoHandler.AdminHotWalletStatus)
 		crypto.GET("/hot-wallet/address", cryptoHandler.AdminHotWalletAddress)

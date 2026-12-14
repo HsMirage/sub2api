@@ -521,7 +521,7 @@ func TestBackupService_CreateBackup_SplitsCompressedArchive(t *testing.T) {
 		data, ok := store.objects[part.S3Key]
 		require.True(t, ok)
 		require.LessOrEqual(t, len(data), 32)
-		compressed.Write(data)
+		_, _ = compressed.Write(data)
 	}
 	store.mu.Unlock()
 
@@ -695,6 +695,7 @@ func TestBackupService_RunScheduledBackup_LeaderElection(t *testing.T) {
 	t.Run("leader runs and releases", func(t *testing.T) {
 		repo := newMockSettingRepo()
 		seedS3Config(t, repo)
+		require.NoError(t, repo.Set(context.Background(), settingKeyBackupSchedule, `{"enabled":true,"cron_expr":"0 3 * * *","retain_days":7,"retain_count":5}`))
 		store := newMockObjectStore()
 		svc := newTestBackupService(repo, &mockDumper{dumpData: []byte("-- dump\n")}, store)
 

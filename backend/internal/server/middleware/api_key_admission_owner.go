@@ -20,9 +20,16 @@ func nextWithAPIKeyAdmissionOwner(c *gin.Context, apiKeyService *service.APIKeyS
 	var lookup func(context.Context, string) (*service.APIKey, error)
 	var subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool
 	if apiKeyService != nil {
-		lookup = apiKeyService.GetByKey
+		baseLookup := apiKeyService.GetByKey
 		if isResponsesWebSocketRoute(c) {
-			lookup = apiKeyService.GetByKeyUncached
+			baseLookup = apiKeyService.GetByKeyUncached
+		}
+		lookup = func(ctx context.Context, rawKey string) (*service.APIKey, error) {
+			latest, err := baseLookup(ctx, rawKey)
+			if err == nil && latest != nil {
+				apiKeyService.ApplySubsiteRuntimeGroupConstraints(ctx, latest)
+			}
+			return latest, err
 		}
 		subsiteCheck = apiKeyService.IsGroupAllowedForSubsiteAPIKey
 	}
@@ -40,7 +47,12 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 	// HTTP non-queue requests keep their existing shape.
 	installRevalidator := key.ConcurrencyLimit > 0 || isResponsesWebSocketRoute(c)
 	if installRevalidator {
-		revalidate := newAPIKeyAuthRevalidatorWithSubsite(lookup, subsiteCheck, credential, trustedClientIP, key)
+		skipBillingCheck := c != nil && c.Request != nil && c.Request.URL != nil &&
+			(isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) ||
+				c.Request.URL.Path == "/v1/usage" ||
+				isKeySelfServicePath(c.Request.URL.Path) ||
+				isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path))
+		revalidate := newAPIKeyAuthRevalidatorWithOptions(lookup, subsiteCheck, credential, trustedClientIP, key, skipBillingCheck)
 		base := service.WithAPIKeyQueueAuthRevalidator(
 			service.WithAPIKeyQueueRequestPermissions(c.Request.Context(), initialKeyQueuePermissions(c)),
 			revalidate,
@@ -64,7 +76,7 @@ func nextWithAPIKeyAdmissionLookupWithSubsite(c *gin.Context, lookup func(contex
 
 // Share all identity, permission and expiry gates between cached HTTP queue
 // revalidation and authoritative WS turn revalidation.
-func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey) service.APIKeyQueueAuthRevalidator {
+func newAPIKeyAuthRevalidatorWithOptions(lookup func(context.Context, string) (*service.APIKey, error), subsiteCheck func(context.Context, *service.APIKey, *service.Group) bool, credential string, trustedClientIP string, initial *service.APIKey, skipBilling bool) service.APIKeyQueueAuthRevalidator {
 	identity := captureAPIKeyQueueIdentity(initial)
 	return func(ctx context.Context) (int, error) {
 		if lookup == nil || credential == "" || initial == nil {
@@ -78,6 +90,9 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.ServiceUnavailable("API_KEY_AUTH_UNAVAILABLE", "API key authentication is temporarily unavailable"))
 		}
 		if latest == nil || latest.ID != identity.keyID {
+			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
+		}
+		if !isSubsiteAPIKeyHostAllowed(ctx, latest.User) {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("INVALID_API_KEY", "Invalid API key"))
 		}
 		// disabled / deleted / unknown status are unconditional rejections; an
@@ -97,6 +112,9 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 		if latest.User == nil || !latest.User.IsActive() {
 			return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Unauthorized("USER_INACTIVE", "User account is not active"))
 		}
+		if !skipBilling && latest.TeamID == nil && latest.User.BalanceDisabled && (latest.Group == nil || !latest.Group.IsSubscriptionType()) {
+			return 0, service.NewAPIKeyQueueAuthRejected(service.ErrBalanceDisabled)
+		}
 		if latest.TeamID != nil && *latest.TeamID > 0 {
 			if latest.Team == nil || !latest.Team.IsActive() {
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_DISABLED", "Team is disabled or unavailable"))
@@ -105,7 +123,7 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_MEMBER_INACTIVE", "User is not an active member of this team"))
 			}
 			if !teamInt64PtrEqual(latest.Team.SubsiteID, latest.User.SubsiteID) {
-				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSITE_MISMATCH", "User does not belong to the same site as this team"))
+				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SITE_MISMATCH", "User does not belong to the same site as this team"))
 			}
 			if latest.Group != nil && latest.Group.IsSubscriptionType() {
 				return 0, service.NewAPIKeyQueueAuthRejected(infraerrors.Forbidden("TEAM_SUBSCRIPTION_NOT_SUPPORTED", "Subscription groups are not supported for team API keys"))
@@ -143,7 +161,9 @@ func newAPIKeyAuthRevalidatorWithSubsite(lookup func(context.Context, string) (*
 		}
 		// Publish the freshest image permission for forwarding gates; a
 		// revalidation may have relaxed or revoked it since handshake.
-		if permission := service.APIKeyQueueImagePermissionFromContext(ctx); permission != nil {
+		// Only publish for single-group keys so a multi-group key's primary
+		// group never overwrites the bound route group's permission on WS.
+		if permission := service.APIKeyQueueImagePermissionFromContext(ctx); permission != nil && len(latest.CandidateGroupIDs()) <= 1 {
 			permission.Set(service.GroupAllowsImageGeneration(latest.Group))
 		}
 		permissions := service.APIKeyQueueRequestPermissionsFromContext(ctx)
@@ -237,13 +257,13 @@ func apiKeyQueueCoreIdentityChanged(initial apiKeyQueueInitialIdentity, latest *
 }
 
 // apiKeyQueueBlockedModel re-checks only the client-written model candidates
-// this request may bind, and only when the latest group has the allowlist on.
+// this request may bind whenever the latest group has an allowlist or subsite blacklist.
 func apiKeyQueueBlockedModel(latest *service.APIKey, permissions service.APIKeyQueueRequestPermissions) string {
-	if latest == nil || latest.Group == nil || !latest.Group.ModelAllowlistEnabled() {
+	if latest == nil || latest.Group == nil || !latest.HasModelRestrictionsAtIngress() {
 		return ""
 	}
 	for _, candidate := range permissions.Models {
-		if !latest.Group.ModelAllowlist.Allows(candidate) {
+		if !latest.AllowsModelAtIngress(candidate) {
 			return candidate
 		}
 	}
@@ -266,7 +286,7 @@ func apiKeyQueueRevokedCapability(latest *service.APIKey, permissions service.AP
 	if permissions.Capabilities&service.APIKeyQueueCapabilityLive != 0 && !group.AllowLive {
 		return infraerrors.Forbidden("LIVE_NOT_ALLOWED", "Live is not enabled for this group")
 	}
-	if permissions.Capabilities&service.APIKeyQueueCapabilityImageGeneration != 0 && !service.GroupAllowsImageGeneration(group) {
+	if permissions.Capabilities&service.APIKeyQueueCapabilityImageGeneration != 0 && len(latest.CandidateGroupIDs()) <= 1 && !service.GroupAllowsImageGeneration(group) {
 		return infraerrors.Forbidden("IMAGE_GENERATION_NOT_ALLOWED", service.ImageGenerationPermissionMessage())
 	}
 	return nil

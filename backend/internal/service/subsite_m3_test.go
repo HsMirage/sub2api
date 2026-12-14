@@ -268,7 +268,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 	group := &Group{ID: 8, RateMultiplier: 1.0, SubsiteDistributable: true}
 
 	// Normal billable usage -> credits frozen spread (base=1.0, billed=2.0, floor=1.0 -> spread=1.0) + rollups
-	svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:            user,
 		Group:           group,
 		GroupID:         &gid,
@@ -278,7 +278,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 		BilledAmountUSD: 2.0,
 		Tokens:          1500,
 		OccurredAt:      time.Now().UTC(),
-	})
+	}))
 	require.Len(t, repo.creditInputs, 1)
 	require.Equal(t, "1", repo.creditInputs[0].SpreadAmount.String())
 	require.Equal(t, 14, repo.creditInputs[0].FreezeDays)
@@ -286,7 +286,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 	require.Len(t, repo.dailyDeltas, 1)
 
 	// Subscription usage -> skipped completely
-	svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, svc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:           user,
 		Group:          group,
 		GroupID:        &gid,
@@ -294,7 +294,7 @@ func TestSubsiteM3_SpreadDecimalPrecisionAndSettlement(t *testing.T) {
 		SourceRefID:    "req-sub-002",
 		BaseCostUSD:    1.0,
 		IsSubscription: true,
-	})
+	}))
 	require.Len(t, repo.creditInputs, 1)
 }
 
@@ -322,14 +322,20 @@ func TestSubsiteM3_AntiArbitrageAndRefundCommissionReversal(t *testing.T) {
 
 	// Zero-spend refund -> MUST NOT call ReverseCommissionForUserOrderAtomic (no phantom debt!)
 	repo.earnedSpread = decimal.Zero
-	rev, err := svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9001, 1.0, 100, time.Now().Add(-time.Hour), "refund-1", "test")
+	rev, err := svc.ReverseCommissionForRefundOrder(ctx, 700, &subSpreadOnly, 9001, 1.0, 100, time.Now().Add(-time.Hour), "refund-1", "test")
 	require.NoError(t, err)
 	require.Zero(t, rev)
 	require.Empty(t, repo.reverseCalls)
 
-	// Partial 50% refund when user earned $12 spread -> reverses $6 proportionally
+	// Main-site order (orderSubsiteID == nil) MUST NOT claw back subsite commission even when user belongs to a subsite.
 	repo.earnedSpread = decimal.NewFromInt(12)
-	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9002, 0.5, 50, time.Now().Add(-time.Hour), "refund-2", "partial")
+	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, nil, 9003, 0.5, 50, time.Now().Add(-time.Hour), "refund-main", "pre-migration main order")
+	require.NoError(t, err)
+	require.Zero(t, rev)
+	require.Empty(t, repo.reverseCalls)
+
+	// Partial 50% refund on subsite order when user earned $12 spread -> reverses $6 proportionally
+	rev, err = svc.ReverseCommissionForRefundOrder(ctx, 700, &subSpreadOnly, 9002, 0.5, 50, time.Now().Add(-time.Hour), "refund-2", "partial")
 	require.NoError(t, err)
 	require.InDelta(t, 6.0, rev, 1e-9)
 	require.Len(t, repo.reverseCalls, 1)

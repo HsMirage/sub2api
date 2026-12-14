@@ -158,7 +158,18 @@ func TestDashboardAggregationRepositoryRecomputeRangeRebuildsGroupRollupsBeforeC
 		`DELETE FROM usage_dashboard_hourly WHERE`,
 		`DELETE FROM usage_dashboard_hourly_users WHERE`,
 		`DELETE FROM usage_dashboard_hourly_dimensions WHERE`,
+		`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`,
 		`DELETE FROM usage_dashboard_hourly_dimension_coverage WHERE`,
+		`(?s)pg_advisory_xact_lock\(hashtext\('usage_api_key_daily:' \|\| d\)\)`,
+		`DELETE FROM usage_api_key_hourly WHERE`,
+		`DELETE FROM usage_api_key_daily WHERE`,
+		`DELETE FROM usage_api_key_model_hourly WHERE`,
+		`DELETE FROM usage_api_key_model_daily WHERE`,
+		`DELETE FROM usage_account_hourly WHERE`,
+		`DELETE FROM usage_account_daily WHERE`,
+		`DELETE FROM usage_account_hourly_dimensions WHERE`,
+		`DELETE FROM usage_group_hourly_dimensions WHERE`,
+		`DELETE FROM usage_subsite_hourly WHERE`,
 		`DELETE FROM usage_dashboard_daily WHERE`,
 		`DELETE FROM usage_dashboard_daily_users WHERE`,
 		`INSERT INTO usage_dashboard_hourly_users`,
@@ -256,7 +267,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionedSortsAndInvali
 		mock.ExpectExec(`UPDATE usage_group_rollup_state`).
 			WithArgs(partition.start, "Asia/Shanghai").
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`DROP TABLE IF EXISTS "` + partition.name + `"`).
+		mock.ExpectExec(`SELECT public\.drop_usage_logs_partition\(\$1\)`).
+			WithArgs(partition.name).
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectCommit()
 	}
@@ -326,7 +338,8 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsPartitionFailureRollsBack
 	mock.ExpectExec(`UPDATE usage_group_rollup_state`).
 		WithArgs(aprilStart, "Asia/Shanghai").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`DROP TABLE IF EXISTS "usage_logs_202604"`).
+	mock.ExpectExec(`SELECT public\.drop_usage_logs_partition\(\$1\)`).
+		WithArgs("usage_logs_202604").
 		WillReturnError(dropErr)
 	mock.ExpectRollback()
 

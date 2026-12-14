@@ -259,7 +259,14 @@ export default {
         status: '状态码',
         message: '响应内容',
         requestId: '请求ID',
+        clientRequestId: '客户端请求ID',
         upstreamRequestId: '上游ID',
+        copy: '复制',
+        copied: '已复制',
+        clickToCopy: '点击复制完整 ID',
+        idCopied: '已复制 ID',
+        requestIdCopied: '已复制请求 ID',
+        upstreamRequestIdCopied: '已复制上游 ID',
         ip: 'IP',
         latency: '请求时长',
         action: '操作',
@@ -305,7 +312,9 @@ export default {
           internal: '内部'
         },
         total: '总计：',
-        searchPlaceholder: '搜索 request_id / client_request_id / message'
+        searchPlaceholder: '搜索 request_id / client_request_id / message',
+        clientRequestIdPlaceholder: '客户端 ID（client_request_id）',
+        upstreamRequestIdPlaceholder: '上游 ID（upstream_request_id）'
       },
       // Error Detail Modal
       errorDetail: {
@@ -334,7 +343,8 @@ export default {
         upstreamEvent: {
           account: '账号',
           status: '状态码',
-          requestId: '请求ID'
+          requestId: '请求ID',
+          upstreamRequestId: '上游ID'
         },
         responsePreview: {
           expand: '响应内容（点击展开）',
@@ -342,10 +352,14 @@ export default {
         },
         loading: '加载中…',
         requestId: '请求 ID',
+        upstreamRequestId: '上游 ID',
         time: '时间',
         phase: '阶段',
         status: '状态码',
         upstreamStatus: '上游状态码',
+        durationMs: '总耗时',
+        providerErrorCode: '上游错误码',
+        networkErrorType: '网络错误类型',
         message: '消息',
         rootCause: '根因',
         diagnosticPayloads: '诊断载荷',
@@ -527,6 +541,7 @@ export default {
           errorRate: '错误率 (%)',
           upstreamErrorRate: '上游错误率 (%)',
           gateway5xx: '网关自身 5xx 条数',
+          gateway5xxRate: '网关自身 5xx 占比 (%)',
           upstream5xx: '上游透传 5xx 条数',
           upstream5xxSpikeRatio: '上游 5xx 突增倍数',
           p95: 'P95 请求时长 (ms)',
@@ -559,6 +574,7 @@ export default {
           errorRate: '统计窗口内失败请求占比（0~100）。',
           upstreamErrorRate: '统计窗口内上游错误占比（0~100）。',
           gateway5xx: '统计窗口内 status_code>=500 且 error_source!=upstream_http 的条数：网关/平台自产 5xx，真故障指标；上游透传 5xx 不计入。数据源 ops_error_logs，不含 nginx/CDN 层未入库的 502。',
+          gateway5xxRate: '统计窗口内网关自产 5xx 占 SLA 请求样本的百分比（0~100），复用分钟聚合表 gateway_5xx_count，剔除上游透传 5xx 与客户端 4xx 噪音，窗口总样本不足 50 时自动跳过防误报。',
           upstream5xx: '统计窗口内 status_code>=500 且 error_source=upstream_http 的条数：上游返回并透传的 5xx，渠道健康指标，默认不作为网关故障紧急告警。',
           upstream5xxSpikeRatio: '当前 5 分钟上游透传 5xx 条数 ÷ 前 30 分钟中位数（中位数为 0 时按 1 平滑）的倍数，用于上游抖动观察。',
           p95: '统计窗口内 P95 请求耗时（毫秒）。',

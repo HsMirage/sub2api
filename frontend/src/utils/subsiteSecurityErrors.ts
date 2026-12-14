@@ -8,6 +8,7 @@
 
 import { translateGlobalError } from './ticketErrors'
 
+export const ACCOUNT_LOGIN_FORBIDDEN = 'ACCOUNT_LOGIN_FORBIDDEN'
 export const ADMIN_SUBSITE_LOGIN_FORBIDDEN = 'ADMIN_SUBSITE_LOGIN_FORBIDDEN'
 export const SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN = 'SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN'
 export const SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN = 'SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN'
@@ -25,6 +26,7 @@ export const SUBSITE_SECURITY_INVALID_SCOPE = 'SUBSITE_SECURITY_INVALID_SCOPE'
 export const SUBSITE_SECURITY_REASON_REQUIRED = 'SUBSITE_SECURITY_REASON_REQUIRED'
 
 export const SUBSITE_LOGIN_FORBIDDEN_CODES: ReadonlySet<string> = new Set([
+  ACCOUNT_LOGIN_FORBIDDEN,
   ADMIN_SUBSITE_LOGIN_FORBIDDEN,
   SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN,
   SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN,
@@ -36,9 +38,10 @@ export function isSubsiteLoginForbiddenCode(code: string | number | undefined | 
 }
 
 const SUBSITE_SECURITY_MESSAGE_KEYS: Record<string, string> = {
-  [ADMIN_SUBSITE_LOGIN_FORBIDDEN]: 'auth.errors.ADMIN_SUBSITE_LOGIN_FORBIDDEN',
-  [SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN',
-  [SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN]: 'auth.errors.SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN',
+  [ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
+  [ADMIN_SUBSITE_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
+  [SUBSITE_MAIN_ACCOUNT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
+  [SUBSITE_CROSS_TENANT_LOGIN_FORBIDDEN]: 'auth.errors.INVALID_CREDENTIALS',
   [OAUTH_BROKER_REQUIRED]: 'auth.errors.OAUTH_BROKER_REQUIRED',
   [OAUTH_DISABLED]: 'auth.errors.OAUTH_DISABLED',
   [OAUTH_CUSTOM_DIRECT_REQUIRED]: 'auth.errors.OAUTH_CUSTOM_DIRECT_REQUIRED',
@@ -132,8 +135,8 @@ export function resolveOAuthFragmentSecurityError(
     const trimmed = (raw || '').trim()
     if (!trimmed) continue
     const upper = trimmed.toUpperCase()
-    if (upper === 'SUBSITE_DOMAIN_MISMATCH') {
-      const key = 'auth.subsiteCallback.errors.handoffFailed'
+    if (upper === 'SUBSITE_DOMAIN_MISMATCH' || upper === 'OAUTH_DOMAIN_MISMATCH' || upper === 'OAUTH_HANDOFF_FAILED') {
+      const key = 'auth.handoffCallback.errors.handoffFailed'
       if (translate) {
         const text = translate(key)
         if (text && text !== key) return text
@@ -146,7 +149,7 @@ export function resolveOAuthFragmentSecurityError(
     if (localized) return localized
   }
   if ((error || '').trim().toLowerCase() === 'login_blocked') {
-    return localizeSubsiteSecurityErrorCode(ADMIN_SUBSITE_LOGIN_FORBIDDEN, translate)
+    return localizeSubsiteSecurityErrorCode(ACCOUNT_LOGIN_FORBIDDEN, translate)
   }
   return null
 }

@@ -167,6 +167,8 @@ const (
 	RedeemTypeBalance          = domain.RedeemTypeBalance
 	RedeemTypePaymentBalance   = domain.RedeemTypePaymentBalance
 	RedeemTypeCryptoRevoke     = domain.RedeemTypeCryptoRevoke
+	RedeemTypeInvoiceFee       = domain.RedeemTypeInvoiceFee
+	RedeemTypeInvoiceFeeRefund = domain.RedeemTypeInvoiceFeeRefund
 	RedeemTypeConcurrency      = domain.RedeemTypeConcurrency
 	RedeemTypeSubscription     = domain.RedeemTypeSubscription
 	RedeemTypeInvitation       = domain.RedeemTypeInvitation
@@ -504,33 +506,15 @@ const (
 	// =========================
 
 	// SettingKeyChannelMonitorEnabled is a DB-backed soft switch for the channel monitor feature.
-	// When false: runner skips scheduling and user-facing endpoints return an empty list.
+	// When false: passive aggregation skips work and user-facing endpoints return an empty list.
 	SettingKeyChannelMonitorEnabled = "channel_monitor_enabled"
-
-	// SettingKeyChannelMonitorMode selects exclusive implementation:
-	// "v1" active probes, "v2" passive aggregation. Default "v1" (opt-in to v2).
-	SettingKeyChannelMonitorMode = "channel_monitor_mode"
-
-	// ChannelMonitorModeV1/V2 are the only accepted mode values.
-	ChannelMonitorModeV1 = "v1"
-	ChannelMonitorModeV2 = "v2"
-
-	// SettingKeyChannelMonitorDefaultIntervalSeconds controls the default interval (seconds)
-	// pre-filled when creating a new channel monitor from the admin UI. Range: [15, 3600].
-	SettingKeyChannelMonitorDefaultIntervalSeconds = "channel_monitor_default_interval_seconds"
 
 	// SettingKeyChannelMonitorHideThroughput hides RPM/TPM (and similar absolute
 	// throughput rates) from non-admin user-facing monitor APIs and UI, so users
 	// cannot reverse-estimate fleet volume from rates × window length.
-	// Default false (show rates). Admin endpoints always keep full metrics.
+	// Default true (hide rates). Admin endpoints always keep full metrics.
 	SettingKeyChannelMonitorHideThroughput = "channel_monitor_hide_throughput"
 
-	// SettingKeyChannelMonitorShowQuota controls whether quota/balance snapshots
-	// attached to channel monitors (check_mode=quota/quota_probe) are exposed on
-	// the user-facing monitor APIs and UI. Default false (hidden); parsed
-	// fail-closed (only the literal "true" enables it). Admin endpoints always
-	// keep the full snapshots regardless of this flag.
-	SettingKeyChannelMonitorShowQuota = "channel_monitor_show_quota"
 	// SettingKeyChannelMonitorHideUserRanking hides the user ranking tab and
 	// /users payload from non-admin channel-monitor v2 viewers.
 	// Default false (keep the current ranking tab). Admin endpoints always keep it.
@@ -574,13 +558,13 @@ const (
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
 	SettingKeyModelPlazaDescription = "model_plaza_description"
 
-	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
-	// not stop or otherwise change already loaded plugin runtimes.
-	SettingKeyPluginManagementEnabled = "plugin_management_enabled"
-
 	// SettingKeyUpstreamBillingProbeSettings stores the global enable switch and interval
 	// for probing remote Sub2API API-key billing metadata.
 	SettingKeyUpstreamBillingProbeSettings = "upstream_billing_probe_settings"
+
+	// SettingKeyModelWhitelistAutoSyncSettings stores the global enable switch and
+	// default interval (hours) for periodic upstream model whitelist auto-sync.
+	SettingKeyModelWhitelistAutoSyncSettings = "model_whitelist_auto_sync_settings"
 
 	// SettingKeyOllamaCloudUsageSettings stores the opt-in global runner switch and interval.
 	SettingKeyOllamaCloudUsageSettings = "ollama_cloud_usage_settings"
@@ -788,6 +772,10 @@ const AdminAPIKeyPrefix = "admin-"
 // their own failed requests on the usage page. Default false (opt-in).
 const SettingKeyAllowUserViewErrorRequests = "allow_user_view_error_requests"
 
+// SettingKeyUsageUserRankingEnabled controls whether end users can view a
+// privacy-masked usage leaderboard on the usage page. Default false (opt-in).
+const SettingKeyUsageUserRankingEnabled = "usage_user_ranking_enabled"
+
 // SettingKeySubsiteCnameTarget stores the platform-wide CNAME target domain for
 // custom subsite domains. Empty value falls back to cfg.Subsite.CnameTarget.
 const SettingKeySubsiteCnameTarget = "subsite_cname_target"
@@ -798,6 +786,7 @@ const (
 	SettingKeySubsiteApplyAutoApprove       = "subsite_apply_auto_approve"
 	SettingKeySubsiteApplyMinTotalRecharged = "subsite_apply_min_total_recharged"
 	SettingKeySubsiteApplyBalanceFee        = "subsite_apply_balance_fee"
+	SettingKeySubsiteMinWithdrawalAmount    = "subsite_min_withdrawal_amount"
 )
 
 const (
@@ -805,10 +794,43 @@ const (
 	SubsiteDefaultApplyAutoApprove       = true
 	SubsiteDefaultApplyMinTotalRecharged = 1000.0
 	SubsiteDefaultApplyBalanceFee        = 188.0
+	SubsiteDefaultMinWithdrawalAmount    = 10.0
+	SubsiteMinWithdrawalAmountMin        = 1.0
+	SubsiteMinWithdrawalAmountMax        = 100000.0
 )
 
 // Teams feature flag key and default.
 const (
 	SettingKeyTeamsEnabled = "teams_enabled"
 	TeamsEnabledDefault    = true
+)
+
+// Subsite feature flag key and default (defaults to true for backwards compatibility).
+const (
+	SettingKeySubsiteEnabled = "subsite_enabled"
+	SubsiteEnabledDefault    = true
+)
+
+// Issue #953 feature switches (opt-out defaults to true for backwards compatibility).
+const (
+	SettingKeyAIToolsEnabled                  = "ai_tools_enabled"
+	AIToolsEnabledDefault                     = true
+	SettingKeyPersonalAPIKeyEnabled           = "personal_api_key_enabled"
+	PersonalAPIKeyEnabledDefault              = true
+	SettingKeyAPIKeyCreateVerificationEnabled = "api_key_create_verification_enabled"
+	APIKeyCreateVerificationEnabledDefault    = true
+	SettingKeyBarkNotifyEnabled               = "bark_notify_enabled"
+	BarkNotifyEnabledDefault                  = true
+	SettingKeyFeishuNotifyEnabled             = "feishu_notify_enabled"
+	FeishuNotifyEnabledDefault                = true
+	SettingKeyWeComNotifyEnabled              = "wecom_notify_enabled"
+	WeComNotifyEnabledDefault                 = true
+)
+
+// Reusable upstream zero-output billing policy & 1h high-cancel soft guard settings.
+const (
+	SettingKeyZeroOutputClientCancelDefaultPolicy  = "zero_output_client_cancel_default_policy"
+	SettingKeyZeroOutputCancelGuardEnabled         = "zero_output_cancel_guard_enabled"
+	SettingKeyZeroOutputCancelGuardHourlyThreshold = "zero_output_cancel_guard_hourly_threshold"
+	SettingKeyZeroOutputCancelGuardRatioThreshold  = "zero_output_cancel_guard_ratio_threshold"
 )

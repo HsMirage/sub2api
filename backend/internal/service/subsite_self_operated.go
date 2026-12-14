@@ -247,6 +247,29 @@ func IsSelfOperatedBalanceOnly(snap *SubsiteSelfOperatedSnapshot) bool {
 	return snap != nil && snap.IsSelfOperated && snap.FundingMode == SubsiteFundingModeBalanceOnly
 }
 
+// SubsiteBatchItemResult captures the per-item outcome of a subsite batch operation.
+type SubsiteBatchItemResult struct {
+	ID      int64  `json:"id"`
+	Success bool   `json:"success"`
+	Error   string `json:"error,omitempty"`
+}
+
+// SubsiteBatchUpdateResult captures the aggregate outcome of a subsite batch operation.
+type SubsiteBatchUpdateResult struct {
+	Total            int                      `json:"total"`
+	SuccessCount     int                      `json:"success_count"`
+	FailedCount      int                      `json:"failed_count"`
+	SuccessIDs       []int64                  `json:"success_ids"`
+	FailedIDs        []int64                  `json:"failed_ids"`
+	Results          []SubsiteBatchItemResult `json:"results,omitempty"`
+	RefundedAmount   *float64                 `json:"refunded_amount,omitempty"`
+	ReclaimedBalance *float64                 `json:"reclaimed_balance,omitempty"`
+	ReclaimedBonus   *float64                 `json:"reclaimed_bonus,omitempty"`
+	DebtOffset       *float64                 `json:"debt_offset,omitempty"`
+	OwnerRefunded    *float64                 `json:"owner_refunded,omitempty"`
+	ForfeitedAmount  *float64                 `json:"forfeited_amount,omitempty"`
+}
+
 // SubsiteScopedGroupRepository exposes subsite-scoped group queries without modifying GroupRepository.
 type SubsiteScopedGroupRepository interface {
 	ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, status, search string) ([]Group, *pagination.PaginationResult, error)
@@ -255,9 +278,62 @@ type SubsiteScopedGroupRepository interface {
 	ListSelfOperatedActiveBySubsite(ctx context.Context, subsiteID int64) ([]Group, error)
 }
 
+// SubsiteSelfOperatedDuplicateGroupRepository atomically clones an owned self-operated group.
+type SubsiteSelfOperatedDuplicateGroupRepository interface {
+	CreateFromSourceForSubsite(ctx context.Context, group *Group, sourceGroupID, subsiteID int64) error
+}
+
+// SubsiteSelfOperatedBatchGroupRepository atomically executes batch mutations on owned self-operated groups.
+type SubsiteSelfOperatedBatchGroupRepository interface {
+	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action, fundingMode string) (*SubsiteBatchUpdateResult, error)
+}
+
+// SubsiteSelfOperatedDeleteGroupRepository atomically cascades join-table cleanup and soft-deletes an owned self-operated group.
+type SubsiteSelfOperatedDeleteGroupRepository interface {
+	DeleteForSubsite(ctx context.Context, id, subsiteID int64) error
+}
+
+// GroupTombstoneOwnerLookup inspects group tenant ownership including soft-deleted rows
+// so callers can prune confirmed same-tenant tombstones without bypassing cross-tenant isolation.
+type GroupTombstoneOwnerLookup interface {
+	GetOwnershipIncludingDeleted(ctx context.Context, id int64) (subsiteID *int64, deleted bool, exists bool, err error)
+}
+
+// AccountTombstoneOwnerLookup inspects account tenant ownership including soft-deleted rows
+// so callers can prune confirmed same-tenant tombstones without bypassing cross-tenant isolation.
+type AccountTombstoneOwnerLookup interface {
+	GetOwnershipIncludingDeleted(ctx context.Context, id int64) (subsiteID *int64, deleted bool, exists bool, err error)
+}
+
+// SubsiteAccountListFilter captures optional read filters for subsite self-operated account queries.
+type SubsiteAccountListFilter struct {
+	Platform           string
+	AccountType        string
+	Status             string
+	Search             string
+	GroupID            int64 // 0 = all, AccountListGroupUngrouped = ungrouped, >0 = verified subsite-owned group ID
+	UpstreamHost       string
+	HasUpstreamBalance bool
+}
+
 // SubsiteScopedAccountRepository exposes subsite-scoped account queries without modifying AccountRepository.
 type SubsiteScopedAccountRepository interface {
 	ListBySubsiteID(ctx context.Context, subsiteID int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	ListAllSelfOperated(ctx context.Context, subsiteID *int64, params pagination.PaginationParams, platform, accountType, status, search string) ([]Account, *pagination.PaginationResult, error)
 	GetByIDForSubsite(ctx context.Context, id, subsiteID int64) (*Account, error)
+}
+
+// SubsiteFilteredAccountRepository extends SubsiteScopedAccountRepository with group_id and upstream_host filtering.
+type SubsiteFilteredAccountRepository interface {
+	ListBySubsiteIDWithFilters(ctx context.Context, subsiteID int64, params pagination.PaginationParams, filter SubsiteAccountListFilter) ([]Account, *pagination.PaginationResult, error)
+}
+
+// SubsiteAccountLoadReader reads live account concurrency loads for subsite console views.
+type SubsiteAccountLoadReader interface {
+	GetAccountsLoadBatch(ctx context.Context, accounts []AccountWithConcurrency) (map[int64]*AccountLoadInfo, error)
+}
+
+// SubsiteSelfOperatedBatchAccountRepository atomically executes batch mutations on owned self-operated accounts.
+type SubsiteSelfOperatedBatchAccountRepository interface {
+	BatchUpdateForSubsite(ctx context.Context, subsiteID int64, ids []int64, action string, schedulable *bool) (*SubsiteBatchUpdateResult, error)
 }

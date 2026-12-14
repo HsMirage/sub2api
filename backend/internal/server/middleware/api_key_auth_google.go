@@ -81,7 +81,19 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 				abortWithGoogleError(c, 503, "API key authentication is temporarily unavailable")
 				return
 			}
+			if abortIfAPIKeyLookupClientGone(c, err) {
+				return
+			}
 			abortWithGoogleError(c, 500, "Failed to validate API key")
+			return
+		}
+
+		// 与主网关 api_key_auth.go 保持一致：活跃分站域名仅允许本分站普通用户的 API Key，
+		// 拒绝主站用户、管理员及其他分站 Key，置于 Ops 回退归因与停用/过期/IP 等检查前，
+		// 防止跨站枚举与跨租户诊断归因，统一返回中性 Google 401 UNAUTHENTICATED 且不触发匿名暴力破解封禁。
+		if !isSubsiteAPIKeyHostAllowed(c.Request.Context(), apiKey.User) {
+			MarkIngressRejected(c, IngressRejectInvalidAPIKey)
+			abortWithGoogleError(c, http.StatusUnauthorized, "Invalid API key")
 			return
 		}
 
@@ -135,8 +147,12 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 		// 请求头覆写变量（{{user_id}} 等）的取值来源，与 APIKeyAuth 保持一致。
-		c.Request = c.Request.WithContext(service.WithHeaderOverrideRequestScope(
-			c.Request.Context(), apiKey.User.ID, apiKey.ID, apiKey.GroupID))
+		baseCtx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
+		baseCtx = service.WithHeaderOverrideRequestScope(baseCtx, apiKey.User.ID, apiKey.ID, apiKey.GroupID)
+		if subID := apiKey.EffectiveSubsiteID(); subID != nil && *subID > 0 {
+			baseCtx = context.WithValue(baseCtx, ctxkey.CallerSubsiteID, *subID)
+		}
+		c.Request = c.Request.WithContext(baseCtx)
 		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
 			if apiKey.Team == nil || !apiKey.Team.IsActive() {
 				abortWithGoogleError(c, http.StatusForbidden, "Team is disabled or unavailable")
@@ -178,6 +194,9 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			abortWithGoogleError(c, 403, "API Key 所属专属分组不再允许当前用户使用")
 			return
 		}
+		if apiKeyService != nil {
+			apiKeyService.ApplySubsiteRuntimeGroupConstraints(c.Request.Context(), apiKey)
+		}
 		var selfOperatedSnap *service.SubsiteSelfOperatedSnapshot
 		if apiKey.Group != nil && apiKey.Group.IsSelfOperated() {
 			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
@@ -202,87 +221,101 @@ func APIKeyAuthWithSubscriptionGoogle(apiKeyService *service.APIKeyService, subs
 			return
 		}
 
-		// Key 配额检查（过期已在基础鉴权阶段拦截，状态字段可能因后台异步刷新而滞后，故同时检查运行时用量）。
-		if apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted() {
-			abortWithGoogleError(c, 429, "API key 额度已用完")
-			return
-		}
+		// 模型发现端点（GET /v1beta/models、/v1beta/models/:model 等）只做鉴权不拦计费，
+		// 与主网关中间件保持一致，避免新注册零余额用户拉取模型列表被 429 拦截。
+		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path)
 
-		isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
-		if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-			if apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive() {
-				abortWithGoogleError(c, http.StatusForbidden, "User is not an active member of this team")
-				return
-			}
-			if apiKey.TeamMember.IsQuotaExhausted() {
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Team member quota exhausted")
-				return
-			}
-			if apiKey.Team == nil || apiKey.Team.IsBudgetExhausted() {
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Team budget limit exceeded")
-				return
-			}
-			if apiKeyBalanceBelowAuthThreshold(apiKey.Team.Balance, cfg) {
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient team balance")
-				return
-			}
-		} else if isSubscriptionType && subscriptionService != nil {
-			subscription, err := subscriptionService.GetActiveSubscription(
-				c.Request.Context(),
-				apiKey.User.ID,
-				apiKey.Group.ID,
-			)
-			if err != nil {
-				abortWithGoogleError(c, 403, "No active subscription found for this group")
+		if !skipBilling {
+			// Key 配额检查（过期已在基础鉴权阶段拦截，状态字段可能因后台异步刷新而滞后，故同时检查运行时用量）。
+			if apiKey.Status == service.StatusAPIKeyQuotaExhausted || apiKey.IsQuotaExhausted() {
+				abortWithGoogleError(c, 429, "API key 额度已用完")
 				return
 			}
 
-			if apiKey.Group != nil {
-				subscription.Group = apiKey.Group
-			}
-			needsMaintenance, err := subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
-			if needsMaintenance {
-				refreshed, maintenanceErr := subscriptionService.EnsureWindowMaintenance(c.Request.Context(), subscription)
-				if maintenanceErr != nil {
-					abortWithGoogleError(c, 500, "Failed to maintain subscription usage windows")
+			isSubscriptionType := apiKey.Group != nil && apiKey.Group.IsSubscriptionType()
+			if apiKey.TeamID != nil && *apiKey.TeamID > 0 {
+				if apiKey.TeamMember == nil || !apiKey.TeamMember.IsActive() {
+					abortWithGoogleError(c, http.StatusForbidden, "User is not an active member of this team")
 					return
 				}
-				subscription = refreshed
-				_, err = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
-			}
-			if err != nil {
-				status := 403
-				if errors.Is(err, service.ErrDailyLimitExceeded) ||
-					errors.Is(err, service.ErrWeeklyLimitExceeded) ||
-					errors.Is(err, service.ErrMonthlyLimitExceeded) {
-					status = 429
+				if apiKey.TeamMember.IsQuotaExhausted() {
+					abortWithGoogleError(c, http.StatusTooManyRequests, "Team member quota exhausted")
+					return
 				}
-				abortWithGoogleError(c, status, err.Error())
-				return
-			}
+				if apiKey.Team == nil || apiKey.Team.IsBudgetExhausted() {
+					abortWithGoogleError(c, http.StatusTooManyRequests, "Team budget limit exceeded")
+					return
+				}
+				if apiKeyBalanceBelowAuthThreshold(apiKey.Team.Balance, cfg) {
+					abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient team balance")
+					return
+				}
+			} else if isSubscriptionType && subscriptionService != nil {
+				subscription, err := subscriptionService.GetActiveSubscription(
+					c.Request.Context(),
+					apiKey.User.ID,
+					apiKey.Group.ID,
+				)
+				if err != nil {
+					abortWithGoogleError(c, 403, "No active subscription found for this group")
+					return
+				}
 
-			c.Set(string(ContextKeySubscription), subscription)
-		} else if service.IsSelfOperatedBonusOnly(selfOperatedSnap) {
-			var bonusBalance float64
-			if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
-				if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
-					balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
-					if balErr != nil {
-						abortWithGoogleError(c, http.StatusServiceUnavailable, "Billing service temporarily unavailable. Please retry later.")
+				if apiKey.Group != nil {
+					subscription.Group = apiKey.Group
+				}
+				needsMaintenance, err := subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
+				if needsMaintenance {
+					refreshed, maintenanceErr := subscriptionService.EnsureWindowMaintenance(c.Request.Context(), subscription)
+					if maintenanceErr != nil {
+						abortWithGoogleError(c, 500, "Failed to maintain subscription usage windows")
 						return
 					}
-					bonusBalance, _ = balDec.Float64()
+					subscription = refreshed
+					_, err = subscriptionService.ValidateAndCheckLimits(subscription, apiKey.Group)
 				}
-			}
-			if bonusBalance <= 0 {
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient bonus balance")
-				return
-			}
-		} else {
-			if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
-				notifyBalanceExhausted(c.Request.Context(), apiKey.User)
-				abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient account balance")
-				return
+				if err != nil {
+					status := 403
+					if errors.Is(err, service.ErrDailyLimitExceeded) ||
+						errors.Is(err, service.ErrWeeklyLimitExceeded) ||
+						errors.Is(err, service.ErrMonthlyLimitExceeded) {
+						status = 429
+					}
+					abortWithGoogleError(c, status, err.Error())
+					return
+				}
+
+				c.Set(string(ContextKeySubscription), subscription)
+			} else if service.IsSelfOperatedBonusOnly(selfOperatedSnap) {
+				if apiKey.User.BalanceDisabled {
+					abortWithGoogleError(c, http.StatusForbidden, "Account balance is disabled")
+					return
+				}
+				var bonusBalance float64
+				if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
+					if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
+						balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
+						if balErr != nil {
+							abortWithGoogleError(c, http.StatusServiceUnavailable, "Billing service temporarily unavailable. Please retry later.")
+							return
+						}
+						bonusBalance, _ = balDec.Float64()
+					}
+				}
+				if bonusBalance <= 0 {
+					abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient bonus balance")
+					return
+				}
+			} else {
+				if apiKey.User.BalanceDisabled {
+					abortWithGoogleError(c, http.StatusForbidden, "Account balance is disabled")
+					return
+				}
+				if apiKeyBalanceBelowAuthThreshold(apiKey.User.Balance, cfg) {
+					notifyBalanceExhausted(c.Request.Context(), apiKey.User)
+					abortWithGoogleError(c, http.StatusTooManyRequests, "Insufficient account balance")
+					return
+				}
 			}
 		}
 

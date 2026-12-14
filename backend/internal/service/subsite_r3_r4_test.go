@@ -646,7 +646,7 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 	grp := &Group{ID: gid, SubsiteID: &subID, RateMultiplier: 1.0}
 
 	// 1. bonus_only -> completely skipped (0 platform cut, 0 commission, 0 ledger row)
-	subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    u,
 		UserID:                  101,
 		Group:                   grp,
@@ -659,13 +659,13 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 		AppliedEffectiveRate:    1.0,
 		SelfOperated:            true,
 		SelfOperatedFundingMode: SubsiteFundingModeBonusOnly,
-	})
+	}))
 	require.Empty(t, advRepo.creditCalls)
 	require.Empty(t, advRepo.hourlyCalls)
 	require.Empty(t, advRepo.dailyCalls)
 
 	// 2. balance_only -> bypasses wholesale spread, applies exact 4% platform cut + 96% owner commission with freeze_days
-	subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
+	require.NoError(t, subSvc.SettleConsumptionSpread(ctx, SubsiteSpreadSettlementInput{
 		User:                    u,
 		UserID:                  101,
 		Group:                   grp,
@@ -678,7 +678,7 @@ func TestSubsiteR4_SettleConsumptionSpread_BonusOnlySkipped_BalanceOnly96Percent
 		AppliedEffectiveRate:    1.0,
 		SelfOperated:            true,
 		SelfOperatedFundingMode: SubsiteFundingModeBalanceOnly,
-	})
+	}))
 	require.Len(t, advRepo.creditCalls, 1)
 	credit := advRepo.creditCalls[0]
 	require.Equal(t, SubsiteLedgerSourceUsage, credit.SourceType)
@@ -1530,9 +1530,7 @@ func (p *r4ThreadSafeBatchProvider) Cleanup(context.Context, *BatchImageJob, *Ac
 	return nil
 }
 
-type r4ThreadSafeBatchAuthCache struct {
-	mu sync.Mutex
-}
+type r4ThreadSafeBatchAuthCache struct{}
 
 func (c *r4ThreadSafeBatchAuthCache) InvalidateAuthCacheByKey(context.Context, string) {}
 func (c *r4ThreadSafeBatchAuthCache) InvalidateAuthCacheByHash(context.Context, string) {
@@ -1667,7 +1665,7 @@ func TestSubsiteR4_BatchImageBonusOnlyConcurrentRaceAndRelease(t *testing.T) {
 	// Settle first batch -> debits actual cost and releases its bonus hold!
 	batch1 := succeeded[0].ID
 	repo.mu.Lock()
-	job1 := repo.fakeBatchImageRepository.jobs[batch1]
+	job1 := repo.jobs[batch1]
 	job1.Status = BatchImageJobStatusSettling
 	job1.SuccessCount = 1
 	job1.FailCount = 0

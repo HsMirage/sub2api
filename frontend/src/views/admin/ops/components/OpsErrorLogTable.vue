@@ -103,14 +103,14 @@
 
         <template #cell-category="{ row }">
           <span class="text-sm text-highlighted">
-            {{ t('usage.errors.categories.' + mapErrorCategory(row.phase, row.type)) }}
+            {{ formatCategoryLabel(row) }}
           </span>
         </template>
 
         <template #cell-status="{ row }">
-          <div class="flex items-center gap-1.5">
-            <span class="inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="getStatusClass(row.status_code)">
-              {{ row.status_code }}
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium tabular-nums" :class="getStatusClass(row.status_code)">
+              {{ formatStatusLabel(row.status_code) }}
             </span>
             <span
               v-if="row.severity"
@@ -120,34 +120,57 @@
               v-if="row.request_type != null && row.request_type > 0"
               class="inline-flex items-center rounded-sm bg-elevated px-2 py-0.5 text-xs font-medium text-default"
             >{{ formatRequestType(row.request_type) }}</span>
+            <span
+              v-if="row.provider_error_code"
+              data-testid="error-log-provider-code"
+              class="inline-flex max-w-[140px] items-center truncate rounded-sm bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-800 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30"
+              :title="row.provider_error_code"
+            >{{ row.provider_error_code }}</span>
+            <span
+              v-if="row.network_error_type"
+              data-testid="error-log-network-error"
+              class="inline-flex items-center rounded-sm bg-rose-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-rose-700 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:ring-rose-500/30"
+            >{{ row.network_error_type }}</span>
+            <span
+              v-if="row.duration_ms != null && row.duration_ms > 0"
+              data-testid="error-log-duration"
+              class="inline-flex items-center rounded-sm bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-muted"
+            >{{ formatDurationMs(row.duration_ms) }}</span>
           </div>
         </template>
 
         <template #cell-message="{ row }">
           <span
-            v-if="row.message"
+            v-if="displayMessage(row)"
             class="block max-w-[280px] truncate text-sm text-muted"
-            :title="row.message"
-          >{{ formatSmartMessage(row.message) || '-' }}</span>
+            :title="row.message || displayMessage(row)"
+          >{{ displayMessage(row) }}</span>
           <span v-else class="text-sm text-dimmed">-</span>
         </template>
 
         <template #cell-request_id="{ row }">
-          <span
-            v-if="row.request_id"
-            class="block max-w-[240px] truncate font-mono text-xs text-muted"
-            :title="row.request_id"
-          >{{ row.request_id }}</span>
-          <span v-else class="text-sm text-dimmed">-</span>
+          <div v-if="requestIdEntries(row).length > 0" class="flex flex-col items-start gap-1">
+            <OpsCopyableId
+              v-for="entry in requestIdEntries(row)"
+              :key="entry.key"
+              :value="entry.value"
+              :prefix-badge="entry.prefixBadge"
+              :title-prefix="entry.titlePrefix"
+              :copied-message="t('admin.ops.errorLog.requestIdCopied')"
+              :test-id="entry.testId"
+            />
+          </div>
+          <span v-else class="text-sm text-dimmed">—</span>
         </template>
 
         <template #cell-upstream_request_id="{ row }">
-          <span
-            v-if="row.upstream_request_id"
-            class="block max-w-[240px] truncate font-mono text-xs text-muted"
-            :title="row.upstream_request_id"
-          >{{ row.upstream_request_id }}</span>
-          <span v-else class="text-sm text-dimmed">-</span>
+          <OpsCopyableId
+            :value="row.upstream_request_id"
+            tone="upstream"
+            :title-prefix="t('admin.ops.errorLog.upstreamRequestId')"
+            :copied-message="t('admin.ops.errorLog.upstreamRequestIdCopied')"
+            test-id="error-log-upstream-request-id"
+          />
         </template>
 
         <template #cell-user_agent="{ row }">
@@ -206,11 +229,18 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import IpGeoCell from '@/components/common/IpGeoCell.vue'
 import IpGeoBatchToolbar from '@/components/common/IpGeoBatchToolbar.vue'
+import OpsCopyableId from './OpsCopyableId.vue'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import type { Column } from '@/components/common/types'
 import { getSeverityClass, formatDateTime } from '../utils/opsFormatters'
 import { mapErrorCategory } from '@/utils/errorCategory'
-import { mapErrorSortKey, statusCodeBadgeClass } from '@/utils/errorBadges'
+import {
+  formatErrorCategoryLabel,
+  formatErrorMessageForStatus,
+  formatErrorStatusLabel,
+  mapErrorSortKey,
+  statusCodeBadgeClass,
+} from '@/utils/errorBadges'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 
 const { t } = useI18n()
@@ -251,6 +281,38 @@ function displayModel(log: OpsErrorLog): string {
   return String(log.model || '').trim()
 }
 
+interface RequestIdEntry {
+  key: 'request' | 'client'
+  value: string
+  prefixBadge?: string
+  titlePrefix: string
+  testId: string
+}
+
+function requestIdEntries(log: OpsErrorLog): RequestIdEntry[] {
+  const entries: RequestIdEntry[] = []
+  const reqId = String(log.request_id || '').trim()
+  const clientReqId = String(log.client_request_id || '').trim()
+  if (reqId) {
+    entries.push({
+      key: 'request',
+      value: reqId,
+      titlePrefix: t('admin.ops.errorLog.requestId'),
+      testId: 'error-log-request-id'
+    })
+  }
+  if (clientReqId && clientReqId !== reqId) {
+    entries.push({
+      key: 'client',
+      value: clientReqId,
+      prefixBadge: 'CLI',
+      titlePrefix: t('admin.ops.errorLog.clientRequestId'),
+      testId: 'error-log-client-request-id'
+    })
+  }
+  return entries
+}
+
 function formatRequestType(type: number | null | undefined): string {
   switch (type) {
     case 1: return t('admin.ops.errorLog.requestTypeSync')
@@ -258,6 +320,12 @@ function formatRequestType(type: number | null | undefined): string {
     case 3: return t('admin.ops.errorLog.requestTypeWs')
     default: return ''
   }
+}
+
+function formatDurationMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return ''
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(2)}s`
 }
 
 // 徽章配色对齐用量明细(UsageTable)的 bg-X-100/text-X-800 体系
@@ -321,6 +389,18 @@ function onSort(key: string, order: 'asc' | 'desc') {
 }
 
 const getStatusClass = statusCodeBadgeClass
+
+function formatStatusLabel(code?: number | null): string {
+  return formatErrorStatusLabel(code, t)
+}
+
+function formatCategoryLabel(row: OpsErrorLog): string {
+  return formatErrorCategoryLabel(row.status_code, mapErrorCategory(row.phase, row.type), t)
+}
+
+function displayMessage(row: OpsErrorLog): string {
+  return formatErrorMessageForStatus(row.status_code, formatSmartMessage(row.message), t)
+}
 
 function formatSmartMessage(msg: string): string {
   if (!msg) return ''

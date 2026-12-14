@@ -122,7 +122,7 @@ func (r *durableMediaHandlerRepo) PrepareMediaBillingIntent(_ context.Context, i
 	}
 	if job.Intent == nil {
 		if job.Status != service.MediaBillingSubmitted && job.Status != service.MediaBillingReady &&
-			!(job.Kind == service.MediaBillingKindGrokVideo && job.Status == service.MediaBillingReconciliation) {
+			(job.Kind != service.MediaBillingKindGrokVideo || job.Status != service.MediaBillingReconciliation) {
 			return nil, service.ErrUsageBillingRequestConflict
 		}
 		payload, _ := json.Marshal(intent)
@@ -171,7 +171,7 @@ func (r *durableMediaHandlerRepo) FailMediaBillingJob(_ context.Context, id stri
 		return &service.UsageBillingApplyResult{Applied: false, NewBalance: &balance}, nil
 	}
 	if job.Intent != nil || (job.Status != service.MediaBillingCreating && job.Status != service.MediaBillingSubmitted &&
-		!(job.Kind == service.MediaBillingKindGrokVideo && job.Status == service.MediaBillingReconciliation)) {
+		(job.Kind != service.MediaBillingKindGrokVideo || job.Status != service.MediaBillingReconciliation)) {
 		return nil, service.ErrUsageBillingRequestConflict
 	}
 	r.failCount++
@@ -770,7 +770,9 @@ func TestGrokAsyncImagePublishesOnlyAfterDurableSettlement(t *testing.T) {
 			c.Request.Header.Set("Content-Type", "application/json")
 			c.Set(string(middleware.ContextKeyAPIKey), f.key)
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: f.key.UserID})
-			taskContext, recorder, cancel := newAsyncImageContext(c, body, time.Minute, task.ID)
+			taskContext, recorder, cancel, err := newAsyncImageContext(c, body, time.Minute)
+			require.NoError(t, err)
+			taskContext.Request = taskContext.Request.WithContext(service.ContextWithAsyncImageTaskID(taskContext.Request.Context(), task.ID))
 			h := NewAsyncImageHandler(tasks, f.handlers[0])
 			h.run(task.ID, service.PlatformGrok, taskContext, recorder, cancel)
 

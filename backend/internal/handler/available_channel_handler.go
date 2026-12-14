@@ -46,24 +46,42 @@ func (h *AvailableChannelHandler) featureEnabled(c *gin.Context) bool {
 	return h.settingService.GetAvailableChannelsRuntime(c.Request.Context()).Enabled
 }
 
+// isSubsiteScope reports whether the request comes from an active subsite host
+// or an authenticated subsite-attributed user. Raw platform channel names and
+// descriptions are main-site-only and must never be exposed to subsite users.
+func (h *AvailableChannelHandler) isSubsiteScope(c *gin.Context, userID int64) bool {
+	ctx := c.Request.Context()
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
+		return true
+	}
+	if h != nil && h.apiKeyService != nil && userID > 0 {
+		if subsiteSvc := h.apiKeyService.SubsiteService(); subsiteSvc != nil {
+			subsiteID, err := subsiteSvc.GetUserSubsiteIDCached(ctx, userID)
+			if err != nil || (subsiteID != nil && *subsiteID > 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // userAvailableGroup 用户可见的分组概要（白名单字段）。
 //
 // 前端据此区分专属 vs 公开分组（IsExclusive）、订阅 vs 标准分组（SubscriptionType，
 // 订阅视觉加深），并展示默认倍率与高峰倍率规则；用户专属倍率前端走
 // /groups/rates，和 API 密钥页面保持一致。
 type userAvailableGroup struct {
-	ID                      int64   `json:"id"`
-	Name                    string  `json:"name"`
-	Platform                string  `json:"platform"`
-	SubscriptionType        string  `json:"subscription_type"`
-	RateMultiplier          float64 `json:"rate_multiplier"`
-	PeakRateEnabled         bool    `json:"peak_rate_enabled"`
-	PeakStart               string  `json:"peak_start"`
-	PeakEnd                 string  `json:"peak_end"`
-	PeakRateMultiplier      float64 `json:"peak_rate_multiplier"`
-	IsExclusive             bool    `json:"is_exclusive"`
-	IsSelfOperated          bool    `json:"is_self_operated,omitempty"`
-	SelfOperatedFundingMode *string `json:"self_operated_funding_mode,omitempty"`
+	ID                 int64   `json:"id"`
+	Name               string  `json:"name"`
+	Platform           string  `json:"platform"`
+	SubscriptionType   string  `json:"subscription_type"`
+	RateMultiplier     float64 `json:"rate_multiplier"`
+	PeakRateEnabled    bool    `json:"peak_rate_enabled"`
+	PeakStart          string  `json:"peak_start"`
+	PeakEnd            string  `json:"peak_end"`
+	PeakRateMultiplier float64 `json:"peak_rate_multiplier"`
+	IsExclusive        bool    `json:"is_exclusive"`
+	WalletMode         string  `json:"wallet_mode,omitempty"`
 }
 
 // userSupportedModelPricing 用户可见的定价字段白名单。
@@ -137,7 +155,7 @@ func (h *AvailableChannelHandler) List(c *gin.Context) {
 
 	// Feature 未启用时返回空数组（不暴露渠道信息）。检查放在认证之后，
 	// 保持与未开关前的 401 行为一致：未登录先 401，登录后再按开关决定。
-	if !h.featureEnabled(c) {
+	if !h.featureEnabled(c) || h.isSubsiteScope(c, subject.UserID) {
 		response.Success(c, []userAvailableChannel{})
 		return
 	}
@@ -266,19 +284,22 @@ func filterUserVisibleGroupsOverlay(
 		if overlaid.RateMultiplier > 0 {
 			rate = overlaid.RateMultiplier
 		}
+		walletMode := ""
+		if overlaid.IsSelfOperated() && overlaid.NormalizedSelfOperatedFundingMode() == service.SubsiteFundingModeBonusOnly {
+			walletMode = service.SubsiteFundingModeBonusOnly
+		}
 		visible = append(visible, userAvailableGroup{
-			ID:                      g.ID,
-			Name:                    name,
-			Platform:                g.Platform,
-			SubscriptionType:        g.SubscriptionType,
-			RateMultiplier:          rate,
-			PeakRateEnabled:         g.PeakRateEnabled,
-			PeakStart:               g.PeakStart,
-			PeakEnd:                 g.PeakEnd,
-			PeakRateMultiplier:      g.PeakRateMultiplier,
-			IsExclusive:             g.IsExclusive,
-			IsSelfOperated:          overlaid.SubsiteID != nil && *overlaid.SubsiteID > 0,
-			SelfOperatedFundingMode: overlaid.SelfOperatedFundingMode,
+			ID:                 g.ID,
+			Name:               name,
+			Platform:           g.Platform,
+			SubscriptionType:   g.SubscriptionType,
+			RateMultiplier:     rate,
+			PeakRateEnabled:    g.PeakRateEnabled,
+			PeakStart:          g.PeakStart,
+			PeakEnd:            g.PeakEnd,
+			PeakRateMultiplier: g.PeakRateMultiplier,
+			IsExclusive:        g.IsExclusive,
+			WalletMode:         walletMode,
 		})
 	}
 	return visible
@@ -298,6 +319,9 @@ func toUserSupportedModels(
 			if _, ok := allowedPlatforms[m.Platform]; !ok {
 				continue
 			}
+		}
+		if m.Platform == service.PlatformDeepseek && service.IsDeepSeekToolAlias(m.Name) {
+			continue
 		}
 		out = append(out, userSupportedModel{
 			Name:     m.Name,

@@ -1,7 +1,7 @@
 import type { Router } from 'vue-router'
+import { getActivePinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
-import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 import { getSetupStatus } from '@/api/setup'
 import { resolveCompletedSetupRedirectPath } from './setupRedirect'
@@ -9,10 +9,13 @@ import { applyDocumentTitle } from './documentTitle'
 import { isRestrictedInSimpleMode } from './simpleMode'
 import { isChunkLoadError, recoverFromChunkLoadError } from '@/utils/chunkLoadError'
 import { sanitizeRedirectPath } from '@/utils/url'
-import { ensureLocaleScopes, resolveRouteLocaleScopes } from '@/i18n/scopes'
+import { areLocaleScopesLoaded, ensureLocaleScopes, resolveRouteLocaleScopes } from '@/i18n/scopes'
+
+type AdminComplianceStoreFactory = typeof import('@/stores/adminCompliance').useAdminComplianceStore
 
 export function installNavigationGuards(router: Router, restoreAuth = true) {
 let authInitialized = false
+let adminComplianceStoreFactory: AdminComplianceStoreFactory | null = null
 
 // 初始化导航加载状态和预加载
 const navigationLoading = useNavigationLoadingState()
@@ -26,6 +29,7 @@ const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/wechat/callback',
   '/auth/wechat/payment/callback',
   '/auth/subsite-callback',
+  '/auth/handoff-callback',
 ]
 const BACKEND_MODE_PENDING_AUTH_PATHS = ['/register', '/email-verify']
 
@@ -50,6 +54,7 @@ router.beforeEach(async (to, _from, next) => {
   if (typeof window !== 'undefined') navigationLoading.startNavigation()
 
   const authStore = useAuthStore()
+  const appStore = useAppStore()
 
   // Restore auth state from localStorage on first navigation (page refresh)
   if (!authInitialized && restoreAuth) {
@@ -57,24 +62,203 @@ router.beforeEach(async (to, _from, next) => {
     authInitialized = true
   }
 
-  // Load route/role-scoped locale chunks on demand before resolving titles or mounting views.
+  let fetchedPublicSettingsInGuard = false
+
+  // Silently render 404 NotFound for main-site-only (and admin) routes on isolated
+  // tenant hosts BEFORE loading any scoped locale chunks or lazy route views so
+  // subsite visitors never get a redirect oracle or main-site copy.
+  if (to.meta.mainSiteOnly === true || to.meta.requiresAdmin === true) {
+    const buildHiddenTarget = () =>
+      router.hasRoute('NotFound')
+        ? {
+            name: 'NotFound',
+            params: { pathMatch: to.path.replace(/^\/+/, '').split('/') },
+            query: to.query,
+            hash: to.hash,
+            replace: true,
+          }
+        : authStore.isAuthenticated
+          ? '/dashboard'
+          : '/home'
+
+    if (authStore.isSubsiteUser) {
+      next(buildHiddenTarget())
+      return
+    }
+    if (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate) {
+      fetchedPublicSettingsInGuard = true
+      try {
+        await appStore.fetchPublicSettings()
+      } catch (error) {
+        console.warn('Failed to load public settings in route guard', error)
+      }
+    }
+    if (appStore.isSubsite || authStore.isSubsiteUser) {
+      next(buildHiddenTarget())
+      return
+    }
+  }
+
+  function hasFeatureGateMeta(meta: Record<string, unknown>): boolean {
+    return Boolean(
+      meta.requiresPayment ||
+      meta.requiresInvoice ||
+      meta.requiresRiskControl ||
+      meta.requiresCrypto ||
+      meta.requiresTeams ||
+      meta.requiresSubsite ||
+      meta.requiresAITools
+    )
+  }
+
+  // Only allow non-blocking background revalidation when HTML-injected settings are
+  // present AND every feature toggle required by the route is explicitly `true`.
+  // Strictly fail-closed: mainSiteOnly, requiresAdmin, missing or false flags always block.
+  function canUseInjectedFeatureFlagsWithoutBlocking(
+    target: typeof to,
+    tenantIsolated: boolean
+  ): boolean {
+    if (target.meta.mainSiteOnly === true || target.meta.requiresAdmin === true) {
+      return false
+    }
+    if (!appStore.publicSettingsLoaded || !appStore.publicSettingsNeedsRevalidate) {
+      return false
+    }
+    const settings = appStore.cachedPublicSettings
+    if (!settings) return false
+
+    if (target.path === '/model-plaza') {
+      if (settings.model_plaza_enabled !== true) return false
+      if (!authStore.isAuthenticated && settings.model_plaza_require_auth !== false) return false
+      return true
+    }
+
+    if (!hasFeatureGateMeta(target.meta as Record<string, unknown>)) {
+      return false
+    }
+    if (target.meta.requiresPayment && settings.payment_enabled !== true) return false
+    if (target.meta.requiresInvoice) {
+      if (tenantIsolated) return false
+      if (appStore.effectiveInvoiceEnabled !== undefined) {
+        if (appStore.effectiveInvoiceEnabled !== true) return false
+      } else if (settings.invoice_enabled !== true) {
+        return false
+      }
+    }
+    if (target.meta.requiresRiskControl && settings.risk_control_enabled !== true) return false
+    if (target.meta.requiresCrypto && settings.crypto_enabled !== true) return false
+    if (target.meta.requiresTeams && settings.teams_enabled !== true) return false
+    if (target.meta.requiresSubsite && settings.subsite_enabled !== true) return false
+    if (target.meta.requiresAITools && settings.ai_tools_enabled !== true) return false
+    return true
+  }
+
+  function triggerBackgroundPublicSettingsRevalidate(): void {
+    if (typeof appStore.revalidatePublicSettingsInBackground === 'function') {
+      appStore.revalidatePublicSettingsInBackground()
+      return
+    }
+    void Promise.resolve(appStore.fetchPublicSettings()).catch((error) => {
+      console.warn('Background public settings revalidation failed in route guard', error)
+    })
+  }
+
+  // Load route/role-scoped locale chunks on demand in parallel with public settings /
+  // admin compliance checks when applicable so first paint does not pay serial RTTs.
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
   const requiresAdmin = to.meta.requiresAdmin === true
-  const localeScopes = resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin)
-  if (localeScopes.length > 0) {
-    try {
-      await ensureLocaleScopes(localeScopes)
-    } catch (error) {
-      if (isChunkLoadError(error) && recoverFromChunkLoadError(to.fullPath)) {
-        next(false)
-        return
-      }
-      console.warn('Failed to load scoped locale messages in route guard', error)
+  const isTenantIsolated = appStore.isSubsite || authStore.isSubsiteUser
+  const localeScopes =
+    to.name === 'NotFound'
+      ? []
+      : resolveRouteLocaleScopes(to.path, authStore.isAuthenticated, authStore.isAdmin, isTenantIsolated)
+
+  const needsLocaleScopes = localeScopes.length > 0 && !areLocaleScopesLoaded(localeScopes)
+  const routeNeedsPublicSettingsCheck =
+    (!requiresAuth && to.path === '/model-plaza') ||
+    (requiresAuth &&
+      authStore.isAuthenticated &&
+      (!requiresAdmin || authStore.isAdmin) &&
+      !(requiresAdmin && authStore.isAdminObserver && to.path !== '/admin/usage') &&
+      hasFeatureGateMeta(to.meta as Record<string, unknown>))
+  const publicSettingsOutdated = !appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate
+
+  let shouldBlockOnPublicSettings = false
+  if (routeNeedsPublicSettingsCheck && publicSettingsOutdated && !fetchedPublicSettingsInGuard) {
+    if (canUseInjectedFeatureFlagsWithoutBlocking(to, isTenantIsolated)) {
+      triggerBackgroundPublicSettingsRevalidate()
+    } else {
+      shouldBlockOnPublicSettings = true
+    }
+  }
+
+  const cachedComplianceState = getActivePinia()?.state.value?.adminCompliance as
+    | { initialized?: boolean }
+    | undefined
+  const shouldFetchAdminCompliance =
+    requiresAuth &&
+    authStore.isAuthenticated &&
+    requiresAdmin &&
+    authStore.isAdmin &&
+    !authStore.isAdminObserver &&
+    !cachedComplianceState?.initialized
+
+  let localeChunkRecovered = false
+  const parallelTasks: Promise<void>[] = []
+
+  if (needsLocaleScopes) {
+    parallelTasks.push(
+      ensureLocaleScopes(localeScopes).catch((error) => {
+        if (isChunkLoadError(error) && recoverFromChunkLoadError(to.fullPath)) {
+          localeChunkRecovered = true
+          return
+        }
+        console.warn('Failed to load scoped locale messages in route guard', error)
+      })
+    )
+  }
+
+  if (shouldBlockOnPublicSettings) {
+    parallelTasks.push(
+      Promise.resolve(appStore.fetchPublicSettings())
+        .then(() => undefined)
+        .catch((error) => {
+          console.warn('Failed to load public settings in route guard', error)
+        })
+    )
+  }
+
+  if (shouldFetchAdminCompliance) {
+    parallelTasks.push(
+      (async () => {
+        if (!adminComplianceStoreFactory) {
+          const mod = await import('@/stores/adminCompliance')
+          adminComplianceStoreFactory = mod.useAdminComplianceStore
+        }
+        const adminComplianceStore = adminComplianceStoreFactory()
+        if (!adminComplianceStore.initialized) {
+          try {
+            await adminComplianceStore.fetchStatus()
+          } catch (error) {
+            const err = error as { status?: number; code?: string; metadata?: Record<string, string> }
+            if (err.status === 423 && err.code === 'ADMIN_COMPLIANCE_ACK_REQUIRED') {
+              adminComplianceStore.requireAcknowledgement(err.metadata)
+            }
+          }
+        }
+      })()
+    )
+  }
+
+  if (parallelTasks.length > 0) {
+    await Promise.all(parallelTasks)
+    if (localeChunkRecovered) {
+      next(false)
+      return
     }
   }
 
   // Set page title
-  const appStore = useAppStore()
   applyDocumentTitle(to)
 
   if (to.path === '/setup') {
@@ -114,13 +298,6 @@ router.beforeEach(async (to, _from, next) => {
     }
     // Model Plaza:公开路由但受「启用开关 + 可选强制登录」双重控制(后端同口径 fail-closed)
     if (to.path === '/model-plaza') {
-      if (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate) {
-        try {
-          await appStore.fetchPublicSettings()
-        } catch (error) {
-          console.warn('Failed to load public settings in route guard', error)
-        }
-      }
       const plazaSettings = appStore.cachedPublicSettings
       // 仅在设置成功加载且明确为 false 时拦截(瞬时加载失败视为未知,由后端 404 兜底)
       if (appStore.publicSettingsLoaded && plazaSettings?.model_plaza_enabled === false) {
@@ -143,8 +320,8 @@ router.beforeEach(async (to, _from, next) => {
         return
       }
     }
-    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup)
-    if (appStore.backendModeEnabled && !authStore.isAuthenticated) {
+    // Backend mode: block public pages for unauthenticated users (except login, key-usage, setup, NotFound)
+    if (appStore.backendModeEnabled && !authStore.isAuthenticated && to.name !== 'NotFound') {
       const isAllowed = isBackendModePublicRouteAllowed(to.path, authStore.hasPendingAuthSession)
       if (!isAllowed) {
         next('/login')
@@ -177,39 +354,6 @@ router.beforeEach(async (to, _from, next) => {
     return
   }
 
-  if (requiresAdmin && authStore.isAdmin && !authStore.isAdminObserver) {
-    const adminComplianceStore = useAdminComplianceStore()
-    if (!adminComplianceStore.initialized) {
-      try {
-        await adminComplianceStore.fetchStatus()
-      } catch (error) {
-        const err = error as { status?: number; code?: string; metadata?: Record<string, string> }
-        if (err.status === 423 && err.code === 'ADMIN_COMPLIANCE_ACK_REQUIRED') {
-          adminComplianceStore.requireAcknowledgement(err.metadata)
-        }
-      }
-    }
-  }
-
-
-  // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
-  // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
-  // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  //
-  // 注入的 window.__APP_CONFIG__ 只是一个实例渲染的旧快照，必须等它被
-  // /api/v1/settings/public 校准后才能用于拦截判定——否则另一个实例已开启的
-  // crypto_enabled 会被旧注入值永久拦在 /deposit 之外。
-  if (
-    (to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresCrypto || to.meta.requiresTeams) &&
-    (!appStore.publicSettingsLoaded || appStore.publicSettingsNeedsRevalidate)
-  ) {
-    try {
-      await appStore.fetchPublicSettings()
-    } catch (error) {
-      console.warn('Failed to load public settings in route guard', error)
-    }
-  }
-
   // Only an explicit value from successfully loaded settings can disable a route.
   // A transient settings failure is unknown state, not a confirmed feature toggle.
   if (
@@ -218,6 +362,20 @@ router.beforeEach(async (to, _from, next) => {
     appStore.cachedPublicSettings?.payment_enabled === false
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  // Invoicing ships disabled: without an explicit `true` the invoice review page is
+  // unreachable by direct URL. Payment is already confirmed on here (checked above), so
+  // the order list is a safe landing page that cannot bounce back into this route.
+  if (
+    to.meta.requiresInvoice &&
+    appStore.publicSettingsLoaded &&
+    (appStore.effectiveInvoiceEnabled !== undefined
+      ? appStore.effectiveInvoiceEnabled !== true
+      : appStore.cachedPublicSettings?.invoice_enabled !== true || isTenantIsolated)
+  ) {
+    next(authStore.isAdmin ? '/admin/orders' : '/dashboard')
     return
   }
 
@@ -245,6 +403,24 @@ router.beforeEach(async (to, _from, next) => {
     to.meta.requiresTeams &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.teams_enabled === false
+  ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  if (
+    to.meta.requiresSubsite &&
+    appStore.publicSettingsLoaded &&
+    appStore.cachedPublicSettings?.subsite_enabled !== true
+  ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  if (
+    to.meta.requiresAITools &&
+    appStore.publicSettingsLoaded &&
+    appStore.cachedPublicSettings?.ai_tools_enabled === false
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return
@@ -288,6 +464,7 @@ router.afterEach(() => {
  */
 router.onError((error) => {
   if (typeof window === 'undefined') return
+  navigationLoading.endNavigation()
   if (!isChunkLoadError(error)) {
     console.error('Router error:', error)
     return

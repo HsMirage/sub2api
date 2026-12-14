@@ -22,6 +22,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		FrozenBalance:              u.FrozenBalance,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
+		BalanceDisabled:            u.BalanceDisabled,
 		AllowedGroups:              u.AllowedGroups,
 		LastActiveAt:               u.LastActiveAt,
 		CreatedAt:                  u.CreatedAt,
@@ -217,11 +218,22 @@ func GroupFromServiceShallow(g *service.Group) *Group {
 	return &out
 }
 
+// GroupFromServiceForUser converts a service Group to a white-label clean user-facing DTO
+// (never emitting internal is_self_operated / self_operated_funding_mode fields).
+func GroupFromServiceForUser(g *service.Group) *Group {
+	return GroupFromServiceShallow(g)
+}
+
 func GroupFromService(g *service.Group) *Group {
 	if g == nil {
 		return nil
 	}
-	return GroupFromServiceShallow(g)
+	out := GroupFromServiceShallow(g)
+	if g.SubsiteID != nil && *g.SubsiteID > 0 {
+		out.IsSelfOperated = true
+		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	}
+	return out
 }
 
 // ApplyGroupSignals copies the viewer-specific display hints onto a group DTO.
@@ -257,6 +269,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 	}
 	out := &AdminGroup{
 		Group:                           groupFromServiceBase(g),
+		SubsiteOnly:                     g.SubsiteOnly,
 		FallbackGroupID:                 g.FallbackGroupID,
 		FallbackGroupIDOnInvalidRequest: g.FallbackGroupIDOnInvalidRequest,
 		RequireOAuthOnly:                g.RequireOAuthOnly,
@@ -287,6 +300,10 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		ActiveAccountCount:              g.ActiveAccountCount,
 		RateLimitedAccountCount:         g.RateLimitedAccountCount,
 		SortOrder:                       g.SortOrder,
+	}
+	if g.SubsiteID != nil && *g.SubsiteID > 0 {
+		out.IsSelfOperated = true
+		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
 	}
 	if len(g.AccountGroups) > 0 {
 		out.AccountGroups = make([]AccountGroup, 0, len(g.AccountGroups))
@@ -352,9 +369,8 @@ func groupFromServiceBase(g *service.Group) Group {
 		CreatedAt:                      g.CreatedAt,
 		UpdatedAt:                      g.UpdatedAt,
 	}
-	if g.SubsiteID != nil && *g.SubsiteID > 0 {
-		out.IsSelfOperated = true
-		out.SelfOperatedFundingMode = g.SelfOperatedFundingMode
+	if g.IsSelfOperated() && g.NormalizedSelfOperatedFundingMode() == service.SubsiteFundingModeBonusOnly {
+		out.WalletMode = service.SubsiteFundingModeBonusOnly
 	}
 	return out
 }
@@ -754,6 +770,27 @@ func RedeemCodeFromService(rc *service.RedeemCode) *RedeemCode {
 	return &out
 }
 
+// ApplyRedeemInvoiceEnrichment attaches main-site invoice eligibility, CNY face value,
+// and active invoice summary onto a user-facing RedeemCode DTO.
+func ApplyRedeemInvoiceEnrichment(out *RedeemCode, enrichment service.RedeemInvoiceEnrichment) {
+	if out == nil {
+		return
+	}
+	if enrichment.Invoice != nil {
+		copied := *enrichment.Invoice
+		out.Invoice = &copied
+	} else {
+		out.Invoice = nil
+	}
+	out.InvoiceEligible = enrichment.InvoiceEligible
+	if enrichment.InvoiceAmountCNY != nil {
+		amt := *enrichment.InvoiceAmountCNY
+		out.InvoiceAmountCNY = &amt
+	} else {
+		out.InvoiceAmountCNY = nil
+	}
+}
+
 // RedeemCodeFromServiceAdmin converts a service RedeemCode to DTO for admin users.
 // It includes notes - user-facing endpoints must not use this.
 func RedeemCodeFromServiceAdmin(rc *service.RedeemCode) *AdminRedeemCode {
@@ -826,9 +863,13 @@ func redeemCodeFromServiceBase(rc *service.RedeemCode) RedeemCode {
 	}
 
 	// For admin_balance/admin_concurrency types, include notes so users can see
-	// why they were charged or credited by admin. crypto_revoke rows use notes as
-	// the human-readable reversal reason in the user's own balance history.
-	if (rc.Type == service.RedeemTypeCryptoRevoke || rc.Type == "admin_balance" || rc.Type == "admin_concurrency") && rc.Notes != "" {
+	// why they were charged or credited by admin. crypto_revoke and invoice fee rows
+	// use notes as the human-readable reason in the user's own balance history.
+	if (rc.Type == service.RedeemTypeCryptoRevoke ||
+		rc.Type == service.RedeemTypeInvoiceFee ||
+		rc.Type == service.RedeemTypeInvoiceFeeRefund ||
+		rc.Type == "admin_balance" ||
+		rc.Type == "admin_concurrency") && rc.Notes != "" {
 		out.Notes = &rc.Notes
 	}
 
@@ -1042,6 +1083,10 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 		BillingTier:             l.BillingTier,
 		AccountRateMultiplier:   l.AccountRateMultiplier,
 		AccountStatsCost:        l.AccountStatsCost,
+		DiagFlags:               l.DiagFlags,
+		UpstreamStatusCode:      l.UpstreamStatusCode,
+		FailoverAttempts:        l.FailoverAttempts,
+		StopReason:              l.StopReason,
 		IPAddress:               l.IPAddress,
 		Account:                 AccountSummaryFromService(l.Account),
 	}

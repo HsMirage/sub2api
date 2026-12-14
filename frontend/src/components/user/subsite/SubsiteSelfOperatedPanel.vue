@@ -21,6 +21,24 @@
           data-testid="self-operated-subtab-accounts"
           @click="switchSubtab('accounts')"
         />
+        <UButton
+          size="sm"
+          :color="activeSubtab === 'channels' ? 'primary' : 'neutral'"
+          :variant="activeSubtab === 'channels' ? 'solid' : 'outline'"
+          icon="i-lucide-sliders-horizontal"
+          :label="t('subsiteAdmin.selfOperated.subtabs.channels')"
+          data-testid="self-operated-subtab-channels"
+          @click="switchSubtab('channels')"
+        />
+        <UButton
+          size="sm"
+          :color="activeSubtab === 'monitor' ? 'primary' : 'neutral'"
+          :variant="activeSubtab === 'monitor' ? 'solid' : 'outline'"
+          icon="i-lucide-activity"
+          :label="t('subsiteAdmin.selfOperated.subtabs.monitor')"
+          data-testid="self-operated-subtab-monitor"
+          @click="switchSubtab('monitor')"
+        />
       </div>
     </div>
 
@@ -36,15 +54,29 @@
               {{ t('subsiteAdmin.selfOperated.groups.description') }}
             </p>
           </div>
-          <UButton
-            color="primary"
-            icon="i-lucide-plus"
-            class="w-full shrink-0 justify-center sm:w-auto"
-            :disabled="readOnly"
-            :label="t('subsiteAdmin.selfOperated.groups.createButton')"
-            data-testid="open-create-self-operated-group-btn"
-            @click="openCreateGroupDialog"
-          />
+          <div class="flex shrink-0 items-center gap-2">
+            <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-refresh-cw"
+              square
+              :loading="groupsLoading"
+              :disabled="groupsLoading"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              data-testid="refresh-self-operated-groups-btn"
+              @click="() => loadGroups()"
+            />
+            <UButton
+              color="primary"
+              icon="i-lucide-plus"
+              class="w-full shrink-0 justify-center sm:w-auto"
+              :disabled="readOnly"
+              :label="t('subsiteAdmin.selfOperated.groups.createButton')"
+              data-testid="open-create-self-operated-group-btn"
+              @click="openCreateGroupDialog"
+            />
+          </div>
         </div>
 
         <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
@@ -76,17 +108,97 @@
         </div>
       </div>
 
+      <div class="px-4 pt-3 sm:px-5">
+        <SubsiteBatchBar
+          v-if="!readOnly"
+          :count="groupSelection.selectedCount.value"
+          @clear="groupSelection.clear"
+        >
+          <UButton
+            size="xs"
+            color="success"
+            variant="subtle"
+            icon="i-lucide-check-circle-2"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.enable')"
+            data-testid="self-operated-groups-batch-enable"
+            @click="requestGroupBatch('enable')"
+          />
+          <UButton
+            size="xs"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-pause-circle"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.disable')"
+            data-testid="self-operated-groups-batch-disable"
+            @click="requestGroupBatch('disable')"
+          />
+          <UButton
+            size="xs"
+            color="primary"
+            variant="subtle"
+            icon="i-lucide-arrow-left-right"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.selfOperated.groups.fundingModes.bonus_only')"
+            data-testid="self-operated-groups-batch-bonus"
+            @click="requestGroupBatch('funding_mode', 'bonus_only')"
+          />
+          <UButton
+            size="xs"
+            color="primary"
+            variant="outline"
+            icon="i-lucide-arrow-left-right"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.selfOperated.groups.fundingModes.balance_only')"
+            data-testid="self-operated-groups-batch-balance"
+            @click="requestGroupBatch('funding_mode', 'balance_only')"
+          />
+          <UButton
+            size="xs"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-trash-2"
+            :loading="batchRunning"
+            :label="t('subsiteAdmin.batch.delete')"
+            data-testid="self-operated-groups-batch-delete"
+            @click="requestGroupBatch('delete')"
+          />
+        </SubsiteBatchBar>
+      </div>
+
       <div class="max-md:bg-elevated/35 max-md:p-3">
         <DataTable
           :columns="groupColumns"
           :data="groups"
           :loading="groupsLoading"
+          :selectable="!readOnly"
+          :selected-keys="groupSelection.selectedIds.value"
           row-key="id"
+          @update:selected-keys="(keys) => groupSelection.setSelectedIds(keys.map(Number))"
         >
           <template #cell-name="{ row }">
             <div class="min-w-0 whitespace-normal break-words">
               <div class="flex flex-wrap items-center gap-1.5 font-medium text-highlighted">
                 <span>{{ row.name }}</span>
+                <button
+                  type="button"
+                  class="inline-flex items-center rounded p-0.5 text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.name')"
+                  :data-testid="`copy-self-operated-group-name-${row.id}`"
+                  @click.stop="copyValue(row.name)"
+                >
+                  <Icon name="copy" size="xs" />
+                </button>
+                <button
+                  type="button"
+                  class="rounded bg-elevated px-1.5 py-0.5 text-[11px] font-normal tabular-nums text-muted hover:text-primary"
+                  :title="t('subsiteAdmin.copy.id')"
+                  :data-testid="`copy-self-operated-group-id-${row.id}`"
+                  @click.stop="copyValue(String(row.id))"
+                >
+                  #{{ row.id }}
+                </button>
                 <UBadge v-if="row.is_exclusive" color="warning" variant="subtle" size="xs">
                   {{ t('availableChannels.exclusive') }}
                 </UBadge>
@@ -149,6 +261,41 @@
             </div>
           </template>
 
+          <template #cell-concurrency="{ row }">
+            <div
+              class="flex items-center gap-1.5 whitespace-nowrap"
+              :data-testid="`self-operated-group-concurrency-${row.id}`"
+            >
+              <template v-if="typeof row.current_concurrency === 'number'">
+                <UBadge
+                  :color="row.current_concurrency > 0 ? 'primary' : 'neutral'"
+                  variant="subtle"
+                  size="sm"
+                  class="gap-1.5 font-mono tabular-nums"
+                  :title="t('subsiteAdmin.selfOperated.groups.concurrencyCapacityHint', {
+                    current: row.current_concurrency,
+                    max: row.max_concurrency ?? 0,
+                  })"
+                >
+                  <span
+                    class="size-1.5 shrink-0 rounded-full"
+                    :class="row.current_concurrency > 0 ? 'bg-primary animate-pulse motion-reduce:animate-none' : 'bg-muted/60'"
+                    aria-hidden="true"
+                  />
+                  <span>{{ row.current_concurrency }}</span>
+                  <span v-if="typeof row.max_concurrency === 'number' && row.max_concurrency > 0" class="text-muted">
+                    / {{ row.max_concurrency }}
+                  </span>
+                </UBadge>
+              </template>
+              <span
+                v-else
+                class="text-xs text-dimmed"
+                :title="t('subsiteAdmin.selfOperated.groups.concurrencyUnavailable')"
+              >--</span>
+            </div>
+          </template>
+
           <template #cell-status="{ row }">
             <div class="flex items-center gap-2">
               <USwitch
@@ -175,6 +322,25 @@
                 :label="t('subsiteAdmin.selfOperated.groups.bindAccountsButton')"
                 :data-testid="`bind-self-operated-group-accounts-${row.id}`"
                 @click="openBindAccountsDialog(row)"
+              />
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-list-ordered"
+                :disabled="readOnly || (row.account_count ?? 0) === 0"
+                :title="t('subsiteAdmin.selfOperated.groups.autoPriorityHint')"
+                :label="t('subsiteAdmin.selfOperated.groups.autoPriorityButton')"
+                :data-testid="`auto-priority-self-operated-group-${row.id}`"
+                @click="openAutoPriorityDialog(row)"
+              />
+              <AdminRowAction
+                :label="t('subsiteAdmin.selfOperated.groups.duplicate')"
+                icon="copy"
+                tone="neutral"
+                :disabled="readOnly || duplicatingGroupIds.has(row.id)"
+                :data-testid="`duplicate-self-operated-group-${row.id}`"
+                @click="handleDuplicateGroup(row)"
               />
               <AdminRowAction
                 :label="t('common.edit')"
@@ -212,181 +378,94 @@
     </div>
 
     <!-- ==================== SUBTAB B: SELF-OPERATED UPSTREAM ACCOUNTS ==================== -->
-    <div v-else class="surface-card overflow-hidden">
-      <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 class="text-base font-semibold text-highlighted">
-              {{ t('subsiteAdmin.selfOperated.accounts.title') }}
-            </h2>
-            <p class="mt-1 text-xs leading-5 text-muted">
-              {{ t('subsiteAdmin.selfOperated.accounts.description') }}
+    <SubsiteSelfOperatedAccountsTab
+      v-else-if="activeSubtab === 'accounts'"
+      ref="accountsTabRef"
+      :read-only="readOnly"
+      :groups="groups"
+      :groups-total="groupsTotal"
+      @accounts-mutated="handleAccountsMutated"
+    />
+
+    <!-- ==================== SUBTAB C: SELF-OPERATED CHANNEL PRICING ==================== -->
+    <div v-else-if="activeSubtab === 'channels'" class="surface-card overflow-hidden p-4 sm:p-5">
+      <div class="mb-4">
+        <h2 class="text-base font-semibold text-highlighted">
+          {{ t('subsiteAdmin.selfOperated.channels.title') }}
+        </h2>
+        <p class="mt-1 text-xs leading-5 text-muted">
+          {{ t('subsiteAdmin.selfOperated.channels.description') }}
+        </p>
+      </div>
+      <ChannelManagementPanel
+        ref="channelsPanelRef"
+        :adapter="subsiteChannelsAdapter"
+        :embedded="true"
+        :read-only="readOnly"
+      />
+    </div>
+
+    <!-- ==================== SUBTAB D: SELF-OPERATED CHANNEL MONITOR ==================== -->
+    <div v-else-if="activeSubtab === 'monitor'" class="surface-card overflow-hidden p-4 sm:p-5">
+      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div>
+          <h2 class="text-base font-semibold text-highlighted">
+            {{ t('subsiteAdmin.selfOperated.monitor.title') }}
+          </h2>
+          <p class="mt-1 text-xs leading-5 text-muted">
+            {{ t('subsiteAdmin.selfOperated.monitor.description') }}
+          </p>
+        </div>
+        <div
+          class="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-default bg-elevated/50 px-3.5 py-2.5 sm:justify-start"
+          data-testid="self-operated-monitor-customer-visible-card"
+        >
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-highlighted">
+              {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel') }}
+            </div>
+            <p class="text-[11px] leading-4 text-muted">
+              {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleHint') }}
             </p>
           </div>
-          <UButton
-            color="primary"
-            icon="i-lucide-plus"
-            class="w-full shrink-0 justify-center sm:w-auto"
-            :disabled="readOnly"
-            :label="t('subsiteAdmin.selfOperated.accounts.createButton')"
-            data-testid="open-create-self-operated-account-btn"
-            @click="openCreateAccountDialog"
+          <USwitch
+            :model-value="showSelfOperatedMonitorToCustomers"
+            :disabled="readOnly || savingMonitorCustomerVisibility"
+            :aria-label="t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel')"
+            data-testid="self-operated-monitor-customer-visible-switch"
+            @update:model-value="toggleMonitorCustomerVisibility"
           />
         </div>
-
-        <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <SearchInput
-            v-model="accountsQuery.search"
-            class="min-w-0 flex-1"
-            :placeholder="t('subsiteAdmin.selfOperated.accounts.searchPlaceholder')"
-            data-testid="self-operated-accounts-search"
-            @update:model-value="handleAccountsSearch"
-          />
-          <div class="grid grid-cols-2 gap-2 sm:contents">
-            <div class="w-full sm:w-40">
-              <Select
-                v-model="accountsQuery.platform"
-                :options="platformFilterOptions"
-                :searchable="false"
-                @update:model-value="handleAccountsFilter"
-              />
-            </div>
-            <div class="w-full sm:w-40">
-              <Select
-                v-model="accountsQuery.type"
-                :options="accountTypeFilterOptions"
-                :searchable="false"
-                @update:model-value="handleAccountsFilter"
-              />
-            </div>
-            <div class="col-span-2 w-full sm:col-span-1 sm:w-36">
-              <Select
-                v-model="accountsQuery.status"
-                :options="statusFilterOptions"
-                :searchable="false"
-                @update:model-value="handleAccountsFilter"
-              />
-            </div>
-          </div>
-        </div>
       </div>
-
-      <div class="max-md:bg-elevated/35 max-md:p-3">
-        <DataTable
-          :columns="accountColumns"
-          :data="accounts"
-          :loading="accountsLoading"
-          row-key="id"
-        >
-          <template #cell-name="{ row }">
-            <div class="min-w-0 whitespace-normal break-words">
-              <div class="font-medium text-highlighted wrap-anywhere">{{ row.name }}</div>
-              <p v-if="row.notes" class="mt-0.5 text-xs text-muted">{{ row.notes }}</p>
-              <p v-if="row.error_message" class="mt-0.5 text-xs text-error">{{ row.error_message }}</p>
-            </div>
-          </template>
-
-          <template #cell-platform_type="{ row }">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <PlatformTypeBadge :platform="toGroupPlatform(row.platform)" />
-              <UBadge color="neutral" variant="outline" size="xs">
-                {{ accountTypeLabel(row.type) }}
-              </UBadge>
-            </div>
-          </template>
-
-          <template #cell-concurrency="{ row }">
-            <span class="text-xs tabular-nums text-highlighted">
-              {{ row.concurrency ?? 0 }} / P{{ row.priority ?? 0 }}
-            </span>
-          </template>
-
-          <template #cell-groups="{ row }">
-            <span class="text-xs tabular-nums text-muted">
-              {{ Array.isArray(row.group_ids) ? row.group_ids.length : 0 }}
-            </span>
-          </template>
-
-          <template #cell-status="{ row }">
-            <div class="flex items-center gap-2">
-              <USwitch
-                :model-value="row.status === 'active'"
-                size="sm"
-                :disabled="readOnly"
-                :data-testid="`toggle-self-operated-account-status-${row.id}`"
-                @update:model-value="(val: boolean) => handleToggleAccountStatus(row, val)"
-              />
-              <span class="text-xs text-muted">
-                {{ row.status === 'active' ? t('subsiteAdmin.selfOperated.accounts.statusActive') : t('subsiteAdmin.selfOperated.accounts.statusDisabled') }}
-              </span>
-            </div>
-          </template>
-
-          <template #cell-schedulable="{ row }">
-            <div class="flex items-center gap-2">
-              <USwitch
-                :model-value="Boolean(row.schedulable)"
-                size="sm"
-                :disabled="readOnly"
-                :data-testid="`toggle-self-operated-account-schedulable-${row.id}`"
-                @update:model-value="(val: boolean) => handleToggleAccountSchedulable(row, val)"
-              />
-              <span class="text-xs text-muted">
-                {{ row.schedulable ? t('subsiteAdmin.selfOperated.accounts.schedulableOn') : t('subsiteAdmin.selfOperated.accounts.schedulableOff') }}
-              </span>
-            </div>
-          </template>
-
-          <template #cell-actions="{ row }">
-            <div class="flex items-center justify-end gap-1">
-              <AdminRowAction
-                :label="t('common.edit')"
-                icon="edit"
-                tone="primary"
-                :disabled="readOnly"
-                :data-testid="`edit-self-operated-account-${row.id}`"
-                @click="openEditAccountDialog(row)"
-              />
-              <AdminRowAction
-                :label="t('common.delete')"
-                icon="trash"
-                tone="danger"
-                :disabled="readOnly"
-                :data-testid="`delete-self-operated-account-${row.id}`"
-                @click="pendingDeleteAccount = row"
-              />
-            </div>
-          </template>
-
-          <template #empty>
-            <EmptyState icon="i-lucide-server" :title="t('subsiteAdmin.selfOperated.accounts.empty')" />
-          </template>
-        </DataTable>
-      </div>
-
-      <Pagination
-        v-if="accountsTotal > 0"
-        :page="accountsQuery.page"
-        :total="accountsTotal"
-        :page-size="accountsQuery.page_size"
-        @update:page="handleAccountsPageChange"
-        @update:pageSize="handleAccountsPageSizeChange"
+      <MonitorDashboardPanel
+        ref="monitorPanelRef"
+        scope="subsite"
+        :show-throughput="true"
+        :show-user-ranking="true"
+        :show-error-details="true"
+        :sync-route-query="false"
+        :show-header="false"
+        :embedded="true"
+        :empty-no-groups-title="t('subsiteAdmin.selfOperated.monitor.emptyNoGroupsTitle')"
+        :empty-no-groups-description="t('subsiteAdmin.selfOperated.monitor.emptyNoGroupsDescription')"
+        :empty-no-groups-action-label="t('subsiteAdmin.selfOperated.monitor.emptyNoGroupsAction')"
+        @empty-action="switchSubtab('groups')"
       />
     </div>
 
     <!-- ==================== DIALOG: CREATE / EDIT SELF-OPERATED GROUP ==================== -->
     <BaseDialog
       :show="groupDialogOpen"
-      width="normal"
+      width="wide"
       :title="editingGroup ? t('subsiteAdmin.selfOperated.groups.editTitle') : t('subsiteAdmin.selfOperated.groups.createTitle')"
       @close="groupDialogOpen = false"
     >
       <form id="self-operated-group-form" class="space-y-4" @submit.prevent="handleSaveGroup">
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.nameLabel')" required>
           <UInput
-            v-model.trim="groupForm.name"
+            v-model="groupForm.name"
             class="w-full"
-            maxlength="80"
+            maxlength="100"
             :placeholder="t('subsiteAdmin.selfOperated.groups.namePlaceholder')"
             data-testid="self-operated-group-name-input"
           />
@@ -403,14 +482,16 @@
           </UFormField>
           <UFormField :label="t('subsiteAdmin.selfOperated.groups.rateLabel')" required>
             <UInput
-              v-model.number="groupForm.rate_multiplier"
-              type="number"
-              min="0.01"
-              step="any"
+              v-model="groupForm.rate_multiplier_input"
+              type="text"
+              inputmode="decimal"
               class="w-full"
               :placeholder="t('subsiteAdmin.selfOperated.groups.ratePlaceholder')"
               data-testid="self-operated-group-rate-input"
             />
+            <p v-if="groupRateError" class="mt-1.5 text-xs text-error" data-testid="self-operated-group-rate-error">
+              {{ groupRateError }}
+            </p>
           </UFormField>
         </div>
 
@@ -432,10 +513,11 @@
 
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.descriptionLabel')">
           <UTextarea
-            v-model.trim="groupForm.description"
+            v-model="groupForm.description"
             :rows="2"
             class="w-full"
-            maxlength="300"
+            maxlength="500"
+            data-testid="self-operated-group-description-input"
             :placeholder="t('subsiteAdmin.selfOperated.groups.descriptionPlaceholder')"
           />
         </UFormField>
@@ -451,6 +533,57 @@
             <UInput v-model="groupForm.monthly_limit_usd" type="number" min="0" step="any" class="w-full" placeholder="—" />
           </UFormField>
         </div>
+
+        <div class="rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+          <UCheckbox
+            v-model="groupForm.long_context_pricing_enabled"
+            data-testid="self-operated-group-long-context-checkbox"
+          >
+            <template #label>
+              <span>
+                <span class="block text-sm font-medium text-default">
+                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingLabel') }}
+                </span>
+                <span class="block text-xs text-muted">
+                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingHint') }}
+                </span>
+              </span>
+            </template>
+          </UCheckbox>
+        </div>
+
+        <SubsiteGroupMediaPricingSection
+          v-model="groupForm.media_pricing"
+          :platform="groupForm.platform"
+        />
+
+        <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <p class="text-xs font-medium text-highlighted">
+              {{
+                isDomesticChannelPlatform(groupForm.platform)
+                  ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintTitle')
+                  : t('subsiteAdmin.selfOperated.groups.timePricingHintTitle')
+              }}
+            </p>
+            <p class="text-xs text-muted">
+              {{
+                isDomesticChannelPlatform(groupForm.platform)
+                  ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintDesc')
+                  : t('subsiteAdmin.selfOperated.groups.timePricingHintDesc')
+              }}
+            </p>
+          </div>
+          <UButton
+            size="xs"
+            color="primary"
+            variant="soft"
+            icon="i-lucide-clock-3"
+            :label="t('subsiteAdmin.selfOperated.groups.gotoChannelsButton')"
+            data-testid="group-modal-goto-channels-btn"
+            @click="goToChannelsFromGroupModal"
+          />
+        </div>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -460,6 +593,7 @@
             form="self-operated-group-form"
             color="primary"
             :loading="savingGroup"
+            :disabled="savingGroup || Boolean(groupRateError)"
             :label="t('common.save')"
             data-testid="self-operated-group-save-btn"
           />
@@ -472,7 +606,7 @@
       :show="Boolean(bindingGroup)"
       width="normal"
       :title="bindingGroup ? t('subsiteAdmin.selfOperated.groups.bindAccountsTitle', { name: bindingGroup.name }) : ''"
-      @close="bindingGroup = null"
+      @close="closeBindAccountsDialog"
     >
       <div v-if="bindingGroup" class="space-y-4">
         <UAlert
@@ -481,19 +615,88 @@
           icon="i-lucide-info"
           :description="t('subsiteAdmin.selfOperated.groups.bindAccountsHint', { platform: bindingGroup.platform })"
         />
+        <UAlert
+          v-if="selectedLossRiskCount > 0"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          data-testid="bind-accounts-loss-summary"
+          :description="t('subsiteAdmin.selfOperated.groups.bindLossSummaryWarning', {
+            count: selectedLossRiskCount,
+            rate: formatMultiplier(bindingGroup.rate_multiplier ?? 1),
+          })"
+        />
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <UBadge
+              color="primary"
+              variant="subtle"
+              size="sm"
+              data-testid="bind-group-rate-badge"
+            >
+              {{ t('subsiteAdmin.selfOperated.groups.groupRateBadge', { rate: formatMultiplier(bindingGroup.rate_multiplier ?? 1) }) }}
+            </UBadge>
+            <span class="text-xs tabular-nums text-muted">
+              {{ t('subsiteAdmin.selfOperated.groups.bindSelectedCount', {
+                count: selectedBindAccountIds.length,
+                total: bindableAccounts.length,
+              }) }}
+            </span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="outline"
+              :disabled="filteredBindableAccounts.length === 0"
+              :label="t('subsiteAdmin.selfOperated.groups.bindSelectAll')"
+              data-testid="bind-accounts-select-all"
+              @click="selectAllFilteredBindAccounts"
+            />
+            <UButton
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              :disabled="selectedBindAccountIds.length === 0"
+              :label="t('subsiteAdmin.selfOperated.groups.bindClearAll')"
+              data-testid="bind-accounts-clear-all"
+              @click="selectedBindAccountIds = []"
+            />
+          </div>
+        </div>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_9.5rem_9.5rem]">
+          <SearchInput
+            v-model="bindAccountSearch"
+            :placeholder="t('subsiteAdmin.selfOperated.groups.bindSearchPlaceholder')"
+            data-testid="bind-accounts-search"
+          />
+          <Select
+            v-model="bindAccountMarginFilter"
+            :options="bindAccountMarginFilterOptions"
+            :searchable="false"
+            data-testid="bind-accounts-margin-filter"
+          />
+          <Select
+            v-model="bindAccountSort"
+            :options="bindAccountSortOptions"
+            :searchable="false"
+            data-testid="bind-accounts-sort-select"
+          />
+        </div>
         <div v-if="bindingAccountsLoading" class="flex justify-center py-6">
           <LoadingSpinner />
         </div>
-        <div v-else-if="bindableAccounts.length === 0" class="py-6 text-center text-sm text-muted">
+        <div v-else-if="filteredBindableAccounts.length === 0" class="py-6 text-center text-sm text-muted">
           {{ t('subsiteAdmin.selfOperated.groups.bindAccountsEmpty') }}
         </div>
         <div v-else class="max-h-72 space-y-2 overflow-y-auto pr-1">
           <label
-            v-for="acc in bindableAccounts"
+            v-for="acc in filteredBindableAccounts"
             :key="acc.id"
-            class="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-default px-3.5 py-2.5 transition hover:border-primary/50"
+            class="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 transition hover:border-primary/50"
+            :class="isBindAccountLossRisk(acc) ? 'border-warning/60 bg-warning/5' : 'border-default'"
           >
-            <div class="flex min-w-0 items-center gap-2.5">
+            <div class="flex min-w-0 flex-1 items-center gap-2.5">
               <UCheckbox
                 :model-value="selectedBindAccountIds.includes(acc.id)"
                 :data-testid="`bind-account-checkbox-${acc.id}`"
@@ -504,18 +707,41 @@
                 <p class="text-xs text-muted">{{ accountTypeLabel(acc.type) }} · #{{ acc.id }}</p>
               </div>
             </div>
-            <UBadge :color="acc.status === 'active' ? 'success' : 'neutral'" variant="subtle" size="xs">
-              {{ acc.status === 'active' ? t('subsiteAdmin.selfOperated.accounts.statusActive') : t('subsiteAdmin.selfOperated.accounts.statusDisabled') }}
-            </UBadge>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge
+                v-if="isBindAccountLossRisk(acc)"
+                color="warning"
+                variant="subtle"
+                size="xs"
+                :data-testid="`bind-account-loss-warning-${acc.id}`"
+              >
+                {{ t('subsiteAdmin.selfOperated.groups.bindLossRiskBadge') }}
+              </UBadge>
+              <UBadge
+                :color="isBindAccountLossRisk(acc) ? 'warning' : 'neutral'"
+                variant="outline"
+                size="xs"
+                :data-testid="`bind-account-rate-${acc.id}`"
+              >
+                {{ formatMultiplier(acc.rate_multiplier ?? 1) }}x
+              </UBadge>
+              <UBadge color="neutral" variant="subtle" size="xs">
+                {{ t('subsiteAdmin.selfOperated.groups.priorityShort', { priority: acc.priority ?? 0 }) }}
+              </UBadge>
+              <UBadge :color="acc.status === 'active' ? 'success' : 'neutral'" variant="subtle" size="xs">
+                {{ acc.status === 'active' ? t('subsiteAdmin.selfOperated.accounts.statusActive') : t('subsiteAdmin.selfOperated.accounts.statusDisabled') }}
+              </UBadge>
+            </div>
           </label>
         </div>
       </div>
       <template #footer>
         <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="bindingGroup = null" />
+          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeBindAccountsDialog" />
           <UButton
             color="primary"
             :loading="savingBindings"
+            :disabled="!bindingSelectionReady || savingBindings || readOnly"
             :label="t('common.save')"
             data-testid="self-operated-bind-accounts-save-btn"
             @click="handleSaveAccountBindings"
@@ -524,143 +750,18 @@
       </template>
     </BaseDialog>
 
-    <!-- ==================== DIALOG: CREATE / EDIT UPSTREAM ACCOUNT ==================== -->
-    <BaseDialog
-      :show="accountDialogOpen"
-      width="normal"
-      :title="editingAccount ? t('subsiteAdmin.selfOperated.accounts.editTitle') : t('subsiteAdmin.selfOperated.accounts.createTitle')"
-      @close="accountDialogOpen = false"
-    >
-      <form id="self-operated-account-form" class="space-y-4" @submit.prevent="handleSaveAccount">
-        <UFormField :label="t('subsiteAdmin.selfOperated.accounts.nameLabel')" required>
-          <UInput
-            v-model.trim="accountForm.name"
-            class="w-full"
-            maxlength="80"
-            :placeholder="t('subsiteAdmin.selfOperated.accounts.namePlaceholder')"
-            data-testid="self-operated-account-name-input"
-          />
-        </UFormField>
-
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.platformLabel')" required>
-            <Select
-              v-model="accountForm.platform"
-              :options="concretePlatformSelectOptions"
-              :disabled="Boolean(editingAccount)"
-              data-testid="self-operated-account-platform-select"
-            />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.typeLabel')" required>
-            <Select
-              v-model="accountForm.type"
-              :options="accountTypeSelectOptions"
-              :searchable="false"
-              data-testid="self-operated-account-type-select"
-            />
-          </UFormField>
-        </div>
-
-        <div class="space-y-3 rounded-xl border border-default bg-muted/20 p-3.5">
-          <div class="flex items-center justify-between gap-2">
-            <h4 class="text-xs font-semibold uppercase tracking-wide text-muted">
-              {{ t('subsiteAdmin.selfOperated.accounts.credentialsTitle') }}
-            </h4>
-          </div>
-          <p v-if="editingAccount" class="text-xs text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.credentialsKeepHint') }}
-          </p>
-          <p v-if="editingAccount" class="text-xs text-warning">
-            {{ t('subsiteAdmin.selfOperated.accounts.credentialsOriginWipeHint') }}
-          </p>
-
-          <UFormField
-            v-if="accountForm.type === 'apikey' || accountForm.type === 'upstream'"
-            :label="t('subsiteAdmin.selfOperated.accounts.apiKeyLabel')"
-            :required="!editingAccount && accountForm.type === 'apikey'"
-          >
-            <UInput
-              v-model="accountForm.apiKey"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :placeholder="editingAccount ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.selfOperated.accounts.apiKeyPlaceholder')"
-              data-testid="self-operated-account-apikey-input"
-            />
-          </UFormField>
-
-          <UFormField
-            v-else
-            :label="t('subsiteAdmin.selfOperated.accounts.tokenLabel')"
-            :required="!editingAccount"
-          >
-            <UInput
-              v-model="accountForm.token"
-              type="password"
-              autocomplete="new-password"
-              class="w-full"
-              :placeholder="editingAccount ? t('subsiteAdmin.security.secretPlaceholder') : t('subsiteAdmin.selfOperated.accounts.tokenPlaceholder')"
-              data-testid="self-operated-account-token-input"
-            />
-          </UFormField>
-
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.baseUrlLabel')">
-            <UInput
-              v-model.trim="accountForm.baseUrl"
-              class="w-full"
-              :placeholder="t('subsiteAdmin.selfOperated.accounts.baseUrlPlaceholder')"
-              data-testid="self-operated-account-baseurl-input"
-            />
-          </UFormField>
-
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.credentialsJsonLabel')">
-            <UTextarea
-              v-model.trim="accountForm.extraCredsJson"
-              :rows="2"
-              class="w-full font-mono text-xs"
-              :placeholder="t('subsiteAdmin.selfOperated.accounts.credentialsJsonPlaceholder')"
-            />
-          </UFormField>
-        </div>
-
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.concurrencyLabel')">
-            <UInput v-model.number="accountForm.concurrency" type="number" min="1" step="1" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.priorityLabel')">
-            <UInput v-model.number="accountForm.priority" type="number" step="1" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('subsiteAdmin.selfOperated.accounts.rateLabel')">
-            <UInput v-model.number="accountForm.rate_multiplier" type="number" min="0.01" step="any" class="w-full" />
-          </UFormField>
-        </div>
-
-        <UFormField :label="t('subsiteAdmin.selfOperated.accounts.notesLabel')">
-          <UInput v-model.trim="accountForm.notes" class="w-full" maxlength="300" />
-        </UFormField>
-
-        <UFormField
-          v-if="editingAccount"
-          :label="t('subsiteAdmin.selfOperated.accounts.schedulableLabel')"
-          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5"
-        >
-          <USwitch v-model="accountForm.schedulable" />
-        </UFormField>
-      </form>
-      <template #footer>
-        <div class="flex justify-end gap-2">
-          <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="accountDialogOpen = false" />
-          <UButton
-            type="submit"
-            form="self-operated-account-form"
-            color="primary"
-            :loading="savingAccount"
-            :label="t('common.save')"
-            data-testid="self-operated-account-save-btn"
-          />
-        </div>
-      </template>
-    </BaseDialog>
+    <!-- Auto-Priority Modal -->
+    <GroupAutoPriorityModal
+      v-if="Boolean(autoPriorityGroup)"
+      :show="Boolean(autoPriorityGroup)"
+      :group-id="autoPriorityGroup?.id ?? null"
+      :group-name="autoPriorityGroup?.name"
+      :preview-fn="subsiteAdminAPI.previewSelfOperatedGroupAutoPriority"
+      :apply-fn="subsiteAdminAPI.autoConfigureSelfOperatedGroupPriority"
+      :extract-error="(err, fallback) => extractSubsiteErrorMessage(err, fallback, t)"
+      @close="autoPriorityGroup = null"
+      @applied="handleAutoPriorityApplied"
+    />
 
     <!-- Confirmations -->
     <ConfirmDialog
@@ -688,24 +789,28 @@
     />
 
     <ConfirmDialog
-      :show="Boolean(pendingDeleteAccount)"
-      :title="t('common.delete')"
-      :message="pendingDeleteAccount ? t('subsiteAdmin.selfOperated.accounts.deleteConfirm', { name: pendingDeleteAccount.name }) : ''"
-      :confirm-text="t('common.delete')"
+      :show="Boolean(pendingBatchConfirm)"
+      :title="pendingBatchConfirm?.title ?? ''"
+      :message="pendingBatchConfirm?.message ?? ''"
+      :confirm-text="pendingBatchConfirm?.confirmText ?? t('common.confirm')"
       :cancel-text="t('common.cancel')"
-      danger
-      @cancel="pendingDeleteAccount = null"
-      @confirm="confirmDeleteAccount"
+      :danger="Boolean(pendingBatchConfirm?.danger)"
+      @cancel="pendingBatchConfirm = null"
+      @confirm="confirmBatchOperation"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref } from 'vue'
+import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
+import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
+import type { ChannelsAdapter } from '@/components/admin/channel/channelAdapter'
+import { isDomesticChannelPlatform } from '@/components/admin/channel/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import GroupAutoPriorityModal from '@/components/common/GroupAutoPriorityModal.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
@@ -713,17 +818,30 @@ import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
+import MonitorDashboardPanel from '@/features/channel-monitor-v2/MonitorDashboardPanel.vue'
+import SubsiteBatchBar from './SubsiteBatchBar.vue'
+import SubsiteGroupMediaPricingSection, {
+  type SubsiteGroupMediaPricingForm,
+} from './SubsiteGroupMediaPricingSection.vue'
+import SubsiteSelfOperatedAccountsTab from './SubsiteSelfOperatedAccountsTab.vue'
 import type { Column } from '@/components/common/types'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
+import { useClipboard } from '@/composables/useClipboard'
+import { useTableSelection } from '@/composables/useTableSelection'
 import { useAppStore } from '@/stores'
+import type { GroupPlatform } from '@/types'
+import { formatMultiplier } from '@/utils/formatters'
+import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
+import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { extractSubsiteErrorMessage, formatSubsiteRate, toGroupPlatform } from '@/utils/subsiteFormat'
 import {
   subsiteAdminAPI,
   type SubsiteSelfOperatedAccount,
-  type SubsiteSelfOperatedAccountType,
   type SubsiteSelfOperatedFundingMode,
   type SubsiteSelfOperatedGroup,
+  type SubsiteSelfOperatedGroupBatchAction,
 } from '@/api/subsiteAdmin'
 
 const props = withDefaults(defineProps<{ readOnly?: boolean }>(), {
@@ -732,21 +850,81 @@ const props = withDefaults(defineProps<{ readOnly?: boolean }>(), {
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const { copyToClipboard } = useClipboard()
 
-const activeSubtab = ref<'groups' | 'accounts'>('groups')
+type SelfOperatedSubtab = 'groups' | 'accounts' | 'channels' | 'monitor'
+const activeSubtab = ref<SelfOperatedSubtab>('groups')
 const groupsLoaded = ref(false)
-const accountsLoaded = ref(false)
 const groupsLoading = ref(false)
-const accountsLoading = ref(false)
 const savingGroup = ref(false)
-const savingAccount = ref(false)
 const bindingAccountsLoading = ref(false)
 const savingBindings = ref(false)
 
+const accountsTabRef = ref<InstanceType<typeof SubsiteSelfOperatedAccountsTab> | null>(null)
+const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
+const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
+const showSelfOperatedMonitorToCustomers = ref(true)
+const monitorCustomerVisibilityLoaded = ref(false)
+const savingMonitorCustomerVisibility = ref(false)
+let monitorCustomerVisibilitySeq = 0
+
+const subsiteChannelsAdapter: ChannelsAdapter = {
+  listChannels: (page, pageSize, filters, options) =>
+    subsiteAdminAPI.listSelfOperatedChannels(page, pageSize, filters, options),
+  getChannelById: (id) => subsiteAdminAPI.getSelfOperatedChannel(id),
+  createChannel: (req) => subsiteAdminAPI.createSelfOperatedChannel(req),
+  updateChannel: (id, req) => subsiteAdminAPI.updateSelfOperatedChannel(id, req),
+  duplicateChannel: (id, req) => subsiteAdminAPI.duplicateSelfOperatedChannel(id, req),
+  batchChannels: (ids, action) => subsiteAdminAPI.batchSelfOperatedChannels({ ids, action }),
+  deleteChannel: (id) => subsiteAdminAPI.deleteSelfOperatedChannel(id),
+  getModelDefaultPricing: (model) => subsiteAdminAPI.getSelfOperatedChannelModelPricing(model),
+  syncPricingModels: (platform) => subsiteAdminAPI.syncSelfOperatedChannelPricingModels(platform),
+  syncUpstreamTimePricing: (req) => subsiteAdminAPI.syncSelfOperatedChannelUpstreamTimePricing(req),
+  getDomesticPricingBatch: (req) => subsiteAdminAPI.getSelfOperatedChannelDomesticPricingBatch(req),
+  listGroups: async () => {
+    const items = await fetchPaginatedItems(
+      (page, pageSize) => subsiteAdminAPI.listSelfOperatedGroups({ page, page_size: pageSize }),
+      200,
+      1000,
+    )
+    return items.map((g) => ({
+      id: g.id,
+      name: g.name,
+      platform: g.platform as GroupPlatform,
+      rate_multiplier: g.rate_multiplier,
+      account_count: g.account_count ?? 0,
+    }))
+  },
+  searchAccounts: async (platform, keyword, options) => {
+    const res = await subsiteAdminAPI.listSelfOperatedAccounts(
+      {
+        page: 1,
+        page_size: 20,
+        platform,
+        search: keyword || undefined,
+      },
+      options,
+    )
+    return (res.items ?? []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      platform: a.platform,
+    }))
+  },
+  getAccountLabel: async (accountId) => {
+    const acc = await subsiteAdminAPI.getSelfOperatedAccount(accountId)
+    return acc ? { id: acc.id, name: acc.name } : null
+  },
+  extractError: (error, fallback) => extractSubsiteErrorMessage(error, fallback, t),
+  hiddenColumnsStorageKey: 'subsite-channel-hidden-columns',
+  allowCompositeGroups: false,
+  allowPlatformFeatureToggles: false,
+  allowAccountStatsRules: true,
+  handleRouteDeepLink: false,
+}
+
 const groups = ref<SubsiteSelfOperatedGroup[]>([])
 const groupsTotal = ref(0)
-const accounts = ref<SubsiteSelfOperatedAccount[]>([])
-const accountsTotal = ref(0)
 
 const groupsQuery = reactive({
   page: 1,
@@ -755,17 +933,81 @@ const groupsQuery = reactive({
   status: '',
   search: '',
 })
-const accountsQuery = reactive({
-  page: 1,
-  page_size: 20,
-  platform: '',
-  type: '',
-  status: '',
-  search: '',
-})
 
 let groupsSearchTimer: ReturnType<typeof setTimeout> | null = null
-let accountsSearchTimer: ReturnType<typeof setTimeout> | null = null
+
+function createEmptyGroupMediaPricing(platform = 'anthropic'): SubsiteGroupMediaPricingForm {
+  return {
+    allow_image_generation: platform === 'grok',
+    allow_batch_image_generation: false,
+    image_rate_independent: false,
+    image_rate_multiplier: '1',
+    image_price_1k: '',
+    image_price_2k: '',
+    image_price_4k: '',
+    video_price_480p: '',
+    video_price_720p: '',
+    video_price_1080p: '',
+    video_model_prices: {},
+  }
+}
+
+function groupToMediaPricingForm(group: SubsiteSelfOperatedGroup): SubsiteGroupMediaPricingForm {
+  const videoModels: Record<string, Record<string, string>> = {}
+  for (const [family, tiers] of Object.entries(group.video_model_prices || {})) {
+    if (!family || !tiers || typeof tiers !== 'object') continue
+    const strTiers: Record<string, string> = {}
+    for (const [tier, price] of Object.entries(tiers)) {
+      if (price != null && Number.isFinite(Number(price))) {
+        strTiers[tier] = String(price)
+      }
+    }
+    if (Object.keys(strTiers).length > 0) {
+      videoModels[family] = strTiers
+    }
+  }
+  return {
+    allow_image_generation: Boolean(group.allow_image_generation),
+    allow_batch_image_generation: Boolean(group.allow_batch_image_generation),
+    image_rate_independent: Boolean(group.image_rate_independent),
+    image_rate_multiplier:
+      group.image_rate_multiplier != null && Number.isFinite(Number(group.image_rate_multiplier))
+        ? String(group.image_rate_multiplier)
+        : '1',
+    image_price_1k: group.image_price_1k != null ? String(group.image_price_1k) : '',
+    image_price_2k: group.image_price_2k != null ? String(group.image_price_2k) : '',
+    image_price_4k: group.image_price_4k != null ? String(group.image_price_4k) : '',
+    video_price_480p: group.video_price_480p != null ? String(group.video_price_480p) : '',
+    video_price_720p: group.video_price_720p != null ? String(group.video_price_720p) : '',
+    video_price_1080p: group.video_price_1080p != null ? String(group.video_price_1080p) : '',
+    video_model_prices: videoModels,
+  }
+}
+
+function serializeGroupVideoModelPrices(
+  raw: Record<string, Record<string, string>>,
+): { value: Record<string, Record<string, number>>; valid: boolean } {
+  const out: Record<string, Record<string, number>> = {}
+  for (const [rawFamily, tiers] of Object.entries(raw || {})) {
+    const family = rawFamily.trim().toLowerCase()
+    if (!family || !tiers) continue
+    const parsedTiers: Record<string, number> = {}
+    for (const [rawTier, rawVal] of Object.entries(tiers)) {
+      const tier = rawTier.trim().toLowerCase()
+      const trimmed = String(rawVal ?? '').trim()
+      if (!tier || trimmed === '') continue
+      const num = Number(trimmed)
+      if (!Number.isFinite(num) || num < 0 || num > 999999) {
+        return { value: {}, valid: false }
+      }
+      parsedTiers[tier] = num
+    }
+    if (Object.keys(parsedTiers).length > 0) {
+      out[family] = parsedTiers
+    }
+  }
+  return { value: out, valid: true }
+}
 
 const groupDialogOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
@@ -773,54 +1015,108 @@ const groupForm = reactive({
   name: '',
   description: '',
   platform: 'anthropic',
-  rate_multiplier: 1,
+  rate_multiplier_input: '1',
   is_exclusive: false,
   self_operated_funding_mode: 'bonus_only' as SubsiteSelfOperatedFundingMode,
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
+  long_context_pricing_enabled: false,
+  media_pricing: createEmptyGroupMediaPricing(),
 })
+
+const parsedGroupRateMultiplier = computed<number | null>(() => {
+  const raw = String(groupForm.rate_multiplier_input ?? '').trim()
+  if (raw === '') return null
+  const val = Number(raw)
+  return Number.isFinite(val) ? val : null
+})
+
+const groupRateError = computed<string>(() => {
+  const val = parsedGroupRateMultiplier.value
+  if (val === null || val < 0.0001 || val > 999999) {
+    return t('subsiteAdmin.selfOperated.groups.invalidInput')
+  }
+  return ''
+})
+
+watch(
+  () => groupForm.platform,
+  (nextPlatform) => {
+    if (!editingGroup.value && nextPlatform === 'grok') {
+      groupForm.media_pricing = {
+        ...groupForm.media_pricing,
+        allow_image_generation: true,
+        allow_batch_image_generation: false,
+      }
+      return
+    }
+    if (nextPlatform !== 'gemini' && groupForm.media_pricing.allow_batch_image_generation) {
+      groupForm.media_pricing = {
+        ...groupForm.media_pricing,
+        allow_batch_image_generation: false,
+      }
+    }
+  },
+)
 
 const pendingModeSwitch = ref<{
   group: SubsiteSelfOperatedGroup
   nextMode: SubsiteSelfOperatedFundingMode
 } | null>(null)
 const pendingDeleteGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+const autoPriorityGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+
+function openAutoPriorityDialog(group: SubsiteSelfOperatedGroup) {
+  if (props.readOnly) return
+  autoPriorityGroup.value = group
+}
+
+async function handleAutoPriorityApplied() {
+  await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
+}
 
 const bindingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const bindableAccounts = ref<SubsiteSelfOperatedAccount[]>([])
 const selectedBindAccountIds = ref<number[]>([])
+const bindAccountSearch = ref('')
+const bindAccountSort = ref<'default' | 'rate_asc' | 'rate_desc' | 'priority_desc'>('default')
+const bindAccountMarginFilter = ref<'all' | 'safe' | 'loss_risk'>('all')
+const bindingSelectionReady = ref(false)
+let bindDialogRequestToken = 0
 
-const accountDialogOpen = ref(false)
-const editingAccount = ref<SubsiteSelfOperatedAccount | null>(null)
-const pendingDeleteAccount = ref<SubsiteSelfOperatedAccount | null>(null)
-const accountForm = reactive({
-  name: '',
-  platform: 'anthropic',
-  type: 'apikey' as SubsiteSelfOperatedAccountType | string,
-  apiKey: '',
-  token: '',
-  baseUrl: '',
-  extraCredsJson: '',
-  concurrency: 10,
-  priority: 50,
-  rate_multiplier: 1,
-  notes: '',
-  schedulable: true,
+const bindAccountSortOptions = computed(() => [
+  { value: 'default', label: t('subsiteAdmin.selfOperated.groups.bindSortDefault') },
+  { value: 'rate_asc', label: t('subsiteAdmin.selfOperated.groups.bindSortRateAsc') },
+  { value: 'rate_desc', label: t('subsiteAdmin.selfOperated.groups.bindSortRateDesc') },
+  { value: 'priority_desc', label: t('subsiteAdmin.selfOperated.groups.bindSortPriorityDesc') },
+])
+
+const bindAccountMarginFilterOptions = computed(() => [
+  { value: 'all', label: t('subsiteAdmin.selfOperated.groups.bindFilterAll') },
+  { value: 'safe', label: t('subsiteAdmin.selfOperated.groups.bindFilterSafe') },
+  { value: 'loss_risk', label: t('subsiteAdmin.selfOperated.groups.bindFilterLossRisk') },
+])
+
+const groupSelection = useTableSelection({
+  rows: groups,
+  getId: (row) => row.id,
 })
+const batchRunning = ref(false)
+const duplicatingGroupIds = reactive(new Set<number>())
 
-const ACCOUNT_TYPES: SubsiteSelfOperatedAccountType[] = [
-  'apikey',
-  'upstream',
-  'oauth',
-  'setup-token',
-  'cloudflare',
-  'bedrock',
-  'service_account',
-]
+interface PendingSelfOperatedGroupBatchConfirm {
+  groupAction: SubsiteSelfOperatedGroupBatchAction
+  fundingMode?: SubsiteSelfOperatedFundingMode
+  title: string
+  message: string
+  confirmText: string
+  danger?: boolean
+}
+const pendingBatchConfirm = ref<PendingSelfOperatedGroupBatchConfirm | null>(null)
 
 const concretePlatformSelectOptions = computed(() =>
-  CONCRETE_PLATFORM_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label }))
+  CONCRETE_PLATFORM_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })),
 )
 const platformFilterOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.selfOperated.groups.platformAll') },
@@ -830,16 +1126,6 @@ const statusFilterOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.selfOperated.groups.statusAll') },
   { value: 'active', label: t('subsiteAdmin.selfOperated.groups.statusActive') },
   { value: 'disabled', label: t('subsiteAdmin.selfOperated.groups.statusDisabled') },
-])
-const accountTypeSelectOptions = computed(() =>
-  ACCOUNT_TYPES.map((typeKey) => ({
-    value: typeKey,
-    label: accountTypeLabel(typeKey),
-  }))
-)
-const accountTypeFilterOptions = computed(() => [
-  { value: '', label: t('subsiteAdmin.selfOperated.accounts.typeAll') },
-  ...accountTypeSelectOptions.value,
 ])
 const fundingModeSelectOptions = computed(() => [
   { value: 'bonus_only', label: t('subsiteAdmin.selfOperated.groups.fundingModes.bonus_only') },
@@ -852,19 +1138,59 @@ const groupColumns = computed<Column[]>(() => [
   { key: 'funding_mode', label: t('subsiteAdmin.selfOperated.groups.columns.fundingMode') },
   { key: 'rate_multiplier', label: t('subsiteAdmin.selfOperated.groups.columns.rate') },
   { key: 'accounts', label: t('subsiteAdmin.selfOperated.groups.columns.accounts') },
+  { key: 'concurrency', label: t('subsiteAdmin.selfOperated.groups.columns.concurrency') },
   { key: 'status', label: t('subsiteAdmin.selfOperated.groups.columns.status') },
   { key: 'actions', label: t('subsiteAdmin.selfOperated.groups.columns.actions'), class: 'text-right' },
 ])
 
-const accountColumns = computed<Column[]>(() => [
-  { key: 'name', label: t('subsiteAdmin.selfOperated.accounts.columns.name') },
-  { key: 'platform_type', label: t('subsiteAdmin.selfOperated.accounts.columns.platformType') },
-  { key: 'concurrency', label: t('subsiteAdmin.selfOperated.accounts.columns.concurrencyPriority') },
-  { key: 'groups', label: t('subsiteAdmin.selfOperated.accounts.columns.groups') },
-  { key: 'status', label: t('subsiteAdmin.selfOperated.accounts.columns.status') },
-  { key: 'schedulable', label: t('subsiteAdmin.selfOperated.accounts.columns.schedulable') },
-  { key: 'actions', label: t('subsiteAdmin.selfOperated.accounts.columns.actions'), class: 'text-right' },
-])
+function isBindAccountLossRisk(acc: SubsiteSelfOperatedAccount): boolean {
+  if (!bindingGroup.value) return false
+  const groupRate = Number(bindingGroup.value.rate_multiplier ?? 1)
+  const accountRate = Number(acc.rate_multiplier ?? 1)
+  return Number.isFinite(groupRate) && Number.isFinite(accountRate) && accountRate > groupRate + 1e-9
+}
+
+const selectedLossRiskCount = computed(() => {
+  if (!bindingGroup.value || selectedBindAccountIds.value.length === 0) return 0
+  const selected = new Set(selectedBindAccountIds.value)
+  return bindableAccounts.value.filter((acc) => selected.has(acc.id) && isBindAccountLossRisk(acc)).length
+})
+
+const filteredBindableAccounts = computed(() => {
+  const kw = bindAccountSearch.value.trim().toLowerCase()
+  const filtered = bindableAccounts.value.filter((acc) => {
+    if (
+      kw &&
+      !acc.name.toLowerCase().includes(kw) &&
+      !String(acc.id).includes(kw) &&
+      !acc.type.toLowerCase().includes(kw)
+    ) {
+      return false
+    }
+    if (bindAccountMarginFilter.value === 'loss_risk') {
+      return isBindAccountLossRisk(acc)
+    }
+    if (bindAccountMarginFilter.value === 'safe') {
+      return !isBindAccountLossRisk(acc)
+    }
+    return true
+  })
+  if (bindAccountSort.value === 'rate_asc') {
+    return [...filtered].sort((a, b) => (a.rate_multiplier ?? 1) - (b.rate_multiplier ?? 1))
+  }
+  if (bindAccountSort.value === 'rate_desc') {
+    return [...filtered].sort((a, b) => (b.rate_multiplier ?? 1) - (a.rate_multiplier ?? 1))
+  }
+  if (bindAccountSort.value === 'priority_desc') {
+    return [...filtered].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+  }
+  return filtered
+})
+
+function copyValue(value: string, message?: string) {
+  if (!value) return
+  void copyToClipboard(value, message || t('subsiteAdmin.copy.copied'))
+}
 
 function fundingModeLabel(mode: string): string {
   return mode === 'balance_only'
@@ -898,41 +1224,78 @@ async function loadGroups() {
   }
 }
 
-async function loadAccounts() {
-  accountsLoading.value = true
-  try {
-    const res = await subsiteAdminAPI.listSelfOperatedAccounts({
-      page: accountsQuery.page,
-      page_size: accountsQuery.page_size,
-      platform: accountsQuery.platform || undefined,
-      type: accountsQuery.type || undefined,
-      status: accountsQuery.status || undefined,
-      search: accountsQuery.search.trim() || undefined,
-    })
-    accounts.value = res.items ?? []
-    accountsTotal.value = res.total ?? 0
-    accountsLoaded.value = true
-  } catch (error) {
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  } finally {
-    accountsLoading.value = false
+function handleAccountsMutated() {
+  if (groupsLoaded.value) {
+    void loadGroups()
   }
 }
 
-async function switchSubtab(next: 'groups' | 'accounts') {
+async function loadMonitorCustomerVisibility(force = false) {
+  if (savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.getBrand !== 'function') return
+  if (!force && monitorCustomerVisibilityLoaded.value) return
+  const seq = ++monitorCustomerVisibilitySeq
+  try {
+    const brand = await subsiteAdminAPI.getBrand()
+    if (seq !== monitorCustomerVisibilitySeq) return
+    if (brand && typeof brand.show_self_operated_monitor === 'boolean') {
+      showSelfOperatedMonitorToCustomers.value = brand.show_self_operated_monitor
+    }
+    monitorCustomerVisibilityLoaded.value = true
+  } catch {
+    // Non-blocking: monitor panel still loads with default/previous state.
+  }
+}
+
+async function toggleMonitorCustomerVisibility(next: boolean) {
+  if (props.readOnly || savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.updateBrand !== 'function') return
+  const saveSeq = ++monitorCustomerVisibilitySeq
+  const prev = showSelfOperatedMonitorToCustomers.value
+  showSelfOperatedMonitorToCustomers.value = next
+  savingMonitorCustomerVisibility.value = true
+  let saveFailed = false
+  try {
+    const updated = await subsiteAdminAPI.updateBrand({ show_self_operated_monitor: next })
+    if (saveSeq !== monitorCustomerVisibilitySeq) return
+    showSelfOperatedMonitorToCustomers.value = updated?.show_self_operated_monitor ?? next
+    monitorCustomerVisibilityLoaded.value = true
+    appStore.showSuccess(
+      showSelfOperatedMonitorToCustomers.value
+        ? t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOn')
+        : t('subsiteAdmin.selfOperated.monitor.customerVisibleSavedOff'),
+    )
+  } catch (err) {
+    saveFailed = true
+    if (saveSeq === monitorCustomerVisibilitySeq) {
+      showSelfOperatedMonitorToCustomers.value = prev
+    }
+    appStore.showError(
+      extractSubsiteErrorMessage(err, t('subsiteAdmin.selfOperated.monitor.customerVisibleSaveFailed'), t),
+    )
+  } finally {
+    savingMonitorCustomerVisibility.value = false
+  }
+  if (saveFailed) {
+    monitorCustomerVisibilityLoaded.value = false
+    void loadMonitorCustomerVisibility(true)
+  }
+}
+
+async function switchSubtab(next: SelfOperatedSubtab) {
   activeSubtab.value = next
   if (next === 'groups' && !groupsLoaded.value) await loadGroups()
-  else if (next === 'accounts' && !accountsLoaded.value) await loadAccounts()
+  else if (next === 'monitor') void loadMonitorCustomerVisibility()
 }
 
 async function ensureLoaded() {
   if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
-  else if (activeSubtab.value === 'accounts' && !accountsLoaded.value) await loadAccounts()
+  else if (activeSubtab.value === 'accounts') await accountsTabRef.value?.ensureLoaded?.()
 }
 
 async function refresh() {
   if (activeSubtab.value === 'groups') await loadGroups()
-  else await loadAccounts()
+  else if (activeSubtab.value === 'accounts') await accountsTabRef.value?.refresh?.()
+  else if (activeSubtab.value === 'channels') await channelsPanelRef.value?.refresh?.()
+  else if (activeSubtab.value === 'monitor') await monitorPanelRef.value?.reload?.(false)
 }
 
 function handleGroupsFilter() {
@@ -959,34 +1322,25 @@ function handleGroupsPageSizeChange(pageSize: number) {
   void loadGroups()
 }
 
-function handleAccountsFilter() {
-  accountsQuery.page = 1
-  void loadAccounts()
-}
-
-function handleAccountsSearch() {
-  if (accountsSearchTimer) clearTimeout(accountsSearchTimer)
-  accountsSearchTimer = setTimeout(() => {
-    accountsQuery.page = 1
-    void loadAccounts()
-  }, 250)
-}
-
-function handleAccountsPageChange(page: number) {
-  accountsQuery.page = page
-  void loadAccounts()
-}
-
-function handleAccountsPageSizeChange(pageSize: number) {
-  accountsQuery.page_size = pageSize
-  accountsQuery.page = 1
-  void loadAccounts()
-}
-
 function parseOptionalLimit(val: string | number): number | null {
   if (val === '' || val === null || val === undefined) return null
   const num = Number(val)
   return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function parseOptionalMediaPrice(val: string | number): { value: number | null; valid: boolean } {
+  const trimmed = String(val ?? '').trim()
+  if (trimmed === '') return { value: null, valid: true }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num) || num < 0 || num > 999999) {
+    return { value: null, valid: false }
+  }
+  return { value: num, valid: true }
+}
+
+function goToChannelsFromGroupModal() {
+  groupDialogOpen.value = false
+  void switchSubtab('channels')
 }
 
 function openCreateGroupDialog() {
@@ -994,12 +1348,14 @@ function openCreateGroupDialog() {
   groupForm.name = ''
   groupForm.description = ''
   groupForm.platform = 'anthropic'
-  groupForm.rate_multiplier = 1
+  groupForm.rate_multiplier_input = '1'
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = 'bonus_only'
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
+  groupForm.long_context_pricing_enabled = false
+  groupForm.media_pricing = createEmptyGroupMediaPricing('anthropic')
   groupDialogOpen.value = true
 }
 
@@ -1008,20 +1364,62 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.name = group.name
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
-  groupForm.rate_multiplier = group.rate_multiplier
+  groupForm.rate_multiplier_input = String(group.rate_multiplier)
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
   groupForm.weekly_limit_usd = group.weekly_limit_usd != null ? String(group.weekly_limit_usd) : ''
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
+  groupForm.long_context_pricing_enabled = Boolean(group.long_context_pricing_enabled)
+  groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
 }
 
 async function handleSaveGroup() {
   if (props.readOnly) return
-  if (!groupForm.name.trim() || !groupForm.platform || !Number.isFinite(groupForm.rate_multiplier) || groupForm.rate_multiplier <= 0) {
+  const rateMultiplier = parsedGroupRateMultiplier.value
+  if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier < 0.0001 || rateMultiplier > 999999) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
     return
+  }
+
+  const imgRateRaw = String(groupForm.media_pricing.image_rate_multiplier ?? '').trim()
+  const imgRateVal = imgRateRaw === '' ? 1 : Number(imgRateRaw)
+  if (!Number.isFinite(imgRateVal) || imgRateVal < 0 || imgRateVal > 999999) {
+    appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
+    return
+  }
+  const allowImageGeneration = Boolean(groupForm.media_pricing.allow_image_generation)
+  const allowBatchImageGeneration =
+    allowImageGeneration &&
+    groupForm.platform === 'gemini' &&
+    Boolean(groupForm.media_pricing.allow_batch_image_generation)
+  const imageRateIndependent = Boolean(groupForm.media_pricing.image_rate_independent)
+
+  const img1k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_1k)
+  const img2k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_2k)
+  const img4k = parseOptionalMediaPrice(groupForm.media_pricing.image_price_4k)
+  const vid480 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_480p)
+  const vid720 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_720p)
+  const vid1080 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_1080p)
+  const vidModels = serializeGroupVideoModelPrices(groupForm.media_pricing.video_model_prices)
+  if (!img1k.valid || !img2k.valid || !img4k.valid || !vid480.valid || !vid720.valid || !vid1080.valid || !vidModels.valid) {
+    appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
+    return
+  }
+
+  const mediaPayload = {
+    allow_image_generation: allowImageGeneration,
+    allow_batch_image_generation: allowBatchImageGeneration,
+    image_rate_independent: imageRateIndependent,
+    image_rate_multiplier: imgRateVal,
+    image_price_1k: img1k.value,
+    image_price_2k: img2k.value,
+    image_price_4k: img4k.value,
+    video_price_480p: vid480.value,
+    video_price_720p: vid720.value,
+    video_price_1080p: vid1080.value,
+    video_model_prices: vidModels.value,
   }
 
   savingGroup.value = true
@@ -1029,26 +1427,30 @@ async function handleSaveGroup() {
     if (editingGroup.value) {
       await subsiteAdminAPI.updateSelfOperatedGroup(editingGroup.value.id, {
         name: groupForm.name.trim(),
-        description: groupForm.description.trim() || null,
-        rate_multiplier: groupForm.rate_multiplier,
+        description: groupForm.description.trim(),
+        rate_multiplier: rateMultiplier,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
+        ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.saveSuccess'))
     } else {
       await subsiteAdminAPI.createSelfOperatedGroup({
         name: groupForm.name.trim(),
-        description: groupForm.description.trim() || null,
+        description: groupForm.description.trim(),
         platform: groupForm.platform,
-        rate_multiplier: groupForm.rate_multiplier,
+        rate_multiplier: rateMultiplier,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
+        long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
+        ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))
     }
@@ -1109,27 +1511,96 @@ async function confirmDeleteGroup() {
   }
 }
 
+function closeBindAccountsDialog() {
+  bindDialogRequestToken++
+  bindingGroup.value = null
+  bindableAccounts.value = []
+  selectedBindAccountIds.value = []
+  bindAccountSearch.value = ''
+  bindAccountSort.value = 'default'
+  bindAccountMarginFilter.value = 'all'
+  bindingAccountsLoading.value = false
+  bindingSelectionReady.value = false
+}
+
 async function openBindAccountsDialog(group: SubsiteSelfOperatedGroup) {
+  const requestToken = ++bindDialogRequestToken
   bindingGroup.value = group
   bindableAccounts.value = []
   selectedBindAccountIds.value = []
+  bindAccountSearch.value = ''
+  bindAccountSort.value = 'default'
+  bindAccountMarginFilter.value = 'all'
+  bindingSelectionReady.value = false
   bindingAccountsLoading.value = true
   try {
-    const res = await subsiteAdminAPI.listSelfOperatedAccounts({
-      page: 1,
-      page_size: 100,
-      platform: group.platform,
-    })
-    const items = res.items ?? []
-    bindableAccounts.value = items
-    selectedBindAccountIds.value = items
-      .filter((acc) => Array.isArray(acc.group_ids) && acc.group_ids.includes(group.id))
-      .map((acc) => acc.id)
+    const [groupDetail, accounts] = await Promise.all([
+      subsiteAdminAPI.getSelfOperatedGroup(group.id),
+      fetchPaginatedItems(
+        (page, page_size) =>
+          subsiteAdminAPI.listSelfOperatedAccounts({
+            page,
+            page_size,
+            platform: group.platform,
+          }),
+        100,
+        1000,
+      ),
+    ])
+    if (requestToken !== bindDialogRequestToken || bindingGroup.value?.id !== group.id) return
+    bindingGroup.value = groupDetail ? { ...group, ...groupDetail } : group
+    const hasAuthoritativeBoundList =
+      Array.isArray(groupDetail?.bound_accounts) || Array.isArray(groupDetail?.account_groups)
+    const boundList = groupDetail?.bound_accounts ?? groupDetail?.account_groups ?? []
+    const accountMap = new Map<number, SubsiteSelfOperatedAccount>()
+    for (const acc of accounts) {
+      accountMap.set(acc.id, acc)
+    }
+    for (const b of boundList) {
+      if (!accountMap.has(b.account_id)) {
+        accountMap.set(b.account_id, {
+          id: b.account_id,
+          name: b.name,
+          platform: b.platform,
+          type: b.type,
+          status: b.status,
+          schedulable: b.schedulable,
+          priority: b.priority,
+          rate_multiplier: b.rate_multiplier,
+          concurrency: 0,
+          group_ids: [group.id],
+          created_at: '',
+          updated_at: '',
+        })
+      }
+    }
+    const mergedAccounts = Array.from(accountMap.values())
+    bindableAccounts.value = mergedAccounts
+    if (hasAuthoritativeBoundList) {
+      selectedBindAccountIds.value = boundList.map((b) => b.account_id)
+    } else {
+      selectedBindAccountIds.value = mergedAccounts
+        .filter((acc) => Array.isArray(acc.group_ids) && acc.group_ids.includes(group.id))
+        .map((acc) => acc.id)
+    }
+    bindingSelectionReady.value = true
   } catch (error) {
+    if (requestToken !== bindDialogRequestToken) return
+    bindingSelectionReady.value = false
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    bindingAccountsLoading.value = false
+    if (requestToken === bindDialogRequestToken) {
+      bindingAccountsLoading.value = false
+    }
   }
+}
+
+function selectAllFilteredBindAccounts() {
+  const next = new Set(selectedBindAccountIds.value)
+  for (const acc of filteredBindableAccounts.value) {
+    next.add(acc.id)
+  }
+  selectedBindAccountIds.value = [...next]
 }
 
 function toggleBindAccountSelection(accountId: number, checked: boolean) {
@@ -1140,13 +1611,17 @@ function toggleBindAccountSelection(accountId: number, checked: boolean) {
 }
 
 async function handleSaveAccountBindings() {
-  if (!bindingGroup.value || props.readOnly) return
+  if (!bindingGroup.value || !bindingSelectionReady.value || savingBindings.value || props.readOnly) return
+  const targetGroupId = bindingGroup.value.id
+  const saveToken = bindDialogRequestToken
   savingBindings.value = true
   try {
-    await subsiteAdminAPI.bindSelfOperatedGroupAccounts(bindingGroup.value.id, selectedBindAccountIds.value)
-    bindingGroup.value = null
+    await subsiteAdminAPI.bindSelfOperatedGroupAccounts(targetGroupId, selectedBindAccountIds.value)
+    if (saveToken === bindDialogRequestToken) {
+      closeBindAccountsDialog()
+    }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.bindAccountsSaved'))
-    await Promise.all([loadGroups(), accountsLoaded.value ? loadAccounts() : Promise.resolve()])
+    await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -1155,176 +1630,99 @@ async function handleSaveAccountBindings() {
   }
 }
 
-function openCreateAccountDialog() {
-  editingAccount.value = null
-  accountForm.name = ''
-  accountForm.platform = 'anthropic'
-  accountForm.type = 'apikey'
-  accountForm.apiKey = ''
-  accountForm.token = ''
-  accountForm.baseUrl = ''
-  accountForm.extraCredsJson = ''
-  accountForm.concurrency = 10
-  accountForm.priority = 50
-  accountForm.rate_multiplier = 1
-  accountForm.notes = ''
-  accountForm.schedulable = true
-  accountDialogOpen.value = true
-}
-
-const initialEditBaseUrl = ref('')
-
-function openEditAccountDialog(account: SubsiteSelfOperatedAccount) {
-  editingAccount.value = account
-  accountForm.name = account.name
-  accountForm.platform = account.platform
-  accountForm.type = account.type || 'apikey'
-  accountForm.apiKey = ''
-  accountForm.token = ''
-  accountForm.baseUrl = typeof account.credentials?.base_url === 'string' ? account.credentials.base_url : ''
-  initialEditBaseUrl.value = accountForm.baseUrl.trim()
-  accountForm.extraCredsJson = ''
-  accountForm.concurrency = account.concurrency ?? 10
-  accountForm.priority = account.priority ?? 50
-  accountForm.rate_multiplier = account.rate_multiplier ?? 1
-  accountForm.notes = account.notes || ''
-  accountForm.schedulable = Boolean(account.schedulable)
-  accountDialogOpen.value = true
-}
-
-function buildCredentialsPayload(): Record<string, unknown> | null {
-  const creds: Record<string, unknown> = {}
-  const hasExtraJson = Boolean(accountForm.extraCredsJson.trim())
-  const hasApiKey = Boolean(accountForm.apiKey.trim())
-  const hasToken = Boolean(accountForm.token.trim())
-  const trimmedBaseUrl = accountForm.baseUrl.trim()
-  const baseUrlChanged = !editingAccount.value || trimmedBaseUrl !== initialEditBaseUrl.value
-
-  if (hasExtraJson) {
-    try {
-      const parsed = JSON.parse(accountForm.extraCredsJson.trim()) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        appStore.showError(t('subsiteAdmin.selfOperated.accounts.invalidCredentialsJson'))
-        return null
-      }
-      Object.assign(creds, parsed as Record<string, unknown>)
-    } catch {
-      appStore.showError(t('subsiteAdmin.selfOperated.accounts.invalidCredentialsJson'))
-      return null
-    }
-  }
-  if (hasApiKey) creds.api_key = accountForm.apiKey.trim()
-  if (hasToken) creds.access_token = accountForm.token.trim()
-  // On metadata-only edits, omit unchanged base_url so accounts with extra origin keys (e.g. api_base_urls)
-  // do not falsely trigger credential-origin-change validation.
-  if (trimmedBaseUrl && (baseUrlChanged || hasExtraJson || hasApiKey || hasToken)) {
-    creds.base_url = trimmedBaseUrl
-  }
-  return creds
-}
-
-async function handleSaveAccount() {
-  if (props.readOnly) return
-  if (!accountForm.name.trim() || !accountForm.platform || !accountForm.type) {
-    appStore.showError(t('subsiteAdmin.selfOperated.accounts.invalidInput'))
-    return
-  }
-
-  const creds = buildCredentialsPayload()
-  if (creds === null) return
-
-  if (!editingAccount.value && Object.keys(creds).length === 0) {
-    appStore.showError(t('subsiteAdmin.selfOperated.accounts.invalidInput'))
-    return
-  }
-
-  savingAccount.value = true
+async function handleDuplicateGroup(group: SubsiteSelfOperatedGroup) {
+  if (props.readOnly || duplicatingGroupIds.has(group.id)) return
+  duplicatingGroupIds.add(group.id)
   try {
-    if (editingAccount.value) {
-      await subsiteAdminAPI.updateSelfOperatedAccount(editingAccount.value.id, {
-        name: accountForm.name.trim(),
-        type: accountForm.type,
-        ...(Object.keys(creds).length > 0 ? { credentials: creds } : {}),
-        concurrency: accountForm.concurrency,
-        priority: accountForm.priority,
-        rate_multiplier: accountForm.rate_multiplier,
-        notes: accountForm.notes.trim() || null,
-        schedulable: accountForm.schedulable,
-      })
-      appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.saveSuccess'))
-    } else {
-      await subsiteAdminAPI.createSelfOperatedAccount({
-        name: accountForm.name.trim(),
-        platform: accountForm.platform,
-        type: accountForm.type,
-        credentials: creds,
-        concurrency: accountForm.concurrency,
-        priority: accountForm.priority,
-        rate_multiplier: accountForm.rate_multiplier,
-        notes: accountForm.notes.trim() || null,
-      })
-      appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.createSuccess'))
-    }
-    accountDialogOpen.value = false
-    await loadAccounts()
+    const created = await subsiteAdminAPI.duplicateSelfOperatedGroup(group.id)
+    appStore.showSuccess(
+      t('subsiteAdmin.selfOperated.groups.duplicateSuccess', { name: created.name }),
+    )
+    await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    savingAccount.value = false
+    duplicatingGroupIds.delete(group.id)
   }
 }
 
-async function handleToggleAccountStatus(account: SubsiteSelfOperatedAccount, nextActive: boolean) {
-  if (props.readOnly) return
+function requestGroupBatch(
+  action: SubsiteSelfOperatedGroupBatchAction,
+  fundingMode?: SubsiteSelfOperatedFundingMode,
+) {
+  const count = groupSelection.selectedCount.value
+  if (count === 0 || props.readOnly) return
+  if (action === 'enable') {
+    pendingBatchConfirm.value = {
+      groupAction: action,
+      title: t('subsiteAdmin.batch.confirmEnableTitle'),
+      message: t('subsiteAdmin.batch.confirmEnableMessage', { count }),
+      confirmText: t('subsiteAdmin.batch.enable'),
+    }
+    return
+  }
+  if (action === 'disable') {
+    pendingBatchConfirm.value = {
+      groupAction: action,
+      title: t('subsiteAdmin.batch.confirmDisableTitle'),
+      message: t('subsiteAdmin.batch.confirmDisableMessage', { count }),
+      confirmText: t('subsiteAdmin.batch.disable'),
+    }
+    return
+  }
+  if (action === 'funding_mode' && fundingMode) {
+    pendingBatchConfirm.value = {
+      groupAction: action,
+      fundingMode,
+      title: t('subsiteAdmin.batch.confirmFundingModeTitle'),
+      message: t('subsiteAdmin.batch.confirmFundingModeMessage', {
+        count,
+        mode: fundingModeLabel(fundingMode),
+      }),
+      confirmText: t('common.confirm'),
+    }
+    return
+  }
+  pendingBatchConfirm.value = {
+    groupAction: 'delete',
+    title: t('subsiteAdmin.batch.confirmDeleteTitle'),
+    message: t('subsiteAdmin.batch.confirmDeleteMessage', { count }),
+    confirmText: t('common.delete'),
+    danger: true,
+  }
+}
+
+async function confirmBatchOperation() {
+  const pending = pendingBatchConfirm.value
+  if (!pending || props.readOnly) return
+  pendingBatchConfirm.value = null
+  batchRunning.value = true
   try {
-    await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
-      status: nextActive ? 'active' : 'disabled',
+    const ids = groupSelection.selectedIds.value
+    const result = await subsiteAdminAPI.batchSelfOperatedGroups({
+      ids,
+      action: pending.groupAction,
+      self_operated_funding_mode: pending.fundingMode,
     })
-    appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.statusUpdated'))
-    await loadAccounts()
+    notifySubsiteBatchResult(result, appStore, t)
+    if (result.success_ids.length > 0) {
+      groupSelection.removeMany(result.success_ids)
+    }
+    await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  }
-}
-
-async function handleToggleAccountSchedulable(account: SubsiteSelfOperatedAccount, nextSchedulable: boolean) {
-  if (props.readOnly) return
-  try {
-    await subsiteAdminAPI.toggleSelfOperatedAccountStatus(account.id, {
-      schedulable: nextSchedulable,
-    })
-    appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.statusUpdated'))
-    await loadAccounts()
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
-  }
-}
-
-async function confirmDeleteAccount() {
-  if (!pendingDeleteAccount.value || props.readOnly) return
-  const target = pendingDeleteAccount.value
-  pendingDeleteAccount.value = null
-  try {
-    await subsiteAdminAPI.deleteSelfOperatedAccount(target.id)
-    appStore.showSuccess(t('subsiteAdmin.selfOperated.accounts.deleteSuccess'))
-    await Promise.all([loadAccounts(), groupsLoaded.value ? loadGroups() : Promise.resolve()])
-  } catch (error) {
-    if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    batchRunning.value = false
   }
 }
 
 onUnmounted(() => {
+  bindDialogRequestToken++
   if (groupsSearchTimer) {
     clearTimeout(groupsSearchTimer)
     groupsSearchTimer = null
-  }
-  if (accountsSearchTimer) {
-    clearTimeout(accountsSearchTimer)
-    accountsSearchTimer = null
   }
 })
 

@@ -19,7 +19,7 @@ vi.mock('@/composables/useBatchImageAccess', () => ({
 }))
 
 const userPaths = ['/dashboard', '/keys', '/usage', '/monitor', '/available-channels', '/purchase',
-  '/orders', '/subscriptions', '/profile', '/redeem', '/affiliate',
+  '/billing', '/orders', '/subscriptions', '/profile', '/redeem', '/affiliate',
   '/payment/qrcode', '/payment/result', '/payment/stripe', '/payment/airwallex',
   '/model-plaza', '/batch-image', '/infinite-canvas', '/custom/demo']
 const adminPaths = ['/admin/dashboard', '/admin/accounts', '/admin/groups', '/admin/users', '/admin/keys', '/admin/usage']
@@ -204,8 +204,10 @@ describe('console frame (Nuxt UI dashboard)', () => {
     const { app } = await renderShell('/admin/channels/pricing', 'admin')
     expect(wrapper!.find('.sidebar-footer [data-test="user-menu"]').exists()).toBe(true)
     expect(wrapper!.find('.sidebar-footer button:last-child').attributes('data-test')).toBe('user-menu')
-    // Expanded: the active group opens and lists its children as links.
-    expect(wrapper!.find('.sidebar-nav [data-slot="childList"] a[href="/admin/channel-operations"]').exists()).toBe(true)
+    // Expanded: deep-linking into an operations page auto-expands Operations Center in place without wiping core links.
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/dashboard"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/channel-operations"]').exists()).toBe(true)
     app.sidebarCollapsed = true
     await flushPromises()
     // Collapsed rail: no inline children, the group becomes a popover trigger with its label.
@@ -218,24 +220,54 @@ describe('console frame (Nuxt UI dashboard)', () => {
     await vi.waitFor(() => expect(document.body.querySelector('.console-flyout-list a[href="/admin/channel-operations"]')).not.toBeNull())
   })
 
-  it('shows five shared workspaces and highlights the area of a nested page', async () => {
-    await renderShell('/admin/account-ops', 'admin')
-    const entries = wrapper!.findAll('.sidebar-nav [data-slot="childList"] a')
-    expect(entries.map(node => node.text())).toEqual(['opsCenter.areas.overview', 'opsCenter.areas.accounts', 'opsCenter.areas.channels', 'opsCenter.areas.diagnostics', 'opsCenter.areas.network'])
-    expect(wrapper!.find('.sidebar-nav a[href="/admin/upstream-monitor"][aria-current="page"]').exists()).toBe(true)
-    expect(wrapper!.findAll('.sidebar-nav .sidebar-child-section')).toHaveLength(0)
+  it('expands five shared workspaces in place inside Operations Center and highlights a nested page', async () => {
+    await renderShell('/admin/account-ops/channels', 'admin')
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/dashboard"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/ops-center"]').exists()).toBe(true)
+    const sectionLabels = wrapper!.findAll('.sidebar-nav .sidebar-child-section').map(node => node.text())
+    expect(sectionLabels).toEqual(expect.arrayContaining([
+      'opsCenter.areas.accounts',
+      'opsCenter.areas.channels',
+      'opsCenter.areas.diagnostics',
+      'opsCenter.areas.network',
+    ]))
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/account-ops"][aria-current="page"]').exists()).toBe(true)
   })
 
-  it('anchors the onboarding tour on the sidebar links', async () => {
+  it('anchors the onboarding tour on the admin core links and personal keys inside My Account', async () => {
     await renderShell('/admin/dashboard', 'admin')
     expect(wrapper!.find('.sidebar-nav a[href="/admin/groups"][data-tour="sidebar-group-manage"]').exists()).toBe(true)
     expect(wrapper!.find('.sidebar-nav a[href="/admin/accounts"][data-tour="sidebar-channel-manage"]').exists()).toBe(true)
+    const personalTrigger = wrapper!.findAll('.sidebar-nav button[data-slot="link"]').find(btn => btn.text().includes('nav.myAccount'))
+    expect(personalTrigger).toBeTruthy()
+    await personalTrigger!.trigger('click')
+    await flushPromises()
     expect(wrapper!.find('.sidebar-nav a[href="/keys"][data-tour="sidebar-my-keys"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/admin/groups"][data-tour="sidebar-group-manage"]').exists()).toBe(true)
   })
 
   it('layers the navbar and toolbar above sticky content in the panel body', async () => {
     await renderShell('/purchase')
     expect(navbar().classes()).toEqual(expect.arrayContaining(['relative', 'z-40']))
     expect(wrapper!.get('.console-toolbar').classes()).toEqual(expect.arrayContaining(['relative', 'z-30']))
+  })
+
+  it('routes sidebar quick-recharge on /dashboard directly to /purchase in one click without popover or L2 wipeout', async () => {
+    const { router } = await renderShell('/dashboard')
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    const rechargeLink = wrapper!.get('[data-testid="sidebar-quick-recharge"]')
+    expect(rechargeLink.element.tagName.toLowerCase()).toBe('a')
+    expect(rechargeLink.attributes('href')).toBe('/purchase')
+    expect(rechargeLink.attributes('aria-haspopup')).toBeUndefined()
+
+    await rechargeLink.trigger('click')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/purchase'))
+    await flushPromises()
+
+    expect(wrapper!.find('[data-testid="sidebar-subpanel-back"]').exists()).toBe(false)
+    expect(wrapper!.find('[data-testid="sidebar-quick-recharge"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/billing"]').exists()).toBe(true)
+    expect(wrapper!.find('.sidebar-nav a[href="/orders"]').exists()).toBe(false)
   })
 })
