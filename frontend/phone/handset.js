@@ -1,4 +1,4 @@
-/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos */
+/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, phoneRandomUUID, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos */
 let dataLoadedPromise, resolveDataLoaded, rejectDataLoad;
 function initializeDataLoadPromise() {
   dataLoadedPromise = new Promise((resolve, reject) => {
@@ -630,7 +630,7 @@ document.addEventListener("mirage-ready", async function () {
       _0x441b3a && (_0x441b3a.style.display = this.value === "custom" ? "block" : "none");
     });
     document.getElementById("api-chat-input").addEventListener("keypress", function (_0x3d5015) {
-      _0x3d5015.key === "Enter" && !_0x3d5015.shiftKey && (_0x3d5015.preventDefault(), sendApiMessage());
+      _0x3d5015.key === "Enter" && !_0x3d5015.shiftKey && (_0x3d5015.preventDefault(), handleSendButtonClick());
     });
     document.getElementById("api-chat-input").addEventListener("input", function (_0x582c88) {
       handleMentionInput(_0x582c88);
@@ -21899,11 +21899,29 @@ async function searchNumberInPrivateChat(_0x460a7e, _0x13bde3) {
     return "";
   }
 }
+function createPhoneUUID() {
+  if (typeof phoneRandomUUID === "function") return phoneRandomUUID();
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    try { return crypto.randomUUID(); } catch (_) {}
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = bytes[6] & 15 | 64;
+  bytes[8] = bytes[8] & 63 | 128;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return hex.slice(0, 8) + "-" + hex.slice(8, 12) + "-" + hex.slice(12, 16) + "-" + hex.slice(16, 20) + "-" + hex.slice(20);
+}
 async function handleSendButtonClick() {
   const _0x23f140 = document.getElementById("api-chat-input");
-  _0x23f140 && /Android/.test(navigator.userAgent) ? (_0x23f140.blur(), setTimeout(() => {
-    sendApiMessage();
-  }, 150)) : sendApiMessage();
+  const run = () => Promise.resolve(sendApiMessage()).catch(err => {
+    console.error("[mirage-phone] sendApiMessage failed:", err);
+    if (typeof showToast === "function") showToast("消息发送失败，请稍后重试", "error");
+  });
+  _0x23f140 && /Android/.test(navigator.userAgent) ? (_0x23f140.blur(), setTimeout(run, 150)) : await run();
 }
 async function sendApiMessage() {
   if (isOfflineMode) {
@@ -21920,13 +21938,17 @@ async function sendApiMessage() {
     return;
   }
   if (!apiSettings.configured) { openMirageSettings(); return; }
-  if (isWaitingForReply || _0x142d5c._isProcessing) return;
+  if (isWaitingForReply) {
+    if (typeof showToast === "function") showToast("对方正在回复中，请稍候…", "info");
+    return;
+  }
+  if (_0x142d5c._isProcessing) return;
   const recipient = currentChatCharacter;
   _0x142d5c._isProcessing = true;
   try {
     const _0x76bc05 = maxRenderCount !== null || currentMessageOffset > 0;
     _0x76bc05 && (maxRenderCount = null, currentMessageOffset = 0, keepCurrentOffset = false);
-    const _0x1a9e37 = crypto.randomUUID(),
+    const _0x1a9e37 = createPhoneUUID(),
       _0x156823 = {
         "id": _0x1a9e37,
         "sender": "sent",
@@ -31625,7 +31647,7 @@ async function sendGameChatMessage() {
     showGameChatLoading();
     const _0x5e3959 = "[五子棋游戏中] " + _0x194dcc,
       _0x3647f3 = {
-        "id": crypto.randomUUID(),
+        "id": createPhoneUUID(),
         "characterId": actor.id,
         "content": _0x5e3959,
         "sender": "sent",
@@ -31651,7 +31673,7 @@ async function sendGameChatMessage() {
         if (chatMessages[actor.id] !== gameHistory) return;
         if (currentChatCharacter?.id === actor.id) addGameChatMessage("ai", _0x2c823e, true);
         const _0x5c8920 = {
-          "id": crypto.randomUUID(),
+          "id": createPhoneUUID(),
           "characterId": actor.id,
           "content": "[五子棋游戏中] " + _0x2c823e,
           "sender": "received",

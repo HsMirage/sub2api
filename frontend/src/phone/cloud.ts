@@ -1,6 +1,9 @@
 import Dexie, { type Table } from 'dexie'
+import { sha256 } from '@noble/hashes/sha256'
+import { bytesToHex } from '@noble/hashes/utils'
 import schema from '../../phone/schema.json'
 import type { phoneAPI, PhoneState, ManifestEntry, RecordChange } from '@/api/phone'
+import { phoneUUID } from './uuid'
 
 export type Row = [string, unknown, unknown]
 export type CloudStatus = 'loading' | 'synced' | 'saving' | 'pending' | 'conflict' | 'quota' | 'capacity' | 'failed'
@@ -21,8 +24,12 @@ const photoURI = /^data:image\/(?:png|jpeg|webp);base64,/
 
 // Only hash logical row names. Raw role names and chat text never enter URLs.
 async function recordID(key: string, prefix: '0' | '1' | '2' = '0') {
-  const raw = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))
-  return prefix + [...raw].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(1)
+  const encoded = new TextEncoder().encode(key)
+  if (globalThis.crypto?.subtle?.digest) {
+    const raw = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', encoded))
+    return prefix + [...raw].map(byte => byte.toString(16).padStart(2, '0')).join('').slice(1)
+  }
+  return prefix + bytesToHex(sha256(encoded)).slice(1)
 }
 
 function photoMessage(row: Row) {
@@ -72,7 +79,7 @@ export async function encodeRow(row: Row): Promise<Map<string, string | null>> {
   if (message?.photoData) {
     // A restored attachment must never reuse keys still being retired by
     // another device. The frozen outbox retains these exact keys on retry.
-    const generation = crypto.randomUUID()
+    const generation = phoneUUID()
     const { photoData, ...rest } = message
     if (!photoURI.test(photoData) || photoData.length > maxPhoto) throw new Error('图片格式或大小无效')
     const metadata: Row = [table, id, { ...value as object, messageData: {
@@ -86,7 +93,7 @@ export async function encodeRow(row: Row): Promise<Map<string, string | null>> {
   }
   const payload = value == null ? null : JSON.stringify(row)
   if (!payload || bytes(payload) <= maxRecord) return records.set(name, payload)
-  const generation = crypto.randomUUID()
+  const generation = phoneUUID()
   for (let start = 0; start < payload.length;) {
     let end = Math.min(start + 1300000, payload.length)
     if (/^[\uD800-\uDBFF]$/.test(payload[end - 1])) end--
@@ -140,6 +147,25 @@ export class PhoneCloud {
   ) {
     this.db = new Dexie(`mirage-phone-${userID}`)
     this.db.version(1).stores({ records: 'name, stage, parent', outbox: 'id', drafts: 'id' })
+    this.db.version(2).stores({ records: 'name, stage, parent', outbox: 'id', drafts: 'id' }).upgrade(async tx => {
+      await tx.table('records').toCollection().modify((record: Record<string, unknown>) => {
+        if ('dirty' in record) {
+          const name = typeof record.name === 'string' ? record.name : ''
+          if (record.dirty === 0) {
+            record.stage = Stage.Clean
+          } else {
+            record.stage = record.value == null
+              ? Stage.Delete
+              : (name.startsWith('1') || name.startsWith('2')) ? Stage.Part : Stage.Row
+          }
+          delete record.dirty
+        }
+        if (typeof record.stage !== 'number' || record.stage < Stage.Clean || record.stage > Stage.Conflict) {
+          record.stage = Stage.Clean
+        }
+        if (!record.stamp) record.stamp = phoneUUID()
+      })
+    })
     this.cache = this.db.table('records')
     this.outbox = this.db.table('outbox')
     this.drafts = this.db.table('drafts')
@@ -198,7 +224,7 @@ export class PhoneCloud {
         const changed = metadata.filter((item, i) => !current[i] ||
           (current[i]?.stage === Stage.Clean && current[i].revision < item.revision))
         await this.cache.bulkPut(changed.map(({ name, revision }) => ({
-          name, revision, value: null, stage: Stage.Clean, stamp: crypto.randomUUID(),
+          name, revision, value: null, stage: Stage.Clean, stamp: phoneUUID(),
         })))
       })
       if (batch.length < 1000) break
@@ -216,7 +242,7 @@ export class PhoneCloud {
         for (const entry of entries) {
           const current = await this.cache.get(entry.name)
           if (!current || (current.stage === Stage.Clean && current.revision < entry.revision)) {
-            await this.cache.put({ ...entry, stage: Stage.Clean, stamp: crypto.randomUUID() })
+            await this.cache.put({ ...entry, stage: Stage.Clean, stamp: phoneUUID() })
           }
         }
       })
@@ -311,7 +337,10 @@ export class PhoneCloud {
       if (this.closed || this.blocked) return
       clearTimeout(this.timer)
       this.timer = setTimeout(() => void this.flush(), 140)
-    }).catch(() => this.stop('failed'))
+    }).catch(error => {
+      console.error('[mirage-phone] local cache write failed:', error)
+      this.stop('failed')
+    })
   }
 
   private async store(rows: Row[]) {
@@ -327,7 +356,7 @@ export class PhoneCloud {
         const previous = photoIndex(current?.value, name)
         if (message?.photoRef && !message.photoData) {
           if (message.photoRef !== name || !previous) {
-            await this.drafts.add({ id: crypto.randomUUID(), row: rows[index] })
+            await this.drafts.add({ id: phoneUUID(), row: rows[index] })
             conflict = true
             continue
           }
@@ -345,7 +374,7 @@ export class PhoneCloud {
         // tab has already uploaded its edit and cleared the pending flag.
         const expected = updated.has(name) ? updated.get(name) : this.seen.get(name)
         if ((current?.value ? current.stamp : undefined) !== expected) {
-          await this.drafts.add({ id: crypto.randomUUID(), row: rows[index] })
+          await this.drafts.add({ id: phoneUUID(), row: rows[index] })
           conflict = true
           continue
         }
@@ -355,20 +384,20 @@ export class PhoneCloud {
           const prior = await this.cache.get(key)
           if (prior?.value === piece) continue
           await this.cache.put({ name: key, value: piece, revision: prior?.revision ?? 0,
-            stage: Stage.Part, stamp: crypto.randomUUID(), stagedFor: name })
+            stage: Stage.Part, stamp: phoneUUID(), stagedFor: name })
         }
         for (const key of partsOf(current?.value)) {
           if (kept.has(key)) continue
           const prior = await this.cache.get(key)
           if (prior) await this.cache.put({ ...prior, parent: name, value: null,
-            stage: Stage.Obsolete, stamp: crypto.randomUUID() })
+            stage: Stage.Obsolete, stamp: phoneUUID() })
         }
         // Delete the root before its parts (keys begin with 0 and 1/2 respectively).
         // Include older parts left over from an unsent replacement.
         if (value == null || current?.stage === Stage.Delete) {
           await this.cache.where('parent').equals(name).modify({ stage: value == null ? Stage.Delete : Stage.Obsolete })
         }
-        const stamp = crypto.randomUUID()
+        const stamp = phoneUUID()
         await this.cache.put({ name, value, revision: current?.revision ?? 0, stamp, deletion: value == null ? rows[index] : undefined,
           stage: value == null ? Stage.Delete : Stage.Row })
         updated.set(name, value == null ? undefined : stamp)
@@ -403,7 +432,7 @@ export class PhoneCloud {
         return size > maxBatch
       }).limit(200).toArray()
       if (!edits.length) return
-      const batch = { id: crypto.randomUUID(), edits }
+      const batch = { id: phoneUUID(), edits }
       await this.outbox.add(batch)
       return batch
     })

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const handset = readFileSync('phone/handset.js', 'utf8')
 const source = [
+  'createPhoneUUID', 'handleSendButtonClick', 'sendApiMessage',
   'loadChatMessages', 'generateMessagesHash', 'chatRow', 'saveChatMessages', 'saveChatMessagesImmediate',
   'replacePhoneCollection', 'saveWorldbooks', 'savePersonas', 'saveCharacters', 'saveGroupChats',
   'restorePhoneBackup', 'regenerateLastResponse', 'confirmBatchImport', 'closeBatchPreview',
@@ -180,5 +181,40 @@ describe('小手机数据操作', () => {
     expect(p.importBatchEmojisFromData).toHaveBeenCalledWith(['星星'])
     const bytes = new Uint8Array([0,201,19,255])
     expect(atob(JSON.parse(JSON.stringify(actions.bookBytesToBase64(bytes.buffer))))).toBe(String.fromCharCode(...bytes))
+  })
+  it('沙盒环境缺少 crypto.randomUUID 时点击发送按钮仍可正常发送消息', async () => {
+    const { db, p, actions } = start()
+    document.body.innerHTML = '<textarea id="api-chat-input"></textarea><button id="smart-reply-btn"></button>'
+    const input = document.getElementById('api-chat-input') as HTMLTextAreaElement
+    input.value = '你好，今晚看星星吗？'
+    const triggerSmartReply = vi.fn()
+    Object.assign(p, {
+      crypto: { getRandomValues: crypto.getRandomValues.bind(crypto) },
+      navigator: { userAgent: 'Mozilla/5.0' },
+      isOfflineMode: false,
+      apiSettings: { configured: true },
+      isWaitingForReply: false,
+      maxRenderCount: null,
+      currentMessageOffset: 0,
+      keepCurrentOffset: false,
+      currentReplyTo: null,
+      SoundManager: { play: vi.fn(), TYPES: { MESSAGE_SENT: 'messageSent' } },
+      cancelReply: vi.fn(),
+      chatReplyStates: {},
+      adjustHeartrateForMessage: vi.fn(),
+      ChatStreakFlameManager: { recordInteraction: vi.fn(async () => {}) },
+      getCurrentChatSettings: vi.fn(() => ({ chatStreakEnabled: false })),
+      onUserMessageSent: vi.fn(),
+      triggerSmartReply,
+      localStorage: { getItem: () => 'auto' },
+    })
+    await actions.handleSendButtonClick()
+    expect(input.value).toBe('')
+    expect(p.chatMessages.a).toHaveLength(3)
+    const sent = p.chatMessages.a.at(-1) as { id: string; content: Array<{ text: string }> }
+    expect(sent.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(sent.content[0].text).toBe('你好，今晚看星星吗？')
+    expect(await db.table('chatMessages').count()).toBe(1)
+    expect(triggerSmartReply).toHaveBeenCalledOnce()
   })
 })

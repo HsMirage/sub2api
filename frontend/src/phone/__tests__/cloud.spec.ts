@@ -1,8 +1,9 @@
 import 'fake-indexeddb/auto'
 import { webcrypto } from 'node:crypto'
+import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PhoneState, RecordChange } from '@/api/phone'
-import { PhoneCloud, type Row } from '../cloud'
+import { encodeRow, PhoneCloud, type Row } from '../cloud'
 
 const bytes = (value: string) => new TextEncoder().encode(value).length
 const message = (text: string | null, id = 1): Row => ['chatMessages', id, text === null ? null : { id, text }]
@@ -605,5 +606,58 @@ describe('小手机云端同步', () => {
     expect((await api.manifest(0)).filter(item => item.size > 0)).toHaveLength(1)
     await first.write(message(null))
     expect((await api.state()).used_bytes).toBe(0)
+  })
+
+  it('从旧版 v1 IndexedDB（仅含 records: name, dirty）无损升级到 v2，写入不再报本地写入失败', async () => {
+    const api = account()
+    const uid = ++device
+    const cleanRow = message('云端已有', 1)
+    const dirtyRow = message('离线未传', 2)
+    const cleanEncoded = await encodeRow(cleanRow)
+    const dirtyEncoded = await encodeRow(dirtyRow)
+    const [cleanName, cleanVal] = [...cleanEncoded.entries()][0]
+    const [dirtyName, dirtyVal] = [...dirtyEncoded.entries()][0]
+    await api.save([{ name: cleanName, revision: 0, value: cleanVal }])
+
+    const legacy = new Dexie(`mirage-phone-${uid}`)
+    legacy.version(1).stores({ records: 'name, dirty' })
+    await legacy.table('records').bulkPut([
+      { name: cleanName, revision: 1, value: cleanVal, dirty: 0, stage: 1, stamp: '' },
+      { name: dirtyName, revision: 0, value: dirtyVal, dirty: 1, stage: 1, stamp: '' },
+    ])
+    legacy.close()
+
+    const status = vi.fn()
+    const rows: Row[] = []
+    const cloud = new PhoneCloud(uid, api, status, () => {})
+    sessions.push(cloud)
+    await cloud.open(async batch => { rows.push(...batch) })
+    expect(status).not.toHaveBeenCalledWith('failed')
+    expect(status).toHaveBeenLastCalledWith('synced')
+    expect(rows).toEqual(expect.arrayContaining([cleanRow, dirtyRow]))
+
+    // Subsequent writes succeed without NotFoundError on missing drafts/outbox stores.
+    cloud.enqueue([['preferences', 'soundEnabled', 'true']])
+    await cloud.flush()
+    expect(status).not.toHaveBeenCalledWith('failed')
+    expect(status).toHaveBeenLastCalledWith('synced')
+    expect((await open(api)).rows).toEqual(expect.arrayContaining([
+      cleanRow, dirtyRow, ['preferences', 'soundEnabled', 'true'],
+    ]))
+  })
+
+  it('缺少 crypto.subtle 和 crypto.randomUUID 时仍可完成编码与同步', async () => {
+    const originalCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) })
+    try {
+      const api = account()
+      const client = await open(api)
+      await client.write(message('非安全上下文消息', 7))
+      expect(client.status).not.toHaveBeenCalledWith('failed')
+      expect(client.status).toHaveBeenLastCalledWith('synced')
+      expect((await open(api)).rows).toEqual([message('非安全上下文消息', 7)])
+    } finally {
+      vi.stubGlobal('crypto', originalCrypto)
+    }
   })
 })
