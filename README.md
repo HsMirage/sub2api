@@ -13,7 +13,7 @@
 
 **Self-hosted AI API gateway for Claude Code, Codex, Gemini CLI, Grok, and DeepSeek.**
 
-This repository is [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api), a maintained fork of [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api).
+This repository is [HsMirage/sub2api](https://github.com/HsMirage/sub2api), a maintained fork of [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api).
 
 [English](README.md) | [中文](README_CN.md) | [Dev Guide](DEV_GUIDE.md) | [Glossary](GLOSSARY.md)
 
@@ -81,7 +81,7 @@ sub2api/
 Prerequisites: Go 1.27+, Node.js 24.15+ (CI uses 24.22), pnpm 9, PostgreSQL, Redis.
 
 ```bash
-git clone https://github.com/kiss-kedaya/sub2api.git
+git clone https://github.com/HsMirage/sub2api.git
 cd sub2api
 pnpm --dir frontend install --frozen-lockfile
 ```
@@ -136,7 +136,7 @@ When a reverse proxy serves a disk-based UI, deploy the complete matching static
 Linux install from a release:
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/install.sh | sudo bash
 sudo systemctl enable --now sub2api
 ```
 
@@ -144,7 +144,7 @@ Docker:
 
 ```bash
 mkdir -p sub2api-deploy && cd sub2api-deploy
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/docker-deploy.sh | bash
 docker compose up -d
 ```
 

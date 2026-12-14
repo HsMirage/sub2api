@@ -13,7 +13,7 @@
 
 **自建 AI API 网关，对接 Claude Code、Codex、Gemini CLI、Grok 与 DeepSeek。**
 
-本仓库是 [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api)，基于 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的维护分支。
+本仓库是 [HsMirage/sub2api](https://github.com/HsMirage/sub2api)，基于 [Wei-Shaw/sub2api](https://github.com/Wei-Shaw/sub2api) 的维护分支。
 
 [English](README.md) | 中文 | [开发手册](DEV_GUIDE.md) | [术语表](GLOSSARY.md)
 
@@ -81,7 +81,7 @@ sub2api/
 需要 Go 1.27+、Node.js 24.15+（CI 用 24.22）、pnpm 9、PostgreSQL、Redis。
 
 ```bash
-git clone https://github.com/kiss-kedaya/sub2api.git
+git clone https://github.com/HsMirage/sub2api.git
 cd sub2api
 pnpm --dir frontend install --frozen-lockfile
 ```
@@ -136,7 +136,7 @@ Release 压缩包包含内嵌完整 SPA 的 Go 二进制，并提供 `checksums.
 Linux 用 Release 安装：
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/install.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/install.sh | sudo bash
 sudo systemctl enable --now sub2api
 ```
 
@@ -144,7 +144,7 @@ Docker：
 
 ```bash
 mkdir -p sub2api-deploy && cd sub2api-deploy
-curl -sSL https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/deploy/docker-deploy.sh | bash
+curl -sSL https://raw.githubusercontent.com/HsMirage/sub2api/main/deploy/docker-deploy.sh | bash
 docker compose up -d
 ```
 

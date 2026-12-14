@@ -2,7 +2,7 @@
 
 首方模型目录。后台每 6 小时从本文件拉一次（ETag 协商），改完 push 到 `main` 即生效，**不需要发版**；管理端 `POST /api/v1/admin/models/metadata/sync` 可立即刷新。
 
-- 读取地址：`https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/catalog/models.json`，可用环境变量 `SUB2API_MODEL_CATALOG_URL` 覆盖；设为 `off` 关闭远端目录、只用内置表。
+- 读取地址：`https://raw.githubusercontent.com/HsMirage/sub2api/main/catalog/models.json`，可用环境变量 `SUB2API_MODEL_CATALOG_URL` 覆盖；设为 `off` 关闭远端目录、只用内置表。
 - 优先级：本文件 > 内置首方表 > models.dev。文件里的 `reference_pricing` 只做展示（`reference_pricing` 字段），**实际计费价永远来自站点价卡**。
 - 失败降级：文件拉不到 / JSON 不合法 / schema 不支持时保留上一份好快照；进程冷启动时先用内置表，后台补拉。
 

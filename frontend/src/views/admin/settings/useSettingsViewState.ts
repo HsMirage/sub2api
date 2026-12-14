@@ -114,14 +114,14 @@ export function useSettingsViewState() {
 
   const paymentGuideHref = computed(() =>
     locale.value.startsWith("zh")
-      ? "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT_CN.md"
-      : "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT.md",
+      ? "https://github.com/HsMirage/sub2api/blob/main/docs/PAYMENT_CN.md"
+      : "https://github.com/HsMirage/sub2api/blob/main/docs/PAYMENT.md",
   );
 
   const paymentMethodsHref = computed(() =>
     locale.value.startsWith("zh")
-      ? "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT_CN.md#支持的支付方式"
-      : "https://github.com/Wei-Shaw/sub2api/blob/main/docs/PAYMENT.md#supported-payment-methods",
+      ? "https://github.com/HsMirage/sub2api/blob/main/docs/PAYMENT_CN.md#支持的支付方式"
+      : "https://github.com/HsMirage/sub2api/blob/main/docs/PAYMENT.md#supported-payment-methods",
   );
 
 

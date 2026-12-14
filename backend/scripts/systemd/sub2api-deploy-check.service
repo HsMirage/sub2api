@@ -1,6 +1,6 @@
 [Unit]
 Description=Sub2API deploy consistency check (read-only)
-Documentation=https://github.com/kiss-kedaya/sub2api
+Documentation=https://github.com/HsMirage/sub2api
 After=network-online.target
 
 [Service]

@@ -10,7 +10,7 @@ docker run -d \
   -p 8080:8080 \
   -e DATABASE_URL="postgres://user:pass@host:5432/sub2api" \
   -e REDIS_URL="redis://host:6379" \
-  ghcr.io/kiss-kedaya/sub2api:<version>
+  ghcr.io/hsmirage/sub2api:<version>
 ```
 
 
@@ -21,7 +21,7 @@ version: '3.8'
 
 services:
   sub2api:
-    image: ghcr.io/kiss-kedaya/sub2api:<version>
+    image: ghcr.io/hsmirage/sub2api:<version>
     ports:
       - "8080:8080"
     environment:
@@ -123,7 +123,7 @@ environment:
   SUB2API_UPDATE_DOCKER_COMMAND: docker
   SUB2API_UPDATE_AUTO_DOCKER_GROUP: "true"
   # Optional when .env is mode 600 and the app runs as a non-root user.
-  SUB2API_UPDATE_HELPER_IMAGE: ghcr.io/kiss-kedaya/sub2api:<version>
+  SUB2API_UPDATE_HELPER_IMAGE: ghcr.io/hsmirage/sub2api:<version>
 volumes:
   - /var/run/docker.sock:/var/run/docker.sock
   - /opt/sub2api:/opt/sub2api:ro
@@ -150,7 +150,7 @@ mounted; it never changes secret-file permissions. Compose files should use the
 version variable so the target image is unambiguous:
 
 ```yaml
-image: ghcr.io/kiss-kedaya/sub2api:${SUB2API_VERSION:?set SUB2API_VERSION}
+image: ghcr.io/hsmirage/sub2api:${SUB2API_VERSION:?set SUB2API_VERSION}
 ```
 
 During each replacement the updater sends `SIGTERM` to exactly one replica.
@@ -174,7 +174,7 @@ environment:
   UPDATE_ORCHESTRATOR: /usr/local/bin/sub2api-update
   SUB2API_UPDATE_MODE: runtime
    SUB2API_UPDATE_RUNTIME_PATH: /app/runtime/sub2api
-   SUB2API_UPDATE_REPOSITORY: kiss-kedaya/sub2api
+   SUB2API_UPDATE_REPOSITORY: HsMirage/sub2api
    SUB2API_UPDATE_PROJECT: sub2api
    SUB2API_UPDATE_SERVICES: api,worker
 command: ["/app/runtime/sub2api"]
@@ -198,5 +198,5 @@ target versions as arguments.
 
 ## Links
 
-- [GitHub Repository](https://github.com/weishaw/sub2api)
-- [Documentation](https://github.com/weishaw/sub2api#readme)
+- [GitHub Repository](https://github.com/HsMirage/sub2api)
+- [Documentation](https://github.com/HsMirage/sub2api#readme)

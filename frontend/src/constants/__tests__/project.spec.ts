@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DOCKER_IMAGE, GITHUB_REPO } from '../adminRelease'
 import { PROJECT_GITHUB_URL } from '../project'
 
 // Every user-facing "GitHub" link must lead to the fork we run, not to upstream.
@@ -9,7 +10,9 @@ const userFacingSources = import.meta.glob(
 
 describe('project GitHub link', () => {
   it('points at our own repository over https', () => {
-    expect(PROJECT_GITHUB_URL).toBe('https://github.com/kiss-kedaya/sub2api')
+    expect(GITHUB_REPO).toBe('HsMirage/sub2api')
+    expect(DOCKER_IMAGE).toBe('ghcr.io/hsmirage/sub2api')
+    expect(PROJECT_GITHUB_URL).toBe('https://github.com/HsMirage/sub2api')
   })
 
   it('is lazily imported only on non-subsite hosts by home, key usage and user menu entries', () => {

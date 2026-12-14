@@ -17,7 +17,7 @@ const (
 	// modelCatalogFileURL is the curated model catalogue published with the
 	// repository. Editing catalog/models.json and pushing to main updates
 	// metadata and reference pricing without shipping a new binary.
-	defaultModelCatalogFileURL = "https://raw.githubusercontent.com/kiss-kedaya/sub2api/main/catalog/models.json"
+	defaultModelCatalogFileURL = "https://raw.githubusercontent.com/" + ReleaseRepository + "/main/catalog/models.json"
 	modelCatalogFileTTL        = 6 * time.Hour
 	modelCatalogFileRetryDelay = 5 * time.Minute
 	modelCatalogFileTimeout    = 20 * time.Second

@@ -153,7 +153,7 @@ func TestFillIncompleteStreamUsage_FoldsBlobsAndPreauthKeepsTheRawBound(t *testi
 	require.Less(t, in, 200)
 	require.Equal(t, in, usage.InputTokens)
 	require.True(t, usage.CacheReadEstimated)
-	require.Greater(t, estimateBalancePreauthorizationInputTokens(body), 100_000, "the reserve is meant to stay conservative")
+	require.Equal(t, in, estimateBalancePreauthorizationInputTokens(body), "preauthorization reserve should fold base64 blobs like incomplete billing")
 }
 
 // A Responses body with no input field (only instructions and a previous_response_id)

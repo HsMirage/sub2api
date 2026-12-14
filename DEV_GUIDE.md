@@ -9,7 +9,7 @@
 | 项目 | 说明 |
 |------|------|
 | **上游仓库** | Wei-Shaw/sub2api |
-| **Fork 仓库** | kiss-kedaya/sub2api（origin）；upstream 为 Wei-Shaw/sub2api |
+| **Fork 仓库** | HsMirage/sub2api（origin）；upstream 为 Wei-Shaw/sub2api |
 | **技术栈** | Go 后端 (Ent ORM + Gin + Wire) + Vue 3 SPA 前端 (Vite，Nuxt UI 只当组件库，pnpm；产物嵌入二进制，不跑 Nuxt/Node 服务) |
 | **数据库** | PostgreSQL（README 口径 15+）+ Redis（README 口径 7+）；集成测试容器用 PostgreSQL 18、Redis 8.4，CI 另有 15/16 的作业 |
 | **包管理** | 后端: go modules, 前端: **pnpm**（不是 npm） |
