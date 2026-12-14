@@ -77,6 +77,7 @@ const (
 type routeGroupHealthEntry struct {
 	cooldownLevel  int
 	cooldownUntil  time.Time
+	recoveredUntil time.Time
 	probeInFlight  bool
 	probeStartedAt time.Time
 	probeGen       uint64
@@ -266,6 +267,10 @@ func (t *RouteGroupHealthTracker) RecordSuccessWithProbeGen(groupID int64, model
 	liveProbe := entry.probeInFlight && now.Sub(entry.probeStartedAt) < routeHealthProbeTimeout
 	if probeGen > 0 {
 		if entry.probeInFlight && entry.probeGen == probeGen {
+			// A successful recovery is fresher than the rolling monitor. Discard
+			// pre-trip failures so one new error cannot immediately trip it again.
+			entry.events = []routeHealthEvent{{at: now, success: true}}
+			entry.recoveredUntil = now.Add(groupRouteQualityWindow + groupRouteQualityTTL)
 			entry.cooldownLevel = 0
 			entry.cooldownUntil = time.Time{}
 			entry.probeInFlight = false
@@ -316,6 +321,7 @@ func (t *RouteGroupHealthTracker) RecordFailureWithProbeGen(groupID int64, model
 	// A failed half-open probe immediately re-enters cooldown with doubled duration,
 	// but only when the failing attempt owns the active probe generation.
 	if probeGen > 0 && entry.probeInFlight && entry.probeGen == probeGen {
+		entry.recoveredUntil = time.Time{}
 		entry.probeInFlight = false
 		entry.probeStartedAt = time.Time{}
 		entry.probeGen = 0
@@ -342,6 +348,7 @@ func (t *RouteGroupHealthTracker) RecordFailureWithProbeGen(groupID int64, model
 	if !tripped {
 		return
 	}
+	entry.recoveredUntil = time.Time{}
 	if entry.cooldownLevel <= 0 {
 		entry.cooldownLevel = 1
 	} else {
@@ -369,6 +376,18 @@ func (t *RouteGroupHealthTracker) IsCooling(groupID int64, model string) bool {
 		return true
 	}
 	return entry.probeInFlight && now.Sub(entry.probeStartedAt) < routeHealthProbeTimeout
+}
+
+// recentlyRecovered lets a verified probe supersede stale monitor data.
+func (t *RouteGroupHealthTracker) recentlyRecovered(groupID int64, model string) bool {
+	if t == nil {
+		return false
+	}
+	key := routeGroupHealthKey{groupID: groupID, model: normalizeRouteHealthModel(model)}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entry := t.entries[key]
+	return entry != nil && t.clock().Before(entry.recoveredUntil)
 }
 
 // Evaluate checks (groupID, model) for routing. When cooldown has expired and no

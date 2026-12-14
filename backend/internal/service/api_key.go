@@ -53,6 +53,7 @@ type APIKey struct {
 	// RouteGroupIDs is the ordered smart-routing candidate list. Empty means
 	// fall back to GroupID only. Position 1 is also stored in GroupID.
 	RouteGroupIDs []int64
+	routeRates    map[int64]float64
 	Status        string
 	IPWhitelist   []string
 	IPBlacklist   []string

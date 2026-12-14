@@ -29,6 +29,34 @@ type userGroupRateRepoStubForGroupRate struct {
 	rpmSyncErr       error
 }
 
+type routeRateUpdateRepo struct {
+	userGroupRateRepoStubForGroupRate
+}
+
+func (*routeRateUpdateRepo) SyncUserGroupRates(context.Context, int64, map[int64]*float64) error {
+	return nil
+}
+
+func TestSmartRouteRateUpdatesInvalidateAuthSnapshot(t *testing.T) {
+	ctx := context.Background()
+	cache := &authCacheInvalidatorStub{}
+	repo := &routeRateUpdateRepo{}
+	svc := &adminServiceImpl{
+		userRepo:             &rpmUserRepoStub{userRepoStub: &userRepoStub{user: &User{ID: 42}}},
+		userGroupRateRepo:    repo,
+		authCacheInvalidator: cache,
+	}
+	rate := 0.25
+	_, err := svc.UpdateUser(ctx, 42, &UpdateUserInput{GroupRates: map[int64]*float64{1: &rate}})
+	require.NoError(t, err)
+	require.Equal(t, []int64{42}, cache.userIDs)
+	require.NoError(t, svc.BatchSetGroupRateMultipliers(ctx, 1, []GroupRateMultiplierInput{{UserID: 42, RateMultiplier: 2}}))
+	require.NoError(t, svc.ClearGroupRateMultipliers(ctx, 2))
+	repo.syncGroupErr = context.DeadlineExceeded
+	require.Error(t, svc.BatchSetGroupRateMultipliers(ctx, 3, nil))
+	require.Equal(t, []int64{1, 2}, cache.groupIDs)
+}
+
 func (s *userGroupRateRepoStubForGroupRate) GetByUserID(_ context.Context, _ int64) (map[int64]float64, error) {
 	panic("unexpected GetByUserID call")
 }

@@ -528,8 +528,8 @@ func TestSelectAlongKeyRoutes_NewSessionFollowsTheScoreAndBinds(t *testing.T) {
 	require.Equal(t, int64(2), f.cache.bound(7, "gpt-5.5", "sess"), "the serving group is remembered")
 }
 
-func TestSelectAlongKeyRoutes_BoundSessionStaysEvenWhenAnotherGroupScoresHigher(t *testing.T) {
-	f := newRouteSelectionFixture(t, 1.0, 0.25, 1.0)
+func TestSelectAlongKeyRoutes_BoundSessionStaysAtEqualPrice(t *testing.T) {
+	f := newRouteSelectionFixture(t, 1.0, 1.0, 1.0)
 	f.cache.bind(7, "gpt-5.5", "sess", 3)
 	for i := 0; i < 5; i++ {
 		routed, err := f.selectSession(context.Background(), "sess")
@@ -541,7 +541,7 @@ func TestSelectAlongKeyRoutes_BoundSessionStaysEvenWhenAnotherGroupScoresHigher(
 }
 
 func TestSelectAlongKeyRoutes_BoundGroupWithoutAccountsFallsBackByScoreAndRebinds(t *testing.T) {
-	f := newRouteSelectionFixture(t, 1.0, 0.25, 1.0)
+	f := newRouteSelectionFixture(t, 1.0, 0.25, 0.25)
 	f.cache.bind(7, "gpt-5.5", "sess", 3)
 	f.serves[3] = false // the bound group cannot supply an account: an error, so judge again
 	routed, err := f.selectSession(context.Background(), "sess")
@@ -678,12 +678,12 @@ func TestSelectAccountAlongKeyRoutes_GatewayBindsTheSessionAndKeepsIt(t *testing
 	require.Equal(t, int64(1002), accountID)
 	require.Equal(t, int64(2), cache.bound(7, "claude-public", "conv-1"))
 
-	// A session that was bound elsewhere stays there, whatever the score says.
+	// A session on the more expensive backup returns to the cheaper group.
 	cache.bind(7, "claude-public", "conv-2", 3)
 	for i := 0; i < 3; i++ {
 		routed, accountID = selectOnce(context.Background(), "conv-2")
-		require.Equal(t, int64(3), *routed.GroupID, "request %d", i+1)
-		require.Equal(t, int64(1003), accountID)
+		require.Equal(t, int64(2), *routed.GroupID, "request %d", i+1)
+		require.Equal(t, int64(1002), accountID)
 	}
 
 	// After an upstream error in this request the binding is not honoured.

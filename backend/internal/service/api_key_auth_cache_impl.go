@@ -945,6 +945,19 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		},
 	}
 
+	// 多分组个人令牌只在建立认证快照时批量读取一次专属价格。
+	// 查询失败时保留 nil，禁止将未知价格当成更低价格覆盖会话绑定。
+	if len(apiKey.RouteGroupIDs) > 1 && apiKey.TeamID == nil && apiKey.EffectiveSubsiteID() == nil && s.userGroupRateRepo != nil {
+		if rates, err := s.userGroupRateRepo.GetByUserID(ctx, apiKey.UserID); err == nil {
+			snapshot.RouteRates = make(map[int64]float64)
+			for _, id := range apiKey.RouteGroupIDs {
+				if rate, ok := rates[id]; ok {
+					snapshot.RouteRates[id] = rate
+				}
+			}
+		}
+	}
+
 	// 填充 (user, group) RPM override —— snapshot 构建时查一次 DB，后续请求零 DB 往返。
 	if apiKey.GroupID != nil && *apiKey.GroupID > 0 && s.userGroupRateRepo != nil {
 		override, err := s.userGroupRateRepo.GetRPMOverrideByUserAndGroup(ctx, apiKey.UserID, *apiKey.GroupID)
@@ -1086,6 +1099,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		GroupID:       snapshot.GroupID,
 		TeamID:        cloneInt64Pointer(snapshot.TeamID),
 		RouteGroupIDs: snapshot.RouteGroupIDs,
+		routeRates:    snapshot.RouteRates,
 		Key:           key,
 		// 缓存键与落库 key_hash 一致：个人 key 为 sha256(明文)，团队 key 为域分离摘要。
 		KeyHash:     keyHash,

@@ -1958,6 +1958,9 @@ func (s *adminServiceImpl) ClearGroupRateMultipliers(ctx context.Context, groupI
 	if err := s.userGroupRateRepo.DeleteByGroupID(ctx, groupID); err != nil {
 		return err
 	}
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
+	}
 	if s.subsiteService != nil {
 		s.subsiteService.InvalidateCaches(ctx)
 	}
@@ -1978,6 +1981,9 @@ func (s *adminServiceImpl) BatchSetGroupRateMultipliers(ctx context.Context, gro
 	}
 	if err := s.userGroupRateRepo.SyncGroupRateMultipliers(ctx, groupID, entries); err != nil {
 		return err
+	}
+	if s.authCacheInvalidator != nil {
+		s.authCacheInvalidator.InvalidateAuthCacheByGroupID(ctx, groupID)
 	}
 	if s.subsiteService != nil {
 		s.subsiteService.InvalidateCaches(ctx)

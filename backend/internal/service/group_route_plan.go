@@ -29,7 +29,8 @@ import (
 //     already failed in this request are demoted to the back so retries
 //     immediately fail over across groups.
 //  3. A session is bound to the group that served it (per API key + model + session).
-//     A bound session goes to its group first. It is judged again only when
+//     An eligible lower price takes priority over a backup binding. Equal-price
+//     sessions keep their binding. The binding is also reconsidered when
 //     - that group cannot supply an account for this request (an error),
 //     - this request has already failed upstream once (the failover retry),
 //     - the real-time health tracker has put that group into cooldown, or
@@ -152,6 +153,7 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 	probeOccupied := make(map[int64]bool, len(groupIDs))
 	retryAfter := make(map[int64]time.Time, len(groupIDs))
 	excludedFromBaseline := make(map[int64]bool, len(groupIDs))
+	var recovering bool
 	for _, id := range groupIDs {
 		if failedInRequest[id] > 0 {
 			excludedFromBaseline[id] = true
@@ -178,7 +180,12 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 				}
 			}
 		}
-		if routeBoundGroupFailing(deps.quality, id, model) {
+		if excludedFromBaseline[id] {
+			continue
+		}
+		if plan.probeGenFor(id) != 0 || deps.health.recentlyRecovered(id, model) {
+			recovering = true
+		} else if routeBoundGroupFailing(deps.quality, id, model) {
 			excludedFromBaseline[id] = true
 		}
 	}
@@ -188,6 +195,10 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 	last := float64(len(groupIDs) - 1)
 	for i, id := range groupIDs {
 		quality, known := deps.quality[id].lookup(model)
+		if plan.probeGenFor(id) != 0 || (known && quality.SuccessRate < routeBoundMinSuccessRate && !excludedFromBaseline[id]) {
+			// A half-open trial and verified recovery start with neutral history.
+			known = false
+		}
 		success, cache, ttft := routeQualityTerms(quality, known)
 		priority := 1 - float64(i)/last
 		raw := routeWeightSuccess*success + routeWeightCache*cache + routeWeightTTFT*ttft +
@@ -196,33 +207,41 @@ func planRouteGroups(ctx context.Context, deps routeGroupDeps, apiKey *APIKey, g
 	}
 	plan.Order = rankRouteGroupsWithTiers(groupIDs, scores, cooling, probeOccupied, retryAfter, failedInRequest)
 
-	// No session to bind (no client session signal, or no Redis): the score decides.
-	if deps.bindings == nil || sessionHash == "" || apiKey.ID <= 0 {
-		return plan
+	// A sticky binding is only a preference inside its price tier. The same
+	// ordering applies to sessionless recovery probes, including cache outages.
+	if deps.bindings != nil && sessionHash != "" && apiKey.ID > 0 {
+		plan.bindings, plan.ttl = deps.bindings, deps.ttl
+		plan.apiKeyID, plan.session = apiKey.ID, sessionHash
+		if !requestHasUpstreamFailure(ctx) {
+			bound := plan.readBinding(ctx)
+			if bound > 0 && containsGroupID(groupIDs, bound) {
+				if excludedFromBaseline[bound] {
+					plan.clearBinding(ctx, bound)
+				} else if groups[bound] == nil || groups[bound].IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
+					plan.Bound = bound
+					plan.Order = moveGroupToFront(plan.Order, bound)
+				}
+			}
+		}
 	}
-	plan.bindings, plan.ttl = deps.bindings, deps.ttl
-	plan.apiKeyID, plan.model, plan.session = apiKey.ID, model, sessionHash
-
-	// This request already failed upstream once: that is the "error" that allows a
-	// new judgement, so the binding is not consulted.
-	if requestHasUpstreamFailure(ctx) {
-		return plan
+	if plan.Bound != 0 || recovering {
+		// Prices are already resolved for this user. Do not promote failed,
+		// cooling, probe-occupied, subscription, or model-ineligible groups.
+		// Keep the existing Redis binding until selection finds a replacement.
+		first := plan.Order[0]
+		tenant := apiKey.EffectiveSubsiteID()
+		if limit, ok := rates[first]; ok && !excludedFromBaseline[first] && routeGroupComparableByRate(groups[first], model, tenant) {
+			for _, id := range plan.Order {
+				if price, ok := rates[id]; !ok || price >= limit || excludedFromBaseline[id] || !routeGroupComparableByRate(groups[id], model, tenant) {
+					rates[id] = limit
+				}
+			}
+			sort.SliceStable(plan.Order, func(i, j int) bool { return rates[plan.Order[i]] < rates[plan.Order[j]] })
+			if plan.Order[0] != first {
+				plan.Bound = 0
+			}
+		}
 	}
-	bound := plan.readBinding(ctx)
-	if bound <= 0 || !containsGroupID(groupIDs, bound) {
-		return plan
-	}
-	if cooling[bound] || probeOccupied[bound] || routeBoundGroupFailing(deps.quality, bound, model) {
-		// Best-effort CAS delete so a stale binding to a cooling/failing group
-		// is cleared even if no replacement group succeeds in this request.
-		plan.clearBinding(ctx, bound)
-		return plan
-	}
-	if boundGroup := groups[bound]; boundGroup != nil && !boundGroup.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
-		return plan
-	}
-	plan.Bound = bound
-	plan.Order = moveGroupToFront(plan.Order, bound)
 	return plan
 }
 
@@ -606,20 +625,55 @@ func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSn
 	}
 }
 
+// A cold process cache is not proof that the default price applies. Personal
+// routes use the overrides loaded with the key. Subsite rates require a live
+// pricing snapshot. Unknown prices are excluded from price comparisons.
+func routeRateLookup(key *APIKey, resolver *userGroupRateResolver, subsites *SubsiteService) func(int64, int64, float64) float64 {
+	if resolver != nil && resolver.subsiteService != nil {
+		subsites = resolver.subsiteService
+	}
+	return func(userID, groupID int64, def float64) float64 {
+		if key == nil {
+			return math.NaN()
+		}
+		team := key.TeamID != nil && *key.TeamID > 0
+		if subsite := key.EffectiveSubsiteID(); subsite != nil {
+			var rate float64
+			var known bool
+			if team {
+				rate, known = subsites.ResolveSubsiteRateForTeamSnapshotOnly(*subsite, groupID, def)
+			} else {
+				rate, known = subsites.ResolveSubsiteRateSnapshotOnly(userID, groupID, def)
+			}
+			if !known {
+				return math.NaN()
+			}
+			return rate
+		}
+		if team {
+			return def
+		}
+		if key.routeRates != nil {
+			if price, ok := key.routeRates[groupID]; ok {
+				return price
+			}
+			return def
+		}
+		if resolver != nil && resolver.repo != nil {
+			return math.NaN()
+		}
+		return resolver.ResolveSnapshotOnly(userID, groupID, def)
+	}
+}
+
 // routeGroupDeps wires planning to the Claude/Gemini gateway service.
 func (s *GatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
-	rateFn := s.getUserGroupRateMultiplierSnapshotOnly
-	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-		rateFn = func(userID, groupID int64, groupDefault float64) float64 {
-			return s.resolveAPIKeyRateMultiplierSnapshotOnly(apiKey, userID, groupID, groupDefault)
-		}
-	}
 	deps := routeGroupDeps{
 		quality: s.groupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     stickySessionTTL,
 		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
-		rate:    rateFn,
+		rate:    routeRateLookup(apiKey, s.userGroupRateResolver, s.subsiteService),
 	}
 	if bindings, ok := s.cache.(RouteGroupBindingCache); ok {
 		deps.bindings = bindings
@@ -634,18 +688,12 @@ func (s *OpenAIGatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKe
 	if s.cfg != nil && s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds > 0 {
 		ttl = time.Duration(s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds) * time.Second
 	}
-	rateFn := s.resolveUserGroupRateMultiplierSnapshotOnly
-	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-		rateFn = func(userID, groupID int64, groupDefault float64) float64 {
-			return s.resolveAPIKeyRateMultiplierSnapshotOnly(apiKey, userID, groupID, groupDefault)
-		}
-	}
 	deps := routeGroupDeps{
 		quality: DefaultGroupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     ttl,
 		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
-		rate:    rateFn,
+		rate:    routeRateLookup(apiKey, s.userGroupRateResolver, s.subsiteService),
 	}
 	if bindings, ok := s.cache.(RouteGroupBindingCache); ok {
 		deps.bindings = bindings
