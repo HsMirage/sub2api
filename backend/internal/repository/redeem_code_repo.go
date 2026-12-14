@@ -220,6 +220,7 @@ func (r *redeemCodeRepository) ListWithFilters(ctx context.Context, params pagin
 			service.RedeemTypeCryptoRevoke,
 			service.RedeemTypeInvoiceFee,
 			service.RedeemTypeInvoiceFeeRefund,
+			service.RedeemTypePhoneStorage,
 		),
 	}
 

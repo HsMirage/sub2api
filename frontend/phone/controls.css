@@ -1,0 +1,53 @@
+/* Settings, appearance and group creation use the same stationery as the inbox. */
+#photo-progress:not([hidden]) {display:flex;align-items:center;gap:8px;justify-content:center;font-size:13px;color:var(--m-secondary);padding:4px 0 9px;--sticker-size:25px}
+#api-chat-messages .message-bubble:has(.mirage-photo,.photo-placeholder) {padding:5px!important;border-radius:19px!important;background:var(--m-paper)!important;overflow:hidden}
+#api-chat-messages .photo-placeholder {display:grid;place-items:center;width:min(55vw,370px);min-height:108px;cursor:pointer;border:none;background:var(--m-blue);color:var(--m-primary);font-size:14px;border-radius:14px}
+#api-chat-messages .message-image.mirage-photo {display:block;cursor:zoom-in;max-width:min(55vw,370px);width:100%;height:auto;max-height:42vh;object-fit:contain;border-radius:14px}
+#phone-screen .sky-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 275px), 1fr));
+  gap: 14px;
+}
+#phone-screen .sky-options > button,
+#phone-screen .sky-choice {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 15px;
+  cursor: pointer;
+  padding: 18px;
+  color: var(--m-ink);
+  font: inherit;
+  border: 1px solid var(--m-line);
+  border-radius: 21px;
+  background: var(--m-paper);
+  --sticker-size: 50px;
+}
+#phone-screen .sky-options > button:hover,
+#phone-screen .sky-choice:has(input:checked) { border-color: var(--m-primary); background:var(--m-blue); }
+.sky-options button span, .sky-choice span {display:grid;gap:4px;min-width:0;flex:1}
+.sky-options b, .sky-choice b {font-size:16px;font-weight:650}
+.sky-options small,.sky-choice small {font-size:13px;line-height:1.5;color:var(--m-secondary);overflow-wrap:anywhere}
+.sky-guide {margin:0 0 18px;font-size:14px;color:var(--m-secondary)}
+.sky-options .swatch {display: block;flex:none;width:46px;height:46px;border-radius:16px;background:linear-gradient(145deg,#cdeeff 50%,#4386eb 50%);box-shadow:inset 0 0 0 1px #8796ac26}
+.sky-options .swatch.cute {background:linear-gradient(145deg,#ffe1eb 50%,#ce648c 50%)}
+.sky-options .swatch.dark {background:linear-gradient(145deg,#2d4465 50%,#101825 50%)}
+body:not([data-theme]) [data-swatch=default],body[data-theme=cute] [data-swatch=cute],body[data-theme=dark] [data-swatch=dark] {outline:2px solid var(--m-primary);outline-offset:-2px}
+#phone-screen .sky-subtitle{margin:24px 0 12px;font-size:17px;font-weight:650;color:var(--m-ink)}
+#phone-screen .sky-choice {padding:13px 16px;gap:12px;border-radius:16px;margin-bottom:8px;width:100%;box-sizing:border-box}
+.sky-choice input {accent-color:var(--m-primary);width:20px;height:20px;margin:0;flex:none}
+.sky-choice img,.sky-choice .initial {flex:none;width:42px;height:42px;border-radius:15px;object-fit:cover;background:var(--m-blue);display:grid;place-items:center;color:var(--m-primary)}
+.sky-choice small {white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.sky-choice b {overflow-wrap:anywhere}
+#group-builder .sky-new {background:var(--m-blue);color:var(--m-primary);border:none;border-radius:14px;min-height:44px;padding:10px 16px;font-weight:600;cursor:pointer}
+#group-builder .group-form {width:min(100%,660px);margin:0 auto}
+#group-builder .group-form > input {width:100%}
+#group-builder .group-form > .form-submit {width:100%;margin-top:18px}
+#group-builder .form-submit:disabled {opacity:.45;cursor:default}
+#group-builder output {display:block;color:var(--m-secondary);font-size:13px;margin:10px 0}
+#group-builder .form-submit:not(:disabled) {position:sticky;bottom:0}
+@media(max-width:480px){
+  #phone-screen .sky-options{gap:10px}
+  #phone-screen .sky-options>button{padding:14px;--sticker-size:42px}
+  .sky-options small{font-size:12px}
+}

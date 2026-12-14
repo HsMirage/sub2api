@@ -1,0 +1,389 @@
+import 'fake-indexeddb/auto'
+import { webcrypto } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PhoneState, RecordChange } from '@/api/phone'
+import { PhoneCloud, type Row } from '../cloud'
+
+const bytes = (value: string) => new TextEncoder().encode(value).length
+const message = (text: string | null, id = 1): Row => ['chatMessages', id, text]
+const image = 'data:image/png;base64,' + 'A'.repeat(1024)
+const photo = (photoData: string, id = 1): Row => ['chatMessages', id, {
+  id, messageData: { type: 'mirage_photo', content: '[图片]', photoData },
+}]
+function restoredPhoto(rows: Row[]) {
+  return (rows[0][2] as { messageData: { photoRef: string; photoBytes: number } }).messageData
+}
+const sessions: PhoneCloud[] = []
+let device = 0
+
+// Model the account transaction, including idempotent retries and the rule
+// permitting a net reduction when an expired plan is already over its limit.
+function account() {
+  let records = new Map<string, RecordChange>()
+  let revision = 0
+  let used = 0
+  const state = async (): Promise<PhoneState> => ({
+    revision, used_bytes: used, plan_gb: 1, paid_until: null, plan_version: 0,
+    group_id: 0, plans: [], model: '', temperature: 0.7,
+    image_group_id: 0, image_model: '', image_mode: 'off', image_daily_limit: 3, image_used_today: 0,
+  })
+  const api = {
+    state,
+    limit: 1e9,
+    manifest: vi.fn(async (after: number) => [...records.values()]
+      .filter(record => record.revision > after)
+      .sort((a, b) => a.revision - b.revision).slice(0, 1000)
+      .map(({ name, revision, value }) => ({ name, revision, size: bytes(value!) }))),
+    read: vi.fn(async (names: string[]) => names.map(name => records.get(name)!)),
+    save: vi.fn(async (changes: RecordChange[]) => {
+      const next = new Map(records)
+      let rev = revision
+      const written: Record<string, number> = {}
+      for (const { name, revision: expected, value } of changes) {
+        const old = next.get(name)
+        if ((old?.value ?? null) === value) {
+          written[name] = old?.revision ?? 0
+          continue
+        }
+        if ((old?.revision ?? 0) !== expected) throw { reason: 'PHONE_CONFLICT' }
+        rev++
+        if (value === null) next.delete(name)
+        else next.set(name, { name, value, revision: rev })
+        written[name] = value === null ? 0 : rev
+      }
+      const size = [...next.values()].reduce((n, entry) => n + bytes(entry.value!) + 64, 0)
+      if (size > api.limit && size > used) throw { reason: 'PHONE_QUOTA' }
+      used = size
+      records = next
+      revision = rev
+      return { ...await state(), written }
+    }),
+  }
+  return api
+}
+
+// Separate IndexedDB names simulate separate browsers using the same server.
+async function open(api: ReturnType<typeof account>, browser = ++device) {
+  const status = vi.fn()
+  const rows: Row[] = []
+  const cloud = new PhoneCloud(browser, api, status, vi.fn())
+  sessions.push(cloud)
+  await cloud.open(async batch => { rows.push(...batch) })
+  const write = async (...changes: Row[]) => {
+    cloud.enqueue(changes)
+    await cloud.flush()
+  }
+  return { cloud, browser, rows, status, write }
+}
+
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto) })
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map(cloud => cloud.close()))
+  vi.unstubAllGlobals()
+})
+
+describe('小手机云端同步', () => {
+  it('打开聊天只下载角色图片索引，按需分块读取，重复保存引用不重复上传原图', async () => {
+    const api = account()
+    const first = await open(api)
+    const large = image + 'B'.repeat(4 << 20)
+    await first.write(photo(large))
+    const other = await open(api)
+    const metadata = restoredPhoto(other.rows)
+    expect(metadata.photoRef).toMatch(/^0[a-f0-9]{63}$/)
+    expect(metadata.photoBytes).toBe(large.length)
+    expect(metadata).not.toHaveProperty('photoData')
+    expect(api.read.mock.calls).toEqual([[[metadata.photoRef]]])
+    const uploads = api.save.mock.calls.length
+    await other.write(other.rows[0])
+    expect(api.save).toHaveBeenCalledTimes(uploads)
+    await other.write(['chatMessages', 1, { id: 1, messageData: { ...metadata, photoCaption: '新描述' } }])
+    expect(api.save.mock.lastCall?.[0].map(item => item.name)).toEqual([metadata.photoRef])
+    expect(await other.cloud.photo(metadata.photoRef) === large).toBe(true)
+    expect(api.read.mock.calls.slice(1).every(([names]) => names.every(name => name.startsWith('2')))).toBe(true)
+    await expect(other.cloud.photo(api.read.mock.lastCall![0][0])).rejects.toThrow()
+  })
+
+  it('新设备无需下载原图即可替换并在超额时彻底删除角色图片', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image))
+    const other = await open(api)
+    const ref = restoredPhoto(other.rows).photoRef
+    await other.write(photo(image + 'AAAA'))
+    expect(await api.manifest(0)).toHaveLength(2)
+    api.limit = 0
+    await other.write(message(null))
+    expect((await api.state()).used_bytes).toBe(0)
+    expect(api.read.mock.calls).toEqual([[[ref]]])
+    await expect(other.cloud.photo(ref)).rejects.toThrow()
+  })
+
+  it('不允许把别的消息的图片引用写入当前消息', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image))
+    const other = await open(api)
+    await other.write(['chatMessages', 2, other.rows[0][2]])
+    expect(other.status).toHaveBeenLastCalledWith('conflict')
+    expect(await api.manifest(0)).toHaveLength(2)
+  })
+
+  it('断网重开仍能查看本机待上传的角色图片，恢复连接后可在其他设备读取', async () => {
+    const api = account()
+    const first = await open(api)
+    const save = api.save.getMockImplementation()!
+    api.save.mockRejectedValue(new Error('离线'))
+    await first.write(photo(image))
+    await first.cloud.close()
+    const again = await open(api, first.browser)
+    const ref = restoredPhoto(again.rows).photoRef
+    expect(await again.cloud.photo(ref)).toBe(image)
+    expect(api.read).not.toHaveBeenCalled()
+    expect(again.status).toHaveBeenLastCalledWith('pending')
+    api.save.mockImplementation(save)
+    await again.cloud.retry()
+    expect(again.status).toHaveBeenLastCalledWith('synced')
+    const remote = await open(api)
+    expect(await remote.cloud.photo(ref)).toBe(image)
+  })
+
+  it('跨批次上传后超限仍可离线查看和备份整图，删除时回收部分上传的空间', async () => {
+    const api = account()
+    api.limit = (8 << 20) + 128
+    const first = await open(api)
+    const large = image + 'B'.repeat(8 << 20)
+    await first.write(photo(large))
+    expect(first.status).toHaveBeenLastCalledWith('quota')
+    const firstBatch = api.save.mock.calls[0][0]
+    expect(firstBatch.length).toBe(2)
+    expect((await api.state()).used_bytes).toBe(firstBatch.reduce((total, part) => total + part.name.length + bytes(part.value!), 0))
+    const reopened = await open(api, first.browser)
+    const ref = restoredPhoto(reopened.rows).photoRef
+    expect(await reopened.cloud.photo(ref) === large).toBe(true)
+    expect(api.read).not.toHaveBeenCalled()
+    const backup = await reopened.cloud.exportPending()
+    const chunks = backup.filter(entry => entry && 'name' in entry && entry.name.startsWith('2'))
+    expect(chunks).toHaveLength(3)
+    expect(chunks.every(entry => entry && 'value' in entry && entry.value)).toBe(true)
+    await reopened.write(message(null))
+    expect((await api.state()).used_bytes).toBe(0)
+    expect(await api.manifest(0)).toHaveLength(0)
+  })
+
+  it('按需读取失败可重试，同一时刻只加载一张，成功后不长期保存图片副本', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image))
+    const remote = await open(api)
+    const ref = restoredPhoto(remote.rows).photoRef
+    api.read.mockClear().mockRejectedValueOnce(new Error('连接中断'))
+    await expect(remote.cloud.photo(ref)).rejects.toThrow('连接中断')
+    expect(await remote.cloud.photo(ref)).toBe(image)
+    expect(await remote.cloud.photo(ref)).toBe(image)
+    expect(api.read).toHaveBeenCalledTimes(3)
+  })
+
+  it('多设备冲突时本地备份保留新图，原图仍在云端', async () => {
+    const api = account()
+    const first = await open(api)
+    const second = await open(api)
+    await first.write(photo(image))
+    const replacement = image + 'BBBB'
+    await second.write(photo(replacement))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    expect(await second.cloud.exportPending()).toEqual(expect.arrayContaining([expect.objectContaining({ value: replacement })]))
+    await second.cloud.discardPending()
+    const other = await open(api)
+    expect(await other.cloud.photo(restoredPhoto(other.rows).photoRef)).toBe(image)
+  })
+
+  it('另一设备删除图片后不能用旧引用重建，重新打开时清除本地索引', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(photo(image))
+    const second = await open(api)
+    const ref = restoredPhoto(second.rows).photoRef
+    await first.write(message(null))
+    await expect(second.cloud.photo(ref)).rejects.toThrow()
+    const reopened = await open(api, second.browser)
+    expect(reopened.rows).toEqual([])
+    await expect(reopened.cloud.photo(ref)).rejects.toThrow()
+    await reopened.write(second.rows[0])
+    expect(reopened.status).toHaveBeenLastCalledWith('conflict')
+    expect((await api.state()).used_bytes).toBe(0)
+  })
+
+  it('用户图片保留原有存储方式', async () => {
+    const api = account()
+    const first = await open(api)
+    const row: Row = ['chatMessages', 1, { messageData: { type: 'user_photo', photoData: image } }]
+    await first.write(row)
+    expect((await open(api)).rows).toEqual([row])
+    expect(await api.manifest(0)).toHaveLength(1)
+  })
+  it('换设备可恢复、更新和删除聊天，同设备重新打开只读取变更', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('第一条'), message('第二条', 2))
+    const second = await open(api)
+    expect(second.rows).toEqual(expect.arrayContaining([message('第一条'), message('第二条', 2)]))
+    await second.write(message('更新'), message(null, 2))
+    const again = await open(api, first.browser)
+    expect(again.rows).toEqual([message('更新')])
+    expect(api.read.mock.lastCall?.[0]).toHaveLength(1)
+    await open(api, first.browser)
+    expect(api.read).toHaveBeenCalledTimes(2)
+  })
+
+  it('切换账号不会读取或上传其他账号的离线消息', async () => {
+    const alice = account()
+    const bob = account()
+    const first = await open(alice)
+    alice.save.mockRejectedValueOnce(new Error('断网'))
+    await first.write(message('仅自己可见'))
+    expect(first.status).toHaveBeenLastCalledWith('pending')
+    await first.cloud.close()
+    const second = await open(bob)
+    expect(second.rows).toEqual([])
+    expect(bob.save).not.toHaveBeenCalled()
+    const reopened = await open(alice, first.browser)
+    expect(reopened.rows).toEqual([message('仅自己可见')])
+    expect(reopened.status).toHaveBeenLastCalledWith('synced')
+  })
+
+  it('丢回执后继续编辑并刷新，先确认原请求，再提交新版本', async () => {
+    const api = account()
+    const first = await open(api)
+    const commit = api.save.getMockImplementation()!
+    api.save.mockImplementationOnce(async changes => {
+      await commit(changes)
+      throw new Error('响应丢失')
+    })
+    await first.write(message('已提交'))
+    await first.write(message('继续编辑'))
+    await first.cloud.close()
+    const second = await open(api, first.browser)
+    expect(second.status).toHaveBeenLastCalledWith('synced')
+    expect(api.save.mock.calls[1]).toEqual(api.save.mock.calls[0])
+    expect((await api.state()).revision).toBe(2)
+    expect((await open(api)).rows).toEqual([message('继续编辑')])
+  })
+
+  it('多设备并发编辑同一条消息保留云端版本，备份后可重新读取', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('初稿'))
+    const second = await open(api)
+    await first.write(message('云端版本'))
+    await second.write(message('本机草稿'))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    expect(JSON.stringify(await second.cloud.exportPending())).toContain('本机草稿')
+    await second.cloud.discardPending()
+    expect((await open(api, second.browser)).rows).toEqual([message('云端版本')])
+  })
+
+  it('两个标签页分别写消息可共存，同一条消息的早期快照不能覆盖另一个标签页', async () => {
+    const api = account()
+    const first = await open(api)
+    const second = await open(api, first.browser)
+    await Promise.all([first.write(message('甲')), second.write(message('乙', 2))])
+    await second.write(message('过期标签页'))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    expect(JSON.stringify(await second.cloud.exportPending())).toContain('过期标签页')
+    await second.cloud.discardPending()
+    expect((await open(api)).rows).toEqual(expect.arrayContaining([message('甲'), message('乙', 2)]))
+  })
+
+  it('另一个标签页尚未上传时保留两份修改，处理冲突不删除先写入的消息', async () => {
+    const api = account()
+    const first = await open(api)
+    const second = await open(api, first.browser)
+    api.save.mockRejectedValueOnce(new Error('离线'))
+    await first.write(message('待发送'))
+    await second.write(message('冲突副本'))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    expect(JSON.stringify(await second.cloud.exportPending())).toContain('冲突副本')
+    await second.cloud.discardPending()
+    await first.cloud.retry()
+    expect((await open(api)).rows).toEqual([message('待发送')])
+  })
+
+  it('套餐过期后即使仍超限也允许清理，新增内容继续留在本地直到空间足够', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('a'.repeat(500)), message('b'.repeat(500), 2))
+    api.limit = 120
+    await first.write(message('待上传', 3))
+    expect(first.status).toHaveBeenLastCalledWith('quota')
+    await first.write(message(null))
+    expect((await open(api)).rows).toEqual([message('b'.repeat(500), 2)])
+    expect(first.status).toHaveBeenLastCalledWith('quota')
+    await first.write(message(null, 2))
+    expect(first.status).toHaveBeenLastCalledWith('synced')
+    expect((await open(api)).rows).toEqual([message('待上传', 3)])
+  })
+
+  it('其他记录的修改发生冲突，仍可清理无冲突的附件', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('原文'), message('x'.repeat(4_200_000), 2))
+    const second = await open(api)
+    await first.write(message('云端修改'))
+    api.limit = 10
+    await second.write(message('本机修改'))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    await second.write(message(null, 2))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    expect((await open(api)).rows).toEqual([message('云端修改')])
+    expect(await api.manifest(0)).toHaveLength(1)
+    expect(JSON.stringify(await second.cloud.exportPending())).toContain('本机修改')
+  })
+
+  it('清理时前一个写入还在等待超额回执，清理请求不会被阻塞', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('旧数据'))
+    api.limit = 10
+    const commit = api.save.getMockImplementation()!
+    api.save.mockImplementationOnce(async changes => {
+      first.cloud.enqueue([message(null)])
+      await first.cloud.exportPending()
+      return commit(changes)
+    })
+    await first.write(message('新增', 2))
+    expect((await api.state()).used_bytes).toBe(0)
+    expect(first.status).toHaveBeenLastCalledWith('quota')
+    api.limit = 1e9
+    await first.cloud.retry()
+    expect((await open(api)).rows).toEqual([message('新增', 2)])
+  })
+
+  it('分页同步超过一千条消息，每次读写最多两百条', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(...Array.from({ length: 1001 }, (_, i) => message('分页', i)))
+    expect((await open(api)).rows).toHaveLength(1001)
+    expect(api.manifest.mock.lastCall).toEqual([1000])
+    expect(api.save.mock.calls.map(([edits]) => edits.length)).toEqual([200, 200, 200, 200, 200, 1])
+    expect(api.read.mock.calls.map(([names]) => names.length)).toEqual([200, 200, 200, 200, 200, 1])
+  })
+
+  it('大附件跨批次保留表情字符，替换和删除后旧分块不占用空间', async () => {
+    const api = account()
+    const first = await open(api)
+    const attachment = '🌙'.repeat(2_150_000)
+    await first.write(message(attachment))
+    expect(api.save.mock.calls.length).toBeGreaterThan(1)
+    for (const [changes] of api.save.mock.calls) {
+      const sizes = changes.map(edit => bytes(edit.value!))
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(4 << 20)
+      expect(sizes.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(8 << 20)
+    }
+    expect((await open(api)).rows[0][2] === attachment).toBe(true)
+    await first.write(message('已替换'))
+    expect(await api.manifest(0)).toHaveLength(1)
+    await first.write(message(null))
+    expect((await api.state()).used_bytes).toBe(0)
+  })
+})

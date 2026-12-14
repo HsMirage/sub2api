@@ -91,6 +91,7 @@ export default {
     generateNewKey: '生成新的 API 密钥',
     batchImageAgent: '批量生图助手',
     batchImageAgentDesc: '复制给 Agent 的任务说明',
+    phone: '小手机',
     infiniteCanvas: '无限画布',
     infiniteCanvasDesc: '侧边栏内直接作图、视频和对话',
     viewUsage: '查看使用记录',
@@ -1342,6 +1343,7 @@ export default {
     balanceAddedAdmin: '余额充值（管理员）',
     balanceDeductedAdmin: '余额扣除（管理员）',
     balanceRevokedCrypto: '余额扣回（链上充值回滚）',
+    phoneStorage: '小手机云空间',
     invoiceFeeDeducted: '发票服务费扣除',
     invoiceFeeRefunded: '发票服务费退回',
     // 负余额是「临时入账被链上回滚 + 已消费」的结果，必须说清楚，避免用户以为系统乱扣。

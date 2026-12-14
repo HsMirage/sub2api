@@ -18,6 +18,7 @@ export function isConsoleLayoutRoute(
   route?: ConsoleShellRouteLike | null,
   isAuthenticated = false,
 ): boolean {
+  if (route?.path === '/phone') return false
   if (meta?.requiresAuth === true) return true
   return isAuthenticated && route?.path === '/model-plaza' && route.query?.embedded === '1'
 }

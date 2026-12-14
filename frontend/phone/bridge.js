@@ -1,0 +1,249 @@
+// Runs in an opaque, network-disabled iframe. Only the console can open a port.
+import 'fake-indexeddb/auto'
+import Dexie from 'dexie'
+import schema from './schema.json'
+import { preparePhotoTurn } from './photo'
+import { attachPhoto, exportPhotos } from './history'
+
+const db = new Dexie('MiragePhone')
+db.version(1).stores(schema)
+const calls = new Map()
+let port
+let sequence = 0
+let account = {}
+let live = false
+
+function notify(type, payload) { port.postMessage({ type, payload }) }
+function request(type, payload, timeoutMs) {
+  const id = ++sequence
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      calls.delete(id)
+      reject(new Error(type === 'image' ? '图片等待超时，请先检查用量。' :
+        type === 'read-photo' ? '图片读取超时，请重新加载。' : '回复等待超时，请稍后重试'))
+    }, timeoutMs)
+    calls.set(id, { resolve, reject, timeout })
+    notify(type, { id, ...payload })
+  })
+}
+
+const pendingPhotos = new Map()
+function updatePhotoStatus(chatID) {
+  const status = document.getElementById('photo-progress')
+  status.hidden = ![...pendingPhotos.values()].includes(chatID)
+}
+async function sendPhoto(chatID, payload) {
+  if (account.image_model !== payload.model || account.image_group_id !== payload.group_id ||
+    (account.image_mode !== 'auto' && !(account.image_mode === 'request' && payload.trigger === 'request'))) return
+  pendingPhotos.set(payload.request_id, chatID)
+  window.refreshPhotoStatus()
+  try {
+    const { image } = await request('image', payload, 365000)
+    await window.receiveMiragePhoto(chatID, image, payload.request_id, payload.prompt)
+    window.publishMirageInbox()
+  } finally {
+    pendingPhotos.delete(payload.request_id)
+    window.refreshPhotoStatus()
+  }
+}
+
+function phoneConfiguration() {
+  return Object.freeze({
+    base: '/v1', configured: Boolean(account.group_id && account.model),
+    model: account.model || '', temperature: account.temperature ?? 0.7, type: 'openai',
+  })
+}
+
+async function requestPhoneCompletion(body) {
+  const { messages } = JSON.parse(body)
+  if (!account.group_id || !account.model) {
+    notify('settings')
+    throw new Error('请先选择分组和模型')
+  }
+  if (!Array.isArray(messages)) throw new Error('消息格式不正确')
+  const data = await request('chat', { messages, group_id: account.group_id, model: account.model }, 185000)
+  return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } })
+}
+
+// All local and session preferences belong to the same account as the records.
+// Native browser storage and the parent page are inaccessible from this frame.
+function preferences(bucket) {
+  const values = Object.create(null)
+  const methods = {
+    key: index => Object.keys(values)[index] ?? null,
+    getItem: key => values[key] ?? null,
+    setItem(key, value) {
+      key = String(key)
+      if (blockedPreference(key) || values[key] === String(value)) return
+      values[key] = String(value)
+      if (live) notify('changes', [[bucket, key, values[key]]])
+    },
+    removeItem(key) {
+      if (!(key in values)) return
+      delete values[key]
+      if (live) notify('changes', [[bucket, key, null]])
+    },
+    clear() { for (const key of Object.keys(values)) methods.removeItem(key) },
+    hasOwnProperty: key => Object.hasOwn(values, key),
+  }
+  return new Proxy(values, {
+    get: (obj, key) => key === 'length' ? Object.keys(obj).length : methods[key] ?? obj[key],
+    set(_, key, value) { methods.setItem(key, value); return true },
+    deleteProperty(_, key) { methods.removeItem(key); return true },
+  })
+}
+function blockedPreference(key) {
+  return /api(settings|key|base|configs|presets)|token|password|^windowId$/i.test(key)
+}
+const local = preferences('preferences')
+const session = preferences('session')
+Object.defineProperties(window, { localStorage: { value: local }, sessionStorage: { value: session } })
+
+const pending = new Map()
+let scheduled = false
+async function publish() {
+  scheduled = false
+  const batch = [...pending.entries()]
+  pending.clear()
+  for (const [name, ids] of batch) {
+    const keys = [...ids.values()]
+    for (let i = 0; i < keys.length; i += 100) {
+      const slice = keys.slice(i, i + 100)
+      const rows = await db.table(name).bulkGet(slice)
+      notify('changes', slice.map((id, pos) => [name, id, rows[pos] ?? null]))
+      if (['characters', 'groupChats', 'chatMessages'].includes(name)) window.publishMirageInbox?.()
+    }
+  }
+}
+function watchWrites() {
+  for (const table of db.tables) {
+    const byTransaction = new WeakMap()
+    const touched = tx => {
+      let keys = byTransaction.get(tx)
+      if (keys) return keys
+      keys = new Map()
+      byTransaction.set(tx, keys)
+      tx.on('complete', () => {
+        const ids = pending.get(table.name) ?? new Map()
+        for (const [id, key] of keys) ids.set(id, key)
+        pending.set(table.name, ids)
+        if (!scheduled) {
+          scheduled = true
+          queueMicrotask(() => publish().catch(() => notify('error', '数据写入失败，请保留页面并重试。')))
+        }
+      })
+      return keys
+    }
+    table.hook('creating', function (key, row, tx) {
+      const keys = touched(tx)
+      this.onsuccess = id => keys.set(JSON.stringify(id), id)
+    })
+    table.hook('updating', (_, key, row, tx) => { touched(tx).set(JSON.stringify(key), key) })
+    table.hook('deleting', (key, row, tx) => { touched(tx).set(JSON.stringify(key), key) })
+  }
+}
+async function restore(records) {
+  const byTable = new Map()
+  for (const [name, id, value] of records) {
+    if (name === 'preferences' || name === 'session') {
+      const storage = name === 'preferences' ? local : session
+      storage.setItem(id, value)
+    } else if (Object.hasOwn(schema, name)) {
+      if (!byTable.has(name)) byTable.set(name, [])
+      byTable.get(name).push(value)
+    }
+  }
+  await Promise.all([...byTable].map(([name, rows]) => db.table(name).bulkPut(rows)))
+}
+
+// Use only voices installed on the device. No speech vendor or credential form.
+const DeviceSpeech = {
+  characterVoices: Object.create(null),
+  get settings() { return { enabled: Boolean(this.voice()), volume: 1 } },
+  voice() {
+    const voices = window.speechSynthesis?.getVoices().filter(v => v.localService) || []
+    return voices.find(v => v.lang.startsWith('zh')) ?? voices[0]
+  },
+  init() { this.voice() },
+  generateSpeech(text) { return this.voice() ? String(text) : null },
+  reader(text) {
+    const player = {
+      volume: 1,
+      play() {
+        const voice = DeviceSpeech.voice()
+        if (!voice) return
+        const utterance = new SpeechSynthesisUtterance(text)
+        utterance.voice = voice
+        utterance.volume = player.volume
+        utterance.onend = () => player.onended?.()
+        utterance.onerror = () => player.onerror?.()
+        window.speechSynthesis.speak(utterance)
+      },
+      pause() { DeviceSpeech.stop() },
+    }
+    return player
+  },
+  play(text) { this.stop(); this.reader(text).play() },
+  stop() { window.speechSynthesis?.cancel() },
+}
+const readPhoto = name => request('read-photo', { name }, 65000)
+Object.assign(window, {
+  db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus,
+  attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
+  exportMiragePhotos: rows => exportPhotos(rows, readPhoto),
+  prepareMiragePhotoTurn: (chatID, text) => preparePhotoTurn(chatID, text, account, sendPhoto,
+    message => window.showToast(message, 'warning')),
+  phoneMessageKey(chatID, message) {
+    message.id ??= crypto.randomUUID()
+    return JSON.stringify([chatID, message.id])
+  },
+  openMirageSettings: () => notify('settings'),
+  openMirageStorage: () => notify('storage'),
+  requestPhoneReload: () => notify('reload'),
+})
+
+async function receive({ type, payload }) {
+  if (type === 'restore' && !live) {
+    await restore(payload)
+    notify('restored')
+  } else if (type === 'start' && !live) {
+    account = payload
+    await db.open()
+    watchWrites()
+    live = true
+    const script = document.createElement('script')
+    script.textContent = document.getElementById('application').textContent
+    document.body.append(script)
+    document.dispatchEvent(new Event('mirage-ready'))
+    if (!window.phoneReady) throw new Error('无法初始化小手机')
+    await window.phoneReady()
+    window.mountMirageNavigation(notify)
+    notify('ready')
+  } else if (type === 'config') {
+    account = payload
+    await window.loadApiSettings?.()
+    document.getElementById('model-name').textContent = account.model || '选择聊天模型'
+  } else if (type === 'answer') {
+    const call = calls.get(payload.id)
+    if (!call) return
+    calls.delete(payload.id)
+    clearTimeout(call.timeout)
+    if (payload.error) call.reject(new Error(payload.error))
+    else call.resolve(payload.data)
+  } else if (type === 'navigate' && live) {
+    await window.mirageNavigate(payload)
+  }
+}
+window.addEventListener('message', event => {
+  if (port || window.parent === window || event.source !== window.parent || event.origin !== window.location.origin || event.data !== 'mirage-phone' || !event.ports[0]) return
+  port = event.ports[0]
+  let task = Promise.resolve()
+  port.onmessage = event => {
+    task = task.then(() => receive(event.data)).catch(() => notify('error', '读取失败，请重新打开小手机。已有云端数据不会被清空。'))
+  }
+  notify('connected')
+})
+document.addEventListener('click', event => {
+  const anchor = event.target.closest?.('a')
+  if (anchor && !anchor.download) event.preventDefault()
+}, true)

@@ -13,6 +13,20 @@ module.exports = {
     extraFileExtensions: [".vue"],
   },
   plugins: ["vue", "@typescript-eslint"],
+  overrides: [
+    {
+      files: ["phone/handset.js"],
+      parser: "espree",
+      parserOptions: { sourceType: "script" },
+      env: { node: false },
+      rules: {
+        // HTML and dynamically rendered controls call the script's global handlers.
+        "@typescript-eslint/no-unused-vars": "off",
+        "no-unused-vars": ["warn", { vars: "local", argsIgnorePattern: "^_", varsIgnorePattern: "^_" }],
+        "no-empty": ["error", { allowEmptyCatch: true }],
+      },
+    },
+  ],
   extends: [
     "eslint:recommended",
     "plugin:vue/vue3-essential",

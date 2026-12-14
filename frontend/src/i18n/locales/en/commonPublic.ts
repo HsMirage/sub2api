@@ -167,6 +167,7 @@ export default {
     dashboard: 'Dashboard',
     announcements: 'Announcements',
     apiKeys: 'API Keys',
+    phone: 'Pocket Phone',
     infiniteCanvas: 'Infinite Canvas',
     batchImage: 'Batch Images',
     usage: 'Usage',

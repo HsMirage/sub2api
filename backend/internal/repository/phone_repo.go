@@ -1,0 +1,283 @@
+package repository
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
+	"github.com/shopspring/decimal"
+)
+
+type phoneRepository struct{ db *sql.DB }
+
+func NewPhoneRepository(db *sql.DB) service.PhoneRepository { return &phoneRepository{db: db} }
+
+const phoneStateSQL = `SELECT revision, used_bytes,
+    CASE WHEN paid_until > NOW() THEN plan_gb ELSE 1 END,
+    paid_until, plan_version, COALESCE(group_id,0), model, temperature,
+    COALESCE(image_group_id,0), image_model, image_mode, image_daily_limit,
+    (SELECT count(*) FROM phone_image_requests WHERE user_id=$1
+     AND used_on=(statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
+    FROM phone_accounts WHERE user_id=$1`
+
+func phoneState(row *sql.Row) (service.PhoneState, error) {
+	var s service.PhoneState
+	err := row.Scan(&s.Revision, &s.UsedBytes, &s.PlanGB, &s.PaidUntil, &s.PlanVersion, &s.GroupID, &s.Model, &s.Temperature,
+		&s.ImageGroupID, &s.ImageModel, &s.ImageMode, &s.ImageDailyLimit, &s.ImageUsedToday)
+	return s, err
+}
+func (r *phoneRepository) State(ctx context.Context, uid int64) (service.PhoneState, error) {
+	state, err := phoneState(r.db.QueryRowContext(ctx, phoneStateSQL, uid))
+	if errors.Is(err, sql.ErrNoRows) {
+		return service.PhoneState{PlanGB: 1, Temperature: 0.7, PhoneImageState: service.PhoneImageState{ImageMode: "off", ImageDailyLimit: 3}}, nil
+	}
+	return state, err
+}
+
+// Serialize writes to one account so a pair of small uploads cannot pass a
+// shared quota check and then collectively exceed the plan.
+func lockPhone(ctx context.Context, tx *sql.Tx, uid int64) (service.PhoneState, error) {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO phone_accounts(user_id) VALUES($1) ON CONFLICT DO NOTHING`, uid); err != nil {
+		return service.PhoneState{}, err
+	}
+	return phoneState(tx.QueryRowContext(ctx, phoneStateSQL+" FOR UPDATE", uid))
+}
+func (r *phoneRepository) Manifest(ctx context.Context, uid, after int64) ([]service.PhoneEntry, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT name,revision,octet_length(payload) FROM phone_records WHERE user_id=$1 AND revision>$2 ORDER BY revision LIMIT 1000`, uid, after)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	entries := make([]service.PhoneEntry, 0)
+	for rows.Next() {
+		var entry service.PhoneEntry
+		if err := rows.Scan(&entry.Name, &entry.Revision, &entry.Size); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, rows.Err()
+}
+func (r *phoneRepository) Read(ctx context.Context, uid int64, names []string) ([]service.PhoneEntry, error) {
+	// Enforce the aggregate byte budget in SQL before fetching any TOAST data.
+	rows, err := r.db.QueryContext(ctx, `WITH requested AS (
+        SELECT name,revision,payload,sum(octet_length(payload)) OVER () total
+        FROM phone_records WHERE user_id=$1 AND name=ANY($2::bpchar[])
+    ) SELECT name,revision,CASE WHEN total<=$3 THEN payload END FROM requested`, uid, pq.Array(names), service.PhoneMaxBatch)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	entries := make([]service.PhoneEntry, 0, len(names))
+	for rows.Next() {
+		var entry service.PhoneEntry
+		var payload []byte
+		if err := rows.Scan(&entry.Name, &entry.Revision, &payload); err != nil {
+			return nil, err
+		}
+		if payload == nil {
+			return nil, service.ErrPhoneInvalid
+		}
+		value := string(payload)
+		entry.Value = &value
+		entries = append(entries, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(entries) != len(names) {
+		return nil, service.ErrPhoneConflict
+	}
+	return entries, nil
+}
+
+func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service.PhoneEntry) (service.PhoneState, error) {
+	var empty service.PhoneState
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return empty, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	state, err := lockPhone(ctx, tx, uid)
+	if err != nil {
+		return empty, err
+	}
+	start := state.UsedBytes
+	state.Written = make(map[string]int64, len(changes))
+	// An upload is a compare-and-swap per record. Different devices can append
+	// messages concurrently. An identical retry after a lost response is safe.
+	for _, change := range changes {
+		var oldVersion, oldSize int64
+		var same bool
+		var payload []byte
+		if change.Value != nil {
+			payload = []byte(*change.Value)
+		}
+		err = tx.QueryRowContext(ctx, `SELECT revision,octet_length(payload),COALESCE(payload=$3::bytea,false) FROM phone_records WHERE user_id=$1 AND name=$2`, uid, change.Name, payload).Scan(&oldVersion, &oldSize, &same)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return empty, err
+		}
+		if same || (oldVersion == 0 && change.Value == nil) {
+			state.Written[change.Name] = oldVersion
+			continue
+		}
+		if oldVersion != change.Revision {
+			return empty, service.ErrPhoneConflict
+		}
+		state.Revision++
+		state.Written[change.Name] = state.Revision
+		if oldVersion != 0 {
+			state.UsedBytes -= oldSize + int64(len(change.Name))
+		}
+		if change.Value == nil {
+			state.Written[change.Name] = 0
+			_, err = tx.ExecContext(ctx, `DELETE FROM phone_records WHERE user_id=$1 AND name=$2`, uid, change.Name)
+		} else {
+			state.UsedBytes += int64(len(payload) + len(change.Name))
+			_, err = tx.ExecContext(ctx, `INSERT INTO phone_records(user_id,name,revision,payload) VALUES($1,$2,$3,$4)
+                ON CONFLICT(user_id,name) DO UPDATE SET revision=EXCLUDED.revision,payload=EXCLUDED.payload`, uid, change.Name, state.Revision, payload)
+		}
+		if err != nil {
+			return empty, err
+		}
+	}
+	if state.UsedBytes > int64(state.PlanGB)*service.PhoneGB && state.UsedBytes > start {
+		return empty, service.ErrPhoneQuota
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE phone_accounts SET revision=$2,used_bytes=$3 WHERE user_id=$1`, uid, state.Revision, state.UsedBytes); err != nil {
+		return empty, err
+	}
+	if err = tx.Commit(); err != nil {
+		return empty, err
+	}
+	return state, nil
+}
+
+func (r *phoneRepository) Binding(ctx context.Context, uid, gid int64) (service.PhoneBinding, error) {
+	var binding service.PhoneBinding
+	err := r.db.QueryRowContext(ctx, `SELECT api_key_id,sealed FROM phone_group_keys WHERE user_id=$1 AND group_id=$2`, uid, gid).Scan(&binding.KeyID, &binding.Sealed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return binding, nil
+	}
+	return binding, err
+}
+func (r *phoneRepository) Bind(ctx context.Context, uid, gid int64, b service.PhoneBinding, previous int64, image bool) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err = lockPhone(ctx, tx, uid); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO phone_group_keys(user_id,group_id,api_key_id,sealed)
+        SELECT $1,$2,id,$4 FROM api_keys WHERE id=$3 AND user_id=$1 AND group_id=$2 AND team_id IS NULL AND deleted_at IS NULL AND status='active'
+        ON CONFLICT(user_id,group_id) DO UPDATE SET api_key_id=EXCLUDED.api_key_id,sealed=EXCLUDED.sealed
+        WHERE phone_group_keys.api_key_id=$5`, uid, gid, b.KeyID, b.Sealed, previous)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return service.ErrPhoneConflict
+	}
+	update := `UPDATE phone_accounts SET group_id=$2,model=CASE WHEN group_id=$2 THEN model ELSE '' END WHERE user_id=$1`
+	if image {
+		update = `UPDATE phone_accounts SET image_group_id=$2,
+			image_model=CASE WHEN image_group_id=$2 THEN image_model ELSE '' END,
+			image_mode=CASE WHEN image_group_id=$2 THEN image_mode ELSE 'off' END WHERE user_id=$1`
+	}
+	if _, err = tx.ExecContext(ctx, update, uid, gid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (r *phoneRepository) Model(ctx context.Context, uid, gid int64, model string, temp float64) error {
+	res, err := r.db.ExecContext(ctx, `UPDATE phone_accounts SET model=$3,temperature=$4 WHERE user_id=$1 AND group_id=$2`, uid, gid, model, temp)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return service.ErrPhoneConflict
+	}
+	return nil
+}
+
+func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service.PhonePurchase) (bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Acquire the same user row lock and observe outstanding reservations as
+	// the existing invoice fee flow, before touching the personal quota.
+	var balance decimal.Decimal
+	var disabled bool
+	// Price and expiry must use the same instant, even at the billing boundary.
+	var now time.Time
+	err = tx.QueryRowContext(ctx, `SELECT balance::text,balance_disabled,NOW() FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL FOR UPDATE`, uid).Scan(&balance, &disabled, &now)
+	if err != nil {
+		return false, err
+	}
+	state, err := lockPhone(ctx, tx, uid)
+	if err != nil {
+		return false, err
+	}
+	var gb, cents int
+	err = tx.QueryRowContext(ctx, `SELECT plan_gb,amount_cents FROM phone_storage_orders WHERE user_id=$1 AND order_id=$2`, uid, order.ID).Scan(&gb, &cents)
+	if err == nil {
+		if gb != order.GB || cents != order.Cents {
+			return false, service.ErrPhoneConflict
+		}
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if disabled {
+		return false, service.ErrBalanceDisabled
+	}
+	if state.PlanGB >= order.GB || state.PlanVersion != order.Version || order.Cents <= 0 || state.Quote(order.GB, now) != order.Cents {
+		return false, service.ErrPhoneConflict
+	}
+	reserved, err := sumUnsettledPersonalSettlementsQuery(ctx, tx, uid)
+	if err != nil {
+		return false, err
+	}
+	amount := decimal.New(int64(order.Cents), -2)
+	if balance.Sub(reserved).LessThan(amount) {
+		return false, service.ErrPhoneBalance
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,updated_at=NOW() WHERE id=$1`, uid, amount.StringFixed(2)); err != nil {
+		return false, err
+	}
+	var expiry time.Time
+	err = tx.QueryRowContext(ctx, `UPDATE phone_accounts SET plan_gb=$2, plan_version=plan_version+1,
+        paid_until=CASE WHEN paid_until IS NULL OR paid_until<=NOW() THEN NOW()+interval '1 month'
+                        ELSE paid_until END
+        WHERE user_id=$1 RETURNING paid_until`, uid, order.GB).Scan(&expiry)
+	if err != nil {
+		return false, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO phone_storage_orders(user_id,order_id,plan_gb,amount_cents,paid_until) VALUES($1,$2,$3,$4,$5)`, uid, order.ID, order.GB, order.Cents, expiry); err != nil {
+		return false, err
+	}
+	if err = insertBalanceLedgerRowTx(ctx, tx, uid, service.RedeemTypePhoneStorage, amount.Neg(), fmt.Sprintf("phone:%d:%s", uid, order.ID), fmt.Sprintf("小手机云空间 %d GB，有效期至 %s", order.GB, expiry.Format("2006-01-02"))); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}

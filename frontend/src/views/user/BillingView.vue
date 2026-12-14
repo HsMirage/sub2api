@@ -1449,6 +1449,7 @@ function isMonetaryRedeemType(type: string | undefined): boolean {
     type === 'admin_balance' ||
     type === 'affiliate_balance' ||
     type === 'crypto_revoke' ||
+    type === 'phone_storage' ||
     type === 'invoice_fee' ||
     type === 'invoice_fee_refund' ||
     type === 'bonus' ||
@@ -1466,6 +1467,8 @@ function resolveRedeemTypeLabel(type: string | undefined): string {
       return t('billing.ledger.typeAffiliate')
     case 'crypto_revoke':
       return t('billing.ledger.typeCryptoRevoke')
+    case 'phone_storage':
+      return t('redeem.phoneStorage')
     case 'invoice_fee':
       return t('billing.ledger.typeInvoiceFee')
     case 'invoice_fee_refund':

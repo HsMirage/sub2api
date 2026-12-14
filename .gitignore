@@ -298,3 +298,7 @@ gitleaks*.json
 /data/
 backend/.data/
 *.sock
+
+# Vite config build output
+/frontend/phone/build.js
+/frontend/phone/build.d.ts
