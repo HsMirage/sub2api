@@ -472,6 +472,7 @@ func TestBalancePreauthorizationLifecycleHotWalletSkipsPostgreSQLSnapshot(t *tes
 	guard, err := fixture.service.Preauthorize(context.Background(), balancePreauthorizationTestRequest())
 	require.NoError(t, err)
 	require.NotNil(t, guard)
+	require.True(t, fixture.repo.prepared.UseLiveWallet)
 	require.NotContains(t, fixture.recorder.snapshot(), "balance_snapshot")
 	require.NotContains(t, fixture.recorder.snapshot(), "wallet_authorize")
 	require.Equal(t, []string{

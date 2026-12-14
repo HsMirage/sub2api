@@ -137,6 +137,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	// 解析渠道级模型映射
 	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	if phoneChatMediaBlocked(c, reqModel, channelMapping, nil) {
+		h.errorResponse(c, http.StatusForbidden, "permission_error", "请通过小手机的角色发图设置使用生图模型")
+		return
+	}
 
 	bodyHasChatImageIntent := service.IsChatCompletionsImageGenerationRequest("", "", body)
 	isChatImageReq := func(reqM, mappedM string) bool {
@@ -314,7 +318,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			apiKey = routedKey
 		}
-		if err == nil && isChatImageReq(reqModel, channelMapping.MappedModel) && !service.GroupAllowsImageGeneration(apiKey.Group) {
+		if err == nil && (phoneChatMediaBlocked(c, reqModel, channelMapping, selection) ||
+			(isChatImageReq(reqModel, channelMapping.MappedModel) && !service.GroupAllowsImageGeneration(apiKey.Group))) {
 			releaseRejectedKeyRouteSelection(selection)
 			h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage(), streamStarted)
 			return

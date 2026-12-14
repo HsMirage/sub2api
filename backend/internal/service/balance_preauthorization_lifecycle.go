@@ -289,6 +289,7 @@ func (s *BalancePreauthorizationService) Preauthorize(
 	requestID := strings.TrimSpace(request.RequestID)
 	fingerprint := strings.TrimSpace(request.AuthorizationFingerprint)
 	record, err := s.repo.PrepareBalancePreauthorization(ctx, &BalancePreauthorizationCommand{
+		UseLiveWallet:            true,
 		RequestID:                requestID,
 		APIKeyID:                 request.APIKeyID,
 		UserID:                   request.UserID,

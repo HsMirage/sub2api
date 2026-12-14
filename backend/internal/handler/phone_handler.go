@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -217,9 +218,29 @@ func (h *PhoneHandler) Gateway(engine http.Handler) gin.HandlerFunc {
 			c.JSON(http.StatusOK, gin.H{"object": "list", "data": choices})
 			return
 		}
+		req = req.WithContext(context.WithValue(req.Context(), phoneChatContextKey{}, h.phone))
 		engine.ServeHTTP(c.Writer, req)
 		c.Abort()
 	}
+}
+
+// Only the in-process chat bridge supplies this marker. Check both channel
+// and selected account mappings since either can turn a chat alias into media.
+type phoneChatContextKey struct{}
+
+func phoneChatMediaBlocked(c *gin.Context, requested string, mapping service.ChannelMappingResult, selection *service.AccountSelectionResult) bool {
+	phone, ok := c.Request.Context().Value(phoneChatContextKey{}).(*service.PhoneService)
+	if !ok {
+		return false
+	}
+	model := requested
+	if mapping.MappedModel != "" {
+		model = mapping.MappedModel
+	}
+	if !phone.ChatModelAllowed(model) {
+		return true
+	}
+	return selection != nil && selection.Account != nil && !phone.ChatModelAllowed(selection.Account.GetMappedModel(model))
 }
 
 type phoneModel struct {

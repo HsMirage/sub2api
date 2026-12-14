@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"strings"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -18,6 +19,14 @@ var errPhoneCapacity = infraerrors.ServiceUnavailable("PHONE_CAPACITY", "服务�
 type phoneRepository struct {
 	db        *sql.DB
 	freeBytes func(context.Context) (uint64, error)
+	now       func() time.Time
+}
+
+func (r *phoneRepository) timeOverride() any {
+	if r.now != nil {
+		return r.now()
+	}
+	return nil
 }
 
 func NewPhoneRepository(db *sql.DB) service.PhoneRepository {
@@ -37,9 +46,14 @@ func NewPhoneRepository(db *sql.DB) service.PhoneRepository {
 
 // A plan raises the per-account limit without reserving physical disk space.
 // Only actual incoming data counts towards the shared filesystem safety margin.
-func (r *phoneRepository) checkCapacity(ctx context.Context, incoming uint64) error {
+func (r *phoneRepository) checkCapacity(ctx context.Context, tx *sql.Tx, incoming uint64) error {
 	if r.freeBytes == nil {
 		return nil
+	}
+	// Serialize probe and writes across all instances using this database.
+	// PostgreSQL releases the lock on either commit or rollback.
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('phone_storage_volume',0))`); err != nil {
+		return err
 	}
 	free, err := r.freeBytes(ctx)
 	if err != nil {

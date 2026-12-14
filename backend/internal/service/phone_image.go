@@ -119,7 +119,7 @@ func (r PhoneImageRequest) Validate() error {
 // Recheck under the account lock so a concurrent change of group, model or
 // automatic generation preference cannot authorize a stale request.
 func (state PhoneImageState) Allows(r PhoneImageRequest) error {
-	if state.ImageMode != "auto" && !(state.ImageMode == "request" && r.Trigger == "request") {
+	if state.ImageMode != "auto" && (state.ImageMode != "request" || r.Trigger != "request") {
 		return ErrPhoneImageDisabled
 	}
 	if state.ImageGroupID != r.GroupID || state.ImageModel != r.Model {

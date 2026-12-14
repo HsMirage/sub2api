@@ -25,10 +25,15 @@ func TestPhoneCapacitySaveAndImage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "larger data", 1)})
 	require.ErrorIs(t, err, errPhoneCapacity)
-	state, err := guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "x", 1)})
-	require.NoError(t, err)
-	require.Equal(t, int64(65), state.UsedBytes)
-	_, err = guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "", 2)})
+	for _, batch := range [][]service.PhoneEntry{
+		{phoneEntry("a", "x", 1)},
+		{phoneEntry("a", "replaced", 1)},
+		{phoneEntry("b", "original", 0), phoneEntry("a", "", 1)},
+	} {
+		_, err = guarded.Save(ctx, uid, batch)
+		require.ErrorIs(t, err, errPhoneCapacity)
+	}
+	_, err = guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "", 1)})
 	require.NoError(t, err)
 	group := mustCreateGroup(t, testEntClient(t), &service.Group{Name: uuid.NewString()})
 	t.Cleanup(func() {
@@ -39,7 +44,7 @@ func TestPhoneCapacitySaveAndImage(t *testing.T) {
 	require.NoError(t, err)
 	input := service.PhoneImageRequest{GroupID: group.ID, Model: "gpt-image-1", Trigger: "auto", RequestID: uuid.NewString()}
 	require.ErrorIs(t, guarded.SubmitImage(ctx, uid, input), errPhoneCapacity)
-	state, err = guarded.State(ctx, uid)
+	state, err := guarded.State(ctx, uid)
 	require.NoError(t, err)
 	require.Zero(t, state.ImageUsedToday)
 	require.Zero(t, state.UsedBytes)
@@ -77,4 +82,26 @@ func TestPhoneCapacityPurchase(t *testing.T) {
 	var balance int
 	require.NoError(t, integrationDB.QueryRow(`SELECT balance::int FROM users WHERE id=$1`, other).Scan(&balance))
 	require.Equal(t, 200, balance)
+}
+
+func TestPhoneCapacityLockEndsWithTransaction(t *testing.T) {
+	ctx := context.Background()
+	r := &phoneRepository{db: integrationDB, freeBytes: func(context.Context) (uint64, error) { return phoneDiskReserve + 128, nil }}
+	for _, commit := range []bool{true, false} {
+		tx, err := integrationDB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = tx.Rollback() })
+		require.NoError(t, r.checkCapacity(ctx, tx, 100))
+		const probe = `SELECT pg_try_advisory_xact_lock(hashtextextended('phone_storage_volume',0))`
+		var acquired bool
+		require.NoError(t, integrationDB.QueryRowContext(ctx, probe).Scan(&acquired))
+		require.False(t, acquired)
+		if commit {
+			require.NoError(t, tx.Commit())
+		} else {
+			require.NoError(t, tx.Rollback())
+		}
+		require.NoError(t, integrationDB.QueryRowContext(ctx, probe).Scan(&acquired))
+		require.True(t, acquired)
+	}
 }

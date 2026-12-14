@@ -34,10 +34,9 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	defer func() { _ = tx.Rollback() }()
 	var state service.PhoneImageState
 	var remaining int64
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(image_group_id,0),image_model,image_mode,image_daily_limit,
-		(CASE WHEN paid_until > statement_timestamp() THEN plan_gb ELSE 1 END) * $2::bigint - used_bytes
-		FROM phone_accounts WHERE user_id=$1 FOR UPDATE`, uid, service.PhoneGB).
-		Scan(&state.ImageGroupID, &state.ImageModel, &state.ImageMode, &state.ImageDailyLimit, &remaining)
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(image_group_id,0),image_model,image_mode,image_daily_limit
+		FROM phone_accounts WHERE user_id=$1 FOR UPDATE`, uid).
+		Scan(&state.ImageGroupID, &state.ImageModel, &state.ImageMode, &state.ImageDailyLimit)
 	if err != nil {
 		return err
 	}
@@ -50,9 +49,11 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	var day string
 	err = tx.QueryRowContext(ctx, `SELECT
 		EXISTS (SELECT 1 FROM phone_image_requests WHERE user_id=$1 AND request_id=$2),
-		d::text,(SELECT count(*) FROM phone_image_requests WHERE user_id=$1 AND used_on=d)
-		FROM (SELECT (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS d) today`,
-		uid, request.RequestID).Scan(&duplicate, &day, &state.ImageUsedToday)
+		d::text,(SELECT count(*) FROM phone_image_requests WHERE user_id=$1 AND used_on=d),
+		(CASE WHEN paid_until > instant THEN plan_gb ELSE 1 END) * $3::bigint - used_bytes
+		FROM phone_accounts CROSS JOIN (SELECT COALESCE($4::timestamptz,statement_timestamp()) AS instant) clock
+		CROSS JOIN LATERAL (SELECT (instant AT TIME ZONE 'Asia/Shanghai')::date AS d) today WHERE user_id=$1`,
+		uid, request.RequestID, service.PhoneGB, r.timeOverride()).Scan(&duplicate, &day, &state.ImageUsedToday, &remaining)
 	if err != nil {
 		return err
 	}
@@ -66,7 +67,7 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 		return service.ErrPhoneImageLimit
 	}
 	// Allow for the maximum accepted gateway JSON before incurring a charge.
-	if err := r.checkCapacity(ctx, 32<<20); err != nil {
+	if err := r.checkCapacity(ctx, tx, 32<<20); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO phone_image_requests(user_id,request_id,used_on) VALUES($1,$2,$3)`,

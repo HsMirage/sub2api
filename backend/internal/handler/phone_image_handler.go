@@ -148,8 +148,14 @@ func phoneImageData(encoded string) (string, error) {
 	if err != nil {
 		return "", service.ErrPhoneImageGateway
 	}
-	_, format, err := image.DecodeConfig(bytes.NewReader(raw))
+	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil || (format != "png" && format != "jpeg" && format != "webp") {
+		return "", service.ErrPhoneImageGateway
+	}
+	if config.Width <= 0 || config.Height <= 0 || config.Width > 8192 || config.Height > 8192 || config.Width*config.Height > 16<<20 {
+		return "", service.ErrPhoneImageGateway
+	}
+	if _, _, err := image.Decode(bytes.NewReader(raw)); err != nil {
 		return "", service.ErrPhoneImageGateway
 	}
 	return "data:image/" + format + ";base64," + encoded, nil

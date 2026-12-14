@@ -1,8 +1,12 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -56,16 +60,32 @@ func (r *phoneImageRepoStub) SubmitImage(_ context.Context, _ int64, request ser
 	return nil
 }
 
+func TestPhoneImageData(t *testing.T) {
+	for _, encoded := range []string{
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1Pe",
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDv3VAAAAABJRU5ErkJggg==",
+	} {
+		_, err := phoneImageData(encoded)
+		require.ErrorIs(t, err, service.ErrPhoneImageGateway)
+	}
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewGray(image.Rect(0, 0, 8193, 1))))
+	_, err := phoneImageData(base64.StdEncoding.EncodeToString(buf.Bytes()))
+	require.ErrorIs(t, err, service.ErrPhoneImageGateway)
+}
+
 func TestPhoneImageGateway(t *testing.T) {
 	keys := service.NewAPIKeyService(phoneGatewayKeys{}, phoneImageUsers{}, phoneImageGroups{}, phoneImageSubs{}, nil, nil, nil)
 	repo := &phoneImageRepoStub{}
 	repo.state.ImageGroupID = 3
 	repo.state.ImageMode = "off"
 	h := NewPhoneHandler(service.NewPhoneService(repo, keys, phoneGatewaySeal{}, nil), nil)
-	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIW2P4//8/AwAI/AL+KDv3VAAAAABJRU5ErkJggg=="
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))))
+	pngBase64 := base64.StdEncoding.EncodeToString(buf.Bytes())
 	const image = `{"group_id":3,"model":"gpt-image-1","prompt":"test","trigger":"request","request_id":"c86b56e5-5ac8-4df3-8eb2-cb5c092263e5"}`
 	const settings = `{"group_id":3,"model":"gpt-image-1","mode":"request","daily_limit":3}`
-	result := `{"data":[{"b64_json":"` + png + `"}]}`
+	result := `{"data":[{"b64_json":"` + pngBase64 + `"}]}`
 	models := `{"data":[{"id":"gpt-image-1"},{"id":"gpt-image-1"},{"id":"gpt-4"},{"id":"grok-imagine-video"},{"id":"gpt-image-*"}]}`
 	submitted := 0
 	engine := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +145,7 @@ func TestPhoneImageGateway(t *testing.T) {
 	require.Empty(t, repo.submitted)
 	require.Zero(t, submitted)
 	models = `{"data":[{"id":"gpt-image-1"}]}`
-	require.JSONEq(t, `{"image":"data:image/png;base64,`+png+`"}`, request("POST", "/image", image, 200))
+	require.JSONEq(t, `{"image":"data:image/png;base64,`+pngBase64+`"}`, request("POST", "/image", image, 200))
 	request("POST", "/image", image, 409)
 	require.Equal(t, 1, submitted)
 	result = `{"data":[{"url":"https://example.invalid/image"}]}`

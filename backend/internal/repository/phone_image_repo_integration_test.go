@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/google/uuid"
@@ -69,7 +70,8 @@ func TestPhoneIndependentImageGroup(t *testing.T) {
 
 func TestPhoneConcurrentImageBudget(t *testing.T) {
 	ctx := context.Background()
-	s := phoneService(t)
+	now := time.Date(2030, 1, 1, 15, 59, 59, 0, time.UTC)
+	s := phoneServiceWithRepo(t, &phoneRepository{db: integrationDB, now: func() time.Time { return now }})
 	group := mustCreateGroup(t, testEntClient(t), &service.Group{Name: "phone-" + uuid.NewString(), Platform: service.PlatformOpenAI, RateMultiplier: 1})
 	t.Cleanup(func() {
 		_, err := integrationDB.Exec(`DELETE FROM groups WHERE id=$1`, group.ID)
@@ -124,8 +126,7 @@ func TestPhoneConcurrentImageBudget(t *testing.T) {
 	state, err := s.State(ctx, uid)
 	require.NoError(t, err)
 	require.Equal(t, 3, state.ImageUsedToday)
-	_, err = integrationDB.Exec(`UPDATE phone_image_requests SET used_on=used_on-1 WHERE user_id=$1 AND used_on=(NOW() AT TIME ZONE 'Asia/Shanghai')::date`, uid)
-	require.NoError(t, err)
+	now = now.Add(time.Second)
 	state, err = s.State(ctx, uid)
 	require.NoError(t, err)
 	require.Zero(t, state.ImageUsedToday)

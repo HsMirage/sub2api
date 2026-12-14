@@ -32,6 +32,10 @@ func phoneUser(t *testing.T, balance float64) int64 {
 }
 
 func phoneService(t *testing.T) *service.PhoneService {
+	return phoneServiceWithRepo(t, &phoneRepository{db: integrationDB})
+}
+
+func phoneServiceWithRepo(t *testing.T, repo *phoneRepository) *service.PhoneService {
 	t.Helper()
 	client := testEntClient(t)
 	keys := service.NewAPIKeyService(NewAPIKeyRepository(client, integrationDB), NewUserRepository(client, integrationDB),
@@ -39,7 +43,7 @@ func phoneService(t *testing.T) *service.PhoneService {
 	seal := &AESEncryptor{key: make([]byte, 32)}
 	_, err := rand.Read(seal.key)
 	require.NoError(t, err)
-	return service.NewPhoneService(NewPhoneRepository(integrationDB), keys, seal, nil)
+	return service.NewPhoneService(repo, keys, seal, nil)
 }
 
 func phoneEntry(char, value string, revision int64) service.PhoneEntry {
@@ -109,11 +113,18 @@ func TestPhoneSyncAndIsolation(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, int64(3), deleted.Revision)
 		require.Zero(t, deleted.UsedBytes)
-		require.Zero(t, deleted.Written[entry.Name])
+		require.Equal(t, int64(3), deleted.Written[entry.Name])
 	}
 	manifest, err = second.Manifest(ctx, uid, 0)
 	require.NoError(t, err)
-	require.Empty(t, manifest)
+	require.Equal(t, []service.PhoneEntry{{Name: entry.Name, Revision: 3, Size: 0}}, manifest)
+	_, err = first.Save(ctx, uid, changes)
+	require.ErrorIs(t, err, service.ErrPhoneConflict)
+	_, err = first.Read(ctx, uid, []string{entry.Name})
+	require.ErrorIs(t, err, service.ErrPhoneConflict)
+	recreated, err := second.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "new", 3)})
+	require.NoError(t, err)
+	require.Equal(t, int64(67), recreated.UsedBytes)
 	read, err = second.Read(ctx, other, []string{entry.Name})
 	require.NoError(t, err)
 	require.Equal(t, []service.PhoneEntry{phoneEntry("a", "other", 1)}, read)
@@ -326,7 +337,6 @@ func TestPhoneGroupKeyLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, key == reused)
 	for _, query := range []string{
-		`UPDATE api_keys SET expires_at=NOW()-interval '1 second' WHERE id=$1`,
 		`UPDATE api_keys SET expires_at=NULL,quota=1,quota_used=1 WHERE id=$1`,
 		`UPDATE api_keys SET quota=0,quota_used=0,status='inactive' WHERE id=$1`,
 	} {
@@ -337,4 +347,74 @@ func TestPhoneGroupKeyLifecycle(t *testing.T) {
 		require.ErrorIs(t, s.SelectGroup(ctx, user, group, verify), service.ErrPhoneKey)
 		require.Equal(t, 3, calls)
 	}
+	_, err = integrationDB.Exec(`UPDATE api_keys SET status='active',expires_at=NOW()-interval '1 second' WHERE id=$1`, binding.KeyID)
+	require.NoError(t, err)
+	require.ErrorIs(t, s.SelectGroup(ctx, user, group, func() error { return service.ErrAPIKeyVerificationUnavailable }), service.ErrAPIKeyVerificationUnavailable)
+	require.NoError(t, s.SelectGroup(ctx, user, group, verify))
+	require.Equal(t, 4, calls)
+	replacement, err := repo.Binding(ctx, user, group)
+	require.NoError(t, err)
+	require.NotEqual(t, binding.KeyID, replacement.KeyID)
+	_, err = integrationDB.Exec(`UPDATE api_keys SET group_id=$2 WHERE id=$1`, replacement.KeyID, another)
+	require.NoError(t, err)
+	require.ErrorContains(t, s.SelectGroup(ctx, user, group, verify), "PHONE_KEY_CHANGED")
+	require.Equal(t, 4, calls)
+	var stillActive bool
+	require.NoError(t, integrationDB.QueryRow(`SELECT deleted_at IS NULL FROM api_keys WHERE id=$1`, replacement.KeyID).Scan(&stillActive))
+	require.True(t, stillActive)
+}
+
+func TestPhonePurchaseBlocksLiveHoldUntilDebitDelivered(t *testing.T) {
+	ctx := context.Background()
+	uid := phoneUser(t, 10)
+	t.Cleanup(func() {
+		for _, table := range []string{"billing_balance_settlements", "live_balance_adjustment_outbox", "live_balance_adjustment_heads"} {
+			_, err := integrationDB.Exec(`DELETE FROM `+table+` WHERE user_id=$1`, uid)
+			require.NoError(t, err)
+		}
+	})
+	_, err := phoneService(t).Purchase(ctx, uid, service.PhonePurchase{ID: uuid.NewString(), GB: 5, Cents: 1000})
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM live_balance_adjustment_outbox
+		WHERE user_id=$1 AND delta=-10 AND delivered_at IS NULL`, uid).Scan(&count))
+	require.Equal(t, 1, count)
+	billing := &usageBillingRepository{db: integrationDB}
+	cmd := &service.BalancePreauthorizationCommand{UserID: uid, RequestID: uuid.NewString(), APIKeyID: 1,
+		AuthorizationFingerprint: "wallet-test", HoldAmount: 1, UseLiveWallet: true}
+	_, err = billing.PrepareBalancePreauthorization(ctx, cmd)
+	require.ErrorContains(t, err, "live wallet debit pending delivery")
+	require.NoError(t, integrationDB.QueryRow(`SELECT count(*) FROM billing_balance_settlements WHERE user_id=$1`, uid).Scan(&count))
+	require.Zero(t, count)
+	_, err = integrationDB.Exec(`UPDATE live_balance_adjustment_outbox SET delivered_at=NOW() WHERE user_id=$1`, uid)
+	require.NoError(t, err)
+	// Only the prepare step can now proceed. The wallet checks the new balance next.
+	record, err := billing.PrepareBalancePreauthorization(ctx, cmd)
+	require.NoError(t, err)
+	require.Equal(t, service.BalanceSettlementPrepared, record.Status)
+}
+
+func TestPhoneUpgradeExpiresBeforeCharge(t *testing.T) {
+	ctx := context.Background()
+	uid := phoneUser(t, 30)
+	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	_, err := integrationDB.Exec(`INSERT INTO phone_accounts(user_id,plan_gb,paid_until,plan_version) VALUES($1,5,$2,1)`, uid, expiry)
+	require.NoError(t, err)
+	// Advance to the exact expiry while acquiring the volume lock.
+	now := expiry.Add(-time.Second)
+	r := &phoneRepository{db: integrationDB, now: func() time.Time { return now }, freeBytes: func(context.Context) (uint64, error) {
+		now = expiry
+		return phoneDiskReserve + 1024, nil
+	}}
+	order := service.PhonePurchase{ID: uuid.NewString(), GB: 10, Cents: 1000, Version: 1}
+	_, err = r.Purchase(ctx, uid, order)
+	require.ErrorIs(t, err, service.ErrPhoneConflict)
+	order.Cents = 2000
+	charged, err := r.Purchase(ctx, uid, order)
+	require.NoError(t, err)
+	require.True(t, charged)
+	var correct bool
+	require.NoError(t, integrationDB.QueryRow(`SELECT u.balance=10 AND o.created_at=$2 AND o.paid_until=o.created_at+interval '1 month'
+		FROM users u JOIN phone_storage_orders o ON o.user_id=u.id WHERE u.id=$1`, uid, expiry).Scan(&correct))
+	require.True(t, correct)
 }

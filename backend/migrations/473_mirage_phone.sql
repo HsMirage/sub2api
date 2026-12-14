@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS phone_records (
     user_id   BIGINT NOT NULL REFERENCES phone_accounts(user_id) ON DELETE CASCADE,
     name      CHAR(64) NOT NULL,
     revision  BIGINT NOT NULL,
-    payload   BYTEA NOT NULL CHECK (octet_length(payload) BETWEEN 1 AND 4194304),
+    -- NULL retains the deletion revision without keeping content.
+    payload   BYTEA CHECK (octet_length(payload) BETWEEN 1 AND 4194304),
     PRIMARY KEY (user_id, name),
     UNIQUE (user_id, revision)
 );

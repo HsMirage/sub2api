@@ -112,6 +112,14 @@ func TestPhoneGatewayInternalOnly(t *testing.T) {
 				body, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
 				if tc.method == "POST" {
+					ctx := &gin.Context{Request: r}
+					require.True(t, phoneChatMediaBlocked(ctx, "test-model", service.ChannelMappingResult{MappedModel: "gpt-image-1", Mapped: true}, nil))
+					selection := &service.AccountSelectionResult{Account: &service.Account{Credentials: map[string]any{
+						"model_mapping": map[string]any{"art": "gemini-3-pro-image"},
+					}}}
+					require.True(t, phoneChatMediaBlocked(ctx, "art", service.ChannelMappingResult{}, selection))
+					require.False(t, phoneChatMediaBlocked(ctx, "test-model", service.ChannelMappingResult{}, selection))
+					require.False(t, phoneChatMediaBlocked(&gin.Context{Request: r.WithContext(context.Background())}, "art", service.ChannelMappingResult{}, selection))
 					require.JSONEq(t, `{"model":"test-model","temperature":0.6,"stream":false,"messages":[{"role":"user","content":"hello"}]}`, string(body))
 				} else {
 					require.Empty(t, body)

@@ -83,7 +83,7 @@ func (s PhoneState) Quote(gb int, now time.Time) int {
 type PhoneEntry struct {
 	Name     string  `json:"name"`
 	Revision int64   `json:"revision"`
-	Size     int     `json:"size,omitempty"`
+	Size     int     `json:"size"`
 	Value    *string `json:"value,omitempty"`
 }
 
@@ -229,10 +229,13 @@ func (s *PhoneService) selectGroup(ctx context.Context, uid, gid int64, verify f
 			return err
 		}
 		if err == nil && key != nil {
-			if !phoneKeyUsable(key) {
+			if (!key.IsActive() && key.Status != StatusAPIKeyExpired) || key.IsQuotaExhausted() {
 				return ErrPhoneKey
 			}
-			if _, err := s.unseal(uid, gid, binding, key); err == nil {
+			if _, err := s.unseal(uid, gid, binding, key); err != nil {
+				return infraerrors.Conflict("PHONE_KEY_CHANGED", "原密钥已变更并保留，请在密钥管理中确认分组，或删除不再需要的密钥后重选分组")
+			}
+			if !key.IsExpired() && key.Status != StatusAPIKeyExpired {
 				return s.repo.Bind(ctx, uid, gid, binding, previous, image)
 			}
 		}
