@@ -529,6 +529,7 @@ html {
         --preview-glass-ai: rgba(240, 240, 240, 0.7);
         --preview-glass-user: rgba(0, 122, 255, 0.8);
         --preview-glass-border: 1px solid rgba(255, 255, 255, 0.3);
+        }
         .app-icon-img {
             width: 100%;
             height: 100%;
@@ -2239,14 +2240,14 @@ html {
             flex: 0 0 50%;
             display: flex;
             flex-direction: column;
-            justify-content: center;
-            align-items: center;
             background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%);
             padding: 5px;
             position: relative;
             box-sizing: border-box;
             min-height: 0;
-            overflow: hidden;
+            overflow: auto;
+            justify-content: safe center;
+            align-items: safe center;
         }
         .gomoku-player-left,
         .gomoku-player-right {
@@ -2322,13 +2323,15 @@ html {
             line-height: 1;
         }
         .gomoku-board-container {
-            flex: 1;
+            flex: none;
             display: flex;
             justify-content: center;
             align-items: center;
-            padding: 2px 5px 5px 5px;
+            padding: 12px;
         }
         .gomoku-board {
+            flex: none;
+            box-sizing: content-box;
             width: 300px;
             height: 300px;
             background: #deb887;
@@ -2438,8 +2441,19 @@ html {
         .format-radio {
             margin-left: 10px;
         }
-        .format-radio input[type="radio"] {
-            display: none;
+        :is(.format-radio, .radio-option, .chat-mode-option) input[type="radio"],
+        :is(.post-checkbox, .checkbox-option) input[type="checkbox"],
+        #sound-settings-screen input[type="checkbox"] {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            margin: 0;
+            clip-path: inset(50%);
+        }
+        :is(.format-radio,.radio-option,.chat-mode-option,.post-checkbox,.checkbox-option,.switch-label)
+        input:focus-visible + :is(label,.radio-custom,.checkbox-label,.checkbox-custom,.switch-slider) {
+            outline: 3px solid var(--m-primary);
+            outline-offset: 3px;
         }
         .format-radio label {
             width: 24px;
@@ -3478,7 +3492,6 @@ html {
         }
         .setting-section h4 i {
             color: #4caf50;
-        }
         }
         body[data-theme="cute"] {
             --theme-font-family: 'Varela Round', 'Quicksand', sans-serif;
@@ -9275,9 +9288,6 @@ textarea.call-text-input {
             left: 12px;
             z-index: 10;
         }
-        .post-checkbox input[type="checkbox"] {
-            display: none;
-        }
         .post-checkbox .checkbox-label {
             display: block;
             width: 20px;
@@ -11676,9 +11686,6 @@ textarea.call-text-input {
             border-radius: 8px;
             transition: all 0.3s ease;
         }
-        .chat-mode-option input[type="radio"] {
-            display: none;
-        }
         .chat-mode-option label {
             display: block;
             padding: 10px 16px;
@@ -12490,7 +12497,7 @@ textarea.call-text-input {
         .message-container.selected.no-avatar::before {
             content: '✔';
             position: absolute;
-            right: -25px;
+            right: 2px;
             top: 50%;
             transform: translateY(-50%);
             background-color: var(--theme-button-bg, #4a84c1);
@@ -12508,8 +12515,10 @@ textarea.call-text-input {
         }
         .message-container.sent.selected.no-avatar::before {
             right: auto;
-            left: -25px;
+            left: 2px;
         }
+        #api-chat-messages .message-container.received.selected.no-avatar { padding-right: 26px; }
+        #api-chat-messages .message-container.sent.selected.no-avatar { padding-left: 26px; }
         .poke-icon {
             margin-right: 8px;
             color: #ff69b4;
@@ -12553,9 +12562,6 @@ textarea.call-text-input {
         .radio-option:hover {
             border-color: var(--theme-button-bg, #007AFF);
             background: rgba(var(--theme-button-bg-rgb, 0, 122, 255), 0.05);
-        }
-        .radio-option input[type="radio"] {
-            display: none;
         }
         .radio-custom {
             width: 20px;
@@ -13406,6 +13412,7 @@ textarea.call-text-input {
         .virtual-map .river {
             position: absolute;
             background: linear-gradient(45deg, #40a9ff 0%, #1890ff 50%, #096dd9 100%);
+        }
 .location-history {
     margin-top: 15px;
 }
@@ -13524,7 +13531,6 @@ textarea.call-text-input {
     background: rgba(0, 0, 0, 0.2) !important;
     color: #333 !important;
     transform: scale(1.1) !important;
-}
 }
 .location-history-items .location-history-item {
     display: inline-block !important;
@@ -21423,7 +21429,7 @@ textarea.call-text-input {
             background: var(--theme-button-bg-hover, #0056CC);
         }
         #global-memory-modal.modal {
-            display: flex !important;
+            display: flex;
             position: fixed !important;
             top: 0 !important;
             left: 0 !important;
@@ -21692,9 +21698,6 @@ textarea.call-text-input {
             margin-top: 2px;
             transition: all 0.2s ease;
         }
-        .checkbox-option input[type="checkbox"] {
-            display: none;
-        }
         .checkbox-option input[type="checkbox"]:checked + .checkbox-custom {
             background-color: var(--theme-button-bg, #4a84c1);
             border-color: var(--theme-button-bg, #4a84c1);
@@ -21841,7 +21844,7 @@ textarea.call-text-input {
             width: 100% !important;
             height: 100% !important;
             background: rgba(0, 0, 0, 0.5) !important;
-            display: flex !important;
+            display: flex;
             justify-content: center !important;
             align-items: center !important;
             z-index: 10000 !important;
@@ -22079,9 +22082,6 @@ textarea.call-text-input {
         #memory-share-modal .checkbox-option:hover {
             border-color: var(--theme-button-bg, #007AFF);
             background: rgba(var(--theme-button-bg-rgb, 0, 122, 255), 0.05);
-        }
-        #memory-share-modal .checkbox-option input[type="checkbox"] {
-            display: none;
         }
         #memory-share-modal .checkbox-custom {
             width: 16px;
@@ -26885,12 +26885,6 @@ textarea.call-text-input {
         }
         #sound-settings-screen input[type="checkbox"]:checked + .switch-slider::before {
             transform: translateX(22px);
-        }
-        #sound-settings-screen input[type="checkbox"] {
-            display: none !important;
-            width: auto !important;
-            height: auto !important;
-            margin: 0 !important;
         }
         #sound-settings-screen .switch-label span:first-child {
             flex: 1;

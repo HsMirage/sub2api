@@ -3,8 +3,9 @@ import type { phoneAPI, PhoneState, ManifestEntry, RecordChange } from '@/api/ph
 
 export type Row = [string, unknown, unknown]
 export type CloudStatus = 'loading' | 'synced' | 'saving' | 'pending' | 'conflict' | 'quota' | 'capacity' | 'failed'
-enum Stage { Clean, Delete, Part, Row, Obsolete }
-interface CacheEntry extends RecordChange { stage: Stage; stamp: string; parent?: string }
+enum Stage { Clean, Delete, Part, Row, Obsolete, Conflict }
+interface CacheEntry extends RecordChange { stage: Stage; stamp: string; parent?: string; deleted?: boolean; stagedFor?: string }
+type StagedPart = Pick<CacheEntry, 'name' | 'revision' | 'stamp' | 'stagedFor'>
 interface Batch { id: string; edits: CacheEntry[] }
 interface Draft { id: string; row: Row }
 interface PhotoMessage { type: string; photoData?: string; photoRef?: string; photoBytes?: number }
@@ -99,7 +100,7 @@ export class PhoneCloud {
   private readonly seen = new Map<string, string>()
   private readonly queue: Row[][] = []
   private photoQueue = Promise.resolve()
-  private backup?: { stamps: Map<string, string>; drafts: string[] }
+  private backup?: { stamps: Map<string, string>; drafts: string[]; staged: StagedPart[] }
   private receiving = Promise.resolve()
   private flushing: Promise<void> | null = null
   private timer?: ReturnType<typeof setTimeout>
@@ -120,6 +121,23 @@ export class PhoneCloud {
     if (!this.closed) this.onStatus(state)
   }
   async open(restore: (rows: Row[]) => Promise<void>) {
+    // A record can grow or disappear between manifest and read. Restart the
+    // scan before publishing anything to the frame, with a bounded retry.
+    for (let attempt = 0; !this.closed; attempt++) {
+      try {
+        await this.pull()
+        break
+      } catch (error) {
+        const reason = (error as { reason?: string })?.reason
+        if (attempt >= 2 || (reason !== 'PHONE_CONFLICT' && reason !== 'PHONE_INVALID')) throw error
+      }
+    }
+    if (this.closed) return
+    await this.restoreRows(restore)
+    await this.flush()
+  }
+
+  private async pull() {
     // Collect candidates before the network request. A different tab may
     // commit a new row while this tab is still receiving a stale manifest.
     const removed = new Map<string, Pick<CacheEntry, 'revision' | 'stamp'>>()
@@ -135,22 +153,25 @@ export class PhoneCloud {
     let after = 0
     while (!this.closed) {
       const batch = await this.api.manifest(after)
-      const photos: ManifestEntry[] = []
+      const metadata: ManifestEntry[] = []
       for (const item of batch) {
         if (item.revision > (removed.get(item.name)?.revision ?? 0) && !pending.has(item.name)) {
-          if (item.name.startsWith('2')) photos.push(item)
+          if (item.size === 0 || item.name.startsWith('2')) {
+            metadata.push(item)
+            manifest.delete(item.name)
+          }
           else manifest.set(item.name, item)
         }
         removed.delete(item.name)
         after = item.revision
       }
       // Keep the server revision for CAS deletion without downloading pixels.
-      if (photos.length) await this.db.transaction('rw', this.cache, async () => {
-        const current = await this.cache.bulkGet(photos.map(item => item.name))
-        const changed = photos.filter((item, i) => !current[i] ||
+      if (metadata.length) await this.db.transaction('rw', this.cache, async () => {
+        const current = await this.cache.bulkGet(metadata.map(item => item.name))
+        const changed = metadata.filter((item, i) => !current[i] ||
           (current[i]?.stage === Stage.Clean && current[i].revision < item.revision))
-        await this.cache.bulkPut(changed.map(({ name, revision }) => ({
-          name, revision, value: null, stage: Stage.Clean, stamp: crypto.randomUUID(),
+        await this.cache.bulkPut(changed.map(({ name, revision, size }) => ({
+          name, revision, value: null, deleted: size === 0, stage: Stage.Clean, stamp: crypto.randomUUID(),
         })))
       })
       if (batch.length < 1000) break
@@ -160,6 +181,10 @@ export class PhoneCloud {
     for (const batch of groups([...manifest.values()])) {
       if (this.closed) return
       const entries = await this.api.read(batch.map(row => row.name))
+      const versions = new Map(entries.map(entry => [entry.name, entry.revision]))
+      if (batch.some(item => versions.get(item.name) !== item.revision)) {
+        throw Object.assign(new Error('清单已更新，请重新同步'), { reason: 'PHONE_CONFLICT' })
+      }
       await this.db.transaction('rw', this.cache, async () => {
         for (const entry of entries) {
           const current = await this.cache.get(entry.name)
@@ -174,6 +199,9 @@ export class PhoneCloud {
         if (!pending.has(key) && (await this.cache.get(key))?.stamp === stamp) await this.cache.delete(key)
       }
     })
+  }
+
+  private async restoreRows(restore: (rows: Row[]) => Promise<void>) {
     const names = await this.cache.where('name').startsWith('0').primaryKeys()
     for (let start = 0; start < names.length && !this.closed; start += 32) {
       const records = await this.cache.bulkGet(names.slice(start, start + 32))
@@ -195,8 +223,6 @@ export class PhoneCloud {
       }
       if (rows.length) await restore(rows)
     }
-    if (this.closed) return
-    await this.flush()
   }
 
   photo(name: string): Promise<string> {
@@ -214,18 +240,24 @@ export class PhoneCloud {
     const index = photoIndex(root?.value, name)
     if (!root || !index || this.seen.get(name) !== root.stamp) throw new Error('图片已更新或删除，请重新同步')
     const pieces: string[] = []
-    for (const [i, key] of index.parts.entries()) {
+    for (let start = 0; start < index.parts.length; start += maxBatch / maxRecord) {
       if (this.closed) throw new Error('已退出聊天')
-      const local = await this.cache.get(key)
-      const piece = local?.value ?? (await this.api.read([key]))[0]?.value
-      if (!piece || await recordID(`${name}:${i * maxRecord}:${piece}`, '2') !== key) {
-        throw new Error('图片尚未同步完成，请重试')
+      const names = index.parts.slice(start, start + maxBatch / maxRecord)
+      const local = await this.cache.bulkGet(names)
+      const missing = names.filter((_, i) => !local[i]?.value)
+      const remote = new Map((missing.length ? await this.api.read(missing) : []).map(part => [part.name, part.value]))
+      for (const [i, key] of names.entries()) {
+        const piece = local[i]?.value ?? remote.get(key)
+        if (!piece || await recordID(`${name}:${(start + i) * maxRecord}:${piece}`, '2') !== key) {
+          throw new Error('图片尚未同步完成，请重试')
+        }
+        pieces.push(piece)
       }
-      pieces.push(piece)
     }
     const data = pieces.join('')
-    if (!photoURI.test(data) || data.length !== photoMessage(index.row)?.photoBytes ||
-      (await this.cache.get(name))?.stamp !== root.stamp) throw new Error('图片已更新，请重新同步')
+    const current = await this.cache.get(name)
+    if (this.closed || !photoURI.test(data) || data.length !== photoMessage(index.row)?.photoBytes ||
+      current?.stamp !== root.stamp || current.revision !== root.revision) throw new Error('图片已更新，请重新同步')
     return data
   }
 
@@ -295,14 +327,14 @@ export class PhoneCloud {
           if (key === name) continue
           const prior = await this.cache.get(key)
           if (prior?.value === piece) continue
-          if (key.startsWith('2') && prior?.stage === Stage.Clean) {
+          if (key.startsWith('2') && prior?.stage === Stage.Clean && !prior.deleted) {
             // An in-flight replacement can share a prefix with the old image.
             // Keep that data for offline export without uploading it again.
             await this.cache.update(key, { value: piece })
             continue
           }
           await this.cache.put({ name: key, value: piece, revision: prior?.revision ?? 0,
-            stage: Stage.Part, stamp: crypto.randomUUID() })
+            stage: Stage.Part, stamp: crypto.randomUUID(), stagedFor: name })
         }
         for (const key of partsOf(current?.value)) {
           if (kept.has(key)) continue
@@ -343,7 +375,7 @@ export class PhoneCloud {
       if (previous) return previous
       let size = 0
       let deleting = false
-      const edits = await this.cache.where('stage').above(Stage.Clean).until(item => {
+      const edits = await this.cache.where('stage').between(Stage.Delete, Stage.Conflict).until(item => {
         if (item.stage === Stage.Delete) deleting = true
         if (deleting && item.stage !== Stage.Delete) return true
         if (item.value) size += bytes(item.value)
@@ -355,6 +387,46 @@ export class PhoneCloud {
       return batch
     })
   }
+
+  private async remoteVersions(names: Set<string>) {
+    const found = new Map<string, ManifestEntry>()
+    let after = 0
+    while (!this.closed) {
+      const page = await this.api.manifest(after)
+      for (const item of page) {
+        if (names.has(item.name)) found.set(item.name, item)
+        after = item.revision
+      }
+      if (page.length < 1000) return found
+    }
+    throw new Error('已退出聊天')
+  }
+
+  private async isolateDeletes(batch: Batch) {
+    const versions = await this.remoteVersions(new Set(batch.edits.map(item => item.name)))
+    const conflicts = batch.edits.filter(edit => {
+      const current = versions.get(edit.name)
+      return current && current.size > 0 && current.revision !== edit.revision
+    })
+    if (!conflicts.length) return false
+    await this.db.transaction('rw', this.cache, this.outbox, async () => {
+      if (!await this.outbox.get(batch.id)) return
+      for (const edit of conflicts) {
+        const current = await this.cache.get(edit.name)
+        if (current?.stamp !== edit.stamp) continue
+        const root = edit.parent ?? edit.name
+        // Hold the whole attachment, including chunks outside the failed
+        // batch. Other roots may still be deleted while this one is reviewed.
+        await this.cache.where('name').equals(root).and(item => item.stage === Stage.Delete)
+          .modify({ stage: Stage.Conflict })
+        await this.cache.where('parent').equals(root).and(item => item.stage === Stage.Delete)
+          .modify({ stage: Stage.Conflict })
+      }
+      await this.outbox.delete(batch.id)
+    })
+    return true
+  }
+
   private async upload(): Promise<void> {
     let batch: Batch | undefined
     try {
@@ -364,7 +436,7 @@ export class PhoneCloud {
         if (this.closed || this.blocked) return
         batch = await this.nextBatch()
         if (!batch) {
-          const conflicts = await this.drafts.count()
+          const conflicts = await this.drafts.count() || await this.cache.where('stage').equals(Stage.Conflict).count()
           if (this.receiving !== receiving) continue
           if (conflicts) this.stop('conflict')
           else if (!this.blocked) this.status('synced')
@@ -382,15 +454,23 @@ export class PhoneCloud {
             if (revision == null) throw new Error('缺少同步回执')
             if (!item) continue
             if (item.stamp !== edit.stamp) await this.cache.update(edit.name, { revision })
-            else if (edit.value == null) await this.cache.delete(edit.name)
+            else if (edit.value == null) {
+              // Keep the deletion revision as the base for an intentional
+              // recreation. A different tab holding the old row still conflicts.
+              await this.cache.put({ name: edit.name, value: null, revision, deleted: true,
+                stage: Stage.Clean, stamp: edit.stamp })
+            }
             else {
               await this.cache.put({ ...item, revision, stage: Stage.Clean })
               // Preserve uploaded chunks until the final reference commits.
               // A partial upload may still need an offline backup on conflict.
-              const photo = edit.stage === Stage.Row && photoIndex(edit.value, edit.name)
-              if (photo) {
-                await this.cache.where('name').anyOf(photo.parts)
-                  .and(part => part.stage === Stage.Clean).modify({ value: null })
+              const parts = edit.stage === Stage.Row ? partsOf(edit.value) : []
+              if (parts.length) {
+                await this.cache.where('name').anyOf(parts)
+                  .and(part => part.stage === Stage.Clean).modify(part => {
+                    delete part.stagedFor
+                    if (part.name.startsWith('2')) part.value = null
+                  })
               }
             }
           }
@@ -403,6 +483,14 @@ export class PhoneCloud {
       if (this.closed) return
       const reason = (error as {reason?:string})?.reason
       if (batch && (reason === 'PHONE_QUOTA' || reason === 'PHONE_CONFLICT' || reason === 'PHONE_CAPACITY')) {
+        if (reason === 'PHONE_CONFLICT' && batch.edits[0].stage === Stage.Delete) {
+          try {
+            if (await this.isolateDeletes(batch)) return this.upload()
+          } catch {
+            this.stop('pending')
+            return
+          }
+        }
         await this.outbox.delete(batch.id)
         if (batch.edits[0].stage !== Stage.Delete && await this.cache.where('stage').equals(Stage.Delete).count()) {
           return this.upload()
@@ -423,19 +511,52 @@ export class PhoneCloud {
       const drafts = await this.drafts.toArray()
       const edits = drafts.length ? [] : await this.cache.where('stage').above(Stage.Clean).toArray()
       const stamps = new Map(edits.map(item => [item.name, item.stamp]))
-      this.backup = { stamps, drafts: drafts.map(draft => draft.id) }
       const parts = edits.filter(item => item.name.startsWith('0')).flatMap(item => partsOf(item.value))
-      const saved = await this.cache.bulkGet(parts.filter(key => !stamps.has(key)))
-      return [...edits, ...saved.filter(Boolean), ...drafts]
+      const saved = (await this.cache.bulkGet(parts.filter(key => !stamps.has(key))))
+        .filter((item): item is CacheEntry => !!item)
+      const staged = [...edits, ...saved].filter(item => item.stagedFor && item.revision > 0)
+        .map(({ name, revision, stamp, stagedFor }) => ({ name, revision, stamp, stagedFor }))
+      this.backup = { stamps, drafts: drafts.map(draft => draft.id), staged }
+      return [...edits, ...saved, ...drafts]
     })
+  }
+
+  private async releaseStaged(staged: StagedPart[]) {
+    if (!staged.length) return
+    const parents = new Set(staged.map(entry => entry.stagedFor!))
+    const versions = await this.remoteVersions(parents)
+    for (const parent of parents) {
+      const version = versions.get(parent)
+      const root = version?.size ? (await this.api.read([parent]))[0]
+        : { name: parent, revision: version?.revision ?? 0, value: null }
+      if (!root || root.name !== parent || root.revision !== (version?.revision ?? 0)) {
+        throw new Error('云端已变更，请重新备份')
+      }
+      const referenced = new Set(partsOf(root.value))
+      const unused = staged.filter(item => item.stagedFor === parent && !referenced.has(item.name))
+      // Chunk names include the root's hash. Resubmitting that unchanged root
+      // in the same CAS transaction protects against a concurrent replacement.
+      for (let start = 0; start < unused.length; start += 199) {
+        const deletes = unused.slice(start, start + 199).map(({ name, revision }) => ({ name, revision, value: null }))
+        await this.api.save([root, ...deletes])
+      }
+    }
   }
   async discardPending() {
     await this.receiving
     const backup = this.backup
     if (!backup) return
+    if (await this.outbox.count()) return
+    for (const [name, stamp] of backup.stamps) {
+      if ((await this.cache.get(name))?.stamp !== stamp) throw new Error('本机记录已变更，请重新备份')
+    }
+    await this.releaseStaged(backup.staged)
     await this.db.transaction('rw', this.cache, this.drafts, this.outbox, async () => {
       await this.drafts.bulkDelete(backup.drafts)
       if (await this.outbox.count()) return
+      for (const part of backup.staged) {
+        if ((await this.cache.get(part.name))?.stamp === part.stamp) await this.cache.delete(part.name)
+      }
       for (const [name, stamp] of backup.stamps) {
         const item = await this.cache.get(name)
         if (item?.stamp === stamp && item.stage !== Stage.Clean) await this.cache.delete(name)

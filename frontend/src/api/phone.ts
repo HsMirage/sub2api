@@ -1,5 +1,5 @@
 import apiClient from './client'
-import type { ApiKeyVerificationPayload } from '@/types'
+import type { ApiKeyVerificationPayload, ApiKeyVerificationFactors, Group } from '@/types'
 
 export interface PhonePlan { gb: number; cents: number; due_cents: number }
 export type PhoneImageMode = 'off' | 'request' | 'auto'
@@ -40,6 +40,10 @@ export function phoneAPI(userID: number, signal: AbortSignal) {
   // A captured owner id prevents an old tab from publishing to a newly logged-in user.
   const options = { headers: { 'X-Phone-Owner': String(userID) }, signal, baseURL: '/api/v1' }
   return {
+    async groups() { return (await apiClient.get<Group[]>('/groups/available', options)).data },
+    async verificationFactors() {
+      return (await apiClient.get<ApiKeyVerificationFactors>('/user/security/verification-factors', options)).data
+    },
     async state() { return (await apiClient.get<PhoneState>('/phone/state', options)).data },
     async manifest(after: number) {
       return (await apiClient.get<ManifestEntry[]>('/phone/manifest', { ...options, params: { after } })).data
@@ -48,7 +52,8 @@ export function phoneAPI(userID: number, signal: AbortSignal) {
       return (await apiClient.post<RecordChange[]>('/phone/read', { names }, options)).data
     },
     async save(changes: RecordChange[]) {
-      return (await apiClient.put<PhoneState & { written: Record<string, number> }>('/phone/data', { changes }, options)).data
+      // The largest 8 MiB batch already needs 34 seconds at 2 Mbit/s.
+      return (await apiClient.put<PhoneState & { written: Record<string, number> }>('/phone/data', { changes }, { ...options, timeout: 180000 })).data
     },
     async purchase(plan: PhonePlan, version: number, id: string) {
       return (await apiClient.post<PhoneState>('/phone/storage', {

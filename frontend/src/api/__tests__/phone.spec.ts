@@ -15,13 +15,17 @@ describe('小手机站内请求', () => {
     const current = phoneAPI(16, new AbortController().signal)
     const options = { headers: { 'X-Phone-Owner': '15' }, baseURL: '/api/v1', signal: controller.signal }
     await current.state()
+    await old.groups()
+    await old.verificationFactors()
     await old.manifest(1000)
     await old.read(['row'])
     await old.save([{ name: 'row', revision: 7, value: null }])
     expect(client.get).toHaveBeenCalledWith('/phone/state', expect.objectContaining({ headers: { 'X-Phone-Owner': '16' } }))
+    expect(client.get).toHaveBeenCalledWith('/groups/available', options)
+    expect(client.get).toHaveBeenCalledWith('/user/security/verification-factors', options)
     expect(client.get).toHaveBeenCalledWith('/phone/manifest', { ...options, params: { after: 1000 } })
     expect(client.post).toHaveBeenCalledWith('/phone/read', { names: ['row'] }, options)
-    expect(client.put).toHaveBeenCalledWith('/phone/data', { changes: [{ name: 'row', revision: 7, value: null }] }, options)
+    expect(client.put).toHaveBeenCalledWith('/phone/data', { changes: [{ name: 'row', revision: 7, value: null }] }, { ...options, timeout: 180000 })
   })
 
   it('升级只提交目标档位和应付差价，保留方案版本及重试订单号', async () => {

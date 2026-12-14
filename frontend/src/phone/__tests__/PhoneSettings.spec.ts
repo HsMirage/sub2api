@@ -6,8 +6,6 @@ import PhoneSettings from '../PhoneSettings.vue'
 
 const groups = vi.hoisted(() => vi.fn())
 const factors = vi.hoisted(() => vi.fn())
-vi.mock('@/api/groups', () => ({ userGroupsAPI: { getAvailable: groups } }))
-vi.mock('@/api', () => ({ keysAPI: { getVerificationFactors: factors } }))
 vi.mock('@/stores', () => ({ useAuthStore: () => ({ user: { balance: 8 } }) }))
 
 const state: PhoneState = {
@@ -22,6 +20,7 @@ const verification = defineComponent({
 })
 const selected = { ...state, image_group_id: 12 }
 const api = {
+  groups, verificationFactors: factors, purchase: vi.fn(),
   state: vi.fn(), models: vi.fn(), model: vi.fn(), select: vi.fn(),
   imageSettings: vi.fn(), imageModels: vi.fn(), selectImageGroup: vi.fn(),
 }
@@ -146,5 +145,21 @@ describe('小手机设置', () => {
     expect(wrapper.text()).not.toContain('角色发图')
     expect(api.state).toHaveBeenCalledOnce()
     expect(groups).not.toHaveBeenCalled()
+  })
+  it('报价冲突且刷新失败时隐藏过期报价，重载后需重新确认金额', async () => {
+    const initial = { ...state, plans: [{ gb: 10, cents: 2000, due_cents: 2000 }] }
+    const latest = { ...initial, plan_version: 1, plans: [{ gb: 10, cents: 2000, due_cents: 1200 }] }
+    api.state.mockResolvedValueOnce(initial).mockRejectedValueOnce(new Error('网络异常')).mockResolvedValueOnce(latest)
+    api.purchase.mockRejectedValueOnce({ reason: 'PHONE_CONFLICT' })
+    const { wrapper, press } = await open(initial, 'storage')
+    await wrapper.get('.plan').trigger('click')
+    await press('确认从余额支付 ¥20')
+    expect(wrapper.get('[role="alert"]').text()).toContain('网络异常')
+    expect(wrapper.find('.plan').exists()).toBe(false)
+    await press('重新加载报价')
+    await wrapper.setProps({ state: latest })
+    expect(api.purchase).toHaveBeenCalledTimes(1)
+    await wrapper.get('.plan').trigger('click')
+    expect(wrapper.get('.primary').text()).toContain('¥12')
   })
 })

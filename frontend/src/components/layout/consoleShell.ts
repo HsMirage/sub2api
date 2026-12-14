@@ -4,6 +4,7 @@ import type { LocationQuery, RouteMeta } from 'vue-router'
 export const CONSOLE_SHELL_KEY = Symbol('app.console-shell')
 
 interface ConsoleShellRouteLike {
+  name?: string | symbol | null
   path?: string
   query?: LocationQuery | Record<string, unknown>
 }
@@ -18,7 +19,7 @@ export function isConsoleLayoutRoute(
   route?: ConsoleShellRouteLike | null,
   isAuthenticated = false,
 ): boolean {
-  if (route?.path === '/phone') return false
+  if (route?.name === 'MiragePhone') return false
   if (meta?.requiresAuth === true) return true
   return isAuthenticated && route?.path === '/model-plaza' && route.query?.embedded === '1'
 }

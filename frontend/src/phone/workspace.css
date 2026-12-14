@@ -65,7 +65,10 @@
 .tab-explore .app-grid small{font-size:12px;color:var(--secondary)}
 .tab-explore h2{font-size:24px}
 .tab-explore .section-heading{margin-bottom:26px}
-.tab-inbox .recent{display:none}.recent-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.recent-list .person{background:white;padding:16px}.tab-roles .recent-list .person :deep(.iconify){font-size:16px;color:var(--secondary)}
+.tab-inbox .recent{display:none}.recent-list{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.recent-person{display:flex;align-items:center;background:white;border-radius:18px;min-width:0}
+.recent-list .person{flex:1;min-width:0;padding:16px}
+.recent-person .edit-role{display:grid;place-items:center;flex:none;width:44px;height:44px;border-radius:14px;margin-right:8px;color:var(--accent);background:var(--mist)}
 .profile-card{gap:16px;padding:30px 24px;background:#126ed3 url('../assets/phone/sky.jpg') center/cover;color:white;border-radius:22px;margin:23px 0 25px}.profile-card b{font-size:21px}.profile-card p{margin-top:5px;font-size:13px}.profile-card .avatar{background:#fff;color:#1b68c7;width:58px;font-size:22px}.mine button{gap:14px;background:white;border-radius:16px;text-align:left;padding:20px;width:100%;font-size:15px;font-weight:580;margin-bottom:12px}.mine button>:last-child{margin-left:auto;font-size:17px;color:var(--secondary)}.mine small{margin-left:8px;max-width:45%;color:var(--secondary);font-weight:450}
 .application{position:absolute;inset:0;border:none;display:block;width:100%;height:100%;visibility:hidden;pointer-events:none}.application-open{visibility:visible;pointer-events:auto}
 @media(max-width:1110px){.phone-brand small,.tools .sync span{display:none}.phone-navigation button{padding:10px}.tools button{padding:8px}.app-grid button{gap:8px;padding:12px}.app-grid button>:deep(.iconify):last-child{display:none}.gallery .companion{gap:8px;padding-bottom:12px}.identity b{font-size:16px}.identity span{font-size:12px}.phone-desk{grid-template-columns:265px minmax(0,1fr)}.people{padding-inline:13px}.companion :deep(.iconify){display:none}.portrait{aspect-ratio:1.02}.face-0,.face-1{background-position-y:1%}.face-2,.face-3{background-position-y:99%}}

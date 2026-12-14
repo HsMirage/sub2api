@@ -34,7 +34,9 @@ function updatePhotoStatus(chatID) {
 }
 async function sendPhoto(chatID, payload) {
   if (account.image_model !== payload.model || account.image_group_id !== payload.group_id ||
-    (account.image_mode !== 'auto' && !(account.image_mode === 'request' && payload.trigger === 'request'))) return
+    (account.image_mode !== 'auto' && !(account.image_mode === 'request' && payload.trigger === 'request'))) {
+    throw new Error('发图设置已更改，本次已取消。')
+  }
   pendingPhotos.set(payload.request_id, chatID)
   window.refreshPhotoStatus()
   try {
@@ -137,6 +139,11 @@ function watchWrites() {
     table.hook('creating', function (key, row, tx) {
       const keys = touched(tx)
       this.onsuccess = id => keys.set(JSON.stringify(id), id)
+      // Independent devices must not assign the same sequential key to unrelated new rows.
+      if (table.schema.primKey.auto && key == null) {
+        const [high, low] = crypto.getRandomValues(new Uint32Array(2))
+        return (high & 0xfffff) * 0x100000000 + low + 1
+      }
     })
     table.hook('updating', (_, key, row, tx) => { touched(tx).set(JSON.stringify(key), key) })
     table.hook('deleting', (key, row, tx) => { touched(tx).set(JSON.stringify(key), key) })
@@ -186,7 +193,7 @@ const DeviceSpeech = {
   play(text) { this.stop(); this.reader(text).play() },
   stop() { window.speechSynthesis?.cancel() },
 }
-const readPhoto = name => request('read-photo', { name }, 65000)
+const readPhoto = name => request('read-photo', { name }, 135000)
 Object.assign(window, {
   db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus,
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),

@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { consolePageKey, isConsoleLayoutRoute } from '../consoleShell'
 
 describe('console shell', () => {
+  it.each(['/phone', '/phone/', '/PHONE'])('keeps the matched phone route %s outside the console shell', path => {
+    expect(isConsoleLayoutRoute({ requiresAuth: true }, { name: 'MiragePhone', path }, true)).toBe(false)
+  })
+
   it('wraps authenticated routes and authenticated embedded model plaza without shell teardown', () => {
     expect(isConsoleLayoutRoute({ requiresAuth: true })).toBe(true)
     expect(isConsoleLayoutRoute({ requiresAuth: false })).toBe(false)

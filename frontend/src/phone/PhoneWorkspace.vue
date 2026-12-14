@@ -24,8 +24,8 @@
         <span>{{ statusMessage }}</span>
         <button v-if="status === 'quota'" @click="panel = 'storage'">管理空间</button>
         <button v-if="status === 'conflict'" @click="resolveConflict">备份本机修改并读取云端</button>
-        <button v-else-if="remoteChange" @click="reload">立即同步</button>
-        <button v-else @click="retry">重试同步</button>
+        <button v-else-if="needsAttention" @click="retry">重试同步</button>
+        <button v-else @click="reload">立即同步</button>
       </div>
     </template>
     <div class="phone-desk" :class="{ 'is-loading': !ready }">
@@ -58,11 +58,15 @@
           <section v-if="tab !== 'explore' && tab !== 'me' && (inbox.length || tab === 'roles')" class="recent">
             <div class="section-heading"><h2>{{ tab === 'roles' ? '我的角色' : '最近聊天' }}</h2><button v-if="tab === 'inbox'" @click="navigate('new')"><UIcon name="i-lucide-square-pen"/>新建角色</button></div>
             <div class="recent-list">
-              <button v-for="person in inbox" :key="person.id" class="person" @click="navigate('chat',person.id)">
-                <span class="avatar"><img v-if="safeAvatar(person.avatar)" :src="person.avatar" alt=""><template v-else>{{ person.name.slice(0, 1) }}</template></span>
-                <span class="person-body"><span><b>{{ person.name }}</b><time v-if="tab !== 'roles'">{{ lastTime(person.date) }}</time></span><small>{{ tab === 'roles' ? person.bio || '开始聊天' : person.last || '开始聊天' }}</small></span>
-                <UIcon v-if="tab === 'roles' && !person.group" name="i-lucide-pencil" aria-label="编辑角色" @click.stop="navigate('edit',person.id)"/>
-              </button>
+              <div v-for="person in inbox" :key="person.id" class="recent-person">
+                <button class="person" @click="navigate('chat',person.id)">
+                  <span class="avatar"><img v-if="safeAvatar(person.avatar)" :src="person.avatar" alt=""><template v-else>{{ person.name.slice(0, 1) }}</template></span>
+                  <span class="person-body"><span><b>{{ person.name }}</b><time v-if="tab !== 'roles'">{{ lastTime(person.date) }}</time></span><small>{{ tab === 'roles' ? person.bio || '开始聊天' : person.last || '开始聊天' }}</small></span>
+                </button>
+                <button v-if="tab === 'roles' && !person.group" class="edit-role" :aria-label="`编辑角色 ${person.name}`" @click="navigate('edit',person.id)">
+                  <UIcon name="i-lucide-pencil"/>
+                </button>
+              </div>
               <button v-if="!inbox.length" class="add-person" @click="navigate('new')">填写角色设定，开始第一段对话</button>
             </div>
           </section>
@@ -204,10 +208,11 @@ async function connect() {
         latest = initial.revision
         state.value = initial
         await cloud.open(restore)
-        post('start', phoneConfig(initial))
+        if (controller.signal.aborted || props.userId !== auth.user?.id || !state.value) return
+        post('start', phoneConfig(state.value))
       } catch { failure.value = '未能读取云端数据，请检查网络后重试。' }
     } else if (type === 'restored') { restored?.(); restored = undefined }
-    else if (type === 'ready') { ready.value = true; clearTimeout(startup) }
+    else if (type === 'ready') { ready.value = true; failure.value = ''; clearTimeout(startup) }
     else if (type === 'error') failure.value = String(payload)
     else if (type === 'changes' && Array.isArray(payload)) cloud.enqueue(payload)
     else if (type === 'settings') panel.value = 'api'
@@ -277,14 +282,23 @@ async function reload() {
   if (!needsAttention.value) emit('restart')
 }
 async function resolveConflict() {
-  const data = await cloud.exportPending()
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}))
-  link.download = `MirageAI-local-${Date.now()}.json`
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 20000)
+  try {
+    const data = await cloud.exportPending()
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data)], {type:'application/json'}))
+    link.download = `MirageAI-local-${Date.now()}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(link.href), 20000)
+  } catch {
+    window.alert('备份未完成，请重试。')
+    return
+  }
   if (!window.confirm('请确认备份已下载。继续将放弃本机尚未同步的修改，读取最新云端记录。')) return
-  await cloud.discardPending()
+  try { await cloud.discardPending() }
+  catch {
+    window.alert('未能清理本地冲突，请核对网络和云端状态后重试。')
+    return
+  }
   emit('restart')
 }
 async function checkUpdates(force = false) {

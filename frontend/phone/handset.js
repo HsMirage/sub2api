@@ -4952,14 +4952,14 @@ function loadPinnedSMSConversations() {
   }
 }
 
-function togglePhotoText(_0x806c09, _0x17e853) {
+function togglePhotoText(_0x806c09) {
   const _0x5eabe7 = _0x806c09.querySelector(".photo-text-overlay"),
     _0x39113d = _0x806c09.querySelector(".sparkle-container"),
     _0xb8d193 = _0x806c09.querySelector(".photo-badge");
   _0x5eabe7.style.display === "none" ? (_0x5eabe7.style.display = "flex", _0x39113d.style.opacity = "0", _0xb8d193.style.opacity = "0.3") : (_0x5eabe7.style.display = "none", _0x39113d.style.opacity = "1", _0xb8d193.style.opacity = "1");
 }
 function showUserPhotoDescription(_0x270be3) {
-  const _0xacb93c = "\n                <div id=\"photo-description-modal\" class=\"modal\" style=\"display: flex; z-index: 10000; background: rgba(0, 0, 0, 0.8);\">\n                    <div class=\"magical-photo-modal\">\n                        <div class=\"photo-modal-bg\"></div>\n                        <div class=\"photo-modal-content\">\n                            <div class=\"photo-modal-header\">\n                                <i class=\"fas fa-camera photo-modal-icon\"></i>\n                                <div class=\"photo-modal-title\">照片内容</div>\n                            </div>\n                            <div class=\"photo-modal-body\">\n                                <div class=\"photo-description-text\">" + _0x270be3 + "</div>\n                            </div>\n                            <div class=\"photo-modal-footer\">\n                                <button class=\"photo-modal-btn\" id=\"photo-description-close\">确定</button>\n                            </div>\n                        </div>\n                        <div class=\"modal-sparkles\">\n                            <div class=\"modal-sparkle modal-sparkle-1\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-2\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-3\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-4\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-5\">💫</div>\n                            <div class=\"modal-sparkle modal-sparkle-6\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-7\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-8\">💫</div>\n                        </div>\n                    </div>\n                </div>\n            ";
+  const _0xacb93c = "\n                <div id=\"photo-description-modal\" class=\"modal\" style=\"display: flex; z-index: 10000; background: rgba(0, 0, 0, 0.8);\">\n                    <div class=\"magical-photo-modal\">\n                        <div class=\"photo-modal-bg\"></div>\n                        <div class=\"photo-modal-content\">\n                            <div class=\"photo-modal-header\">\n                                <i class=\"fas fa-camera photo-modal-icon\"></i>\n                                <div class=\"photo-modal-title\">照片内容</div>\n                            </div>\n                            <div class=\"photo-modal-body\">\n                                <div class=\"photo-description-text\">" + escapeHtml(_0x270be3) + "</div>\n                            </div>\n                            <div class=\"photo-modal-footer\">\n                                <button class=\"photo-modal-btn\" id=\"photo-description-close\">确定</button>\n                            </div>\n                        </div>\n                        <div class=\"modal-sparkles\">\n                            <div class=\"modal-sparkle modal-sparkle-1\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-2\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-3\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-4\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-5\">💫</div>\n                            <div class=\"modal-sparkle modal-sparkle-6\">✨</div>\n                            <div class=\"modal-sparkle modal-sparkle-7\">⭐</div>\n                            <div class=\"modal-sparkle modal-sparkle-8\">💫</div>\n                        </div>\n                    </div>\n                </div>\n            ";
   document.body.insertAdjacentHTML("beforeend", _0xacb93c);
   const _0x1c9df5 = document.getElementById("photo-description-modal"),
     _0xad1ab = document.getElementById("photo-description-close");
@@ -4972,7 +4972,7 @@ function showUserPhotoDescription(_0x270be3) {
 function showCustomPrompt(_0x3deffc, _0x3f5029, _0x56bc8c = "", _0x27caf2 = "text") {
   return new Promise(_0x191849 => {
     const _0x126bb4 = _0x3deffc === "编辑记忆" || _0x3deffc === "添加核心记忆",
-      _0x4af16a = "\n                    <div id=\"custom-prompt-modal\" class=\"modal\" style=\"display: flex; z-index: 10000;\">\n                        <div class=\"modal-content\" style=\"max-width: " + (_0x126bb4 ? "500px" : "400px") + "; width: 90%;\">\n                            <div class=\"modal-header\">\n                                <div class=\"modal-title\">" + _0x3deffc + "</div>\n                            </div>\n                            <div class=\"modal-body\">\n                                " + (_0x126bb4 ? "<textarea id=\"custom-prompt-input\" class=\"form-input\"\n                                       placeholder=\"" + _0x3f5029 + "\"\n                                       style=\"width: 100%; margin-top: 10px; min-height: 120px; resize: vertical; font-family: inherit; line-height: 1.5;\">" + _0x56bc8c + "</textarea>" : "<input type=\"" + _0x27caf2 + "\" id=\"custom-prompt-input\" class=\"form-input\"\n                                       placeholder=\"" + _0x3f5029 + "\" value=\"" + _0x56bc8c + "\"\n                                       style=\"width: 100%; margin-top: 10px;\">") + "\n                            </div>\n                            <div class=\"modal-footer\">\n                                <button class=\"modal-button modal-secondary\" id=\"custom-prompt-cancel\">取消</button>\n                                <button class=\"modal-button modal-primary\" id=\"custom-prompt-confirm\">确定</button>\n                            </div>\n                        </div>\n                    </div>\n                ";
+      _0x4af16a = "\n                    <div id=\"custom-prompt-modal\" class=\"modal\" style=\"display: flex; z-index: 10000;\">\n                        <div class=\"modal-content\" style=\"max-width: " + (_0x126bb4 ? "500px" : "400px") + "; width: 90%;\">\n                            <div class=\"modal-header\">\n                                <div class=\"modal-title\">" + _0x3deffc + "</div>\n                            </div>\n                            <div class=\"modal-body\">\n                                " + (_0x126bb4 ? "<textarea id=\"custom-prompt-input\" class=\"form-input\"\n                                       placeholder=\"" + _0x3f5029 + "\"\n                                       style=\"width: 100%; margin-top: 10px; min-height: 120px; resize: vertical; font-family: inherit; line-height: 1.5;\">" + escapeHtml(_0x56bc8c) + "</textarea>" : "<input type=\"" + _0x27caf2 + "\" id=\"custom-prompt-input\" class=\"form-input\"\n                                       placeholder=\"" + _0x3f5029 + "\" value=\"" + escapeHtml(_0x56bc8c) + "\"\n                                       style=\"width: 100%; margin-top: 10px;\">") + "\n                            </div>\n                            <div class=\"modal-footer\">\n                                <button class=\"modal-button modal-secondary\" id=\"custom-prompt-cancel\">取消</button>\n                                <button class=\"modal-button modal-primary\" id=\"custom-prompt-confirm\">确定</button>\n                            </div>\n                        </div>\n                    </div>\n                ";
     document.body.insertAdjacentHTML("beforeend", _0x4af16a);
     const _0x247185 = document.getElementById("custom-prompt-modal"),
       _0x126e9e = document.getElementById("custom-prompt-input"),
@@ -5087,46 +5087,18 @@ async function saveCharacterGroups() {
   } catch (_0x3d613c) {}
 }
 async function loadCharacters() {
-  try {
-    const _0x323c19 = await db.characters.toArray();
-    if (_0x323c19.length === 0) {
-      const _0x1ea1e0 = localStorage.getItem("characters");
-      if (_0x1ea1e0) {
-        const _0x6d04e6 = JSON.parse(_0x1ea1e0);
-        _0x6d04e6.length > 0 ? (_0x6d04e6.forEach(_0x3db099 => {
-          !_0x3db099.groupId && (_0x3db099.groupId = "my_friends");
-        }), await db.characters.bulkAdd(_0x6d04e6), characters = _0x6d04e6) : characters = [];
-      } else characters = [];
-    } else _0x323c19.forEach(_0x432d22 => {
-      !_0x432d22.groupId && (_0x432d22.groupId = "my_friends");
-    }), characters = _0x323c19;
-  } catch (_0x387f56) {
-    const _0x1acee0 = localStorage.getItem("characters");
-    _0x1acee0 ? (characters = JSON.parse(_0x1acee0), characters.forEach(_0x438506 => {
-      !_0x438506.groupId && (_0x438506.groupId = "my_friends");
-    })) : characters = [];
-  }
+  characters = await db.characters.toArray();
+  for (const person of characters) person.groupId ||= "my_friends";
+}
+async function replacePhoneCollection(table, items) {
+  if (!Array.isArray(items) || items.some(row => !row?.id)) throw new Error("无法保存不完整的记录");
+  await db.transaction("rw", table, async () => {
+    await table.clear();
+    if (items.length) await table.bulkAdd(items);
+  });
 }
 async function saveCharacters() {
-  try {
-    const _0x483caf = new Set(),
-      _0x1af60b = [];
-    for (const _0x4a53b6 of characters) {
-      if (!_0x4a53b6.id) {
-        continue;
-      }
-      !_0x483caf.has(_0x4a53b6.id) ? (_0x483caf.add(_0x4a53b6.id), _0x1af60b.push(_0x4a53b6)) : void 0;
-    }
-    if (_0x1af60b.length === 0) {
-      return;
-    }
-    await db.transaction("rw", db.characters, async () => {
-      await db.characters.clear(), await db.characters.bulkPut(_0x1af60b);
-    }), void 0;
-  } catch (_0x491207) {
-    alert("保存角色时发生错误: " + _0x491207.message);
-    throw _0x491207;
-  }
+  await replacePhoneCollection(db.characters, characters);
 }
 function showStorageUsage() {
   const _0x3ebb27 = [],
@@ -5138,28 +5110,8 @@ function showStorageUsage() {
   _0x3ebb27.push("总计: " + (_0x5a3b17 / 1024).toFixed(1) + " KB"), alert("存储使用情况:\n" + _0x3ebb27.join("\n"));
 }
 async function loadContacts() {
-  try {
-    const _0x2e0872 = await db.contacts.toArray();
-    if (_0x2e0872.length === 0) {
-      const _0x9fd8ed = localStorage.getItem("contacts");
-      if (_0x9fd8ed) {
-        const _0x18e327 = JSON.parse(_0x9fd8ed);
-        contacts = Array.isArray(_0x18e327) ? _0x18e327 : [], await saveContacts();
-      } else contacts = [], void 0;
-    } else {
-      contacts = _0x2e0872.map(_0x2186f1 => _0x2186f1.characterId).filter(_0x1a0261 => _0x1a0261), void 0;
-      if (characters && characters.length > 0) {
-        const _0x3a2f50 = characters.map(_0x26fdbe => _0x26fdbe.id),
-          _0x466e84 = contacts.filter(_0x4d47f9 => _0x3a2f50.includes(_0x4d47f9));
-        if (_0x466e84.length !== contacts.length) {
-          const _0x2c55d4 = contacts.length - _0x466e84.length;
-          contacts = _0x466e84, await saveContacts();
-        }
-      }
-    }
-  } catch (_0x415a31) {
-    characters && characters.length > 0 ? contacts = characters.map(_0x2a1a2c => _0x2a1a2c.id) : contacts = [];
-  }
+  const available = new Set(characters.map(person => person.id));
+  contacts = (await db.contacts.toArray()).map(row => row.characterId).filter(id => available.has(id));
 }
 async function saveContacts() {
   try {
@@ -5298,107 +5250,44 @@ async function loadChatMessages() {
     lastSavedMessageHashes[id] = generateMessagesHash(history);
   }
 }
-let saveMessagesTimer = null,
-  isSaving = false,
-  saveQueue = [],
-  lastSavedMessageHashes = Object.create(null);
-function generateMessagesHash(_0x4724c4) {
-  if (!_0x4724c4 || _0x4724c4.length === 0) return "";
-  const _0x2fcc46 = _0x4724c4.map(_0x5a764d => (_0x5a764d.id || "") + ":" + (_0x5a764d.content || "") + ":" + (_0x5a764d.type || "") + ":" + (_0x5a764d.sender || "") + ":" + (_0x5a764d.isProactive || "") + ":" + (_0x5a764d.isOfflineMode || "")).join("|");
-  let _0x428624 = 0;
-  for (let _0x3a4f0c = 0; _0x3a4f0c < _0x2fcc46.length; _0x3a4f0c++) {
-    const _0x132a2c = _0x2fcc46.charCodeAt(_0x3a4f0c);
-    _0x428624 = (_0x428624 << 5) - _0x428624 + _0x132a2c, _0x428624 = _0x428624 & _0x428624;
-  }
-  return _0x428624.toString();
+let chatSave = Promise.resolve();
+let lastSavedMessageHashes = Object.create(null);
+function generateMessagesHash(history) {
+  // Media is immutable. Do not stringify all historical image data on each keystroke.
+  return JSON.stringify(history, (key, value) => key === "photoData" ? value?.length : value);
 }
-function saveChatMessages(_0x51814c = null) {
-  const _0x1f4b14 = {
-    "timestamp": Date.now(),
-    "id": Math.random().toString(36).substr(2, 9),
-    "forceResyncFor": _0x51814c
-  };
-  saveQueue.push(_0x1f4b14), saveMessagesTimer && clearTimeout(saveMessagesTimer), saveMessagesTimer = setTimeout(async () => {
-    if (isSaving) {
-      setTimeout(() => saveChatMessages(), 100);
-      return;
+function chatRow(chatID, message, order) {
+  const id = phoneMessageKey(chatID, message);
+  return { id, characterId: chatID, timestamp: message.timestamp, messageOrder: order,
+    originalMessageId: message.id, messageData: message };
+}
+function saveChatMessages(chatID) {
+  return saveChatMessagesImmediate(chatID == null ? [] : [chatID]);
+}
+async function saveChatMessagesImmediate(ids = []) {
+  const save = chatSave.then(async () => {
+    const forced = new Set(Array.from(ids, String));
+    const hashes = new Map();
+    const rows = [];
+    for (const id of new Set([...Object.keys(chatMessages), ...forced])) {
+      const history = chatMessages[id] || [];
+      const hash = generateMessagesHash(history);
+      if (!forced.has(id) && hash === lastSavedMessageHashes[id]) continue;
+      for (const [index, message] of history.entries()) rows.push(chatRow(id, message, index));
+      hashes.set(id, hash);
     }
-    const _0x41516b = new Set();
-    saveQueue.forEach(_0x56748d => {
-      _0x56748d.forceResyncFor && _0x41516b.add(_0x56748d.forceResyncFor);
+    if (!hashes.size) return;
+    await db.transaction("rw", db.chatMessages, async () => {
+      const stored = await db.chatMessages.where("characterId").anyOf([...hashes.keys()]).primaryKeys();
+      const keep = new Set(rows.map(row => row.id));
+      const deleted = stored.filter(id => !keep.has(id));
+      if (deleted.length) await db.chatMessages.bulkDelete(deleted);
+      if (rows.length) await db.chatMessages.bulkPut(rows);
     });
-    const _0x1ed726 = [...saveQueue];
-    saveQueue = [], _0x1ed726.length > 0 && (await saveChatMessagesImmediate(Array.from(_0x41516b)));
-  }, 35);
-}
-async function saveChatMessagesImmediate(_0x5808a3 = []) {
-  if (isSaving) return;
-  isSaving = true;
-  try {
-    const _0x594de9 = [],
-      _0x31c4c0 = new Set(_0x5808a3);
-    for (const [_0x3e492f, _0x8f69e3] of Object.entries(chatMessages)) {
-      const _0x255d33 = generateMessagesHash(_0x8f69e3),
-        _0x1f027b = lastSavedMessageHashes[_0x3e492f] || "";
-      if (_0x31c4c0.has(_0x3e492f)) {
-        _0x31c4c0.add(_0x3e492f);
-        for (let _0x36e7ac = 0; _0x36e7ac < _0x8f69e3.length; _0x36e7ac++) {
-          const _0x1ee4aa = _0x8f69e3[_0x36e7ac],
-            _0x128cd6 = phoneMessageKey(_0x3e492f, _0x1ee4aa);
-          _0x594de9.push({
-            "id": _0x128cd6,
-            "characterId": _0x3e492f,
-            "timestamp": _0x1ee4aa.timestamp,
-            "messageOrder": _0x36e7ac,
-            "originalMessageId": _0x1ee4aa.id,
-            "messageData": _0x1ee4aa
-          });
-        }
-        lastSavedMessageHashes[_0x3e492f] = _0x255d33;
-        continue;
-      }
-      if (_0x255d33 !== _0x1f027b) {
-        _0x31c4c0.add(_0x3e492f);
-        for (let _0x1e792e = 0; _0x1e792e < _0x8f69e3.length; _0x1e792e++) {
-          const _0x23b933 = _0x8f69e3[_0x1e792e],
-            _0x568d89 = phoneMessageKey(_0x3e492f, _0x23b933);
-          _0x594de9.push({
-            "id": _0x568d89,
-            "characterId": _0x3e492f,
-            "timestamp": _0x23b933.timestamp,
-            "messageOrder": _0x1e792e,
-            "originalMessageId": _0x23b933.id,
-            "messageData": _0x23b933
-          });
-        }
-        lastSavedMessageHashes[_0x3e492f] = _0x255d33;
-      }
-    }
-    const _0x29b59f = Array.from(_0x31c4c0);
-    if (_0x29b59f.length === 0 && _0x594de9.length === 0) {
-      isSaving = false;
-      return;
-    }
-    let _0x22d2c1 = 0;
-    const _0x4a732c = 3;
-    while (_0x22d2c1 < _0x4a732c) {
-      try {
-        await db.transaction("rw", db.chatMessages, async () => {
-          if (_0x29b59f.length > 0) for (const _0x541eb0 of _0x29b59f) {
-            const _0x452e61 = await db.chatMessages.where("characterId").equals(_0x541eb0).delete();
-          }
-          _0x594de9.length > 0 && (await db.chatMessages.bulkAdd(_0x594de9), void 0);
-        });
-        break;
-      } catch (_0x4a17b6) {
-        _0x22d2c1++, void 0;
-        if (_0x22d2c1 >= _0x4a732c) throw _0x4a17b6;
-        await new Promise(_0x171732 => setTimeout(_0x171732, 100 * _0x22d2c1));
-      }
-    }
-  } catch (_0x25cbcc) {} finally {
-    isSaving = false;
-  }
+    for (const [id, hash] of hashes) lastSavedMessageHashes[id] = hash;
+  });
+  chatSave = save.catch(() => showToast("聊天保存失败，请保留页面并重试。", "error"));
+  await save;
 }
 async function loadChatSettings() {
   try {
@@ -6039,6 +5928,7 @@ async function triggerBackgroundChat(_0x3ab550, _0x13c60f = false) {
       _0x3b6b43 = await generateAIResponse(_0x377bd2, _0x31c86a);
     if (_0x3b6b43 && _0x3b6b43.trim()) {
       const _0x5d08a2 = await parseAiResponse(_0x3b6b43);
+      const appended = [];
       !chatMessages[_0x3ab550] && (chatMessages[_0x3ab550] = []);
       for (let _0x19b068 = 0; _0x19b068 < _0x5d08a2.length; _0x19b068++) {
         const _0x422264 = _0x5d08a2[_0x19b068];
@@ -6148,25 +6038,15 @@ async function triggerBackgroundChat(_0x3ab550, _0x13c60f = false) {
             continue;
           }
         }
-        _0x261bd3 && (_0x261bd3.isProactive = true, chatMessages[_0x3ab550].push(_0x261bd3));
+        if (_0x261bd3) {
+          _0x261bd3.isProactive = true;
+          const history = chatMessages[_0x3ab550];
+          appended.push(chatRow(_0x3ab550, _0x261bd3, history.length));
+          history.push(_0x261bd3);
+        }
       }
       try {
-        const _0x3bba42 = [],
-          _0xcf4a19 = chatMessages[_0x3ab550].slice(-_0x5d08a2.length),
-          _0x2f4df0 = chatMessages[_0x3ab550].length - _0x5d08a2.length;
-        for (let _0x2a9351 = 0; _0x2a9351 < _0xcf4a19.length; _0x2a9351++) {
-          const _0x4da18f = _0xcf4a19[_0x2a9351],
-            _0x17ea18 = _0x3ab550 + "_proactive_" + _0x4da18f.timestamp + "_" + Math.random().toString(36).substr(2, 9) + "_" + (_0x2f4df0 + _0x2a9351);
-          _0x3bba42.push({
-            "id": _0x17ea18,
-            "characterId": _0x3ab550,
-            "timestamp": _0x4da18f.timestamp,
-            "messageOrder": _0x2f4df0 + _0x2a9351,
-            "originalMessageId": _0x4da18f.id,
-            "messageData": _0x4da18f
-          });
-        }
-        await db.chatMessages.bulkAdd(_0x3bba42), void 0;
+        if (appended.length) await db.chatMessages.bulkAdd(appended);
       } catch (_0x2e28c2) {
         try {
           await saveChatMessagesImmediate([_0x3ab550]), void 0;
@@ -6479,7 +6359,10 @@ async function enrichMomentWithComments(_0x1cd96f, _0x42c265) {
 async function checkMomentVisibilityForCharacter(_0x11323f, _0x3cda49) {
   try {
     const _0x4b5c98 = await db.momentVisibility.where("momentId").equals(_0x11323f).first();
-    if (!_0x4b5c98) return true;
+    if (!_0x4b5c98) {
+      const post = await db.moments.get(_0x11323f);
+      return !!post && (!post.visibility || post.visibility === "public" || post.authorId === _0x3cda49);
+    }
     const {
       visibility: _0x39643b,
       visibleGroups: _0x36e350
@@ -6498,7 +6381,7 @@ async function checkMomentVisibilityForCharacter(_0x11323f, _0x3cda49) {
     }
     return false;
   } catch (_0x149c4d) {
-    return true;
+    return false;
   }
 }
 function areCharactersInSameGroup(_0x38bf3d, _0x497f71) {
@@ -6615,7 +6498,7 @@ function getChatSettingsSync(_0x46e50a) {
 }
 function formatMomentText(_0x4bb704) {
   if (!_0x4bb704) return "";
-  let _0x34dd3e = _0x4bb704.replace(/\n/g, "<br>");
+  let _0x34dd3e = escapeHtml(_0x4bb704).replace(/\n/g, "<br>");
   return _0x34dd3e = _0x34dd3e.replace(/\*\[配图：([^\]]+)\]\*/g, function (_0x3f64a9, _0x4b6617) {
     return "<span style=\"font-style: italic; color: #999; font-size: 13px; line-height: 1.4;\">[配图：" + _0x4b6617 + "]</span>";
   }), _0x34dd3e = _0x34dd3e.replace(/\*\[([^\]]+)\]\*/g, function (_0x4d10e5, _0x29b24d) {
@@ -7437,16 +7320,16 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
           _0x9f46b6 = _0x205e10.bubblePadding || "12",
           _0x328445 = convertColorWithOpacity(_0x20a401, _0x285a6b);
         let _0x727e39 = "";
-        if (_0x335ffd.type === "user_photo") _0x727e39 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + (_0x335ffd.photoDescription || _0x335ffd.content).replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + (_0x335ffd.photoDescription || _0x335ffd.content) + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
+        if (_0x335ffd.type === "user_photo") _0x727e39 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + escapeHtml((_0x335ffd.photoDescription || _0x335ffd.content)) + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
           if (_0x335ffd.type === "location") _0x727e39 = "\n                            <div class=\"location-card\" onclick=\"showLocationDetail('" + _0x335ffd.locationName + "')\">\n                                <div class=\"location-card-header\">\n                                    <svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" style=\"display: inline-block; margin-right: 6px; vertical-align: middle;\">\n                                        <path d=\"M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z\" fill=\"#1890ff\"/>\n                                    </svg>\n                                    " + _0x335ffd.locationName + "\n                                </div>\n                                <div class=\"location-card-map\">\n                                    <div class=\"map-background\"></div>\n                                    <div class=\"map-roads\">\n                                        <div class=\"road road-horizontal\" style=\"top: 35%; width: 100%;\"></div>\n                                        <div class=\"road road-vertical\" style=\"left: 40%; height: 100%;\"></div>\n                                        <div class=\"road road-horizontal\" style=\"top: 65%; width: 70%; left: 30%;\"></div>\n                                    </div>\n                                    <div class=\"map-buildings\">\n                                        <div class=\"building\" style=\"top: 15%; left: 20%; width: 12px; height: 10px;\"></div>\n                                        <div class=\"building\" style=\"top: 25%; left: 60%; width: 14px; height: 12px;\"></div>\n                                        <div class=\"building green\" style=\"top: 50%; left: 15%; width: 8px; height: 8px;\"></div>\n                                        <div class=\"building\" style=\"top: 70%; left: 70%; width: 10px; height: 8px;\"></div>\n                                        <div class=\"building green\" style=\"top: 10%; left: 75%; width: 6px; height: 6px;\"></div>\n                                        <div class=\"building green\" style=\"top: 75%; left: 25%; width: 7px; height: 7px;\"></div>\n                                    </div>\n                                    <div class=\"map-marker\">\n                                        <div class=\"marker-pin\">\n                                            <svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\">\n                                                <path d=\"M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z\" fill=\"#1890ff\"/>\n                                            </svg>\n                                        </div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
             if (_0x335ffd.type === "voice_message") {
               const _0x5ba0da = _0x335ffd.content.replace(/\([^)]*\)\s*/g, "").trim(),
                 _0x2f0ff6 = _0x335ffd.duration || Math.max(1, Math.ceil(_0x5ba0da.length / 8));
-              _0x727e39 = "\n                            <div class=\"voice-message-container received\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x328445 + "; color: " + _0x49cca0 + "; position: relative; padding: " + _0x9f46b6 + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x5ba0da + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + _0x2f0ff6 + "\"</div>\n\n                                    </div>\n                                </div>\n                                <div class=\"voice-text-content\">" + _0x5ba0da + "</div>\n                            </div>\n                        ";
+              _0x727e39 = "\n                            <div class=\"voice-message-container received\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x328445 + "; color: " + _0x49cca0 + "; position: relative; padding: " + _0x9f46b6 + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x5ba0da) + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + _0x2f0ff6 + "\"</div>\n\n                                    </div>\n                                </div>\n                                <div class=\"voice-text-content\">" + escapeHtml(_0x5ba0da) + "</div>\n                            </div>\n                        ";
             } else {
               if (_0x335ffd.type === "ai_image") {
                 const _0x1118bd = _0x335ffd.imageDescription || _0x335ffd.content || "AI描述的图片";
-                _0x727e39 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + _0x1118bd.replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + _0x1118bd + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";
+                _0x727e39 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + escapeHtml(_0x1118bd) + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";
               } else {
                 if (_0x335ffd.type === "transfer") {
                   const _0x70af26 = _0x335ffd.role === "user",
@@ -7458,7 +7341,7 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
                   if (_0x335ffd.status === "accepted") _0x216d11 = "<div class=\"transfer-status\">" + (_0x70af26 ? "对方已收款" : "已收款") + "</div>", _0x1d3d6b = "accepted";else {
                     if (_0x335ffd.status === "rejected") _0x216d11 = "<div class=\"transfer-status\">" + (_0x70af26 ? "对方已退回" : "已退回") + "</div>", _0x1d3d6b = "rejected";else !_0x70af26 && (_0x2129eb = "onclick=\"showTransferConfirmDialog(" + JSON.stringify(_0x335ffd).replace(/"/g, "&quot;") + ")\"");
                   }
-                  _0x727e39 = "\n                            <div class=\"transfer-message-container received\">\n                                <div class=\"transfer-card " + _0x1d3d6b + "\" data-transfer-id=\"" + _0x335ffd.timestamp + "\" " + _0x2129eb + ">\n                                    <div class=\"transfer-title\">" + _0x4d0b7b + " " + _0x2a13ba + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x335ffd.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + (_0x335ffd.note || "转账") + "</div>\n                                    " + _0x216d11 + "\n                                </div>\n                            </div>\n                        ";
+                  _0x727e39 = "\n                            <div class=\"transfer-message-container received\">\n                                <div class=\"transfer-card " + _0x1d3d6b + "\" data-transfer-id=\"" + _0x335ffd.timestamp + "\" " + _0x2129eb + ">\n                                    <div class=\"transfer-title\">" + _0x4d0b7b + " " + _0x2a13ba + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x335ffd.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + escapeHtml(_0x335ffd.note || "转账") + "</div>\n                                    " + _0x216d11 + "\n                                </div>\n                            </div>\n                        ";
                 } else {
                   if (_0x335ffd.type === "friend_request") {
                     let _0x2baec5;
@@ -7467,7 +7350,7 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
                         _0x50d275 = _0x335ffd.friendRequestAccepted ? "accepted" : "rejected";
                       _0x2baec5 = "<div class=\"friend-request-result " + _0x50d275 + "\">" + _0x424b6c + "</div>", void 0;
                     } else _0x2baec5 = "\n                                <button class=\"friend-request-btn accept\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', true, '" + _0x335ffd.id + "')\">同意</button>\n                                <button class=\"friend-request-btn reject\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', false, '" + _0x335ffd.id + "')\">拒绝</button>\n                            ", void 0;
-                    _0x727e39 = "\n                            <div class=\"friend-request-container\">\n                                <div class=\"friend-request-card\">\n                                    <div class=\"friend-request-title\">好友申请</div>\n                                    <div class=\"friend-request-message-section\">\n                                        <div class=\"friend-request-message-label\">对方留言</div>\n                                        <div class=\"friend-request-message-content\">" + (_0x335ffd.message || "想和你重新做朋友") + "</div>\n                                    </div>\n                                    <div class=\"friend-request-actions\">\n                                        " + _0x2baec5 + "\n                                    </div>\n                                </div>\n                            </div>\n                        ";
+                    _0x727e39 = "\n                            <div class=\"friend-request-container\">\n                                <div class=\"friend-request-card\">\n                                    <div class=\"friend-request-title\">好友申请</div>\n                                    <div class=\"friend-request-message-section\">\n                                        <div class=\"friend-request-message-label\">对方留言</div>\n                                        <div class=\"friend-request-message-content\">" + escapeHtml(_0x335ffd.message || "想和你重新做朋友") + "</div>\n                                    </div>\n                                    <div class=\"friend-request-actions\">\n                                        " + _0x2baec5 + "\n                                    </div>\n                                </div>\n                            </div>\n                        ";
                   } else {
                     if (_0x335ffd.type === "order_confirmation") _0x727e39 = generateAIOrderConfirmationContent(_0x335ffd);else {
                       const _0x200e5c = _0x205e10.chatMode || "online";
@@ -7484,7 +7367,7 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
                           } else _0x5c84c0 = String(_0x335ffd.content || "");
                         }
                       }
-                      _0x200e5c === "offline" && (_0x5c84c0 = processOfflineContent(_0x5c84c0)), _0x5c84c0 = processMentions(_0x5c84c0), _0x335ffd.replyTo ? _0x727e39 = generateReplyHTML(_0x335ffd.replyTo) + _0x5c84c0 : _0x727e39 = _0x5c84c0;
+                      _0x5c84c0 = processMentions(_0x5c84c0, _0x200e5c === "offline"), _0x335ffd.replyTo ? _0x727e39 = generateReplyHTML(_0x335ffd.replyTo) + _0x5c84c0 : _0x727e39 = _0x5c84c0;
                     }
                   }
                 }
@@ -7532,8 +7415,8 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
           _0x5b4ad8 = _0x205e10.bubblePadding || "12",
           _0x18375b = convertColorWithOpacity(_0x47e25e, _0x58ffbf);
         let _0x206cd5 = "";
-        if (_0x335ffd.type === "user_photo") _0x206cd5 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + (_0x335ffd.photoDescription || _0x335ffd.content).replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + (_0x335ffd.photoDescription || _0x335ffd.content) + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
-          if (_0x335ffd.type === "voice") _0x206cd5 = "\n                            <div class=\"voice-message-container sent\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x18375b + "; color: " + _0x5e503f + "; position: relative; padding: " + _0x5b4ad8 + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x335ffd.content + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + (_0x335ffd.duration || Math.max(1, Math.ceil(_0x335ffd.content.length / 8))) + "\"</div>\n\n                                    </div>\n                                    " + (_0x1c98b4 && _0x5df6a8 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x335ffd.timestamp) + "</div>" : "") + "\n                                    " + (_0x1c98b4 && _0x5df6a8 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x335ffd.timestamp) + "</div>" : "") + "\n                                </div>\n                                <div class=\"voice-text-content\">" + _0x335ffd.content + "</div>\n                            </div>\n                        ";else {
+        if (_0x335ffd.type === "user_photo") _0x206cd5 = "\n                            <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\">\n                                <div class=\"dreamy-photo\">\n                                    <div class=\"photo-misty-bg\"></div>\n                                    <div class=\"photo-badge\">\n                                        <i class=\"fas fa-image\"></i>\n                                    </div>\n                                    <div class=\"sparkle-container\">\n                                        <div class=\"sparkle sparkle-1\">✨</div>\n                                        <div class=\"sparkle sparkle-2\">⭐</div>\n                                        <div class=\"sparkle sparkle-3\">✨</div>\n                                        <div class=\"sparkle sparkle-4\">⭐</div>\n                                        <div class=\"sparkle sparkle-5\">💫</div>\n                                    </div>\n                                    <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                        <div class=\"photo-description\">" + escapeHtml((_0x335ffd.photoDescription || _0x335ffd.content)) + "</div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
+          if (_0x335ffd.type === "voice") _0x206cd5 = "\n                            <div class=\"voice-message-container sent\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x18375b + "; color: " + _0x5e503f + "; position: relative; padding: " + _0x5b4ad8 + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x335ffd.content) + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + (_0x335ffd.duration || Math.max(1, Math.ceil(_0x335ffd.content.length / 8))) + "\"</div>\n\n                                    </div>\n                                    " + (_0x1c98b4 && _0x5df6a8 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x335ffd.timestamp) + "</div>" : "") + "\n                                    " + (_0x1c98b4 && _0x5df6a8 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x335ffd.timestamp) + "</div>" : "") + "\n                                </div>\n                                <div class=\"voice-text-content\">" + escapeHtml(_0x335ffd.content) + "</div>\n                            </div>\n                        ";else {
             if (_0x335ffd.type === "transfer") {
               let _0x25bca4 = "",
                 _0x11d77e = "";
@@ -7547,7 +7430,7 @@ async function renderChatMessagesAsync(_0x19dae0, _0x130ad1 = false) {
                 }
               }
               let _0x55ed01 = "💕 你发起的转账";
-              _0x335ffd.recipientName && (_0x55ed01 = "💕 转账给 " + _0x335ffd.recipientName), _0x206cd5 = "\n                            <div class=\"transfer-message-container sent\">\n                                <div class=\"transfer-card " + _0x25bca4 + "\" data-transfer-id=\"" + _0x335ffd.timestamp + "\">\n                                    <div class=\"transfer-title\">" + _0x55ed01 + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x335ffd.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + (_0x335ffd.note || "转账") + "</div>\n                                    " + _0x11d77e + "\n                                </div>\n                            </div>\n                        ";
+              _0x335ffd.recipientName && (_0x55ed01 = "💕 转账给 " + _0x335ffd.recipientName), _0x206cd5 = "\n                            <div class=\"transfer-message-container sent\">\n                                <div class=\"transfer-card " + _0x25bca4 + "\" data-transfer-id=\"" + _0x335ffd.timestamp + "\">\n                                    <div class=\"transfer-title\">" + _0x55ed01 + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x335ffd.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + escapeHtml(_0x335ffd.note || "转账") + "</div>\n                                    " + _0x11d77e + "\n                                </div>\n                            </div>\n                        ";
             } else {
               if (_0x335ffd.type === "order_confirmation") {
                 const _0x592dbd = _0x335ffd.orderDetails || {},
@@ -7789,15 +7672,15 @@ function loadMoreMessages(_0x139b60) {
         if (_0x3432e0.type === "voice_message") {
           const _0x5630f0 = _0x3432e0.content.replace(/\([^)]*\)\s*/g, "").trim(),
             _0x50b3ec = _0x3432e0.duration || Math.max(1, Math.ceil(_0x5630f0.length / 8));
-          _0xc24a9d = "\n                            <div class=\"voice-message-container received\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0xa2e5c5 + "; color: " + _0xb1a77 + "; position: relative; padding: " + _0x2dd94d + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x5630f0 + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + _0x50b3ec + "\"</div>\n\n                                    </div>\n                                </div>\n                                <div class=\"voice-text-content\">" + _0x5630f0 + "</div>\n                            </div>\n                        ";
+          _0xc24a9d = "\n                            <div class=\"voice-message-container received\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0xa2e5c5 + "; color: " + _0xb1a77 + "; position: relative; padding: " + _0x2dd94d + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x5630f0) + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + _0x50b3ec + "\"</div>\n\n                                    </div>\n                                </div>\n                                <div class=\"voice-text-content\">" + escapeHtml(_0x5630f0) + "</div>\n                            </div>\n                        ";
         } else {
           if (_0x3432e0.type === "ai_image") {
             const _0x36aef7 = _0x3432e0.imageDescription || _0x3432e0.content || "AI描述的图片";
-            _0xc24a9d = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + _0x36aef7.replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + _0x36aef7 + "</div></div></div></div>";
+            _0xc24a9d = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + escapeHtml(_0x36aef7) + "</div></div></div></div>";
           } else {
             if (_0x3432e0.type === "user_photo") {
               const _0x159dec = _0x3432e0.photoDescription || _0x3432e0.content || "角色发送的照片";
-              _0xc24a9d = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + _0x159dec.replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + _0x159dec + "</div></div></div></div>";
+              _0xc24a9d = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + escapeHtml(_0x159dec) + "</div></div></div></div>";
             } else {
               if (_0x3432e0.type === "transfer") {
                 const _0x4ac3b2 = _0x3432e0.role === "user",
@@ -7809,7 +7692,7 @@ function loadMoreMessages(_0x139b60) {
                 if (_0x3432e0.status === "accepted") _0x2a0792 = "<div class=\"transfer-status\">" + (_0x4ac3b2 ? "对方已收款" : "已收款") + "</div>", _0xe7cb55 = "accepted";else {
                   if (_0x3432e0.status === "rejected") _0x2a0792 = "<div class=\"transfer-status\">" + (_0x4ac3b2 ? "对方已退回" : "已退回") + "</div>", _0xe7cb55 = "rejected";else !_0x4ac3b2 && (_0x143468 = "onclick=\"showTransferConfirmDialog(" + JSON.stringify(_0x3432e0).replace(/"/g, "&quot;") + ")\"");
                 }
-                _0xc24a9d = "<div class=\"transfer-message-container received\"><div class=\"transfer-card " + _0xe7cb55 + "\" data-transfer-id=\"" + _0x3432e0.timestamp + "\" " + _0x143468 + "><div class=\"transfer-title\">" + _0x4dbfaf + " " + _0x1cd642 + "</div><div class=\"transfer-amount\">¥ " + Number(_0x3432e0.amount).toFixed(2) + "</div><div class=\"transfer-note\">" + (_0x3432e0.note || "转账") + "</div>" + _0x2a0792 + "</div></div>";
+                _0xc24a9d = "<div class=\"transfer-message-container received\"><div class=\"transfer-card " + _0xe7cb55 + "\" data-transfer-id=\"" + _0x3432e0.timestamp + "\" " + _0x143468 + "><div class=\"transfer-title\">" + _0x4dbfaf + " " + _0x1cd642 + "</div><div class=\"transfer-amount\">¥ " + Number(_0x3432e0.amount).toFixed(2) + "</div><div class=\"transfer-note\">" + escapeHtml(_0x3432e0.note || "转账") + "</div>" + _0x2a0792 + "</div></div>";
               } else {
                 if (_0x3432e0.type === "shared_post") {
                   const _0x45eae0 = _0x3432e0.postData || {};
@@ -7823,12 +7706,12 @@ function loadMoreMessages(_0x139b60) {
                           _0xafeff8 = _0x3432e0.friendRequestAccepted ? "accepted" : "rejected";
                         _0x2ff086 = "<div class=\"friend-request-result " + _0xafeff8 + "\">" + _0xa93292 + "</div>";
                       } else _0x2ff086 = "\n                                <button class=\"friend-request-btn accept\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', true, '" + _0x3432e0.id + "')\">同意</button>\n                                <button class=\"friend-request-btn reject\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', false, '" + _0x3432e0.id + "')\">拒绝</button>\n                            ";
-                      _0xc24a9d = "\n                            <div class=\"friend-request-container\">\n                                <div class=\"friend-request-card\">\n                                    <div class=\"friend-request-title\">好友申请</div>\n                                    <div class=\"friend-request-message-section\">\n                                        <div class=\"friend-request-message-label\">对方留言</div>\n                                        <div class=\"friend-request-message-content\">" + (_0x3432e0.message || "想和你重新做朋友") + "</div>\n                                    </div>\n                                    <div class=\"friend-request-actions\">\n                                        " + _0x2ff086 + "\n                                    </div>\n                                </div>\n                            </div>\n                        ";
+                      _0xc24a9d = "\n                            <div class=\"friend-request-container\">\n                                <div class=\"friend-request-card\">\n                                    <div class=\"friend-request-title\">好友申请</div>\n                                    <div class=\"friend-request-message-section\">\n                                        <div class=\"friend-request-message-label\">对方留言</div>\n                                        <div class=\"friend-request-message-content\">" + escapeHtml(_0x3432e0.message || "想和你重新做朋友") + "</div>\n                                    </div>\n                                    <div class=\"friend-request-actions\">\n                                        " + _0x2ff086 + "\n                                    </div>\n                                </div>\n                            </div>\n                        ";
                     } else {
                       if (_0x3432e0.type === "payment_request") _0xc24a9d = "<div class=\"message-bubble\">" + (_0x3432e0.content || "代付请求") + "</div>";else {
                         if (_0x3432e0.type === "order_confirmation") _0xc24a9d = generateAIOrderConfirmationContent(_0x3432e0);else {
                           const _0x49077c = _0x314dbf.chatMode || "online";
-                          let _0x252a16 = _0x49077c === "offline" ? processOfflineContent(_0x3432e0.content) : _0x3432e0.content;
+                          let _0x252a16 = processMentions(_0x3432e0.content, _0x49077c === "offline");
                           _0x3432e0.replyTo ? _0xc24a9d = generateReplyHTML(_0x3432e0.replyTo) + _0x252a16 : _0xc24a9d = _0x252a16;
                         }
                       }
@@ -7877,8 +7760,8 @@ function loadMoreMessages(_0x139b60) {
           _0x172bc7 = convertColorWithOpacity(_0x140e6d, _0xed5b6d);
         let _0x8b89c6 = "",
           _0x40e08b = "";
-        if (_0x3432e0.type === "user_photo") _0x8b89c6 = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + (_0x3432e0.photoDescription || _0x3432e0.content).replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + (_0x3432e0.photoDescription || _0x3432e0.content) + "</div></div></div></div>";else {
-          if (_0x3432e0.type === "voice") _0x8b89c6 = "\n                            <div class=\"voice-message-container sent\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x172bc7 + "; color: " + _0x3606e4 + "; position: relative; padding: " + _0x353cff + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x3432e0.content + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + (_0x3432e0.duration || Math.max(1, Math.ceil(_0x3432e0.content.length / 8))) + "\"</div>\n\n                                    </div>\n                                    " + (_0x3f1edf && _0xb27ce7 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x3432e0.timestamp) + "</div>" : "") + "\n                                    " + (_0x3f1edf && _0xb27ce7 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x3432e0.timestamp) + "</div>" : "") + "\n                                </div>\n                                <div class=\"voice-text-content\">" + _0x3432e0.content + "</div>\n                            </div>\n                        ";else {
+        if (_0x3432e0.type === "user_photo") _0x8b89c6 = "<div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\"><div class=\"dreamy-photo\"><div class=\"photo-misty-bg\"></div><div class=\"photo-badge\"><i class=\"fas fa-image\"></i></div><div class=\"sparkle-container\"><div class=\"sparkle sparkle-1\">✨</div><div class=\"sparkle sparkle-2\">⭐</div><div class=\"sparkle sparkle-3\">✨</div><div class=\"sparkle sparkle-4\">⭐</div><div class=\"sparkle sparkle-5\">💫</div></div><div class=\"photo-text-overlay\" style=\"display: none;\"><div class=\"photo-description\">" + escapeHtml((_0x3432e0.photoDescription || _0x3432e0.content)) + "</div></div></div></div>";else {
+          if (_0x3432e0.type === "voice") _0x8b89c6 = "\n                            <div class=\"voice-message-container sent\">\n                                <div class=\"message-bubble\" style=\"background-color: " + _0x172bc7 + "; color: " + _0x3606e4 + "; position: relative; padding: " + _0x353cff + "px;\">\n                                    <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x3432e0.content) + "\">\n                                        <div class=\"voice-wave\">\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                            <div class=\"wave-bar\"></div>\n                                        </div>\n                                        <div class=\"voice-duration\">" + (_0x3432e0.duration || Math.max(1, Math.ceil(_0x3432e0.content.length / 8))) + "\"</div>\n\n                                    </div>\n                                    " + (_0x3f1edf && _0xb27ce7 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x3432e0.timestamp) + "</div>" : "") + "\n                                    " + (_0x3f1edf && _0xb27ce7 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x3432e0.timestamp) + "</div>" : "") + "\n                                </div>\n                                <div class=\"voice-text-content\">" + escapeHtml(_0x3432e0.content) + "</div>\n                            </div>\n                        ";else {
             if (_0x3432e0.type === "transfer") {
               let _0x391637 = "",
                 _0x184261 = "";
@@ -7892,7 +7775,7 @@ function loadMoreMessages(_0x139b60) {
                 }
               }
               let _0x4838f0 = "💕 你发起的转账";
-              _0x3432e0.recipientName && (_0x4838f0 = "💕 转账给 " + _0x3432e0.recipientName), _0x8b89c6 = "\n                            <div class=\"transfer-message-container sent\">\n                                <div class=\"transfer-card " + _0x391637 + "\" data-transfer-id=\"" + _0x3432e0.timestamp + "\">\n                                    <div class=\"transfer-title\">" + _0x4838f0 + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x3432e0.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + (_0x3432e0.note || "转账") + "</div>\n                                    " + _0x184261 + "\n                                </div>\n                            </div>\n                        ";
+              _0x3432e0.recipientName && (_0x4838f0 = "💕 转账给 " + _0x3432e0.recipientName), _0x8b89c6 = "\n                            <div class=\"transfer-message-container sent\">\n                                <div class=\"transfer-card " + _0x391637 + "\" data-transfer-id=\"" + _0x3432e0.timestamp + "\">\n                                    <div class=\"transfer-title\">" + _0x4838f0 + "</div>\n                                    <div class=\"transfer-amount\">¥ " + Number(_0x3432e0.amount).toFixed(2) + "</div>\n                                    <div class=\"transfer-note\">" + escapeHtml(_0x3432e0.note || "转账") + "</div>\n                                    " + _0x184261 + "\n                                </div>\n                            </div>\n                        ";
             } else {
               if (_0x3432e0.type === "location") _0x8b89c6 = "\n                            <div class=\"location-message-container sent\">\n                                <div class=\"location-card\" onclick=\"showLocationDetail('" + _0x3432e0.locationName + "')\">\n                                    <div class=\"location-card-header\">\n                                        <svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" style=\"display: inline-block; margin-right: 6px; vertical-align: middle;\">\n                                            <path d=\"M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z\" fill=\"#1890ff\"/>\n                                        </svg>\n                                        " + _0x3432e0.locationName + "\n                                    </div>\n                                    <div class=\"location-card-map\">\n                                        <div class=\"map-background\"></div>\n                                        <div class=\"map-roads\">\n                                            <div class=\"road road-horizontal\" style=\"top: 35%; width: 100%;\"></div>\n                                            <div class=\"road road-vertical\" style=\"left: 40%; height: 100%;\"></div>\n                                            <div class=\"road road-horizontal\" style=\"top: 65%; width: 70%; left: 30%;\"></div>\n                                        </div>\n                                        <div class=\"map-buildings\">\n                                            <div class=\"building\" style=\"top: 15%; left: 20%; width: 12px; height: 10px;\"></div>\n                                            <div class=\"building\" style=\"top: 25%; left: 60%; width: 14px; height: 12px;\"></div>\n                                            <div class=\"building green\" style=\"top: 50%; left: 15%; width: 8px; height: 8px;\"></div>\n                                            <div class=\"building\" style=\"top: 70%; left: 70%; width: 10px; height: 8px;\"></div>\n                                            <div class=\"building green\" style=\"top: 10%; left: 75%; width: 6px; height: 6px;\"></div>\n                                            <div class=\"building green\" style=\"top: 75%; left: 25%; width: 7px; height: 7px;\"></div>\n                                        </div>\n                                        <div class=\"map-marker\">\n                                            <div class=\"marker-pin\">\n                                                <svg width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\">\n                                                    <path d=\"M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z\" fill=\"#1890ff\"/>\n                                                </svg>\n                                            </div>\n                                        </div>\n                                    </div>\n                                </div>\n                            </div>\n                        ";else {
                 if (Array.isArray(_0x3432e0.content)) {
@@ -8058,7 +7941,7 @@ async function showGreetingSelectionModal(_0x5e0643) {
     const _0x1b7495 = document.createElement("div");
     _0x1b7495.className = "modal-overlay", _0x1b7495.id = "greeting-selection-modal";
     const _0x47453a = document.createElement("div");
-    _0x47453a.className = "modal-content", _0x47453a.style.maxWidth = "400px", _0x47453a.innerHTML = "\n                    <div class=\"modal-header\">\n                        <h3 class=\"modal-title\">选择开场白</h3>\n                        <button class=\"modal-close\" onclick=\"closeGreetingSelectionModal(false)\">×</button>\n                    </div>\n                    <div class=\"modal-body\" style=\"max-height: 400px; overflow-y: auto;\">\n                        <div class=\"greeting-selection-list\">\n                            " + _0x5e0643.greetings.map((_0x2b05ea, _0x3952e3) => "\n                                <div class=\"greeting-selection-item\" onclick=\"selectGreeting(" + _0x3952e3 + ")\">\n                                    <div class=\"greeting-selection-title\">" + (_0x2b05ea.name || "开场白 " + (_0x3952e3 + 1)) + "</div>\n                                    <div class=\"greeting-selection-preview\">\n                                        " + _0x2b05ea.messages.slice(0, 3).map(_0x19c9b3 => "<div>" + _0x19c9b3 + "</div>").join("") + "\n                                        " + (_0x2b05ea.messages.length > 3 ? "<div style=\"color: #999;\">...</div>" : "") + "\n                                    </div>\n                                </div>\n                            ").join("") + "\n                            <div class=\"greeting-selection-item\" onclick=\"selectGreeting(-1)\">\n                                <div class=\"greeting-selection-title\">不使用开场白</div>\n                                <div class=\"greeting-selection-preview\" style=\"color: #999;\">直接开始对话</div>\n                            </div>\n                        </div>\n                    </div>\n                ", _0x1b7495.appendChild(_0x47453a), document.body.appendChild(_0x1b7495), window._greetingSelectionData = {
+    _0x47453a.className = "modal-content", _0x47453a.style.maxWidth = "400px", _0x47453a.innerHTML = "\n                    <div class=\"modal-header\">\n                        <h3 class=\"modal-title\">选择开场白</h3>\n                        <button class=\"modal-close\" onclick=\"closeGreetingSelectionModal()\">×</button>\n                    </div>\n                    <div class=\"modal-body\" style=\"max-height: 400px; overflow-y: auto;\">\n                        <div class=\"greeting-selection-list\">\n                            " + _0x5e0643.greetings.map((_0x2b05ea, _0x3952e3) => "\n                                <div class=\"greeting-selection-item\" onclick=\"selectGreeting(" + _0x3952e3 + ")\">\n                                    <div class=\"greeting-selection-title\">" + escapeHtml(_0x2b05ea.name || "开场白 " + (_0x3952e3 + 1)) + "</div>\n                                    <div class=\"greeting-selection-preview\">\n                                        " + _0x2b05ea.messages.slice(0, 3).map(_0x19c9b3 => "<div>" + escapeHtml(_0x19c9b3) + "</div>").join("") + "\n                                        " + (_0x2b05ea.messages.length > 3 ? "<div style=\"color: #999;\">...</div>" : "") + "\n                                    </div>\n                                </div>\n                            ").join("") + "\n                            <div class=\"greeting-selection-item\" onclick=\"selectGreeting(-1)\">\n                                <div class=\"greeting-selection-title\">不使用开场白</div>\n                                <div class=\"greeting-selection-preview\" style=\"color: #999;\">直接开始对话</div>\n                            </div>\n                        </div>\n                    </div>\n                ", _0x1b7495.appendChild(_0x47453a), document.body.appendChild(_0x1b7495), window._greetingSelectionData = {
       "character": _0x5e0643,
       "resolve": _0x59f35d
     }, setTimeout(() => _0x1b7495.classList.add("show"), 10);
@@ -8101,13 +7984,13 @@ async function selectGreeting(_0x743865) {
       } catch (_0x19e8a1) {}
     }
   } else void 0;
-  _0x2d9ec0();
+  _0x2d9ec0(true);
 }
-function closeGreetingSelectionModal(_0x59ee84 = true) {
-  const _0x3345e5 = document.getElementById("greeting-selection-modal");
-  _0x3345e5 && (_0x3345e5.classList.remove("show"), setTimeout(() => {
-    _0x3345e5.remove(), _0x59ee84 && window._greetingSelectionData && window._greetingSelectionData.resolve(), window._greetingSelectionData = null;
-  }, 300));
+function closeGreetingSelectionModal(cancel = true) {
+  const selection = window._greetingSelectionData;
+  window._greetingSelectionData = null;
+  document.getElementById("greeting-selection-modal")?.remove();
+  if (cancel) selection?.resolve(false);
 }
 function renderGreetingsList(_0x392bac = []) {
   const _0x4c73e8 = document.getElementById("greetings-list");
@@ -8119,7 +8002,7 @@ function renderGreetingsList(_0x392bac = []) {
   }
   _0x392bac.forEach((_0x3dbff6, _0x1f4fb3) => {
     const _0x2c7872 = document.createElement("div");
-    _0x2c7872.className = "greeting-group", _0x2c7872.innerHTML = "\n                    <div class=\"greeting-group-header\">\n                        <div class=\"greeting-group-title\">开场白 " + (_0x1f4fb3 + 1) + "</div>\n                        <div class=\"greeting-group-actions\">\n                            <button type=\"button\" onclick=\"deleteGreetingGroup(" + _0x1f4fb3 + ")\" class=\"delete-greeting-btn\">\n                                <i class=\"fas fa-trash\"></i> 删除\n                            </button>\n                        </div>\n                    </div>\n                    <div class=\"greeting-messages\">\n                        <textarea\n                            id=\"greeting-" + _0x1f4fb3 + "\"\n                            placeholder=\"输入开场白消息，每行一条消息&#10;例如：&#10;好久不见&#10;你过得还好吗&#10;我很想你\"\n                            rows=\"5\"\n                        >" + (_0x3dbff6.messages ? _0x3dbff6.messages.join("\n") : "") + "</textarea>\n                        <div class=\"greeting-messages-hint\">每行一条消息，创建对话时会按顺序发送</div>\n                    </div>\n                ", _0x4c73e8.appendChild(_0x2c7872);
+    _0x2c7872.className = "greeting-group", _0x2c7872.innerHTML = "\n                    <div class=\"greeting-group-header\">\n                        <div class=\"greeting-group-title\">开场白 " + (_0x1f4fb3 + 1) + "</div>\n                        <div class=\"greeting-group-actions\">\n                            <button type=\"button\" onclick=\"deleteGreetingGroup(" + _0x1f4fb3 + ")\" class=\"delete-greeting-btn\">\n                                <i class=\"fas fa-trash\"></i> 删除\n                            </button>\n                        </div>\n                    </div>\n                    <div class=\"greeting-messages\">\n                        <textarea\n                            id=\"greeting-" + _0x1f4fb3 + "\"\n                            placeholder=\"输入开场白消息，每行一条消息&#10;例如：&#10;好久不见&#10;你过得还好吗&#10;我很想你\"\n                            rows=\"5\"\n                        >" + escapeHtml(_0x3dbff6.messages?.join("\n")) + "</textarea>\n                        <div class=\"greeting-messages-hint\">每行一条消息，创建对话时会按顺序发送</div>\n                    </div>\n                ", _0x4c73e8.appendChild(_0x2c7872);
   });
 }
 function addGreetingGroup() {
@@ -9284,17 +9167,8 @@ async function loadPhoneDataFromDB(_0x3c6e98, _0x635056) {
     return null;
   }
 }
-async function savePhoneDataToDB(_0x1b4832, _0x4d3767, _0x58339b) {
-  try {
-    const _0x29ad03 = _0x1b4832 + "_" + _0x4d3767;
-    await db.characterPhoneData.put({
-      "id": _0x29ad03,
-      "characterId": _0x1b4832,
-      "dataType": _0x4d3767,
-      "content": _0x58339b,
-      "timestamp": Date.now()
-    }), void 0;
-  } catch (_0x52235d) {}
+async function savePhoneDataToDB(characterId, dataType, content) {
+  await db.characterPhoneData.put({ id: `${characterId}_${dataType}`, characterId, dataType, content, timestamp: Date.now() });
 }
 function showPhoneRefreshConfirm() {
   if (!currentChatCharacter) {
@@ -9349,9 +9223,11 @@ function hidePhoneRefreshLoading() {
   _0x5b51fe && _0x5b51fe.classList.remove("refreshing");
 }
 async function refreshCharacterPhone(_0x4c3557 = ["messages", "notes", "photos", "shopping", "search"]) {
+  const person = currentChatCharacter;
+  if (!person) return;
   showPhoneRefreshLoading();
   try {
-    const _0x114309 = await buildPhoneContextInfo(),
+    const _0x114309 = await buildPhoneContextInfo(person),
       _0x425461 = {
         "messages": "人际圈对话",
         "notes": "备忘录",
@@ -9360,7 +9236,7 @@ async function refreshCharacterPhone(_0x4c3557 = ["messages", "notes", "photos",
         "search": "搜索记录"
       },
       _0x221769 = _0x4c3557.map(_0x3a4392 => _0x425461[_0x3a4392]).join("、"),
-      _0x3cd3dc = "请为角色\"" + currentChatCharacter.name + "\"生成手机中的以下内容：" + _0x221769 + "。\n\n" + _0x114309 + "\n\n🚨 严格约束条件（必须严格遵守）：\n1. 必须逐字逐句仔细阅读上述角色的完整人设描述\n2. 绝对不要添加任何角色设定中没有明确提及的身份、职业或社会地位\n3. 所有内容必须完全符合角色的年龄、身份、经济状况、生活背景\n4. 如果角色是学生，不要生成工作相关内容（如助理、律师、私厨等联系人，工作计划等备忘录）\n5. 如果角色设定中没有提及兄弟姐妹，不要生成兄弟姐妹联系人\n6. 购物记录、搜索记录要符合角色的消费能力和兴趣爱好\n\n要求：\n" + (_0x4c3557.includes("messages") ? "\n【人际圈对话】\n1. 生成5-8个联系人，关系必须符合角色设定\n2. 每个联系人包含：姓名、关系、头像（icon和color）、最新消息、时间、5-10轮聊天记录\n3. 聊天记录包含日期分隔、收发消息、时间\n" : "") + "\n" + (_0x4c3557.includes("notes") ? "\n【备忘录】\n1. 生成5-7个备忘录，类型必须符合角色身份\n2. 每个备忘录包含：标题（带emoji）、预览、完整内容、时间\n" : "") + "\n" + (_0x4c3557.includes("photos") ? "\n【相册】\n1. 生成6-9张照片/视频\n2. 每个包含：标题、描述（50-150字的详细描述，包含拍摄场景、心情、故事等）、时间、类型（photo或video）\n3. 描述要生动详细，体现角色的情感和记忆\n" : "") + "\n" + (_0x4c3557.includes("shopping") ? "\n【购物记录】\n1. 生成5-8条购物记录（仿淘宝订单）\n2. 每条包含：店铺名、商品名、规格、价格、数量、总价、标签、状态\n" : "") + "\n" + (_0x4c3557.includes("search") ? "\n【搜索记录】\n1. 生成8-12条搜索记录（仿百度搜索历史）\n2. 每条包含：关键词、时间、类型（history或hot）\n" : "") + "\n\n请按以下JSON格式返回（只返回选中的项目）：\n{" + (_0x4c3557.includes("messages") ? "\n  \"contacts\": [\n    {\n      \"name\": \"联系人姓名\",\n      \"relationship\": \"关系\",\n      \"avatar\": {\"icon\": \"fas fa-heart\", \"color\": \"#FF6B6B\"},\n      \"lastMessage\": \"最新消息\",\n      \"time\": \"时间\",\n      \"chatHistory\": [\n        {\"type\": \"date\", \"content\": \"今天\"},\n        {\"type\": \"received\", \"content\": \"消息内容\", \"time\": \"10:30\"},\n        {\"type\": \"sent\", \"content\": \"回复内容\", \"time\": \"10:32\"}\n      ]\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("messages") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("notes") ? "\n  \"notes\": [\n    {\n      \"title\": \"📝 备忘录标题\",\n      \"preview\": \"预览内容\",\n      \"content\": \"完整内容\",\n      \"time\": \"时间\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("notes") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("photos") ? "\n  \"photos\": [\n    {\n      \"title\": \"照片标题\",\n      \"description\": \"照片的详细描述，50-150字，包含拍摄场景、当时的心情、背后的故事等，要生动详细\",\n      \"time\": \"时间\",\n      \"type\": \"photo\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("photos") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("shopping") ? "\n  \"shopping\": [\n    {\n      \"store\": \"店铺名称\",\n      \"item\": \"商品名称\",\n      \"spec\": \"规格\",\n      \"price\": \"37.64\",\n      \"quantity\": 1,\n      \"totalPrice\": \"37.64\",\n      \"tags\": [\"退货宝\", \"假一赔四\"],\n      \"status\": \"交易成功\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("shopping") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("search") ? "\n  \"searches\": [\n    {\n      \"keyword\": \"搜索关键词\",\n      \"time\": \"2小时前\",\n      \"type\": \"history\"\n    }\n  ]" : "") + "\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。";
+      _0x3cd3dc = "请为角色\"" + person.name + "\"生成手机中的以下内容：" + _0x221769 + "。\n\n" + _0x114309 + "\n\n🚨 严格约束条件（必须严格遵守）：\n1. 必须逐字逐句仔细阅读上述角色的完整人设描述\n2. 绝对不要添加任何角色设定中没有明确提及的身份、职业或社会地位\n3. 所有内容必须完全符合角色的年龄、身份、经济状况、生活背景\n4. 如果角色是学生，不要生成工作相关内容（如助理、律师、私厨等联系人，工作计划等备忘录）\n5. 如果角色设定中没有提及兄弟姐妹，不要生成兄弟姐妹联系人\n6. 购物记录、搜索记录要符合角色的消费能力和兴趣爱好\n\n要求：\n" + (_0x4c3557.includes("messages") ? "\n【人际圈对话】\n1. 生成5-8个联系人，关系必须符合角色设定\n2. 每个联系人包含：姓名、关系、头像（icon和color）、最新消息、时间、5-10轮聊天记录\n3. 聊天记录包含日期分隔、收发消息、时间\n" : "") + "\n" + (_0x4c3557.includes("notes") ? "\n【备忘录】\n1. 生成5-7个备忘录，类型必须符合角色身份\n2. 每个备忘录包含：标题（带emoji）、预览、完整内容、时间\n" : "") + "\n" + (_0x4c3557.includes("photos") ? "\n【相册】\n1. 生成6-9张照片/视频\n2. 每个包含：标题、描述（50-150字的详细描述，包含拍摄场景、心情、故事等）、时间、类型（photo或video）\n3. 描述要生动详细，体现角色的情感和记忆\n" : "") + "\n" + (_0x4c3557.includes("shopping") ? "\n【购物记录】\n1. 生成5-8条购物记录（仿淘宝订单）\n2. 每条包含：店铺名、商品名、规格、价格、数量、总价、标签、状态\n" : "") + "\n" + (_0x4c3557.includes("search") ? "\n【搜索记录】\n1. 生成8-12条搜索记录（仿百度搜索历史）\n2. 每条包含：关键词、时间、类型（history或hot）\n" : "") + "\n\n请按以下JSON格式返回（只返回选中的项目）：\n{" + (_0x4c3557.includes("messages") ? "\n  \"contacts\": [\n    {\n      \"name\": \"联系人姓名\",\n      \"relationship\": \"关系\",\n      \"avatar\": {\"icon\": \"fas fa-heart\", \"color\": \"#FF6B6B\"},\n      \"lastMessage\": \"最新消息\",\n      \"time\": \"时间\",\n      \"chatHistory\": [\n        {\"type\": \"date\", \"content\": \"今天\"},\n        {\"type\": \"received\", \"content\": \"消息内容\", \"time\": \"10:30\"},\n        {\"type\": \"sent\", \"content\": \"回复内容\", \"time\": \"10:32\"}\n      ]\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("messages") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("notes") ? "\n  \"notes\": [\n    {\n      \"title\": \"📝 备忘录标题\",\n      \"preview\": \"预览内容\",\n      \"content\": \"完整内容\",\n      \"time\": \"时间\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("notes") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("photos") ? "\n  \"photos\": [\n    {\n      \"title\": \"照片标题\",\n      \"description\": \"照片的详细描述，50-150字，包含拍摄场景、当时的心情、背后的故事等，要生动详细\",\n      \"time\": \"时间\",\n      \"type\": \"photo\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("photos") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("shopping") ? "\n  \"shopping\": [\n    {\n      \"store\": \"店铺名称\",\n      \"item\": \"商品名称\",\n      \"spec\": \"规格\",\n      \"price\": \"37.64\",\n      \"quantity\": 1,\n      \"totalPrice\": \"37.64\",\n      \"tags\": [\"退货宝\", \"假一赔四\"],\n      \"status\": \"交易成功\"\n    }\n  ]" + (_0x4c3557.length > 1 && _0x4c3557.indexOf("shopping") < _0x4c3557.length - 1 ? "," : "") : "") + (_0x4c3557.includes("search") ? "\n  \"searches\": [\n    {\n      \"keyword\": \"搜索关键词\",\n      \"time\": \"2小时前\",\n      \"type\": \"history\"\n    }\n  ]" : "") + "\n}\n\n注意：请确保返回的是有效的JSON格式，不要包含其他文字说明。";
     const _0x1bd006 = await callPhoneAPI(_0x3cd3dc),
       _0x1d0327 = cleanAndFixJSON(_0x1bd006),
       _0xbb01f3 = [];
@@ -9370,31 +9246,26 @@ async function refreshCharacterPhone(_0x4c3557 = ["messages", "notes", "photos",
     if (_0x4c3557.includes("shopping") && !_0x1d0327.shopping) _0xbb01f3.push("购物记录");
     if (_0x4c3557.includes("search") && !_0x1d0327.searches) _0xbb01f3.push("搜索记录");
     if (_0xbb01f3.length > 0) throw new Error("API返回数据不完整，缺少：" + _0xbb01f3.join("、"));
-    if (_0x4c3557.includes("search")) try {
-      await db.searchRecordDetails.where("characterId").equals(currentChatCharacter.id).delete(), void 0;
-    } catch (_0x21d88e) {}
-    let _0x45c558 = 0;
-    _0x4c3557.includes("messages") && _0x1d0327.contacts && Array.isArray(_0x1d0327.contacts) && (await savePhoneDataToDB(currentChatCharacter.id, "messages", {
-      "contacts": _0x1d0327.contacts
-    }), displayPhoneMessages({
-      "contacts": _0x1d0327.contacts
-    }), _0x45c558++), _0x4c3557.includes("notes") && _0x1d0327.notes && Array.isArray(_0x1d0327.notes) && (await savePhoneDataToDB(currentChatCharacter.id, "notes", {
-      "notes": _0x1d0327.notes
-    }), displayPhoneNotes({
-      "notes": _0x1d0327.notes
-    }), _0x45c558++), _0x4c3557.includes("photos") && _0x1d0327.photos && Array.isArray(_0x1d0327.photos) && (await savePhoneDataToDB(currentChatCharacter.id, "photos", {
-      "photos": _0x1d0327.photos
-    }), displayPhonePhotos({
-      "photos": _0x1d0327.photos
-    }), _0x45c558++), _0x4c3557.includes("shopping") && _0x1d0327.shopping && Array.isArray(_0x1d0327.shopping) && (await savePhoneDataToDB(currentChatCharacter.id, "shopping", {
-      "records": _0x1d0327.shopping
-    }), displayPhoneShopping({
-      "records": _0x1d0327.shopping
-    }), _0x45c558++), _0x4c3557.includes("search") && _0x1d0327.searches && Array.isArray(_0x1d0327.searches) && (await savePhoneDataToDB(currentChatCharacter.id, "search", {
-      "searches": _0x1d0327.searches
-    }), displayPhoneSearch({
-      "searches": _0x1d0327.searches
-    }), _0x45c558++), showToast("✅ 已刷新 " + _0x45c558 + " 项内容", "success");
+    const sections = {
+      messages: ["contacts", "contacts", displayPhoneMessages],
+      notes: ["notes", "notes", displayPhoneNotes],
+      photos: ["photos", "photos", displayPhonePhotos],
+      shopping: ["shopping", "records", displayPhoneShopping],
+      search: ["searches", "searches", displayPhoneSearch],
+    };
+    const updates = _0x4c3557.map(key => {
+      const [source, destination, render] = sections[key];
+      if (!Array.isArray(_0x1d0327[source])) throw new Error("角色手机内容格式无效");
+      return { key, render, content: { [destination]: _0x1d0327[source] } };
+    });
+    if (currentChatCharacter?.id !== person.id) return;
+    await db.transaction("rw", db.characterPhoneData, db.searchRecordDetails, async () => {
+      if (_0x4c3557.includes("search")) await db.searchRecordDetails.where("characterId").equals(person.id).delete();
+      for (const { key, content } of updates) await savePhoneDataToDB(person.id, key, content);
+    });
+    if (currentChatCharacter?.id !== person.id) return;
+    for (const { render, content } of updates) render(content);
+    showToast(`已刷新 ${updates.length} 项内容`, "success");
   } catch (_0x79af7c) {
     showToast("❌ 生成失败: " + _0x79af7c.message, "error");
   } finally {
@@ -9667,9 +9538,9 @@ function generatePhonePhotos() {
     _0x315ab6 = _0xd8b944.map(_0x19c7ed => "\n                <div class=\"phone-photo-item\" onclick=\"openPhonePhoto('" + _0x19c7ed + "')\">\n                    <div class=\"phone-photo-placeholder\">\n                        <i class=\"fas fa-image\"></i>\n                    </div>\n                </div>\n            ").join("");
   _0x2d7d67.innerHTML = _0x315ab6;
 }
-async function buildPhoneContextInfo() {
+async function buildPhoneContextInfo(person = currentChatCharacter) {
   let _0x149e37 = "";
-  const _0x11fd84 = "角色信息：\n姓名：" + currentChatCharacter.name + "\n人设：" + (currentChatCharacter.description || currentChatCharacter.bio || currentChatCharacter.prompt || "暂无描述");
+  const _0x11fd84 = "角色信息：\n姓名：" + person.name + "\n人设：" + (person.description || person.bio || person.prompt || "暂无描述");
   _0x149e37 += _0x11fd84 + "\n\n";
   try {
     const _0x18fd2b = getCurrentChatSettings(),
@@ -9685,21 +9556,21 @@ async function buildPhoneContextInfo() {
     const _0x6e6b2b = getGlobalMemorySettings();
     if (_0x6e6b2b.enabled !== false) {
       const _0x5926c0 = {
-          "type": currentChatCharacter.isGroup ? "group_chat" : "private_chat",
-          "id": currentChatCharacter.id
+          "type": person.isGroup ? "group_chat" : "private_chat",
+          "id": person.id
         },
-        _0x491381 = await buildGlobalMemoryContext(currentChatCharacter.id, _0x5926c0, _0x6e6b2b.memoryDays || 7);
+        _0x491381 = await buildGlobalMemoryContext(person.id, _0x5926c0, _0x6e6b2b.memoryDays || 7);
       _0x491381 && _0x491381.trim() && (_0x149e37 += "角色记忆：\n" + _0x491381 + "\n\n");
     }
   } catch (_0x1287fd) {}
   try {
-    const _0x557871 = currentChatCharacter.id;
+    const _0x557871 = person.id;
     if (chatMessages[_0x557871] && chatMessages[_0x557871].length > 0) {
       const _0x2fddb3 = chatMessages[_0x557871].slice(-40);
       if (_0x2fddb3.length > 0) {
         const _0x6cdb02 = getCurrentPersonaName();
         _0x149e37 += "最近聊天记录：\n", _0x2fddb3.forEach(_0x1cd34f => {
-          const _0x36c384 = _0x1cd34f.sender === "sent" ? _0x6cdb02 : currentChatCharacter.name;
+          const _0x36c384 = _0x1cd34f.sender === "sent" ? _0x6cdb02 : person.name;
           _0x149e37 += _0x36c384 + "：" + _0x1cd34f.content + "\n";
         }), _0x149e37 += "\n";
       }
@@ -9828,14 +9699,14 @@ async function generatePhoneChatMessagesAPI(_0x515356) {
       _0x388570 = window.phoneContactsData?.["find"](_0x481827 => _0x481827.name === _0x515356),
       _0x373e15 = _0x4449fe.map(_0x5fe0be => {
         if (_0x5fe0be.type === "date") return "\n                            <div class=\"phone-date-separator\">\n                                <span>" + _0x5fe0be.content + "</span>\n                            </div>\n                        ";else {
-          if (_0x5fe0be.type === "received") return "\n                            <div class=\"phone-message-bubble\">\n                                <div class=\"phone-message-row\">\n                                    <div class=\"phone-message-avatar-small\" style=\"background: " + (_0x388570?.["avatar"]?.["color"] || "#4a84c1") + ";\">\n                                        <i class=\"" + (_0x388570?.["avatar"]?.["icon"] || "fas fa-user") + "\"></i>\n                                    </div>\n                                    <div class=\"phone-message-content\">\n                                        <div class=\"phone-message-text\">" + _0x5fe0be.content + "</div>\n                                    </div>\n                                </div>\n                                <div class=\"phone-message-time\">" + _0x5fe0be.time + "</div>\n                            </div>\n                        ";else {
+          if (_0x5fe0be.type === "received") return "\n                            <div class=\"phone-message-bubble\">\n                                <div class=\"phone-message-row\">\n                                    <div class=\"phone-message-avatar-small\" style=\"background: " + (_0x388570?.["avatar"]?.["color"] || "#4a84c1") + ";\">\n                                        <i class=\"" + (_0x388570?.["avatar"]?.["icon"] || "fas fa-user") + "\"></i>\n                                    </div>\n                                    <div class=\"phone-message-content\">\n                                        <div class=\"phone-message-text\">" + escapeHtml(_0x5fe0be.content) + "</div>\n                                    </div>\n                                </div>\n                                <div class=\"phone-message-time\">" + escapeHtml(_0x5fe0be.time) + "</div>\n                            </div>\n                        ";else {
             let _0x21b0d0 = "";
             if (currentChatCharacter) {
               const _0x3a83bd = getCurrentChatSettings();
               _0x21b0d0 = _0x3a83bd.aiChatAvatar || currentChatCharacter.avatarUrl || "";
             }
             const _0x1302c4 = _0x21b0d0 ? "<img src=\"" + _0x21b0d0 + "\" alt=\"" + (currentChatCharacter?.["name"] || "我") + "\" style=\"width: 100%; height: 100%; border-radius: 50%; object-fit: cover;\">" : "<i class=\"fas fa-user\"></i>";
-            return "\n                            <div class=\"phone-message-bubble sent\">\n                                <div class=\"phone-message-row\">\n                                    <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                        " + _0x1302c4 + "\n                                    </div>\n                                    <div class=\"phone-message-content\">\n                                        <div class=\"phone-message-text\">" + _0x5fe0be.content + "</div>\n                                    </div>\n                                </div>\n                                <div class=\"phone-message-time\">" + _0x5fe0be.time + "</div>\n                            </div>\n                        ";
+            return "\n                            <div class=\"phone-message-bubble sent\">\n                                <div class=\"phone-message-row\">\n                                    <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                        " + _0x1302c4 + "\n                                    </div>\n                                    <div class=\"phone-message-content\">\n                                        <div class=\"phone-message-text\">" + escapeHtml(_0x5fe0be.content) + "</div>\n                                    </div>\n                                </div>\n                                <div class=\"phone-message-time\">" + escapeHtml(_0x5fe0be.time) + "</div>\n                            </div>\n                        ";
           }
         }
       }).join("");
@@ -9855,14 +9726,14 @@ async function generatePhoneChatMessagesAPI(_0x515356) {
     if (_0x3b8b74.messages && Array.isArray(_0x3b8b74.messages)) {
       const _0x20b0fb = _0x3b8b74.messages.map(_0x206379 => {
         if (_0x206379.type === "date") return "\n                                <div class=\"phone-date-separator\">\n                                    <span>" + _0x206379.content + "</span>\n                                </div>\n                            ";else {
-          if (_0x206379.type === "received") return "\n                                <div class=\"phone-message-bubble\">\n                                    <div class=\"phone-message-row\">\n                                        <div class=\"phone-message-avatar-small\" style=\"background: " + (_0x10f61c?.["avatar"]?.["color"] || "#4a84c1") + ";\">\n                                            <i class=\"" + (_0x10f61c?.["avatar"]?.["icon"] || "fas fa-user") + "\"></i>\n                                        </div>\n                                        <div class=\"phone-message-content\">\n                                            <div class=\"phone-message-text\">" + _0x206379.content + "</div>\n                                        </div>\n                                    </div>\n                                    <div class=\"phone-message-time\">" + _0x206379.time + "</div>\n                                </div>\n                            ";else {
+          if (_0x206379.type === "received") return "\n                                <div class=\"phone-message-bubble\">\n                                    <div class=\"phone-message-row\">\n                                        <div class=\"phone-message-avatar-small\" style=\"background: " + (_0x10f61c?.["avatar"]?.["color"] || "#4a84c1") + ";\">\n                                            <i class=\"" + (_0x10f61c?.["avatar"]?.["icon"] || "fas fa-user") + "\"></i>\n                                        </div>\n                                        <div class=\"phone-message-content\">\n                                            <div class=\"phone-message-text\">" + escapeHtml(_0x206379.content) + "</div>\n                                        </div>\n                                    </div>\n                                    <div class=\"phone-message-time\">" + escapeHtml(_0x206379.time) + "</div>\n                                </div>\n                            ";else {
             let _0x1ee8b3 = "";
             if (currentChatCharacter) {
               const _0x31d12c = getCurrentChatSettings();
               _0x1ee8b3 = _0x31d12c.aiChatAvatar || currentChatCharacter.avatarUrl || "";
             }
             const _0x1348df = _0x1ee8b3 ? "<img src=\"" + _0x1ee8b3 + "\" alt=\"" + (currentChatCharacter?.["name"] || "我") + "\" style=\"width: 100%; height: 100%; border-radius: 50%; object-fit: cover;\">" : "<i class=\"fas fa-user\"></i>";
-            return "\n                                <div class=\"phone-message-bubble sent\">\n                                    <div class=\"phone-message-row\">\n                                        <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                            " + _0x1348df + "\n                                        </div>\n                                        <div class=\"phone-message-content\">\n                                            <div class=\"phone-message-text\">" + _0x206379.content + "</div>\n                                        </div>\n                                    </div>\n                                    <div class=\"phone-message-time\">" + _0x206379.time + "</div>\n                                </div>\n                            ";
+            return "\n                                <div class=\"phone-message-bubble sent\">\n                                    <div class=\"phone-message-row\">\n                                        <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                            " + _0x1348df + "\n                                        </div>\n                                        <div class=\"phone-message-content\">\n                                            <div class=\"phone-message-text\">" + escapeHtml(_0x206379.content) + "</div>\n                                        </div>\n                                    </div>\n                                    <div class=\"phone-message-time\">" + escapeHtml(_0x206379.time) + "</div>\n                                </div>\n                            ";
           }
         }
       }).join("");
@@ -10096,9 +9967,9 @@ async function generatePhoneChatMessages(_0x3e4995) {
     },
     _0x24319c = _0xddeb3b.map(_0x11ab0d => {
       if (_0x11ab0d.type === "date") return "\n                        <div class=\"phone-date-separator\">\n                            <span>" + _0x11ab0d.content + "</span>\n                        </div>\n                    ";else {
-        if (_0x11ab0d.type === "received") return "\n                        <div class=\"phone-message-bubble\">\n                            <div class=\"phone-message-row\">\n                                <div class=\"phone-message-avatar-small\" style=\"background: " + _0x1b48c3.color + ";\">\n                                    <i class=\"" + _0x1b48c3.icon + "\"></i>\n                                </div>\n                                <div class=\"phone-message-content\">\n                                    <div class=\"phone-message-text\">" + _0x11ab0d.content + "</div>\n                                </div>\n                            </div>\n                            <div class=\"phone-message-time\">" + _0x11ab0d.time + "</div>\n                        </div>\n                    ";else {
+        if (_0x11ab0d.type === "received") return "\n                        <div class=\"phone-message-bubble\">\n                            <div class=\"phone-message-row\">\n                                <div class=\"phone-message-avatar-small\" style=\"background: " + _0x1b48c3.color + ";\">\n                                    <i class=\"" + _0x1b48c3.icon + "\"></i>\n                                </div>\n                                <div class=\"phone-message-content\">\n                                    <div class=\"phone-message-text\">" + escapeHtml(_0x11ab0d.content) + "</div>\n                                </div>\n                            </div>\n                            <div class=\"phone-message-time\">" + escapeHtml(_0x11ab0d.time) + "</div>\n                        </div>\n                    ";else {
           const _0x45fc31 = _0x1e6d0d ? "<img src=\"" + _0x1e6d0d + "\" alt=\"我\" style=\"width: 100%; height: 100%; border-radius: 50%; object-fit: cover;\">" : "<i class=\"fas fa-user\"></i>";
-          return "\n                        <div class=\"phone-message-bubble sent\">\n                            <div class=\"phone-message-row\">\n                                <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                    " + _0x45fc31 + "\n                                </div>\n                                <div class=\"phone-message-content\">\n                                    <div class=\"phone-message-text\">" + _0x11ab0d.content + "</div>\n                                </div>\n                            </div>\n                            <div class=\"phone-message-time\">" + _0x11ab0d.time + "</div>\n                        </div>\n                    ";
+          return "\n                        <div class=\"phone-message-bubble sent\">\n                            <div class=\"phone-message-row\">\n                                <div class=\"phone-message-avatar-small\" style=\"background: var(--color-text-lighter);\">\n                                    " + _0x45fc31 + "\n                                </div>\n                                <div class=\"phone-message-content\">\n                                    <div class=\"phone-message-text\">" + escapeHtml(_0x11ab0d.content) + "</div>\n                                </div>\n                            </div>\n                            <div class=\"phone-message-time\">" + escapeHtml(_0x11ab0d.time) + "</div>\n                        </div>\n                    ";
         }
       }
     }).join("");
@@ -10678,7 +10549,7 @@ async function performChatSearch() {
     }),
     _0x5009aa = document.getElementById("search-results-summary"),
     _0x3f2d22 = document.getElementById("search-stats");
-  _0x3f2d22.innerHTML = "\n                <strong>搜索结果：</strong>找到 <span style=\"color: #007AFF; font-weight: bold;\">" + _0x26abd7.length + "</span> 条包含\"<span style=\"color: #007AFF;\">" + _0x3b9a49 + "</span>\"的消息\n                <br><small style=\"color: #666;\">点击任意消息跳转到聊天记录中的位置</small>\n            ", _0x5009aa.style.display = "block";
+  _0x3f2d22.innerHTML = "\n                <strong>搜索结果：</strong>找到 <span style=\"color: #007AFF; font-weight: bold;\">" + _0x26abd7.length + "</span> 条包含\"<span style=\"color: #007AFF;\">" + escapeHtml(_0x3b9a49) + "</span>\"的消息\n                <br><small style=\"color: #666;\">点击任意消息跳转到聊天记录中的位置</small>\n            ", _0x5009aa.style.display = "block";
   const _0x344b93 = document.getElementById("search-results-container"),
     _0x431fae = document.getElementById("search-results-list");
   _0x26abd7.length === 0 ? _0x431fae.innerHTML = "<div style=\"padding: 20px; text-align: center; color: #666;\">没有找到包含该关键词的消息</div>" : _0x431fae.innerHTML = _0x26abd7.map((_0x1699c9, _0x76a66f) => {
@@ -10691,7 +10562,7 @@ async function performChatSearch() {
       if (Array.isArray(_0x2c5cac.content)) _0x1dd3c1 = _0x2c5cac.content.filter(_0x4bc6f2 => _0x4bc6f2 && _0x4bc6f2.type === "text").map(_0x54f3b1 => _0x54f3b1.text || "").join(" ");else _0x2c5cac.content && typeof _0x2c5cac.content === "object" ? _0x1dd3c1 = _0x2c5cac.content.text || _0x2c5cac.content.content || "" : _0x1dd3c1 = _0x2c5cac.content ? String(_0x2c5cac.content) : "消息内容为空";
     }
     (!_0x1dd3c1 || _0x1dd3c1.trim() === "") && (_0x1dd3c1 = "消息内容为空");
-    const _0x457ee4 = _0x1dd3c1.replace(new RegExp(_0x3b9a49, "gi"), "<span class=\"search-highlight\">$&</span>"),
+    const _0x457ee4 = escapeHtml(_0x1dd3c1).replace(new RegExp(escapeRegExp(escapeHtml(_0x3b9a49)), "gi"), "<span class=\"search-highlight\">$&</span>"),
       _0x34e292 = new Date(_0x1699c9.timestamp).toLocaleString("zh-CN", {
         "year": "numeric",
         "month": "2-digit",
@@ -10700,7 +10571,7 @@ async function performChatSearch() {
         "minute": "2-digit"
       }),
       _0x7faa94 = _0x1699c9.messageData?.["id"] || _0x1699c9.id;
-    return "\n                        <div class=\"search-result-item\" onclick=\"scrollToMessage('" + _0x7faa94 + "')\">\n                            <div class=\"search-result-content\">" + _0x457ee4 + "</div>\n                            <div class=\"search-result-meta\">\n                                <span class=\"search-result-sender\">" + _0x67d714 + "</span>\n                                <span class=\"search-result-time\">" + _0x34e292 + "</span>\n                            </div>\n                        </div>\n                    ";
+    return "\n                        <div class=\"search-result-item\" onclick=\"scrollToMessage('" + _0x7faa94 + "')\">\n                            <div class=\"search-result-content\">" + _0x457ee4 + "</div>\n                            <div class=\"search-result-meta\">\n                                <span class=\"search-result-sender\">" + escapeHtml(_0x67d714) + "</span>\n                                <span class=\"search-result-time\">" + _0x34e292 + "</span>\n                            </div>\n                        </div>\n                    ";
   }).join(""), _0x344b93.style.display = "block";
 }
 async function showMessageContext(_0x57deec) {
@@ -10859,6 +10730,9 @@ async function exportChatHistoryAsJSON() {
           "version": "1.0",
           "description": _0x41985d + "的完整聊天数据备份"
         },
+        "companionSettings": await db.companionSettings.where("characterId").equals(_0x53f6ab).toArray(),
+        "companionDailyStats": await db.companionDailyStats.where("characterId").equals(_0x53f6ab).toArray(),
+        "companionRecords": await db.companionRecords.where("characterId").equals(_0x53f6ab).toArray(),
         "chatMessages": await exportMiragePhotos(await db.chatMessages.where("characterId").equals(_0x53f6ab).toArray()),
         "smsMessages": await db.smsMessages.where("characterId").equals(_0x53f6ab).toArray(),
         "chatSettings": await db.chatSettings.where("chatId").equals(_0x53f6ab).toArray(),
@@ -10950,7 +10824,7 @@ function handleImportFileSelect(_0x34a472) {
       if (_0x537fae.companionSettings?.["length"]) _0x564063.push("陪伴设置: " + _0x537fae.companionSettings.length + "个");
       if (_0x537fae.companionDailyStats?.["length"]) _0x564063.push("陪伴每日统计: " + _0x537fae.companionDailyStats.length + "条");
       if (_0x537fae.companionRecords?.["length"]) _0x564063.push("陪伴记录: " + _0x537fae.companionRecords.length + "条");
-      document.getElementById("import-file-preview").innerHTML = "\n                        <strong>角色：</strong>" + _0x537fae.exportInfo.characterName + "<br>\n                        <strong>导出时间：</strong>" + new Date(_0x537fae.exportInfo.exportTime).toLocaleString("zh-CN") + "<br>\n                        <strong>包含数据：</strong>" + _0x564063.join(", ") + "\n                    ", document.getElementById("import-file-info").style.display = "block", document.getElementById("import-execute-btn").disabled = false, window.pendingImportData = _0x537fae;
+      document.getElementById("import-file-preview").innerHTML = "\n                        <strong>角色：</strong>" + escapeHtml(_0x537fae.exportInfo.characterName) + "<br>\n                        <strong>导出时间：</strong>" + new Date(_0x537fae.exportInfo.exportTime).toLocaleString("zh-CN") + "<br>\n                        <strong>包含数据：</strong>" + _0x564063.join(", ") + "\n                    ", document.getElementById("import-file-info").style.display = "block", document.getElementById("import-execute-btn").disabled = false, window.pendingImportData = _0x537fae;
     } catch (_0x4a0da9) {
       showToast("文件格式错误，无法解析JSON", "error"), void 0;
     }
@@ -10969,9 +10843,12 @@ async function executeImport() {
     showToast("正在导入数据，请稍候...", "info"), hideImportOptions();
     const _0x2c5391 = window.pendingImportData,
       _0x2e5447 = currentChatCharacter.id;
-    await db.transaction("rw", [db.chatMessages, db.smsMessages, db.chatSettings, db.coreMemories, db.episodicMemories, db.memorySummaries, db.crossAppTimeline, db.companionSettings, db.companionDailyStats, db.companionRecords], async () => {
-      await db.chatMessages.where("characterId").equals(_0x2e5447).delete(), await db.smsMessages.where("characterId").equals(_0x2e5447).delete(), await db.chatSettings.where("chatId").equals(_0x2e5447).delete(), await db.coreMemories.where("characterId").equals(_0x2e5447).delete(), await db.episodicMemories.where("characterId").equals(_0x2e5447).delete(), await db.memorySummaries.where("characterId").equals(_0x2e5447).delete(), await db.crossAppTimeline.where("characterId").equals(_0x2e5447).delete(), await db.companionSettings.where("characterId").equals(_0x2e5447).delete(), await db.companionDailyStats.where("characterId").equals(_0x2e5447).delete(), await db.companionRecords.where("characterId").equals(_0x2e5447).delete(), _0x2c5391.chatMessages?.["length"] && (await db.chatMessages.bulkPut(_0x2c5391.chatMessages)), _0x2c5391.smsMessages?.["length"] && (await db.smsMessages.bulkPut(_0x2c5391.smsMessages)), _0x2c5391.chatSettings?.["length"] && (await db.chatSettings.bulkPut(_0x2c5391.chatSettings)), _0x2c5391.coreMemories?.["length"] && (await db.coreMemories.bulkPut(_0x2c5391.coreMemories)), _0x2c5391.episodicMemories?.["length"] && (await db.episodicMemories.bulkPut(_0x2c5391.episodicMemories)), _0x2c5391.memorySummaries?.["length"] && (await db.memorySummaries.bulkPut(_0x2c5391.memorySummaries)), _0x2c5391.crossAppTimeline?.["length"] && (await db.crossAppTimeline.bulkPut(_0x2c5391.crossAppTimeline)), _0x2c5391.companionSettings?.["length"] && (await db.companionSettings.bulkPut(_0x2c5391.companionSettings)), _0x2c5391.companionDailyStats?.["length"] && (await db.companionDailyStats.bulkPut(_0x2c5391.companionDailyStats)), _0x2c5391.companionRecords?.["length"] && (await db.companionRecords.bulkPut(_0x2c5391.companionRecords));
-    }), await loadChatMessages(), await loadSMSMessages(), await loadChatSettings(), renderMessageList();
+    await restorePhoneBackup(_0x2c5391, _0x2e5447);
+    await loadChatMessages();
+    await loadSMSMessages();
+    await loadChatSettings();
+    renderMessageList();
+    if (currentChatCharacter?.id === _0x2e5447) renderChatMessages(_0x2e5447);
     renderSMSMessageList();
     if (window.currentSMSCharacter?.id === _0x2e5447) renderSMSMessages(_0x2e5447);
     const _0x60e40b = [];
@@ -11262,7 +11139,7 @@ function generateReplyHTML(_0x4f3ee5) {
   let _0x431975 = truncateText(_0x4f3ee5.content, 20);
   _0x431975 = processMentions(_0x431975);
   const _0x34bf76 = _0x4f3ee5.timestamp ? formatTimeOnly(_0x4f3ee5.timestamp) : "";
-  return "\n                <div class=\"reply-reference\" data-reply-to-id=\"" + (_0x4f3ee5.id || "") + "\">\n                    <div class=\"reply-reference-content\">\n                        <div class=\"reply-reference-sender\">" + _0x4f3ee5.senderName + (_0x34bf76 ? " " + _0x34bf76 : "") + "</div>\n                        <div class=\"reply-reference-message\">" + _0x431975 + "</div>\n                    </div>\n                    <button class=\"reply-jump-btn\" onclick=\"scrollToMessage('" + (_0x4f3ee5.id || "") + "'); event.stopPropagation();\" title=\"跳转到原消息\">\n                        <svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n                            <line x1=\"2\" y1=\"3\" x2=\"14\" y2=\"3\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>\n                            <path d=\"M8 13 L8 5 M8 5 L5 8 M8 5 L11 8\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n                        </svg>\n                    </button>\n                </div>\n            ";
+  return "\n                <div class=\"reply-reference\" data-reply-to-id=\"" + (_0x4f3ee5.id || "") + "\">\n                    <div class=\"reply-reference-content\">\n                        <div class=\"reply-reference-sender\">" + escapeHtml(_0x4f3ee5.senderName) + (_0x34bf76 ? " " + _0x34bf76 : "") + "</div>\n                        <div class=\"reply-reference-message\">" + _0x431975 + "</div>\n                    </div>\n                    <button class=\"reply-jump-btn\" onclick=\"scrollToMessage('" + (_0x4f3ee5.id || "") + "'); event.stopPropagation();\" title=\"跳转到原消息\">\n                        <svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n                            <line x1=\"2\" y1=\"3\" x2=\"14\" y2=\"3\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>\n                            <path d=\"M8 13 L8 5 M8 5 L5 8 M8 5 L11 8\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n                        </svg>\n                    </button>\n                </div>\n            ";
 }
 async function scrollToMessage(_0x39888d) {
   if (!_0x39888d) return;
@@ -12616,33 +12493,9 @@ let worldbooks = [],
   worldbookCategories = [],
   currentWorldbookCategoryFilter = "all";
 async function loadWorldbooks() {
-  try {
-    const _0x5a0aee = await db.worldbooks.toArray();
-    if (_0x5a0aee.length === 0) {
-      const _0x433ae8 = localStorage.getItem("worldbooks");
-      if (_0x433ae8) {
-        const _0x1488e8 = JSON.parse(_0x433ae8);
-        if (_0x1488e8.length > 0) {
-          const _0x53c089 = _0x1488e8.map(_0x44a568 => ({
-            "id": _0x44a568.id || Date.now().toString() + Math.random(),
-            "title": _0x44a568.title,
-            "content": _0x44a568.content,
-            "createdAt": _0x44a568.createdAt || new Date().toISOString(),
-            "updatedAt": _0x44a568.updatedAt || new Date().toISOString()
-          }));
-          await db.worldbooks.bulkAdd(_0x53c089), worldbooks = _0x53c089, void 0;
-        } else worldbooks = [];
-      } else worldbooks = [];
-    } else worldbooks = _0x5a0aee, void 0;
-  } catch (_0xfaa6bf) {
-    const _0x25aee2 = localStorage.getItem("worldbooks");
-    if (_0x25aee2) try {
-      worldbooks = JSON.parse(_0x25aee2);
-    } catch (_0x424f94) {
-      worldbooks = [];
-    } else worldbooks = [];
-  }
-  await loadWorldbookCategories(), renderWorldbookList();
+  worldbooks = await db.worldbooks.toArray();
+  await loadWorldbookCategories();
+  renderWorldbookList();
 }
 async function loadWorldbookCategories() {
   try {
@@ -12652,9 +12505,7 @@ async function loadWorldbookCategories() {
   }
 }
 async function saveCategoriesDB() {
-  try {
-    await db.worldbookCategories.clear(), await db.worldbookCategories.bulkAdd(worldbookCategories), void 0;
-  } catch (_0x4e3548) {}
+  await replacePhoneCollection(db.worldbookCategories, worldbookCategories);
 }
 function renderCategoryTabs() {
   const _0x5e3eaf = document.getElementById("worldbook-category-tabs");
@@ -12675,16 +12526,7 @@ function filterByCategory(_0x23789c) {
   currentWorldbookCategoryFilter = _0x23789c, renderCategoryTabs(), renderWorldbookList();
 }
 async function saveWorldbooks() {
-  try {
-    if (worldbooks.length === 0) {
-      return;
-    }
-    await db.transaction("rw", db.worldbooks, async () => {
-      await db.worldbooks.clear(), await db.worldbooks.bulkAdd(worldbooks);
-    }), void 0;
-  } catch (_0x5e8deb) {
-    localStorage.setItem("worldbooks", JSON.stringify(worldbooks));
-  }
+  await replacePhoneCollection(db.worldbooks, worldbooks);
 }
 function showWorldbookForm(_0x56b739) {
   let _0x29c7dd;
@@ -13840,46 +13682,10 @@ function loadCustomSong() {
   }), _0x5a9df1.src = _0x215eb3, _0x4c133f.value = "";
 }
 async function loadPersonas() {
-  try {
-    const _0x158866 = await db.personas.toArray();
-    if (_0x158866.length === 0) {
-      const _0x3707a2 = localStorage.getItem("personas");
-      if (_0x3707a2) {
-        const _0x3e4e5e = JSON.parse(_0x3707a2);
-        if (_0x3e4e5e.length > 0) {
-          const _0x1a9379 = _0x3e4e5e.map(_0x19cc7f => ({
-            "id": _0x19cc7f.id || Date.now().toString() + Math.random(),
-            "name": _0x19cc7f.name,
-            "description": _0x19cc7f.description || "",
-            "avatarUrl": _0x19cc7f.avatarUrl || "",
-            "isDefault": _0x19cc7f.isDefault || false,
-            "createdAt": _0x19cc7f.createdAt || new Date().toISOString(),
-            "updatedAt": _0x19cc7f.updatedAt || new Date().toISOString()
-          }));
-          await db.personas.bulkAdd(_0x1a9379), personas = _0x1a9379, void 0;
-        } else personas = [];
-      } else personas = [];
-    } else personas = _0x158866, void 0;
-  } catch (_0x528d37) {
-    const _0x536ca7 = localStorage.getItem("personas");
-    if (_0x536ca7) try {
-      personas = JSON.parse(_0x536ca7);
-    } catch (_0x17451c) {
-      personas = [];
-    } else personas = [];
-  }
+  personas = await db.personas.toArray();
 }
 async function savePersonas() {
-  try {
-    if (personas.length === 0) {
-      return;
-    }
-    await db.transaction("rw", db.personas, async () => {
-      await db.personas.clear(), await db.personas.bulkAdd(personas);
-    }), void 0;
-  } catch (_0x527cbe) {
-    localStorage.setItem("personas", JSON.stringify(personas));
-  }
+  await replacePhoneCollection(db.personas, personas);
 }
 function updatePersonaVoiceSpeedDisplay(_0x4ff393) {
   document.getElementById("persona-voice-speed-value").textContent = _0x4ff393 + "x";
@@ -14297,7 +14103,7 @@ async function callChatAPIWithImage(_0x2db265, _0x368e37, _0x5f2eb4) {
     return _0x531a1c.choices?.[0]?.["message"]?.["content"] || "没有收到回复";
   }
 }
-async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "") {
+async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history) {
   void 0;
   if (!apiSettings.configured) throw new Error("请先选择分组和模型");
   await cleanupCorruptedMessages(_0x57ceb3.id);
@@ -14414,7 +14220,7 @@ async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "") {
   _0x1dd8b1 ? (_0x561a28 = getSMSChatSetting("historyRounds", 50), typeof _0x561a28 === "string" && (_0x561a28 = parseInt(_0x561a28, 10))) : _0x561a28 = _0x3e8968.historyCount || 5;
   !chatMessages && (chatMessages = {});
   let _0x57dc27 = [];
-  const _0x4d608c = chatMessages[_0x57ceb3.id] || [],
+  const _0x4d608c = history ?? chatMessages[_0x57ceb3.id] ?? [],
     _0x1630f7 = smsMessages[_0x57ceb3.id] || [],
     _0x5ad4c0 = _0x1630f7.map(_0x3aecb0 => ({
       "id": _0x3aecb0.id,
@@ -15442,42 +15248,7 @@ async function parseGroupChatAiResponse(_0x1adb14, _0x38c8c5) {
   }
 }
 async function loadGroupChats() {
-  try {
-    const _0x27e018 = await db.groupChats.toArray();
-    if (_0x27e018.length === 0) {
-      const _0x42e74e = localStorage.getItem("groupChats");
-      if (_0x42e74e) {
-        const _0x556368 = JSON.parse(_0x42e74e);
-        if (_0x556368.length > 0) {
-          const _0x1f09e9 = _0x556368.map(_0x2328a5 => convertGroupChatToStandardFormat({
-            "id": _0x2328a5.id || Date.now().toString() + Math.random(),
-            "name": _0x2328a5.name,
-            "description": _0x2328a5.description || "",
-            "members": _0x2328a5.members || [],
-            "settings": _0x2328a5.settings || {},
-            "createdAt": _0x2328a5.createdAt || new Date().toISOString(),
-            "updatedAt": _0x2328a5.updatedAt || new Date().toISOString()
-          }));
-          await db.groupChats.bulkAdd(_0x1f09e9), groupChats = _0x1f09e9, void 0;
-        } else groupChats = [];
-      } else groupChats = [];
-    } else groupChats = _0x27e018.map(convertGroupChatToStandardFormat), void 0;
-  } catch (_0x3e3373) {
-    const _0x13f833 = localStorage.getItem("groupChats");
-    if (_0x13f833) try {
-      const _0x270f0f = JSON.parse(_0x13f833);
-      if (Array.isArray(_0x270f0f) && _0x270f0f.length > 0) {
-        groupChats = _0x270f0f.map(convertGroupChatToStandardFormat), void 0;
-        try {
-          await db.groupChats.bulkAdd(groupChats), void 0;
-          const _0x512bed = _0x13f833.length;
-          _0x512bed > 1024 * 1024 && (localStorage.removeItem("groupChats"), void 0);
-        } catch (_0x1ff913) {}
-      } else groupChats = [];
-    } catch (_0x2448b7) {
-      groupChats = [];
-    } else groupChats = [];
-  }
+  groupChats = (await db.groupChats.toArray()).map(convertGroupChatToStandardFormat);
   if (groupChats.length > 0) {
     for (const _0x326857 of groupChats) {
       try {
@@ -17190,6 +16961,12 @@ document.getElementById("book-upload-input")?.["addEventListener"]("change", asy
   }
   _0x1e9266.target.value = "";
 });
+function bookBytesToBase64(data) {
+  const bytes = new Uint8Array(data);
+  let raw = "";
+  for (let i = 0; i < bytes.length; i += 16384) raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
+  return btoa(raw);
+}
 async function importBook(_0x415f36) {
   try {
     showToast("正在导入书籍...", "info");
@@ -17207,7 +16984,7 @@ async function importBook(_0x415f36) {
       "author": _0x1e6262.author,
       "format": _0x2fc7f1,
       "content": _0x2b27f2.text,
-      "rawData": _0x2b27f2.arrayBuffer,
+      "rawData": bookBytesToBase64(_0x2b27f2.arrayBuffer),
       "coverImage": _0x1e6262.coverImage,
       "encoding": "auto",
       "detectedEncoding": _0x2b27f2.encoding,
@@ -17379,7 +17156,7 @@ async function loadBookContent(_0x3f111d) {
     let _0x45c732;
     if (_0x3f111d.encoding && _0x3f111d.encoding !== "auto" && _0x3f111d.rawData) try {
       const _0x292acc = new TextDecoder(_0x3f111d.encoding);
-      _0x45c732 = _0x292acc.decode(_0x3f111d.rawData), void 0;
+      _0x45c732 = _0x292acc.decode(Uint8Array.from(atob(_0x3f111d.rawData), char => char.charCodeAt(0))), void 0;
     } catch (_0x1cc108) {
       showToast("使用 " + _0x3f111d.encoding + " 解码失败，使用原始内容", "warning"), _0x45c732 = _0x3f111d.content;
     } else _0x45c732 = _0x3f111d.content;
@@ -17469,10 +17246,11 @@ function showBookReaderSettings() {
     bookReaderSettings.lineHeight = parseFloat(_0x361ba7.target.value), document.getElementById("book-line-height-value").textContent = bookReaderSettings.lineHeight, applyBookReaderSettings();
   }, document.getElementById("book-chars-per-page-slider").oninput = _0x32357e => {
     const _0xf15071 = parseInt(_0x32357e.target.value);
+    const offset = currentPageIndex * charsPerPage;
     bookReaderSettings.charsPerPage = _0xf15071, charsPerPage = _0xf15071, document.getElementById("book-chars-per-page-value").textContent = _0xf15071;
     if (currentBook && currentBook.format === "txt") {
       const _0x558b13 = currentBook.content,
-        _0x3d024d = currentPageIndex * charsPerPage;
+        _0x3d024d = offset;
       bookPages = [];
       for (let _0x2b88f4 = 0; _0x2b88f4 < _0x558b13.length; _0x2b88f4 += charsPerPage) {
         bookPages.push(_0x558b13.substring(_0x2b88f4, _0x2b88f4 + charsPerPage));
@@ -17873,9 +17651,10 @@ function setListeningAutoClose() {
     showToast("定时" + _0x34e831 + "分钟已到，自动关闭听书", "info"), closeReadingSession();
   }, _0x34e831 * 60 * 1000), showToast("已设置" + _0x34e831 + "分钟后自动关闭", "success");
 }
-function escapeHtml(_0x26e5aa) {
-  const _0x4a649a = document.createElement("div");
-  return _0x4a649a.textContent = _0x26e5aa, _0x4a649a.innerHTML;
+function escapeHtml(text) {
+  const node = document.createElement("div");
+  node.textContent = String(text ?? "");
+  return node.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 async function deleteCurrentEmojiLibrary() {
   if (!currentEmojiLibrary) return;
@@ -18241,7 +18020,9 @@ function closeBatchPreview() {
 }
 async function confirmBatchImport() {
   if (!window.batchEmojiData) return;
-  closeBatchPreview(), await importBatchEmojisFromData(window.batchEmojiData);
+  const batch = window.batchEmojiData;
+  closeBatchPreview();
+  await importBatchEmojisFromData(batch);
 }
 async function importBatchEmojis() {
   const _0x4dfd59 = document.getElementById("batch-emoji-input"),
@@ -19326,7 +19107,7 @@ async function startChatWithPersona(_0x316439, _0x1bd1ec) {
     } catch (_0x2e2951) {}
   }
   contacts.push(_0x316439.id), await saveContacts(), void 0;
-  _0x316439.greetings && Array.isArray(_0x316439.greetings) && _0x316439.greetings.length > 0 ? await showGreetingSelectionModal(_0x316439) : void 0;
+  if (_0x316439.greetings?.length && !await showGreetingSelectionModal(_0x316439)) return;
   try {
     const _0x2c5475 = await db.themeSettings.where("id").equals("globalChatTheme").first();
     _0x2c5475 && _0x2c5475.settingValue && _0x2c5475.settingValue.enabled ? (await db.chatThemes.put({
@@ -19401,43 +19182,7 @@ async function createGroupChat(_0x560d0b, selectedGroupMembers) {
   await startChat(_0x21da4e);
 }
 async function saveGroupChats() {
-  try {
-    (!groupChats || !Array.isArray(groupChats)) && (groupChats = []);
-    const _0x5aee14 = groupChats.filter(_0xd8f91b => {
-      if (!_0xd8f91b || !_0xd8f91b.id || !_0xd8f91b.name) return false;
-      return true;
-    });
-    _0x5aee14.length !== groupChats.length && (groupChats = _0x5aee14, void 0);
-    await db.transaction("rw", db.groupChats, async () => {
-      await db.groupChats.clear();
-      for (const _0xc2c7a5 of groupChats) {
-        try {
-          await db.groupChats.add(_0xc2c7a5);
-        } catch (_0x5bd68b) {
-          await db.groupChats.put(_0xc2c7a5);
-        }
-      }
-    }), void 0;
-    try {
-      const _0x238b4f = JSON.stringify(groupChats).length,
-        _0x3b5216 = 1024 * 1024;
-      _0x238b4f < _0x3b5216 ? (localStorage.setItem("groupChats", JSON.stringify(groupChats)), void 0) : (localStorage.removeItem("groupChats"), void 0);
-    } catch (_0x3e4979) {
-      if (_0x3e4979.name === "QuotaExceededError") try {
-        localStorage.removeItem("groupChats"), void 0;
-      } catch (_0x42f0a4) {}
-    }
-  } catch (_0x1c8111) {
-    void 0;
-    try {
-      localStorage.setItem("groupChats", JSON.stringify(groupChats || [])), showToast("群聊已保存到本地存储", "info");
-    } catch (_0x32963f) {
-      void 0;
-      _0x32963f.name === "QuotaExceededError" ? alert("存储空间不足，请清理一些数据后重试") : alert("保存群聊失败，请尝试刷新页面重新操作");
-      groupChats.pop();
-      throw _0x32963f;
-    }
-  }
+  await replacePhoneCollection(db.groupChats, groupChats);
 }
 function renderScheduleTimes() {
   const _0x11ccdd = document.getElementById("schedule-times-container");
@@ -19986,7 +19731,8 @@ async function regenerateLastResponse() {
   }
   void 0;
   const _0x13923d = _0x4526b4.slice(_0x32db5e);
-  chatMessages[_0x2c03ec] = _0x4526b4.slice(0, _0x32db5e);
+  const beforeReply = _0x4526b4.slice(0, _0x32db5e);
+  const person = currentChatCharacter;
   let _0xc5caeb = -1;
   for (let _0x83b1fe = _0x32db5e - 1; _0x83b1fe >= 0; _0x83b1fe--) {
     if (_0x4526b4[_0x83b1fe].sender === "sent") {
@@ -20000,29 +19746,7 @@ async function regenerateLastResponse() {
   }
   const _0x29061a = _0x4526b4[_0xc5caeb];
   try {
-    for (const _0x30a53c of _0x13923d) {
-      await deleteRelatedTimelineEvents(_0x30a53c);
-    }
-  } catch (_0x22a563) {}
-  try {
-    const _0x3769b8 = [];
-    for (let _0x20bfe3 = _0xc5caeb + 1; _0x20bfe3 < _0x4526b4.length; _0x20bfe3++) {
-      const _0x14e9b4 = _0x4526b4[_0x20bfe3],
-        _0x5064c2 = await db.chatMessages.where("characterId").equals(_0x2c03ec).and(_0x274053 => _0x274053.originalMessageId === _0x14e9b4.id).first();
-      _0x5064c2 && _0x3769b8.push(_0x5064c2.id);
-    }
-    _0x3769b8.length > 0 && (await db.chatMessages.bulkDelete(_0x3769b8), void 0);
-  } catch (_0x110da6) {
-    await saveChatMessages();
-  }
-  await renderChatMessagesAsync(_0x2c03ec), await new Promise(_0x2532d1 => {
-    setTimeout(() => {
-      showTypingIndicator(), _0x2532d1();
-    }, 100);
-  });
-  const _0x259103 = Math.random() * 2000 + 1000;
-  await new Promise(_0x20a8d6 => setTimeout(_0x20a8d6, _0x259103));
-  try {
+    showTypingIndicator();
     let _0x15a6e5;
     _0x509311 && (window._currentRegenerateRequirement = _0x509311, void 0);
     void 0;
@@ -20037,8 +19761,8 @@ async function regenerateLastResponse() {
         const _0x3a22c1 = _0x2e7310 ? "动图表情包" : _0x62f60f ? "URL导入表情包" : "表情包识别已关闭",
           _0x3954d5 = _0x29061a.content?.["find"](_0x302878 => _0x302878.type === "text");
         let _0x23c49b;
-        _0x3954d5 && _0x3954d5.text && _0x3954d5.text.trim() ? (_0x23c49b = _0x3954d5.text.trim() + " [并发送了表情包：" + (_0x232fb0?.["emojiDescription"] || "自定义表情包") + "]", void 0) : (_0x23c49b = "[用户发送了表情包：" + (_0x232fb0?.["emojiDescription"] || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x23c49b, currentChatCharacter);
-      } else _0x15a6e5 = await callChatAPI(_0x29061a.content, currentChatCharacter);
+        _0x3954d5 && _0x3954d5.text && _0x3954d5.text.trim() ? (_0x23c49b = _0x3954d5.text.trim() + " [并发送了表情包：" + (_0x232fb0?.["emojiDescription"] || "自定义表情包") + "]", void 0) : (_0x23c49b = "[用户发送了表情包：" + (_0x232fb0?.["emojiDescription"] || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x23c49b, person, "", beforeReply);
+      } else _0x15a6e5 = await callChatAPI(_0x29061a.content, person, "", beforeReply);
     } else {
       if (_0x29061a.image) {
         const _0x2d7eb5 = _0x29061a.isEmoji && (_0x29061a.image?.["includes"]("data:image/gif") || _0x29061a.image?.["toLowerCase"]()["includes"](".gif"));
@@ -20046,7 +19770,7 @@ async function regenerateLastResponse() {
         if (_0x29061a.isEmoji && (apiSettings.emojiRecognitionEnabled === false || _0x2d7eb5 || _0xdb74f0)) {
           const _0x53709b = _0x2d7eb5 ? "动图表情包" : _0xdb74f0 ? "URL导入表情包" : "表情包识别已关闭";
           let _0x1f09ad;
-          _0x29061a.content && _0x29061a.content.trim() ? (_0x1f09ad = _0x29061a.content.trim() + " [并发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0) : (_0x1f09ad = "[用户发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x1f09ad, currentChatCharacter);
+          _0x29061a.content && _0x29061a.content.trim() ? (_0x1f09ad = _0x29061a.content.trim() + " [并发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0) : (_0x1f09ad = "[用户发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x1f09ad, person, "", beforeReply);
         } else {
           const _0xf3651b = [{
             "type": "text",
@@ -20057,12 +19781,12 @@ async function regenerateLastResponse() {
               "url": _0x29061a.image
             }
           }];
-          _0x15a6e5 = await callChatAPI(_0xf3651b, currentChatCharacter);
+          _0x15a6e5 = await callChatAPI(_0xf3651b, person, "", beforeReply);
         }
       } else {
         if (_0x29061a.type === "transfer") {
           let _0x16f1cf = "[用户发起了转账：" + _0x29061a.amount + "元，备注：" + (_0x29061a.note || "无") + "]";
-          _0x29061a.recipientName && (_0x16f1cf = "[用户向" + _0x29061a.recipientName + "发起了转账：" + _0x29061a.amount + "元，备注：" + (_0x29061a.note || "无") + "]"), _0x15a6e5 = await callChatAPI(_0x16f1cf, currentChatCharacter);
+          _0x29061a.recipientName && (_0x16f1cf = "[用户向" + _0x29061a.recipientName + "发起了转账：" + _0x29061a.amount + "元，备注：" + (_0x29061a.note || "无") + "]"), _0x15a6e5 = await callChatAPI(_0x16f1cf, person, "", beforeReply);
         } else {
           void 0;
           if (_0x29061a.image && _0x29061a.isEmoji) {
@@ -20072,7 +19796,7 @@ async function regenerateLastResponse() {
             if (apiSettings.emojiRecognitionEnabled === false || _0x1a3811 || _0x523f8e) {
               const _0x31c10d = _0x1a3811 ? "动图表情包" : _0x523f8e ? "URL导入表情包" : "表情包识别已关闭";
               let _0x3b8c88;
-              _0x29061a.content && _0x29061a.content.trim() ? (_0x3b8c88 = _0x29061a.content.trim() + " [并发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0) : (_0x3b8c88 = "[用户发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x3b8c88, currentChatCharacter);
+              _0x29061a.content && _0x29061a.content.trim() ? (_0x3b8c88 = _0x29061a.content.trim() + " [并发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0) : (_0x3b8c88 = "[用户发送了表情包：" + (_0x29061a.emojiDescription || "自定义表情包") + "]", void 0), _0x15a6e5 = await callChatAPI(_0x3b8c88, person, "", beforeReply);
             } else {
               const _0x2830fb = [{
                 "type": "text",
@@ -20083,7 +19807,7 @@ async function regenerateLastResponse() {
                   "url": _0x29061a.image
                 }
               }];
-              _0x15a6e5 = await callChatAPI(_0x2830fb, currentChatCharacter);
+              _0x15a6e5 = await callChatAPI(_0x2830fb, person, "", beforeReply);
             }
           } else {
             let _0x47a2d9 = _0x29061a.content;
@@ -20093,12 +19817,14 @@ async function regenerateLastResponse() {
               });
               _0x47a2d9 = "[回复 " + _0x29061a.replyTo.senderName + " 的消息: \"" + _0x8bdeff + "\"] " + _0x29061a.content, void 0;
             }
-            _0x15a6e5 = await callChatAPI(_0x47a2d9, currentChatCharacter);
+            _0x15a6e5 = await callChatAPI(_0x47a2d9, person, "", beforeReply);
           }
         }
       }
     }
     const _0x195b5c = await parseAiResponse(_0x15a6e5);
+    const replacements = [];
+    if (currentChatCharacter?.id !== person.id) throw new Error("已切换角色，保留原回复。");
     for (let _0x378e67 = 0; _0x378e67 < _0x195b5c.length; _0x378e67++) {
       const _0x38f560 = _0x195b5c[_0x378e67];
       let _0x18377b;
@@ -20572,55 +20298,33 @@ async function regenerateLastResponse() {
       if (!_0x18377b) {
         continue;
       }
-      chatMessages[_0x2c03ec].push(_0x18377b);
-      try {
-        const _0x46885a = phoneMessageKey(_0x2c03ec, _0x18377b);
-        await db.chatMessages.add({
-          "id": _0x46885a,
-          "characterId": _0x2c03ec,
-          "timestamp": _0x18377b.timestamp,
-          "messageOrder": chatMessages[_0x2c03ec].length - 1,
-          "originalMessageId": _0x18377b.id,
-          "messageData": _0x18377b
-        }), void 0;
-      } catch (_0xf6787a) {
-        await saveChatMessages();
-      }
-      const _0x5c955c = characters.find(_0xf26998 => _0xf26998.id === _0x2c03ec);
-      if (_0x5c955c) {
-        const _0x495ade = {
-          "sender": _0x2c03ec,
-          "content": _0x18377b.content || "[特殊消息]",
-          "messageType": _0x18377b.type || "text"
-        };
-        _0x18377b.replyTo && (_0x495ade.replyToId = _0x18377b.replyTo.id, _0x495ade.replyToSender = _0x18377b.replyTo.senderName, _0x495ade.replyToContent = _0x18377b.replyTo.content), await recordMemoryEvent([_0x2c03ec, "user"], {
-          "type": _0x5c955c.isGroup ? "group_chat" : "private_chat",
-          "id": _0x2c03ec
-        }, "message", _0x495ade, 0.7);
-      }
-      _0x378e67 === 0 && hideTypingIndicator();
-      addMessageWithAnimation(_0x18377b, _0x2c03ec);
-      if (_0x378e67 < _0x195b5c.length - 1) {
-        const _0x44a943 = Math.random() * 1000 + 500;
-        await new Promise(_0x32c8ba => setTimeout(_0x32c8ba, _0x44a943)), showTypingIndicator(), await new Promise(_0x2f06be => setTimeout(_0x2f06be, Math.random() * 800 + 400)), hideTypingIndicator();
-      }
+      replacements.push(_0x18377b);
     }
-  } catch (_0x9b59ea) {
-    hideTypingIndicator();
-    const _0x58c398 = {
-      "id": Date.now().toString(),
-      "sender": "received",
-      "content": "[重新生成失败: " + _0x9b59ea.message + "]",
-      "timestamp": Date.now()
-    };
-    chatMessages[_0x2c03ec].push(_0x58c398);
-    try {
-      await saveChatMessagesImmediate([_0x2c03ec]), void 0;
-    } catch (_0x1adef7) {
-      await saveChatMessages();
+    if (!replacements.length) throw new Error("没有可用的新回复。");
+    await chatSave;
+    if (currentChatCharacter?.id !== person.id || chatMessages[person.id] !== _0x4526b4 ||
+        _0x4526b4.length !== beforeReply.length + _0x13923d.length ||
+        _0x13923d.some((item, index) => item !== _0x4526b4[beforeReply.length + index])) {
+      throw new Error("会话已更新，保留原回复。");
     }
-    renderChatMessages(_0x2c03ec);
+    const photos = _0x13923d.filter(item => item.type === "mirage_photo");
+    const replaced = _0x13923d.filter(item => item.type !== "mirage_photo");
+    await db.transaction("rw", db.chatMessages, async () => {
+      await db.chatMessages.bulkDelete(replaced.map(item => phoneMessageKey(person.id, item)));
+      await db.chatMessages.bulkAdd(replacements.map((item, index) => chatRow(person.id, item, beforeReply.length + photos.length + index)));
+    });
+    _0x4526b4.splice(beforeReply.length, _0x13923d.length, ...photos, ...replacements);
+    if (currentChatCharacter?.id === person.id) renderChatMessages(person.id);
+    renderMessageList();
+    for (const entry of replaced) await deleteRelatedTimelineEvents(entry);
+    for (const message of replacements) {
+      await recordMemoryEvent([person.id, "user"], { type: person.isGroup ? "group_chat" : "private_chat", id: person.id },
+        "message", { sender: person.id, content: message.content || "[特殊消息]", messageType: message.type || "text" }, 0.7);
+    }
+  } catch (error) {
+    showToast(`重新生成失败，${error.message}`, "warning");
   } finally {
+    hideTypingIndicator();
     pendingUserMessage = null, window._isRegenerating = false, window._currentRegenerateRequirement = null;
   }
   updateFloatingButtonsVisibility();
@@ -21957,9 +21661,10 @@ function selectMention(_0xc4594c) {
   const _0x757450 = mentionStartPos + _0x4ce87b.length + 2;
   _0x29f75a.setSelectionRange(_0x757450, _0x757450), hideMentionDropdown(), _0x29f75a.focus();
 }
-function processMentions(_0x1698a9) {
-  if (!_0x1698a9 || typeof _0x1698a9 !== "string") return _0x1698a9;
-  return _0x1698a9.replace(/@([^\s@，。！？、；：""''（）【】《》〈〉「」『』〔〕［］｛｝〖〗〘〙〚〛]+)/g, "<span class=\"mention-text\">@$1</span>");
+function processMentions(text, offline = false) {
+  const safe = escapeHtml(String(text ?? "").replace(/<br\s*\/?>/gi, "\n"));
+  const marked = safe.replace(/@([^\s@&，。！？、；：（）【】《》〈〉「」『』]+)/g, '<span class="mention-text">@$1</span>');
+  return (offline ? processOfflineContent(marked) : marked).replace(/\n/g, "<br>");
 }
 async function buildContextualMemoryForGroupChat(_0x1b8519, _0x3f5976) {
   try {
@@ -22669,28 +22374,30 @@ async function publishMoment() {
       "visibleGroups": [...selectedVisibilityGroups]
     };
   try {
-    await db.moments.add(_0x50a4a7);
-    (selectedVisibility !== "public" || selectedVisibilityGroups.length > 0) && (await db.momentVisibility.add({
-      "momentId": _0x50a4a7.id,
-      "visibility": selectedVisibility,
-      "visibleGroups": selectedVisibilityGroups,
-      "timestamp": new Date()
-    }));
-    selectedLocation && (await db.momentLocations.add({
-      "momentId": _0x50a4a7.id,
-      "locationName": selectedLocation,
-      "latitude": null,
-      "longitude": null,
-      "timestamp": new Date()
-    }));
-    if (selectedMomentMentions.length > 0) for (const _0xaa8c24 of selectedMomentMentions) {
-      await db.momentMentions.add({
+    await db.transaction("rw", [db.moments, db.momentVisibility, db.momentLocations, db.momentMentions], async () => {
+      await db.moments.add(_0x50a4a7);
+      (_0x50a4a7.visibility !== "public" || _0x50a4a7.visibleGroups.length > 0) && (await db.momentVisibility.add({
         "momentId": _0x50a4a7.id,
-        "mentionedCharacterId": _0xaa8c24,
-        "timestamp": new Date(),
-        "isRead": false
-      });
-    }
+        "visibility": _0x50a4a7.visibility,
+        "visibleGroups": _0x50a4a7.visibleGroups,
+        "timestamp": new Date()
+      }));
+      _0x50a4a7.location && (await db.momentLocations.add({
+        "momentId": _0x50a4a7.id,
+        "locationName": _0x50a4a7.location,
+        "latitude": null,
+        "longitude": null,
+        "timestamp": new Date()
+      }));
+      if (_0x50a4a7.mentions.length > 0) for (const _0xaa8c24 of _0x50a4a7.mentions) {
+        await db.momentMentions.add({
+          "momentId": _0x50a4a7.id,
+          "mentionedCharacterId": _0xaa8c24,
+          "timestamp": new Date(),
+          "isRead": false
+        });
+      }
+    });
     _0x136422.disabled = false, _0x136422.textContent = "发表", showToast("发布成功！"), document.getElementById("moment-text").value = "", momentImages = [], updateMomentImagesGrid(), document.getElementById("selected-location").textContent = "", selectedLocation = "", document.querySelector(".location-icon").classList.remove("active"), selectedMomentMentions = [], updateSelectedMomentMentionsDisplay(), selectedVisibility = "public", selectedVisibilityGroups = [], updateSelectedVisibilityDisplay(), hidePublishMoment(), setTimeout(() => {
       loadMoments();
     }, 100), startTimeUpdater(), setTimeout(() => {
@@ -22728,7 +22435,7 @@ function createMomentElement(_0xbb0bbc) {
       _0x1db238 && _0x1db238.avatarUrl && (_0x9361a = _0x1db238.avatarUrl);
     }
   }
-  return _0x536f8d.innerHTML = "\n                <div class=\"moment-avatar\">\n                    " + (_0x9361a ? "<img src=\"" + _0x9361a + "\" alt=\"头像\" style=\"width: 100%; height: 100%; object-fit: cover; border-radius: 8px;\" onerror=\"this.style.display='none'; this.parentElement.innerHTML='<div style=\\'width: 40px; height: 40px; background-color: #ddd; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 14px;\\'>" + (_0xbb0bbc.nickname ? _0xbb0bbc.nickname.charAt(0) : "?") + "</div>'\">" : "<div style=\"width: 40px; height: 40px; background-color: #ddd; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 14px;\">" + (_0xbb0bbc.nickname ? _0xbb0bbc.nickname.charAt(0) : "?") + "</div>") + "\n                </div>\n                <div class=\"moment-content\">\n                    <div class=\"moment-username\">\n                        " + _0xbb0bbc.nickname + "\n                    </div>\n                    <div class=\"moment-text\">" + formatMomentText(_0xbb0bbc.text) + "</div>\n                    " + _0x337998 + "\n                    " + (_0xbb0bbc.mentions && _0xbb0bbc.mentions.length > 0 ? createMomentMentionsDisplay(_0xbb0bbc.mentions) : "") + "\n                    <div class=\"moment-time-actions\" style=\"margin-top: 0;\">\n                        <div class=\"moment-time-location\" style=\"display: flex; align-items: center; gap: 4px;\">\n                            <div class=\"moment-time\">" + _0xbb0bbc.time + "</div>\n                            " + (_0xbb0bbc.location ? "<div class=\"moment-location\"><i class=\"fas fa-map-marker-alt\"></i> " + _0xbb0bbc.location + "</div>" : "") + "\n                            " + (_0xbb0bbc.authorId === "user" ? createVisibilityIndicator(_0xbb0bbc.visibility, _0xbb0bbc.visibleGroups) : "") + "\n                        </div>\n                        <div class=\"moment-actions\">\n                            <!-- 三点按钮 -->\n                            <button class=\"moment-more-btn\" onclick=\"toggleMomentActions('" + _0xbb0bbc.id + "')\">\n                                <div class=\"moment-more-dots\">\n                                    <div class=\"dot\"></div>\n                                    <div class=\"dot\"></div>\n                                </div>\n                            </button>\n\n                            <!-- 弹出的操作菜单 -->\n                            <div class=\"moment-actions-popup\" id=\"moment-actions-" + _0xbb0bbc.id + "\">\n                                <button class=\"moment-action-btn popup-like-btn\" onclick=\"toggleMomentLike('" + _0xbb0bbc.id + "')\">\n                                    <i class=\"far fa-heart\"></i>\n                                    <span>赞</span>\n                                </button>\n                                <div class=\"popup-divider\"></div>\n                                <button class=\"moment-action-btn popup-comment-btn\" onclick=\"showMomentComments('" + _0xbb0bbc.id + "')\">\n                                    <i class=\"far fa-comment\"></i>\n                                    <span>评论</span>\n                                </button>\n                            </div>\n                        </div>\n                    </div>\n                    <div class=\"moment-footer\" style=\"display: none;\">\n                    </div>\n                </div>\n            ", addLongPressListener(_0x536f8d, _0xbb0bbc.id), (async () => {
+  return _0x536f8d.innerHTML = "\n                <div class=\"moment-avatar\">\n                    " + (_0x9361a ? "<img src=\"" + _0x9361a + "\" alt=\"头像\" style=\"width: 100%; height: 100%; object-fit: cover; border-radius: 8px;\" onerror=\"this.style.display='none'; this.parentElement.innerHTML='<div style=\\'width: 40px; height: 40px; background-color: #ddd; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 14px;\\'>" + (_0xbb0bbc.nickname ? _0xbb0bbc.nickname.charAt(0) : "?") + "</div>'\">" : "<div style=\"width: 40px; height: 40px; background-color: #ddd; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; font-size: 14px;\">" + (_0xbb0bbc.nickname ? _0xbb0bbc.nickname.charAt(0) : "?") + "</div>") + "\n                </div>\n                <div class=\"moment-content\">\n                    <div class=\"moment-username\">\n                        " + escapeHtml(_0xbb0bbc.nickname) + "\n                    </div>\n                    <div class=\"moment-text\">" + formatMomentText(_0xbb0bbc.text) + "</div>\n                    " + _0x337998 + "\n                    " + (_0xbb0bbc.mentions && _0xbb0bbc.mentions.length > 0 ? createMomentMentionsDisplay(_0xbb0bbc.mentions) : "") + "\n                    <div class=\"moment-time-actions\" style=\"margin-top: 0;\">\n                        <div class=\"moment-time-location\" style=\"display: flex; align-items: center; gap: 4px;\">\n                            <div class=\"moment-time\">" + escapeHtml(_0xbb0bbc.time) + "</div>\n                            " + (_0xbb0bbc.location ? "<div class=\"moment-location\"><i class=\"fas fa-map-marker-alt\"></i> " + escapeHtml(_0xbb0bbc.location) + "</div>" : "") + "\n                            " + (_0xbb0bbc.authorId === "user" ? createVisibilityIndicator(_0xbb0bbc.visibility, _0xbb0bbc.visibleGroups) : "") + "\n                        </div>\n                        <div class=\"moment-actions\">\n                            <!-- 三点按钮 -->\n                            <button class=\"moment-more-btn\" onclick=\"toggleMomentActions('" + _0xbb0bbc.id + "')\">\n                                <div class=\"moment-more-dots\">\n                                    <div class=\"dot\"></div>\n                                    <div class=\"dot\"></div>\n                                </div>\n                            </button>\n\n                            <!-- 弹出的操作菜单 -->\n                            <div class=\"moment-actions-popup\" id=\"moment-actions-" + _0xbb0bbc.id + "\">\n                                <button class=\"moment-action-btn popup-like-btn\" onclick=\"toggleMomentLike('" + _0xbb0bbc.id + "')\">\n                                    <i class=\"far fa-heart\"></i>\n                                    <span>赞</span>\n                                </button>\n                                <div class=\"popup-divider\"></div>\n                                <button class=\"moment-action-btn popup-comment-btn\" onclick=\"showMomentComments('" + _0xbb0bbc.id + "')\">\n                                    <i class=\"far fa-comment\"></i>\n                                    <span>评论</span>\n                                </button>\n                            </div>\n                        </div>\n                    </div>\n                    <div class=\"moment-footer\" style=\"display: none;\">\n                    </div>\n                </div>\n            ", addLongPressListener(_0x536f8d, _0xbb0bbc.id), (async () => {
     try {
       const _0x38ffc5 = await db.momentLikes.where("[momentId+authorId]").equals([_0xbb0bbc.id, "user"]).first();
       if (_0x38ffc5) {
@@ -22890,7 +22597,7 @@ function displayCommentUnderMoment(_0x30528b, _0x2dc54e) {
   _0x4ac65c.className = "comment-item moment-comment", _0x4ac65c.setAttribute("data-timestamp", _0x2dc54e.timestamp || Date.now()), _0x4ac65c.style.cssText = "\n                display: flex;\n                gap: 8px;\n                margin-bottom: 8px;\n                align-items: flex-start;\n            ";
   let _0x9f2fe9 = _0x2dc54e.text,
     _0x107e10 = _0x2dc54e.nickname + "：";
-  _0x2dc54e.replyTo && (_0x107e10 = _0x2dc54e.nickname, _0x9f2fe9 = "回复<span style=\"margin: 0 2px; color: #576b95; font-weight: 600;\">" + _0x2dc54e.replyTo + "</span>: " + _0x2dc54e.text), _0x4ac65c.setAttribute("data-comment-id", _0x2dc54e.id), _0x4ac65c.innerHTML = "\n                <img src=\"" + _0x2dc54e.avatar + "\" style=\"width: 24px; height: 24px; border-radius: 50%; object-fit: cover;\">\n                <div style=\"flex: 1; line-height: 1.4; cursor: pointer;\" onclick=\"showCommentActionModal('" + _0x30528b + "', '" + _0x2dc54e.nickname + "', " + _0x2dc54e.id + ", '" + _0x2dc54e.authorId + "')\">\n                    <span style=\"color: #576b95; font-weight: 600;\">" + _0x107e10 + "</span><span class=\"comment-text-content\">" + _0x9f2fe9 + "</span>\n                    <div class=\"comment-time\">" + _0x2dc54e.time + "</div>\n                </div>\n            ", _0x22915f.appendChild(_0x4ac65c);
+  _0x2dc54e.replyTo && (_0x107e10 = _0x2dc54e.nickname, _0x9f2fe9 = "回复<span style=\"margin: 0 2px; color: #576b95; font-weight: 600;\">" + _0x2dc54e.replyTo + "</span>: " + _0x2dc54e.text), _0x4ac65c.setAttribute("data-comment-id", _0x2dc54e.id), _0x4ac65c.innerHTML = "\n                <img src=\"" + _0x2dc54e.avatar + "\" style=\"width: 24px; height: 24px; border-radius: 50%; object-fit: cover;\">\n                <div style=\"flex: 1; line-height: 1.4; cursor: pointer;\" onclick=\"showCommentActionModal('" + _0x30528b + "', '" + escapeHtml(_0x2dc54e.nickname) + "', " + _0x2dc54e.id + ", '" + _0x2dc54e.authorId + "')\">\n                    <span style=\"color: #576b95; font-weight: 600;\">" + _0x107e10 + "</span><span class=\"comment-text-content\">" + _0x9f2fe9 + "</span>\n                    <div class=\"comment-time\">" + escapeHtml(_0x2dc54e.time) + "</div>\n                </div>\n            ", _0x22915f.appendChild(_0x4ac65c);
 }
 function showCommentActionModal(_0x2d5e73, _0x3cefae, _0x296fc8, _0x51f926) {
   let _0x2fff09 = document.getElementById("comment-action-modal");
@@ -24369,22 +24076,24 @@ function changeUsername(_0x43b0bf) {
     _0x2dd33c.textContent = _0x26745b.trim(), saveMomentsImage("username", _0x26745b.trim()), showToast("昵称已更新！", "success");
   }
 }
-function compressImage(_0x5ac7a5, _0x164591 = 800, _0x4cb662 = 0.8) {
-  return new Promise(_0x37d6f8 => {
-    const _0x4754e5 = document.createElement("canvas"),
-      _0x6fdd74 = _0x4754e5.getContext("2d"),
-      _0x528156 = new Image();
-    _0x528156.onload = function () {
-      let {
-        width: _0x1ffd44,
-        height: _0x43e8bc
-      } = _0x528156;
-      _0x1ffd44 > _0x164591 && (_0x43e8bc = _0x43e8bc * _0x164591 / _0x1ffd44, _0x1ffd44 = _0x164591);
-      _0x4754e5.width = _0x1ffd44, _0x4754e5.height = _0x43e8bc, _0x6fdd74.drawImage(_0x528156, 0, 0, _0x1ffd44, _0x43e8bc);
-      const _0x1212ff = _0x4754e5.toDataURL("image/jpeg", _0x4cb662);
-      _0x37d6f8(_0x1212ff);
-    }, typeof _0x5ac7a5 === "string" ? _0x528156.src = _0x5ac7a5 : _0x528156.src = URL.createObjectURL(_0x5ac7a5);
-  });
+async function compressImage(file, maxWidth = 800, quality = 0.8) {
+  const image = new Image();
+  const url = typeof file === "string" ? file : URL.createObjectURL(file);
+  try {
+    image.src = url;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.min(maxWidth, image.naturalWidth);
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * canvas.width / image.naturalWidth));
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("此设备无法处理图片");
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const data = canvas.toDataURL("image/jpeg", quality);
+    if (!data.startsWith("data:image/")) throw new Error("图片过大，请选择较小的文件");
+    return data;
+  } finally {
+    if (typeof file !== "string") URL.revokeObjectURL(url);
+  }
 }
 async function saveMomentsImage(_0x14b1a2, _0x326705) {
   let _0x16c855 = _0x326705;
@@ -24603,11 +24312,11 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
     if (_0x4fd6d2.type === "voice_message") _0x32567a = "";else {
       if (_0x4fd6d2.type === "user_photo") {
         const _0x34c6db = _0x4fd6d2.photoDescription || _0x4fd6d2.content || "角色发送的照片";
-        _0x32567a = "\n                        <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + _0x34c6db.replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\">\n                            <div class=\"dreamy-photo\">\n                                <div class=\"photo-misty-bg\"></div>\n                                <div class=\"photo-badge\">\n                                    <i class=\"fas fa-image\"></i>\n                                </div>\n                                <div class=\"sparkle-container\">\n                                    <div class=\"sparkle sparkle-1\">✨</div>\n                                    <div class=\"sparkle sparkle-2\">⭐</div>\n                                    <div class=\"sparkle sparkle-3\">✨</div>\n                                    <div class=\"sparkle sparkle-4\">⭐</div>\n                                    <div class=\"sparkle sparkle-5\">💫</div>\n                                </div>\n                                <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                    <div class=\"photo-description\">" + _0x34c6db + "</div>\n                                </div>\n                            </div>\n                        </div>\n                    ";
+        _0x32567a = "\n                        <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\">\n                            <div class=\"dreamy-photo\">\n                                <div class=\"photo-misty-bg\"></div>\n                                <div class=\"photo-badge\">\n                                    <i class=\"fas fa-image\"></i>\n                                </div>\n                                <div class=\"sparkle-container\">\n                                    <div class=\"sparkle sparkle-1\">✨</div>\n                                    <div class=\"sparkle sparkle-2\">⭐</div>\n                                    <div class=\"sparkle sparkle-3\">✨</div>\n                                    <div class=\"sparkle sparkle-4\">⭐</div>\n                                    <div class=\"sparkle sparkle-5\">💫</div>\n                                </div>\n                                <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                    <div class=\"photo-description\">" + escapeHtml(_0x34c6db) + "</div>\n                                </div>\n                            </div>\n                        </div>\n                    ";
       } else {
         if (_0x4fd6d2.type === "ai_image") {
           const _0x311eb1 = _0x4fd6d2.imageDescription || _0x4fd6d2.content || "AI描述的图片";
-          _0x32567a = "\n                        <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this, '" + _0x311eb1.replace(/'/g, "\\'").replace(/"/g, "&quot;") + "')\">\n                            <div class=\"dreamy-photo\">\n                                <div class=\"photo-misty-bg\"></div>\n                                <div class=\"photo-badge\">\n                                    <i class=\"fas fa-image\"></i>\n                                </div>\n                                <div class=\"sparkle-container\">\n                                    <div class=\"sparkle sparkle-1\">✨</div>\n                                    <div class=\"sparkle sparkle-2\">⭐</div>\n                                    <div class=\"sparkle sparkle-3\">✨</div>\n                                    <div class=\"sparkle sparkle-4\">⭐</div>\n                                    <div class=\"sparkle sparkle-5\">💫</div>\n                                </div>\n                                <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                    <div class=\"photo-description\">" + _0x311eb1 + "</div>\n                                </div>\n                            </div>\n                        </div>\n                    ";
+          _0x32567a = "\n                        <div class=\"dreamy-photo-container\" onclick=\"togglePhotoText(this)\">\n                            <div class=\"dreamy-photo\">\n                                <div class=\"photo-misty-bg\"></div>\n                                <div class=\"photo-badge\">\n                                    <i class=\"fas fa-image\"></i>\n                                </div>\n                                <div class=\"sparkle-container\">\n                                    <div class=\"sparkle sparkle-1\">✨</div>\n                                    <div class=\"sparkle sparkle-2\">⭐</div>\n                                    <div class=\"sparkle sparkle-3\">✨</div>\n                                    <div class=\"sparkle sparkle-4\">⭐</div>\n                                    <div class=\"sparkle sparkle-5\">💫</div>\n                                </div>\n                                <div class=\"photo-text-overlay\" style=\"display: none;\">\n                                    <div class=\"photo-description\">" + escapeHtml(_0x311eb1) + "</div>\n                                </div>\n                            </div>\n                        </div>\n                    ";
         } else {
           if (_0x4fd6d2.type === "location") {
             const _0x40cacf = _0x4fd6d2.locationName || _0x4fd6d2.name || "未知位置";
@@ -24623,7 +24332,7 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
               if (_0x4fd6d2.status === "accepted") _0x344b13 = "<div class=\"transfer-status\">" + (_0x5caca7 ? "对方已收款" : "已收款") + "</div>", _0x5a41d8 = "accepted";else {
                 if (_0x4fd6d2.status === "rejected") _0x344b13 = "<div class=\"transfer-status\">" + (_0x5caca7 ? "对方已退回" : "已退回") + "</div>", _0x5a41d8 = "rejected";else !_0x5caca7 && (_0xa3ad7 = "onclick=\"showTransferConfirmDialog(" + JSON.stringify(_0x4fd6d2).replace(/"/g, "&quot;") + ")\"");
               }
-              _0x32567a = "\n                        <div class=\"transfer-message-container received\">\n                            <div class=\"transfer-card " + _0x5a41d8 + "\" data-transfer-id=\"" + _0x4fd6d2.timestamp + "\" " + _0xa3ad7 + ">\n                                <div class=\"transfer-title\">" + _0x1023ea + " " + _0x510f6a + "</div>\n                                <div class=\"transfer-amount\">¥ " + Number(_0x4fd6d2.amount).toFixed(2) + "</div>\n                                <div class=\"transfer-note\">" + (_0x4fd6d2.note || "转账") + "</div>\n                                " + _0x344b13 + "\n                            </div>\n                        </div>\n                    ";
+              _0x32567a = "\n                        <div class=\"transfer-message-container received\">\n                            <div class=\"transfer-card " + _0x5a41d8 + "\" data-transfer-id=\"" + _0x4fd6d2.timestamp + "\" " + _0xa3ad7 + ">\n                                <div class=\"transfer-title\">" + _0x1023ea + " " + _0x510f6a + "</div>\n                                <div class=\"transfer-amount\">¥ " + Number(_0x4fd6d2.amount).toFixed(2) + "</div>\n                                <div class=\"transfer-note\">" + escapeHtml(_0x4fd6d2.note || "转账") + "</div>\n                                " + _0x344b13 + "\n                            </div>\n                        </div>\n                    ";
             } else {
               if (_0x4fd6d2.type === "friend_request") {
                 let _0x2bcb19;
@@ -24632,7 +24341,7 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
                     _0x3d2faa = _0x4fd6d2.friendRequestAccepted ? "accepted" : "rejected";
                   _0x2bcb19 = "<div class=\"friend-request-result " + _0x3d2faa + "\">" + _0x8050fe + "</div>";
                 } else _0x2bcb19 = "\n                            <button class=\"friend-request-btn accept\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', true, '" + _0x4fd6d2.id + "')\">同意</button>\n                            <button class=\"friend-request-btn reject\" onclick=\"handleAIFriendRequest('" + currentChatCharacter?.["id"] + "', false, '" + _0x4fd6d2.id + "')\">拒绝</button>\n                        ";
-                _0x32567a = "\n                        <div class=\"friend-request-container\">\n                            <div class=\"friend-request-card\">\n                                <div class=\"friend-request-title\">好友申请</div>\n                                <div class=\"friend-request-message-section\">\n                                    <div class=\"friend-request-message-label\">对方留言</div>\n                                    <div class=\"friend-request-message-content\">" + (_0x4fd6d2.message || "想和你重新做朋友") + "</div>\n                                </div>\n                                <div class=\"friend-request-actions\">\n                                    " + _0x2bcb19 + "\n                                </div>\n                            </div>\n                        </div>\n                    ";
+                _0x32567a = "\n                        <div class=\"friend-request-container\">\n                            <div class=\"friend-request-card\">\n                                <div class=\"friend-request-title\">好友申请</div>\n                                <div class=\"friend-request-message-section\">\n                                    <div class=\"friend-request-message-label\">对方留言</div>\n                                    <div class=\"friend-request-message-content\">" + escapeHtml(_0x4fd6d2.message || "想和你重新做朋友") + "</div>\n                                </div>\n                                <div class=\"friend-request-actions\">\n                                    " + _0x2bcb19 + "\n                                </div>\n                            </div>\n                        </div>\n                    ";
               } else {
                 if (_0x4fd6d2.type === "payment_request") _0x32567a = "<div class=\"message-bubble\">" + (_0x4fd6d2.content || "代付请求") + "</div>";else {
                   if (_0x4fd6d2.type === "order_confirmation") _0x32567a = generateAIOrderConfirmationContent(_0x4fd6d2);else {
@@ -24650,7 +24359,7 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
                         } else _0x2efb10 = String(_0x4fd6d2.content || "");
                       }
                     }
-                    _0x188889 === "offline" && (_0x2efb10 = processOfflineContent(_0x2efb10)), _0x2efb10 = processMentions(_0x2efb10), _0x4fd6d2.replyTo ? _0x32567a = generateReplyHTML(_0x4fd6d2.replyTo) + _0x2efb10 : _0x32567a = _0x2efb10;
+                    _0x2efb10 = processMentions(_0x2efb10, _0x188889 === "offline"), _0x4fd6d2.replyTo ? _0x32567a = generateReplyHTML(_0x4fd6d2.replyTo) + _0x2efb10 : _0x32567a = _0x2efb10;
                   }
                 }
               }
@@ -24686,7 +24395,7 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
       const _0x42623d = _0x4fd6d2.content.replace(/\([^)]*\)\s*/g, "").trim(),
         _0x2e9b62 = _0x4fd6d2.duration || Math.max(1, Math.ceil(_0x42623d.length / 8)),
         _0x2d1ee1 = _0x2e9b62 < 60 ? "0:" + String(_0x2e9b62).padStart(2, "0") + "''" : Math.floor(_0x2e9b62 / 60) + ":" + String(_0x2e9b62 % 60).padStart(2, "0") + "''",
-        _0x40b89c = "\n                        <div class=\"voice-message-container received\">\n                            <div class=\"message-bubble\" style=\"background-color: " + _0x340724 + "; color: " + _0x46f225 + "; position: relative; padding: " + _0x4f57d5 + "px;\">\n                                <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x42623d + "\">\n                                    <div class=\"voice-wave\">\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                    </div>\n                                    <div class=\"voice-duration\">" + _0x2d1ee1 + "</div>\n\n                                </div>\n                                " + (_0x5841b6 && _0x3fd655 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                                " + (_0x5841b6 && _0x3fd655 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                            </div>\n                            <div class=\"voice-text-content\">" + _0x42623d + "</div>\n                        </div>\n                    ";
+        _0x40b89c = "\n                        <div class=\"voice-message-container received\">\n                            <div class=\"message-bubble\" style=\"background-color: " + _0x340724 + "; color: " + _0x46f225 + "; position: relative; padding: " + _0x4f57d5 + "px;\">\n                                <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x42623d) + "\">\n                                    <div class=\"voice-wave\">\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                    </div>\n                                    <div class=\"voice-duration\">" + _0x2d1ee1 + "</div>\n\n                                </div>\n                                " + (_0x5841b6 && _0x3fd655 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                                " + (_0x5841b6 && _0x3fd655 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                            </div>\n                            <div class=\"voice-text-content\">" + escapeHtml(_0x42623d) + "</div>\n                        </div>\n                    ";
       if (_0x47b853 && _0x1731c4 && _0x1efb86 !== "群成员") {
         const _0x439846 = "<div class=\"sender-name\">" + _0x1efb86 + "</div>";
         _0x2f516e.innerHTML = _0x594f86 + ("<div class=\"bubble-wrapper\">" + _0x439846 + _0x40b89c + "</div>");
@@ -24722,9 +24431,9 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
             }
           }
           let _0x2693fe = "💕 你发起的转账";
-          _0x4fd6d2.recipientName && (_0x2693fe = "💕 转账给 " + _0x4fd6d2.recipientName), _0x1d2bc6 = "\n                        <div class=\"transfer-message-container sent\">\n                            <div class=\"transfer-card " + _0x466f04 + "\" data-transfer-id=\"" + _0x4fd6d2.timestamp + "\">\n                                <div class=\"transfer-title\">" + _0x2693fe + "</div>\n                                <div class=\"transfer-amount\">¥ " + Number(_0x4fd6d2.amount).toFixed(2) + "</div>\n                                <div class=\"transfer-note\">" + (_0x4fd6d2.note || "转账") + "</div>\n                                " + _0x1859b8 + "\n                            </div>\n                        </div>\n                    ";
+          _0x4fd6d2.recipientName && (_0x2693fe = "💕 转账给 " + _0x4fd6d2.recipientName), _0x1d2bc6 = "\n                        <div class=\"transfer-message-container sent\">\n                            <div class=\"transfer-card " + _0x466f04 + "\" data-transfer-id=\"" + _0x4fd6d2.timestamp + "\">\n                                <div class=\"transfer-title\">" + _0x2693fe + "</div>\n                                <div class=\"transfer-amount\">¥ " + Number(_0x4fd6d2.amount).toFixed(2) + "</div>\n                                <div class=\"transfer-note\">" + escapeHtml(_0x4fd6d2.note || "转账") + "</div>\n                                " + _0x1859b8 + "\n                            </div>\n                        </div>\n                    ";
         } else {
-          if (_0x4fd6d2.type === "friend_request") _0x1d2bc6 = "\n                        <div class=\"friend-request-container\">\n                            <div class=\"friend-request-card\">\n                                <div class=\"friend-request-title\">好友申请</div>\n                                <div class=\"friend-request-message\">" + (_0x4fd6d2.message || "想和你重新做朋友") + "</div>\n                                <div class=\"friend-request-status\">已发送</div>\n                            </div>\n                        </div>\n                    ";else {
+          if (_0x4fd6d2.type === "friend_request") _0x1d2bc6 = "\n                        <div class=\"friend-request-container\">\n                            <div class=\"friend-request-card\">\n                                <div class=\"friend-request-title\">好友申请</div>\n                                <div class=\"friend-request-message\">" + escapeHtml(_0x4fd6d2.message || "想和你重新做朋友") + "</div>\n                                <div class=\"friend-request-status\">已发送</div>\n                            </div>\n                        </div>\n                    ";else {
             if (_0x4fd6d2.type === "order_confirmation") _0x1d2bc6 = _0x4fd6d2.content;else {
               let _0x2efa7b = "",
                 _0x3eb818 = "";
@@ -24753,7 +24462,7 @@ function addMessageWithAnimation(_0x4fd6d2, _0x138394) {
     }));
     _0x2f516e.innerHTML = _0x1d2bc6 + _0x25cb1b;
     if (_0x4fd6d2.type === "voice") {
-      const _0x572b01 = "\n                        <div class=\"voice-message-container sent\">\n                            <div class=\"message-bubble\" style=\"background-color: " + _0x5a5346 + "; color: " + _0x5abf40 + "; position: relative; padding: " + _0x2ebcc7 + "px;\">\n                                <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + _0x4fd6d2.content + "\">\n                                    <div class=\"voice-wave\">\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                    </div>\n                                    <div class=\"voice-duration\">" + (_0x4fd6d2.duration || Math.max(1, Math.ceil(_0x4fd6d2.content.length / 8))) + "\"</div>\n\n                                </div>\n                                " + (_0x5841b6 && _0x3fd655 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                                " + (_0x5841b6 && _0x3fd655 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                            </div>\n                            <div class=\"voice-text-content\">" + _0x4fd6d2.content + "</div>\n                        </div>\n                    ";
+      const _0x572b01 = "\n                        <div class=\"voice-message-container sent\">\n                            <div class=\"message-bubble\" style=\"background-color: " + _0x5a5346 + "; color: " + _0x5abf40 + "; position: relative; padding: " + _0x2ebcc7 + "px;\">\n                                <div class=\"voice-message\" onclick=\"toggleVoiceText(this)\" data-text=\"" + escapeHtml(_0x4fd6d2.content) + "\">\n                                    <div class=\"voice-wave\">\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                        <div class=\"wave-bar\"></div>\n                                    </div>\n                                    <div class=\"voice-duration\">" + (_0x4fd6d2.duration || Math.max(1, Math.ceil(_0x4fd6d2.content.length / 8))) + "\"</div>\n\n                                </div>\n                                " + (_0x5841b6 && _0x3fd655 === "bubble" ? "<div class=\"timestamp timestamp-bubble\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                                " + (_0x5841b6 && _0x3fd655 === "inside" ? "<div class=\"timestamp timestamp-inside\">" + formatTimeOnly(_0x4fd6d2.timestamp) + "</div>" : "") + "\n                            </div>\n                            <div class=\"voice-text-content\">" + escapeHtml(_0x4fd6d2.content) + "</div>\n                        </div>\n                    ";
       _0x2f516e.innerHTML = _0x572b01 + _0x25cb1b;
     }
     if (_0x4fd6d2.type === "location") {
@@ -26652,351 +26361,29 @@ window.debugTools = {
 
 async function exportAllData() {
   try {
-    const _0x40ef86 = /^((?!chrome|android).)*safari/i.test(navigator.userAgent),
-      _0x1e6224 = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
-    _0x40ef86 && _0x1e6224 ? showToast("检测到Safari移动版，使用优化模式...", "info") : showToast("正在导出数据...", "info");
-    let _0x14539a = null;
-    "memory" in performance && (_0x14539a = performance.memory, void 0);
-    showToast("正在分析数据大小...", "info");
-    const _0x3495f5 = {
-      "version": "6.1",
-      "exportTime": new Date().toISOString()
-    };
-    try {
-      const _0xe03972 = await db.chatMessages.count(),
-        _0x4b7d6b = await db.groupChatMessages.count(),
-        _0x493658 = _0xe03972 + _0x4b7d6b;
-      let _0x381880 = false,
-        _0x5807d2 = "";
-      if (_0x493658 > 50000) _0x381880 = true, _0x5807d2 = "检测到超大量消息数据 (" + _0x493658 + " 条)\n\n完整导出可能导致浏览器崩溃！";else {
-        if (_0x493658 > 20000) _0x381880 = true, _0x5807d2 = "检测到大量消息数据 (" + _0x493658 + " 条)\n\n为避免导出失败，强烈建议使用轻量级导出。";else _0x493658 > 10000 && (_0x5807d2 = "检测到较多消息数据 (" + _0x493658 + " 条)\n\n建议使用轻量级导出以提高成功率。");
-      }
-      if (_0x5807d2) {
-        const _0x410302 = confirm(_0x5807d2 + "\n\n" + "轻量级导出包含：角色、消息、记忆系统、世界书、论坛等核心数据\n" + "不包含：动态、表情包、音乐等扩展数据\n\n" + "点击\"确定\"使用轻量级导出（推荐）\n" + ("点击\"取消\"继续完整导出" + (_0x381880 ? "（风险很高，可能导致浏览器崩溃）" : "（可能失败）")));
-        if (_0x410302) {
-          await exportLightweightData();
-          return;
-        }
-      }
-    } catch (_0x19cea2) {}
-    const _0x500af7 = [{
-      "name": "characters",
-      "label": "角色"
-    }, {
-      "name": "chatSettings",
-      "label": "聊天设置"
-    }, {
-      "name": "contacts",
-      "label": "联系人"
-    }, {
-      "name": "personas",
-      "label": "用户面具"
-    }, {
-      "name": "characterGroups",
-      "label": "角色分组"
-    }, {
-      "name": "groupChats",
-      "label": "群聊"
-    }, {
-      "name": "worldbooks",
-      "label": "世界书"
-    }, {
-      "name": "globalSettings",
-      "label": "全局设置"
-    }, {
-      "name": "wallpapers",
-      "label": "壁纸"
-    }, {
-      "name": "appIcons",
-      "label": "应用图标"
-    }, {
-      "name": "anniversaries",
-      "label": "纪念日"
-    }, {
-      "name": "appointments",
-      "label": "约定"
-    }, {
-      "name": "diarySettings",
-      "label": "日记设置"
-    }, {
-      "name": "bubbleStylePresets",
-      "label": "CSS气泡预设"
-    }, {
-      "name": "momentsSettings",
-      "label": "动态设置"
-    }, {
-      "name": "globalThemes",
-      "label": "全局主题"
-    }, {
-      "name": "chatThemes",
-      "label": "聊天主题"
-    }, {
-      "name": "themeSettings",
-      "label": "主题设置"
-    }, {
-      "name": "deviceTTSSettings",
-      "label": "Device TTS设置"
-    }, {
-      "name": "characterTTSVoices",
-      "label": "角色TTS语音"
-    }, {
-      "name": "locationSettings",
-      "label": "城市地点设置"
-    }, {
-      "name": "chatColorSettingsV3",
-      "label": "顶栏颜色设置"
-    }, {
-      "name": "worldbookEntries",
-      "label": "世界书条目"
-    }, {
-      "name": "customEmojis",
-      "label": "自定义表情"
-    }, {
-      "name": "recentEmojis",
-      "label": "最近表情"
-    }, {
-      "name": "groupChatMembers",
-      "label": "群聊成员"
-    }, {
-      "name": "moments",
-      "label": "动态"
-    }, {
-      "name": "momentLikes",
-      "label": "动态点赞"
-    }, {
-      "name": "momentComments",
-      "label": "动态评论"
-    }, {
-      "name": "characterDiaries",
-      "label": "角色日记"
-    }, {
-      "name": "innerThoughts",
-      "label": "心声"
-    }, {
-      "name": "forums",
-      "label": "论坛"
-    }, {
-      "name": "forumPosts",
-      "label": "论坛帖子"
-    }, {
-      "name": "forumReplies",
-      "label": "论坛回复"
-    }, {
-      "name": "forumFavorites",
-      "label": "论坛收藏"
-    }, {
-      "name": "replyLikes",
-      "label": "回复点赞"
-    }, {
-      "name": "forumPostImages",
-      "label": "论坛图片"
-    }, {
-      "name": "forumMountedWorldbooks",
-      "label": "论坛世界书"
-    }, {
-      "name": "workingMemory",
-      "label": "工作记忆"
-    }, {
-      "name": "episodicMemory",
-      "label": "情节记忆"
-    }, {
-      "name": "episodicMemories",
-      "label": "情景记忆"
-    }, {
-      "name": "memorySummaries",
-      "label": "记忆总结"
-    }, {
-      "name": "memoryEvents",
-      "label": "记忆事件"
-    }, {
-      "name": "coreMemory",
-      "label": "核心记忆"
-    }, {
-      "name": "coreMemories",
-      "label": "核心记忆库"
-    }, {
-      "name": "crossAppTimeline",
-      "label": "时间线"
-    }, {
-      "name": "blacklist",
-      "label": "拉黑列表"
-    }, {
-      "name": "blockedCharacters",
-      "label": "被拉黑角色"
-    }, {
-      "name": "friendRequests",
-      "label": "好友申请"
-    }, {
-      "name": "characterStatus",
-      "label": "角色状态"
-    }, {
-      "name": "offlineHistoryRecords",
-      "label": "线下记录"
-    }, {
-      "name": "offlineUISettings",
-      "label": "线下界面设置"
-    }, {
-      "name": "offlinePresets",
-      "label": "线下预设"
-    }, {
-      "name": "musicPlaylist",
-      "label": "音乐播放列表"
-    }, {
-      "name": "musicCovers",
-      "label": "音乐封面"
-    }, {
-      "name": "favoriteMessages",
-      "label": "我的收藏"
-    }, {
-      "name": "walletBalance",
-      "label": "钱包余额"
-    }, {
-      "name": "walletTransactions",
-      "label": "钱包交易记录"
-    }, {
-      "name": "smsContacts",
-      "label": "短信联系人"
-    }, {
-      "name": "smsMessages",
-      "label": "短信消息"
-    }, {
-      "name": "chatStreakFlames",
-      "label": "聊天火苗"
-    }, {
-      "name": "companionSettings",
-      "label": "陪伴设置"
-    }, {
-      "name": "companionDailyStats",
-      "label": "陪伴每日统计"
-    }, {
-      "name": "companionRecords",
-      "label": "陪伴记录"
-    }, {
-      "name": "chatMessages",
-      "label": "聊天消息"
-    }, {
-      "name": "groupChatMessages",
-      "label": "群聊消息"
-    }];
-    let _0x45b8ad = 0;
-    const _0x21d1bf = _0x500af7.length;
-    for (const _0x557106 of _0x500af7) {
-      try {
-        showToast("正在加载 " + _0x557106.label + "... (" + (_0x45b8ad + 1) + "/" + _0x21d1bf + ")", "info");
-        if (db[_0x557106.name]) {
-          let _0x5a6884 = await db[_0x557106.name].toArray();
-          _0x557106.name === "customEmojis" ? (_0x5a6884 = _0x5a6884.filter(_0x2923e3 => _0x2923e3.isPersonal !== false), void 0) : void 0, _0x3495f5[_0x557106.name] = _0x5a6884;
-        } else _0x3495f5[_0x557106.name] = [];
-        _0x45b8ad++, _0x45b8ad % 5 === 0 && (await new Promise(_0x4ed546 => setTimeout(_0x4ed546, 100)));
-      } catch (_0x15cc9f) {
-        _0x3495f5[_0x557106.name] = [];
-      }
-    }
-    await exportMiragePhotos(_0x3495f5.chatMessages);
-    showToast("正在生成导出文件...", "info");
-    const _0x1c69d9 = [];
-    if (_0x3495f5.characters?.["length"]) _0x1c69d9.push("角色: " + _0x3495f5.characters.length + "个");
-    if (_0x3495f5.chatMessages?.["length"]) _0x1c69d9.push("消息: " + _0x3495f5.chatMessages.length + "条");
-    if (_0x3495f5.personas?.["length"]) _0x1c69d9.push("面具: " + _0x3495f5.personas.length + "个");
-    if (_0x3495f5.contacts?.["length"]) _0x1c69d9.push("联系人: " + _0x3495f5.contacts.length + "个");
-    if (_0x3495f5.customEmojis?.["length"]) _0x1c69d9.push("表情: " + _0x3495f5.customEmojis.length + "个");
-    if (_0x3495f5.recentEmojis?.["length"]) _0x1c69d9.push("最近表情: " + _0x3495f5.recentEmojis.length + "个");
-    if (_0x3495f5.worldbooks?.["length"]) _0x1c69d9.push("世界书: " + _0x3495f5.worldbooks.length + "个");
-    if (_0x3495f5.worldbookEntries?.["length"]) _0x1c69d9.push("世界书条目: " + _0x3495f5.worldbookEntries.length + "条");
-    if (_0x3495f5.groupChats?.["length"]) {
-      _0x1c69d9.push("群聊: " + _0x3495f5.groupChats.length + "个");
-      let _0x4252c2 = 0;
-      if (_0x3495f5.chatMessages?.["length"] && _0x3495f5.groupChats?.["length"]) {
-        const _0x1bc552 = _0x3495f5.groupChats.map(_0x47e396 => _0x47e396.id);
-        _0x4252c2 = _0x3495f5.chatMessages.filter(_0x43553a => _0x1bc552.includes(_0x43553a.characterId)).length;
-      }
-      _0x4252c2 > 0 && _0x1c69d9.push("群聊消息: " + _0x4252c2 + "条");
-      let _0x590ba6 = 0;
-      _0x3495f5.groupChats?.["length"] && _0x3495f5.groupChats.forEach(_0x47bfc7 => {
-        _0x47bfc7.members && Array.isArray(_0x47bfc7.members) && (_0x590ba6 += _0x47bfc7.members.length);
-      }), _0x590ba6 > 0 && _0x1c69d9.push("群聊成员: " + _0x590ba6 + "个");
-    }
-    if (_0x3495f5.moments?.["length"]) _0x1c69d9.push("动态: " + _0x3495f5.moments.length + "条");
-    if (_0x3495f5.momentComments?.["length"]) _0x1c69d9.push("动态评论: " + _0x3495f5.momentComments.length + "条");
-    if (_0x3495f5.workingMemory?.["length"]) _0x1c69d9.push("工作记忆: " + _0x3495f5.workingMemory.length + "条");
-    if (_0x3495f5.episodicMemory?.["length"]) _0x1c69d9.push("情节记忆: " + _0x3495f5.episodicMemory.length + "条");
-    if (_0x3495f5.episodicMemories?.["length"]) _0x1c69d9.push("情景记忆: " + _0x3495f5.episodicMemories.length + "条");
-    if (_0x3495f5.memorySummaries?.["length"]) _0x1c69d9.push("记忆总结: " + _0x3495f5.memorySummaries.length + "条");
-    if (_0x3495f5.memoryEvents?.["length"]) _0x1c69d9.push("记忆事件: " + _0x3495f5.memoryEvents.length + "条");
-    if (_0x3495f5.coreMemory?.["length"]) _0x1c69d9.push("核心记忆: " + _0x3495f5.coreMemory.length + "条");
-    if (_0x3495f5.coreMemories?.["length"]) _0x1c69d9.push("核心记忆库: " + _0x3495f5.coreMemories.length + "条");
-    if (_0x3495f5.crossAppTimeline?.["length"]) _0x1c69d9.push("时间线: " + _0x3495f5.crossAppTimeline.length + "条");
-    if (_0x3495f5.blacklist?.["length"]) _0x1c69d9.push("拉黑列表: " + _0x3495f5.blacklist.length + "条");
-    if (_0x3495f5.blockedCharacters?.["length"]) _0x1c69d9.push("被拉黑角色: " + _0x3495f5.blockedCharacters.length + "个");
-    if (_0x3495f5.friendRequests?.["length"]) _0x1c69d9.push("好友申请: " + _0x3495f5.friendRequests.length + "条");
-    if (_0x3495f5.characterStatus?.["length"]) _0x1c69d9.push("角色状态: " + _0x3495f5.characterStatus.length + "条");
-    if (_0x3495f5.characterDiaries?.["length"]) _0x1c69d9.push("角色日记: " + _0x3495f5.characterDiaries.length + "条");
-    if (_0x3495f5.offlineHistoryRecords?.["length"]) _0x1c69d9.push("线下记录: " + _0x3495f5.offlineHistoryRecords.length + "条");
-    if (_0x3495f5.offlinePresets?.["length"]) _0x1c69d9.push("线下预设: " + _0x3495f5.offlinePresets.length + "个");
-    if (_0x3495f5.musicPlaylist?.["length"]) _0x1c69d9.push("音乐: " + _0x3495f5.musicPlaylist.length + "首");
-    if (_0x3495f5.chatSettings?.["length"]) _0x1c69d9.push("聊天设置: " + _0x3495f5.chatSettings.length + "个");
-    if (_0x3495f5.wallpapers?.["length"]) _0x1c69d9.push("壁纸: " + _0x3495f5.wallpapers.length + "个");
-    if (_0x3495f5.anniversaries?.["length"]) _0x1c69d9.push("纪念日: " + _0x3495f5.anniversaries.length + "个");
-    if (_0x3495f5.appointments?.["length"]) _0x1c69d9.push("约定: " + _0x3495f5.appointments.length + "个");
-    if (_0x3495f5.bubbleStylePresets?.["length"]) _0x1c69d9.push("CSS气泡预设: " + _0x3495f5.bubbleStylePresets.length + "个");
-    if (_0x3495f5.momentsSettings?.["length"]) _0x1c69d9.push("动态设置: " + _0x3495f5.momentsSettings.length + "个");
-    if (_0x3495f5.diarySettings?.["length"]) _0x1c69d9.push("日记设置: " + _0x3495f5.diarySettings.length + "个");
-    if (_0x3495f5.innerThoughts?.["length"]) _0x1c69d9.push("心声: " + _0x3495f5.innerThoughts.length + "条");
-    if (_0x3495f5.forums?.["length"]) _0x1c69d9.push("论坛: " + _0x3495f5.forums.length + "个");
-    if (_0x3495f5.forumPosts?.["length"]) _0x1c69d9.push("论坛帖子: " + _0x3495f5.forumPosts.length + "条");
-    if (_0x3495f5.forumReplies?.["length"]) _0x1c69d9.push("论坛回复: " + _0x3495f5.forumReplies.length + "条");
-    if (_0x3495f5.forumFavorites?.["length"]) _0x1c69d9.push("论坛收藏: " + _0x3495f5.forumFavorites.length + "条");
-    if (_0x3495f5.replyLikes?.["length"]) _0x1c69d9.push("回复点赞: " + _0x3495f5.replyLikes.length + "条");
-    if (_0x3495f5.forumPostImages?.["length"]) _0x1c69d9.push("论坛图片: " + _0x3495f5.forumPostImages.length + "张");
-    if (_0x3495f5.forumMountedWorldbooks?.["length"]) _0x1c69d9.push("论坛世界书: " + _0x3495f5.forumMountedWorldbooks.length + "个");
-    if (_0x3495f5.bubbleStylePresets?.["length"]) _0x1c69d9.push("CSS气泡预设: " + _0x3495f5.bubbleStylePresets.length + "个");
-    if (_0x3495f5.momentsSettings?.["length"]) _0x1c69d9.push("动态设置: " + _0x3495f5.momentsSettings.length + "个");
-    if (_0x3495f5.favoriteMessages?.["length"]) _0x1c69d9.push("我的收藏: " + _0x3495f5.favoriteMessages.length + "条");
-    if (_0x3495f5.walletBalance?.["length"]) _0x1c69d9.push("钱包余额: " + _0x3495f5.walletBalance.length + "条");
-    if (_0x3495f5.walletTransactions?.["length"]) _0x1c69d9.push("钱包交易: " + _0x3495f5.walletTransactions.length + "条");
-    if (_0x3495f5.chatStreakFlames?.["length"]) _0x1c69d9.push("聊天火苗: " + _0x3495f5.chatStreakFlames.length + "条");
-    if (_0x3495f5.companionSettings?.["length"]) _0x1c69d9.push("陪伴设置: " + _0x3495f5.companionSettings.length + "个");
-    if (_0x3495f5.companionDailyStats?.["length"]) _0x1c69d9.push("陪伴每日统计: " + _0x3495f5.companionDailyStats.length + "条");
-    if (_0x3495f5.companionRecords?.["length"]) _0x1c69d9.push("陪伴记录: " + _0x3495f5.companionRecords.length + "条");
-    try {
-      showToast("正在序列化数据...", "info");
-      let _0x4bbbdb = 0,
-        _0x416785 = false;
-      const _0x3a19c0 = _0x3495f5.chatMessages?.["length"] || 0,
-        _0x5dd22f = _0x3495f5.groupChatMessages?.["length"] || 0,
-        _0x270c99 = _0x3a19c0 + _0x5dd22f;
-      _0x4bbbdb = _0x270c99 * 200, Object.keys(_0x3495f5).forEach(_0x4dff03 => {
-        _0x4dff03 !== "chatMessages" && _0x4dff03 !== "groupChatMessages" && _0x3495f5[_0x4dff03]?.["length"] && (_0x4bbbdb += _0x3495f5[_0x4dff03].length * 100);
-      }), _0x416785 = _0x4bbbdb > 10 * 1024 * 1024, void 0;
-      let _0xf3dcb0;
-      _0x416785 ? (showToast("数据量较大，使用紧凑格式...", "info"), _0xf3dcb0 = JSON.stringify(_0x3495f5)) : _0xf3dcb0 = JSON.stringify(_0x3495f5, null, 2);
-      showToast("正在创建下载文件...", "info");
-      const _0x3fde07 = 1024 * 1024,
-        _0xadb765 = [];
-      for (let _0x151fe2 = 0; _0x151fe2 < _0xf3dcb0.length; _0x151fe2 += _0x3fde07) {
-        _0xadb765.push(_0xf3dcb0.slice(_0x151fe2, _0x151fe2 + _0x3fde07)), _0xadb765.length % 10 === 0 && (await new Promise(_0x195878 => setTimeout(_0x195878, 10)));
-      }
-      const _0x25240a = new Blob(_0xadb765, {
-          "type": "application/json"
-        }),
-        _0x233b59 = URL.createObjectURL(_0x25240a),
-        _0x1bb409 = document.createElement("a");
-      _0x1bb409.href = _0x233b59, _0x1bb409.download = "完整备份_" + new Date().toISOString().split("T")[0] + ".json", document.body.appendChild(_0x1bb409), _0x1bb409.click(), setTimeout(() => {
-        document.body.removeChild(_0x1bb409), URL.revokeObjectURL(_0x233b59);
-      }, 1000);
-    } catch (_0xadf934) {
-      throw new Error("数据序列化失败: " + _0xadf934.message);
-    }
-    const _0x592d1e = _0x1c69d9.length > 0 ? "\n" + _0x1c69d9.join("\n") : "";
-    showToast("导出成功！" + _0x592d1e, "success");
-  } catch (_0x2b2cc6) {
-    const _0x4931a5 = confirm("完整导出失败: " + _0x2b2cc6.message + "\n\n" + "这可能是因为数据量过大导致的内存不足。\n\n" + "是否尝试轻量级导出？\n" + "（包含核心数据：角色、消息、记忆系统、世界书、论坛等）");
-    if (_0x4931a5) try {
-      await exportLightweightData();
-    } catch (_0x36ab62) {
-      showToast("导出失败，请尝试清理浏览器缓存后重试", "error");
-    } else showToast("导出已取消", "warning");
+    showToast("正在准备完整备份，历史图片会从云端读取。", "info");
+    await chatSave;
+    const backup = { version: "MirageAI-1", exportTime: new Date().toISOString() };
+    const tables = await db.transaction("r", db.tables, async () => {
+      return Promise.all(db.tables.map(async table => [table.name, await table.toArray()]));
+    });
+    for (const [name, rows] of tables) backup[name] = rows;
+    await exportMiragePhotos(backup.chatMessages);
+    downloadPhoneBackup(backup, "完整备份");
+  } catch {
+    showToast("完整导出失败，请检查网络和设备可用空间。也可以使用轻量级导出。", "error");
   }
+}
+function downloadPhoneBackup(data, label) {
+  const link = document.createElement("a");
+  const blob = new Blob([JSON.stringify(data)], { type: "application/json" });
+  link.href = URL.createObjectURL(blob);
+  link.download = `MirageAI-${label}-${new Date().toISOString().slice(0, 10)}.json`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 20000);
+  showToast("备份文件已生成。", "success");
 }
 async function cleanChatMessagesForExport() {
   try {
@@ -27039,7 +26426,7 @@ async function exportLightweightData() {
   {
     showToast("正在进行轻量级导出...", "info");
     const _0x3a8606 = {
-        "version": "6.1-lite",
+        "version": "MirageAI-1",
         "exportTime": new Date().toISOString(),
         "exportType": "lightweight",
         "characters": await db.characters.toArray(),
@@ -27079,27 +26466,8 @@ async function exportLightweightData() {
         "themeSettings": await db.themeSettings.toArray(),
         "diarySettings": await db.diarySettings.toArray()
       },
-      _0x58f15a = JSON.stringify(_0x3a8606, null, 1),
-      _0x21bc6b = new Blob([_0x58f15a], {
-        "type": "application/json"
-      }),
-      _0x4349eb = URL.createObjectURL(_0x21bc6b),
-      _0x1c3c82 = document.createElement("a");
-    _0x1c3c82.href = _0x4349eb, _0x1c3c82.download = "轻量级备份_" + new Date().toISOString().split("T")[0] + ".json", document.body.appendChild(_0x1c3c82), _0x1c3c82.click(), setTimeout(() => {
-      document.body.removeChild(_0x1c3c82), URL.revokeObjectURL(_0x4349eb);
-    }, 1000);
-    const _0xce5b92 = [];
-    if (_0x3a8606.characters?.["length"]) _0xce5b92.push("角色: " + _0x3a8606.characters.length + "个");
-    if (_0x3a8606.chatMessages?.["length"]) _0xce5b92.push("消息: " + _0x3a8606.chatMessages.length + "条");
-    if (_0x3a8606.workingMemory?.["length"] || _0x3a8606.episodicMemory?.["length"] || _0x3a8606.coreMemory?.["length"]) {
-      const _0xb32749 = (_0x3a8606.workingMemory?.["length"] || 0) + (_0x3a8606.episodicMemory?.["length"] || 0) + (_0x3a8606.coreMemory?.["length"] || 0) + (_0x3a8606.episodicMemories?.["length"] || 0) + (_0x3a8606.coreMemories?.["length"] || 0);
-      _0xce5b92.push("记忆: " + _0xb32749 + "条");
-    }
-    if (_0x3a8606.worldbooks?.["length"]) _0xce5b92.push("世界书: " + _0x3a8606.worldbooks.length + "个");
-    if (_0x3a8606.forums?.["length"]) _0xce5b92.push("论坛: " + _0x3a8606.forums.length + "个");
-    const _0x336112 = (_0x58f15a.length / (1024 * 1024)).toFixed(1),
-      _0x14c12f = _0xce5b92.length > 0 ? "\n" + _0xce5b92.join(", ") + "\n文件大小: " + _0x336112 + "MB" : "\n文件大小: " + _0x336112 + "MB";
-    showToast("轻量级导出成功！" + _0x14c12f, "success");
+      label = "轻量级备份";
+    downloadPhoneBackup(_0x3a8606, label);
   }
 }
 function showCleanupOptions() {
@@ -27482,12 +26850,7 @@ async function processUserTransfer(_0x2650f9, _0xeeb479, _0x3705f6) {
       const _0x230403 = chatMessages[_0x3705f6] || [],
         _0x4c66f2 = _0x230403.find(_0x840d5d => _0x840d5d.timestamp === _0x2650f9.timestamp && _0x840d5d.type === "transfer");
       if (_0x4c66f2) {
-        const _0x369aa9 = _0x3705f6 + "_transfer_" + _0x4c66f2.timestamp + "_" + Math.random().toString(36).substr(2, 9);
-        await db.chatMessages.put({
-          "id": _0x369aa9,
-          "characterId": _0x3705f6,
-          "messageData": _0x4c66f2
-        }), void 0;
+        await db.chatMessages.put(chatRow(_0x3705f6, _0x4c66f2, chatMessages[_0x3705f6].indexOf(_0x4c66f2)));
       }
     } catch (_0x93025b) {}
     const _0x1f0000 = _0x3fd83d ? "已收款" : "已退回";
@@ -27502,12 +26865,7 @@ async function processUserTransfer(_0x2650f9, _0xeeb479, _0x3705f6) {
       _0x560d3e = chatMessages[_0x3705f6] || [];
     _0x560d3e.push(_0x46c65f), chatMessages[_0x3705f6] = _0x560d3e;
     try {
-      const _0x2c25d8 = _0x3705f6 + "_system_" + _0x46c65f.timestamp + "_" + Math.random().toString(36).substr(2, 9);
-      await db.chatMessages.add({
-        "id": _0x2c25d8,
-        "characterId": _0x3705f6,
-        "messageData": _0x46c65f
-      }), void 0;
+      await db.chatMessages.put(chatRow(_0x3705f6, _0x46c65f, chatMessages[_0x3705f6].indexOf(_0x46c65f)));
     } catch (_0x214538) {}
     addMessageWithAnimation(_0x46c65f, _0x3705f6), void 0;
   }
@@ -27591,12 +26949,7 @@ async function sendTransfer() {
   const _0x4267e9 = chatMessages[currentChatCharacter.id];
   _0x4267e9.push(_0x45ae57);
   try {
-    const _0x5cf6f7 = currentChatCharacter.id + "_transfer_" + _0x45ae57.timestamp + "_" + Math.random().toString(36).substr(2, 9);
-    await db.chatMessages.add({
-      "id": _0x5cf6f7,
-      "characterId": currentChatCharacter.id,
-      "messageData": _0x45ae57
-    }), void 0;
+    await db.chatMessages.put(chatRow(currentChatCharacter.id, _0x45ae57, chatMessages[currentChatCharacter.id].indexOf(_0x45ae57)));
   } catch (_0x459945) {
     await saveChatMessages();
   }
@@ -29078,10 +28431,10 @@ async function renderForumPosts(_0x561306) {
   let _0x4b9858 = "";
   _0xdf53a.length > 0 && (_0x4b9858 += "<div class=\"forum-section-header\">热门帖子</div>", _0x4b9858 += await Promise.all(_0xdf53a.map(async _0x465172 => {
     const _0x103819 = (await db.forumPostImages.where("postId").equals(_0x465172.id).count()) > 0;
-    return "\n                        <div class=\"post-item hot\" onclick=\"showPostView(" + _0x465172.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0x465172.title + "\n                                    " + (_0x103819 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x465172.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0x465172.authorName + "</span>\n                                <span>" + formatTime(_0x465172.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
+    return "\n                        <div class=\"post-item hot\" onclick=\"showPostView(" + _0x465172.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0x465172.title) + "\n                                    " + (_0x103819 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x465172.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0x465172.authorName) + "</span>\n                                <span>" + formatTime(_0x465172.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
   })).then(_0x57336e => _0x57336e.join(""))), _0x3ba522.length > 0 && (_0x4b9858 += "<div class=\"forum-section-header\">最新帖子</div>", _0x4b9858 += await Promise.all(_0x3ba522.map(async _0x20a77b => {
     const _0x4e5bf9 = (await db.forumPostImages.where("postId").equals(_0x20a77b.id).count()) > 0;
-    return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x20a77b.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0x20a77b.title + "\n                                    " + (_0x4e5bf9 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x20a77b.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0x20a77b.authorName + "</span>\n                                <span>" + formatTime(_0x20a77b.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
+    return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x20a77b.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0x20a77b.title) + "\n                                    " + (_0x4e5bf9 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x20a77b.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0x20a77b.authorName) + "</span>\n                                <span>" + formatTime(_0x20a77b.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
   })).then(_0x5c2eae => _0x5c2eae.join(""))), _0x50b427.innerHTML = _0x4b9858;
 }
 function showPostTypeModal() {
@@ -29187,8 +28540,8 @@ async function showPostView(_0x15e290, _0x179a6c = "forum") {
   const _0x1654f = document.getElementById("post-view-content"),
     _0x56d677 = await db.forumPostImages.where("postId").equals(_0x15e290).first(),
     _0xa7e2e1 = _0x56d677 ? _0x56d677.imageUrl : null,
-    _0x128772 = (_0x4a2578.content || "").replace(/\n/g, "<br>");
-  _0x1654f.innerHTML = "\n                <div class=\"post-full-content\">\n                    <div class=\"post-full-title-container\">\n                        <div class=\"post-full-title\">" + _0x4a2578.title + (_0xa7e2e1 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "</div>\n                        " + (_0x4a2578.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                    </div>\n                    <div class=\"post-full-meta\">由 " + _0x4a2578.authorName + " 发布于 " + new Date(_0x4a2578.timestamp).toLocaleString() + "</div>\n                    <div class=\"post-full-body\" id=\"post-body-container\">" + _0x128772 + (_0xa7e2e1 ? "<img src=\"" + _0xa7e2e1 + "\" alt=\"帖子图片\" style=\"max-width: 100%; border-radius: 8px; margin-top: 15px;\">" : "") + "</div>\n                </div>\n                <div class=\"replies-section\">\n                    <h3>回复</h3>\n                    <div id=\"replies-list\"><div class=\"loading-container\" style=\"text-align: center; padding: 30px;\"><div class=\"loading-spinner\" style=\"width: 30px; height: 30px; border: 2px solid #f3f3f3; border-top: 2px solid #007AFF; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 15px auto;\"></div><div style=\"color: #666; font-size: 12px;\">加载评论中...</div></div></div>\n                </div>\n            ";
+    _0x128772 = escapeHtml(_0x4a2578.content).replace(/\n/g, "<br>");
+  _0x1654f.innerHTML = "\n                <div class=\"post-full-content\">\n                    <div class=\"post-full-title-container\">\n                        <div class=\"post-full-title\">" + escapeHtml(_0x4a2578.title) + (_0xa7e2e1 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "</div>\n                        " + (_0x4a2578.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                    </div>\n                    <div class=\"post-full-meta\">由 " + escapeHtml(_0x4a2578.authorName) + " 发布于 " + new Date(_0x4a2578.timestamp).toLocaleString() + "</div>\n                    <div class=\"post-full-body\" id=\"post-body-container\">" + _0x128772 + (_0xa7e2e1 ? "<img src=\"" + _0xa7e2e1 + "\" alt=\"帖子图片\" style=\"max-width: 100%; border-radius: 8px; margin-top: 15px;\">" : "") + "</div>\n                </div>\n                <div class=\"replies-section\">\n                    <h3>回复</h3>\n                    <div id=\"replies-list\"><div class=\"loading-container\" style=\"text-align: center; padding: 30px;\"><div class=\"loading-spinner\" style=\"width: 30px; height: 30px; border: 2px solid #f3f3f3; border-top: 2px solid #007AFF; border-radius: 50%; animation: spin 1s linear infinite; margin: 0 auto 15px auto;\"></div><div style=\"color: #666; font-size: 12px;\">加载评论中...</div></div></div>\n                </div>\n            ";
   const _0x4bfd25 = await db.forumFavorites.where("[userId+postId]").equals(["user", _0x15e290]).first(),
     _0x303e77 = document.querySelector("#favorite-btn i");
   _0x303e77.className = _0x4bfd25 ? "fas fa-star" : "far fa-star", showApp("post-view-screen"), setTimeout(async () => {
@@ -29299,7 +28652,7 @@ async function renderReplies(_0x5b5512) {
           "hour": "2-digit",
           "minute": "2-digit"
         });
-      return "\n                    <div class=\"reply-item\" data-reply-id=\"" + _0x4a3e86.id + "\">\n                        <img class=\"reply-avatar\" src=\"" + (_0x4a3e86.authorAvatar || createDefaultAvatar(_0x4a3e86.authorName)) + "\" alt=\"" + _0x4a3e86.authorName + "\">\n                        <div class=\"reply-body\">\n                            <div class=\"reply-author\">" + _0x4a3e86.authorName + "</div>\n\n                            <div class=\"reply-meta\">\n                                <span>No." + (_0x162c3a + 1) + "</span>\n                                <span>" + _0x3610cf + "</span>\n                            </div>\n\n                            <div class=\"reply-content\">" + _0x4a3e86.content.replace(/\n/g, "<br>") + "</div>\n                            <div class=\"reply-actions\">\n                                <button class=\"reply-action-btn like-btn " + _0x9039a5 + "\" onclick=\"likeReply(" + _0x4a3e86.id + ")\" title=\"点赞\">\n                                    " + _0x1f70ae + "\n                                    <span class=\"like-count\">" + (_0x4a3e86.likes || 0) + "</span>\n                                </button>\n                                <button class=\"reply-action-btn\" onclick=\"replyToComment(" + _0x4a3e86.id + ", '" + _0x4a3e86.authorName + "')\" title=\"回复\">\n                                    <i class=\"far fa-comment\"></i>\n                                </button>\n                                <button class=\"reply-action-btn delete-btn\" onclick=\"deleteReply(" + _0x4a3e86.id + ")\" title=\"删除\">\n                                    <i class=\"far fa-trash-alt\"></i>\n                                </button>\n                            </div>\n                        </div>\n                    </div>\n                ";
+      return "\n                    <div class=\"reply-item\" data-reply-id=\"" + _0x4a3e86.id + "\">\n                        <img class=\"reply-avatar\" src=\"" + (_0x4a3e86.authorAvatar || createDefaultAvatar(_0x4a3e86.authorName)) + "\" alt=\"" + escapeHtml(_0x4a3e86.authorName) + "\">\n                        <div class=\"reply-body\">\n                            <div class=\"reply-author\">" + escapeHtml(_0x4a3e86.authorName) + "</div>\n\n                            <div class=\"reply-meta\">\n                                <span>No." + (_0x162c3a + 1) + "</span>\n                                <span>" + _0x3610cf + "</span>\n                            </div>\n\n                            <div class=\"reply-content\">" + escapeHtml(_0x4a3e86.content).replace(/\n/g, "<br>") + "</div>\n                            <div class=\"reply-actions\">\n                                <button class=\"reply-action-btn like-btn " + _0x9039a5 + "\" onclick=\"likeReply(" + _0x4a3e86.id + ")\" title=\"点赞\">\n                                    " + _0x1f70ae + "\n                                    <span class=\"like-count\">" + (_0x4a3e86.likes || 0) + "</span>\n                                </button>\n                                <button class=\"reply-action-btn\" onclick=\"replyToComment(" + _0x4a3e86.id + ", '" + escapeHtml(_0x4a3e86.authorName) + "')\" title=\"回复\">\n                                    <i class=\"far fa-comment\"></i>\n                                </button>\n                                <button class=\"reply-action-btn delete-btn\" onclick=\"deleteReply(" + _0x4a3e86.id + ")\" title=\"删除\">\n                                    <i class=\"far fa-trash-alt\"></i>\n                                </button>\n                            </div>\n                        </div>\n                    </div>\n                ";
     }).join(""),
     _0x536c41 = _0x304af5.length > 0 ? "\n                <div class=\"load-more-comments-container\">\n                    <button class=\"load-more-comments-btn\" onclick=\"loadMoreComments(" + _0x5b5512 + ")\">\n                        🔘加载更多评论\n                    </button>\n                </div>\n            " : "";
   _0x9e5a19.innerHTML = _0x2e4ca7 + _0x536c41;
@@ -29887,7 +29240,7 @@ async function showForumProfile() {
   if (_0x56e71e.length === 0) _0xa9351b.innerHTML = "<div class=\"forum-empty-state\"><p>你还没有发过帖子</p></div>";else {
     const _0x520f8b = await Promise.all(_0x56e71e.map(async _0x1a68ca => {
       const _0x4b393f = (await db.forumPostImages.where("postId").equals(_0x1a68ca.id).count()) > 0;
-      return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x1a68ca.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0x1a68ca.title + "\n                                    " + (_0x4b393f ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                <span class=\"user-post-badge\">我</span>\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0x1a68ca.authorName + "</span>\n                                <span>" + formatTime(_0x1a68ca.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
+      return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x1a68ca.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0x1a68ca.title) + "\n                                    " + (_0x4b393f ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                <span class=\"user-post-badge\">我</span>\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0x1a68ca.authorName) + "</span>\n                                <span>" + formatTime(_0x1a68ca.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
     }));
     _0xa9351b.innerHTML = _0x520f8b.join("");
   }
@@ -29898,7 +29251,7 @@ async function showForumProfile() {
     const _0x8437b8 = await db.forumPosts.where("id").anyOf(_0x5d7ccc).toArray(),
       _0x48563a = await Promise.all(_0x8437b8.sort((_0x55da5c, _0x5e244e) => _0x5e244e.timestamp - _0x55da5c.timestamp).map(async _0x2689bf => {
         const _0x4b82f9 = (await db.forumPostImages.where("postId").equals(_0x2689bf.id).count()) > 0;
-        return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x2689bf.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0x2689bf.title + "\n                                    " + (_0x4b82f9 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x2689bf.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0x2689bf.authorName + "</span>\n                                <span>" + formatTime(_0x2689bf.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
+        return "\n                        <div class=\"post-item\" onclick=\"showPostView(" + _0x2689bf.id + ")\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0x2689bf.title) + "\n                                    " + (_0x4b82f9 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x2689bf.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0x2689bf.authorName) + "</span>\n                                <span>" + formatTime(_0x2689bf.timestamp) + "</span>\n                            </div>\n                        </div>\n                    ";
       }));
     _0x55c98b.innerHTML = _0x48563a.join("");
   }
@@ -31083,7 +30436,7 @@ function showGlobalMemorySettings() {
     showToast("请先选择一个角色", "error");
     return;
   }
-  const _0x37205c = "\n                <div id=\"global-memory-modal\" class=\"modal phone-modal\" style=\"display: block;\">\n                    <div class=\"modal-content\">\n                        <div class=\"modal-header\">\n                            <h3 class=\"modal-title\">全局记忆设置</h3>\n                            <button class=\"modal-close\" onclick=\"hideGlobalMemorySettings()\">&times;</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"setting-section\">\n                                <h4>记忆保留期限</h4>\n                                <div class=\"radio-group\">\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"3\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">3天记忆</div>\n                                            <div class=\"radio-desc\">保留最近3天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"7\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">7天记忆</div>\n                                            <div class=\"radio-desc\">保留最近7天的记忆总结（推荐）</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"15\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">15天记忆</div>\n                                            <div class=\"radio-desc\">保留最近15天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"30\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">30天记忆</div>\n                                            <div class=\"radio-desc\">保留最近30天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"-1\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">永久记忆</div>\n                                            <div class=\"radio-desc\">永久保存记忆总结，不会自动清理</div>\n                                        </div>\n                                    </label>\n                                </div>\n                            </div>\n\n                            <div class=\"setting-section\">\n                                <h4>记忆管理</h4>\n                                <div class=\"memory-management-grid\">\n                                    <button class=\"memory-action-btn primary\" onclick=\"viewCoreMemories()\">\n                                        <div class=\"btn-icon\">🔴</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看核心记忆</div>\n                                            <div class=\"btn-desc\">永久保存</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn secondary\" onclick=\"viewMemorySummaries()\">\n                                        <div class=\"btn-icon\">📖</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看记忆摘要</div>\n                                            <div class=\"btn-desc\">对话总结回顾</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn accent\" onclick=\"generateDailySummary()\">\n                                        <div class=\"btn-icon\">✨</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">生成今日摘要</div>\n                                            <div class=\"btn-desc\">总结今天活动</div>\n                                        </div>\n                                    </button>\n                                </div>\n\n                                <!-- 🔥【新增】记忆管理提示信息 -->\n                                <div style=\"margin-top: 16px; color: #999; font-size: 12px; line-height: 1.6;\">\n                                    <div>· 核心记忆将永久保存，不受期限设置影响</div>\n                                    <div>· 系统会在聊天时自动总结各项重要记忆，手动生成今日摘要为可选辅助功能</div>\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"modal-actions\">\n                            <button class=\"modal-button modal-secondary\" onclick=\"hideGlobalMemorySettings()\">取消</button>\n                            <button class=\"modal-button modal-primary\" onclick=\"saveGlobalMemorySettings()\">保存设置</button>\n                        </div>\n                    </div>\n                </div>\n            ";
+  const _0x37205c = "\n                <div id=\"global-memory-modal\" class=\"modal phone-modal\" style=\"display: flex;\">\n                    <div class=\"modal-content\">\n                        <div class=\"modal-header\">\n                            <h3 class=\"modal-title\">全局记忆设置</h3>\n                            <button class=\"modal-close\" onclick=\"hideGlobalMemorySettings()\">&times;</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"setting-section\">\n                                <h4>记忆保留期限</h4>\n                                <div class=\"radio-group\">\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"3\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">3天记忆</div>\n                                            <div class=\"radio-desc\">保留最近3天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"7\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">7天记忆</div>\n                                            <div class=\"radio-desc\">保留最近7天的记忆总结（推荐）</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"15\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">15天记忆</div>\n                                            <div class=\"radio-desc\">保留最近15天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"30\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">30天记忆</div>\n                                            <div class=\"radio-desc\">保留最近30天的记忆总结</div>\n                                        </div>\n                                    </label>\n                                    <label class=\"radio-option\">\n                                        <input type=\"radio\" name=\"memoryDays\" value=\"-1\">\n                                        <span class=\"radio-custom\"></span>\n                                        <div class=\"radio-content\">\n                                            <div class=\"radio-title\">永久记忆</div>\n                                            <div class=\"radio-desc\">永久保存记忆总结，不会自动清理</div>\n                                        </div>\n                                    </label>\n                                </div>\n                            </div>\n\n                            <div class=\"setting-section\">\n                                <h4>记忆管理</h4>\n                                <div class=\"memory-management-grid\">\n                                    <button class=\"memory-action-btn primary\" onclick=\"viewCoreMemories()\">\n                                        <div class=\"btn-icon\">🔴</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看核心记忆</div>\n                                            <div class=\"btn-desc\">永久保存</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn secondary\" onclick=\"viewMemorySummaries()\">\n                                        <div class=\"btn-icon\">📖</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">查看记忆摘要</div>\n                                            <div class=\"btn-desc\">对话总结回顾</div>\n                                        </div>\n                                    </button>\n                                    <button class=\"memory-action-btn accent\" onclick=\"generateDailySummary()\">\n                                        <div class=\"btn-icon\">✨</div>\n                                        <div class=\"btn-content\">\n                                            <div class=\"btn-title\">生成今日摘要</div>\n                                            <div class=\"btn-desc\">总结今天活动</div>\n                                        </div>\n                                    </button>\n                                </div>\n\n                                <!-- 🔥【新增】记忆管理提示信息 -->\n                                <div style=\"margin-top: 16px; color: #999; font-size: 12px; line-height: 1.6;\">\n                                    <div>· 核心记忆将永久保存，不受期限设置影响</div>\n                                    <div>· 系统会在聊天时自动总结各项重要记忆，手动生成今日摘要为可选辅助功能</div>\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"modal-actions\">\n                            <button class=\"modal-button modal-secondary\" onclick=\"hideGlobalMemorySettings()\">取消</button>\n                            <button class=\"modal-button modal-primary\" onclick=\"saveGlobalMemorySettings()\">保存设置</button>\n                        </div>\n                    </div>\n                </div>\n            ";
   document.body.insertAdjacentHTML("beforeend", _0x37205c);
   const _0x46f7bf = getGlobalMemorySettings(),
     _0xa303dd = document.querySelector("input[name=\"memoryDays\"][value=\"" + _0x46f7bf.memoryDays + "\"]");
@@ -31300,7 +30653,7 @@ function showMemoryShareSettings() {
   }
   const _0x501633 = getCurrentChatSettings(),
     _0x3909dd = _0x501633.memorySharedGroupIds || [],
-    _0x1aedd7 = "\n                <div id=\"memory-share-modal\" class=\"modal phone-modal\" style=\"display: block;\">\n                    <div class=\"modal-content\">\n                        <div class=\"modal-header\">\n                            <h3 class=\"modal-title\">记忆共享设置</h3>\n                            <button class=\"modal-close\" onclick=\"hideMemoryShareSettings()\">&times;</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"setting-section\">\n                                <h4>选择要共享记忆的群聊</h4>\n                                <div class=\"checkbox-group\">\n                                    " + _0x49a6be.map(_0x3ffd29 => "\n                                        <label class=\"checkbox-option\">\n                                            <input type=\"checkbox\" name=\"sharedGroups\" value=\"" + _0x3ffd29.id + "\" " + (_0x3909dd.includes(_0x3ffd29.id) ? "checked" : "") + ">\n                                            <span class=\"checkbox-custom\"></span>\n                                            <div class=\"checkbox-content\">\n                                                <div class=\"checkbox-title\">" + _0x3ffd29.name + "</div>\n                                                <div class=\"checkbox-desc\">与此群聊共享记忆</div>\n                                            </div>\n                                        </label>\n                                    ").join("") + "\n                                </div>\n                            </div>\n\n                            <div class=\"setting-section\">\n                                <h4>功能说明</h4>\n                                <div class=\"info-text\">\n                                    • 开启后，角色在单聊中能记住群聊的内容<br>\n                                    • 角色在群聊中也能记住单聊的内容<br>\n                                    • 实现真正的跨场景记忆连贯性<br>\n                                    • 可以同时选择多个群聊进行记忆共享\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"modal-actions\">\n                            <button class=\"modal-button modal-secondary\" onclick=\"hideMemoryShareSettings()\">取消</button>\n                            <button class=\"modal-button modal-primary\" onclick=\"saveMemoryShareSettings()\">保存设置</button>\n                        </div>\n                    </div>\n                </div>\n            ";
+    _0x1aedd7 = "\n                <div id=\"memory-share-modal\" class=\"modal phone-modal\" style=\"display: flex;\">\n                    <div class=\"modal-content\">\n                        <div class=\"modal-header\">\n                            <h3 class=\"modal-title\">记忆共享设置</h3>\n                            <button class=\"modal-close\" onclick=\"hideMemoryShareSettings()\">&times;</button>\n                        </div>\n                        <div class=\"modal-body\">\n                            <div class=\"setting-section\">\n                                <h4>选择要共享记忆的群聊</h4>\n                                <div class=\"checkbox-group\">\n                                    " + _0x49a6be.map(_0x3ffd29 => "\n                                        <label class=\"checkbox-option\">\n                                            <input type=\"checkbox\" name=\"sharedGroups\" value=\"" + _0x3ffd29.id + "\" " + (_0x3909dd.includes(_0x3ffd29.id) ? "checked" : "") + ">\n                                            <span class=\"checkbox-custom\"></span>\n                                            <div class=\"checkbox-content\">\n                                                <div class=\"checkbox-title\">" + _0x3ffd29.name + "</div>\n                                                <div class=\"checkbox-desc\">与此群聊共享记忆</div>\n                                            </div>\n                                        </label>\n                                    ").join("") + "\n                                </div>\n                            </div>\n\n                            <div class=\"setting-section\">\n                                <h4>功能说明</h4>\n                                <div class=\"info-text\">\n                                    • 开启后，角色在单聊中能记住群聊的内容<br>\n                                    • 角色在群聊中也能记住单聊的内容<br>\n                                    • 实现真正的跨场景记忆连贯性<br>\n                                    • 可以同时选择多个群聊进行记忆共享\n                                </div>\n                            </div>\n                        </div>\n                        <div class=\"modal-actions\">\n                            <button class=\"modal-button modal-secondary\" onclick=\"hideMemoryShareSettings()\">取消</button>\n                            <button class=\"modal-button modal-primary\" onclick=\"saveMemoryShareSettings()\">保存设置</button>\n                        </div>\n                    </div>\n                </div>\n            ";
   document.body.insertAdjacentHTML("beforeend", _0x1aedd7);
 }
 async function saveMemoryShareSettings() {
@@ -31510,8 +30863,8 @@ function continueGomokuGame() {
     "board": _0x1cc479.board,
     "currentPlayer": _0x1cc479.currentPlayer,
     "gameActive": true,
-    "gameStartTime": _0x1cc479.startTime,
-    "userIsBlack": _0x1cc479.userIsBlack || true,
+    "gameStartTime": _0x1cc479.gameStartTime,
+    "userIsBlack": _0x1cc479.userIsBlack,
     "gameSession": _0x1cc479.gameSession,
     "chatHistory": _0x1cc479.chatHistory || [],
     "moveHistory": _0x1cc479.moveHistory,
@@ -32163,7 +31516,7 @@ function exitGameTemporary() {
     "userIsBlack": gomokuGameState.userIsBlack,
     "moveHistory": gomokuGameState.moveHistory,
     "gameSession": gomokuGameState.gameSession,
-    "startTime": gomokuGameState.startTime,
+    "gameStartTime": gomokuGameState.gameStartTime,
     "chatHistory": Array.from(document.getElementById("gomoku-chat-messages").children).map(_0x108ab0 => ({
       "sender": _0x108ab0.classList.contains("user") ? "user" : _0x108ab0.classList.contains("ai") ? "ai" : "system",
       "content": _0x108ab0.textContent,
@@ -33324,7 +32677,7 @@ async function loadDiarySettings() {
     if (_0x471804) _0x471804.value = _0x220670;
     if (_0x1e4005) _0x1e4005.value = _0x1a5785;
     _0x18eb99 && (_0x18eb99.style.display = _0x220670 === "custom" ? "block" : "none");
-    document.getElementById("font-size-slider").value = _0x1a3332, document.getElementById("font-size-value").textContent = _0x1a3332 + "px", document.getElementById("line-height-slider").value = _0x34762d, document.getElementById("line-height-value").textContent = _0x34762d, document.getElementById("paragraph-spacing-slider").value = _0x38dbaa, document.getElementById("paragraph-spacing-value").textContent = _0x38dbaa + "px", document.getElementById("text-indent-slider").value = _0x18733a, document.getElementById("text-indent-value").textContent = _0x18733a + "px", document.getElementById("content-width-slider").value = _0x4e6a39, document.getElementById("content-width-value").textContent = _0x4e6a39 + "%", document.getElementById("content-padding-slider").value = _0xe177a9, document.getElementById("content-padding-value").textContent = _0xe177a9 + "px", document.getElementById("content-top-margin-slider").value = _0x23d856, document.getElementById("content-top-margin-value").textContent = _0x23d856 + "px";
+    document.getElementById("diary-font-size-slider").value = _0x1a3332, document.getElementById("diary-font-size-value").textContent = _0x1a3332 + "px", document.getElementById("line-height-slider").value = _0x34762d, document.getElementById("line-height-value").textContent = _0x34762d, document.getElementById("paragraph-spacing-slider").value = _0x38dbaa, document.getElementById("paragraph-spacing-value").textContent = _0x38dbaa + "px", document.getElementById("text-indent-slider").value = _0x18733a, document.getElementById("text-indent-value").textContent = _0x18733a + "px", document.getElementById("content-width-slider").value = _0x4e6a39, document.getElementById("content-width-value").textContent = _0x4e6a39 + "%", document.getElementById("content-padding-slider").value = _0xe177a9, document.getElementById("content-padding-value").textContent = _0xe177a9 + "px", document.getElementById("content-top-margin-slider").value = _0x23d856, document.getElementById("content-top-margin-value").textContent = _0x23d856 + "px";
     const _0x5ae7f5 = document.getElementById("fontWeightSelect");
     _0x5ae7f5 && (_0x5ae7f5.value = _0x1e27ce);
     const _0x266036 = document.getElementById("font-color-picker");
@@ -33350,14 +32703,14 @@ async function loadDiarySettings() {
 }
 async function updateDiarySettings() {
   try {
-    const _0x40f215 = document.getElementById("font-size-slider").value,
+    const _0x40f215 = document.getElementById("diary-font-size-slider").value,
       _0xf882bd = document.getElementById("line-height-slider").value,
       _0x3b15dc = document.getElementById("paragraph-spacing-slider").value,
       _0x13ee3a = document.getElementById("text-indent-slider").value,
       _0x2c80e1 = document.getElementById("content-width-slider").value,
       _0x143f43 = document.getElementById("content-padding-slider").value,
       _0x5977de = document.getElementById("content-top-margin-slider").value;
-    document.getElementById("font-size-value").textContent = _0x40f215 + "px", document.getElementById("line-height-value").textContent = _0xf882bd, document.getElementById("paragraph-spacing-value").textContent = _0x3b15dc + "px", document.getElementById("text-indent-value").textContent = _0x13ee3a + "px", document.getElementById("content-width-value").textContent = _0x2c80e1 + "%", document.getElementById("content-padding-value").textContent = _0x143f43 + "px", document.getElementById("content-top-margin-value").textContent = _0x5977de + "px", await setDiarySetting("font-size", _0x40f215), await setDiarySetting("line-height", _0xf882bd), await setDiarySetting("paragraph-spacing", _0x3b15dc), await setDiarySetting("text-indent", _0x13ee3a), await setDiarySetting("content-width", _0x2c80e1), await setDiarySetting("content-padding", _0x143f43), await setDiarySetting("content-top-margin", _0x5977de), await updateDiaryPreview();
+    document.getElementById("diary-font-size-value").textContent = _0x40f215 + "px", document.getElementById("line-height-value").textContent = _0xf882bd, document.getElementById("paragraph-spacing-value").textContent = _0x3b15dc + "px", document.getElementById("text-indent-value").textContent = _0x13ee3a + "px", document.getElementById("content-width-value").textContent = _0x2c80e1 + "%", document.getElementById("content-padding-value").textContent = _0x143f43 + "px", document.getElementById("content-top-margin-value").textContent = _0x5977de + "px", await setDiarySetting("font-size", _0x40f215), await setDiarySetting("line-height", _0xf882bd), await setDiarySetting("paragraph-spacing", _0x3b15dc), await setDiarySetting("text-indent", _0x13ee3a), await setDiarySetting("content-width", _0x2c80e1), await setDiarySetting("content-padding", _0x143f43), await setDiarySetting("content-top-margin", _0x5977de), await updateDiaryPreview();
   } catch (_0x36be37) {}
 }
 async function setFontWeight(_0x400247) {
@@ -35094,803 +34447,65 @@ function displayInnerThoughtsError(_0x44d788) {
   const _0x41aef4 = document.getElementById("inner-thoughts-content");
   _0x41aef4.innerHTML = "\n                <div style=\"text-align: center; color: #ff3b30; padding: 20px;\">\n                    <i class=\"fas fa-exclamation-triangle\" style=\"font-size: 24px; margin-bottom: 10px;\"></i>\n                    <p>生成心声失败</p>\n                    <p style=\"font-size: 12px; color: #666; margin-top: 10px;\">" + _0x44d788 + "</p>\n                </div>\n            ";
 }
-(function fixImportIssues() {
-  const _0x22bd65 = window.importDataFromFile;
-  window.importDataFromFile = function () {
-    const _0x733d43 = document.createElement("input");
-    _0x733d43.type = "file", _0x733d43.accept = ".json", _0x733d43.onchange = async function (_0x25f150) {
-      const _0x11dac6 = _0x25f150.target.files[0];
-      if (!_0x11dac6) return;
-      try {
-        showToast("🔍 验证文件格式...", "info");
-        const _0x5b062b = await _0x11dac6.text();
-        let _0x2e2d9e;
-        try {
-          _0x2e2d9e = JSON.parse(_0x5b062b);
-        } catch (_0x10aa26) {
-          throw new Error("JSON格式错误: " + _0x10aa26.message + "\n请确保文件是有效的备份文件");
-        }
-        if (!_0x2e2d9e || typeof _0x2e2d9e !== "object") throw new Error("无效的备份文件格式");
-        const _0x356f79 = [];
-        if (_0x2e2d9e.characters?.["length"]) _0x356f79.push("角色: " + _0x2e2d9e.characters.length + "个");
-        if (_0x2e2d9e.chatMessages?.["length"]) _0x356f79.push("消息: " + _0x2e2d9e.chatMessages.length + "条");
-        if (_0x2e2d9e.chatSettings?.["length"]) _0x356f79.push("设置: " + _0x2e2d9e.chatSettings.length + "个");
-        if (_0x2e2d9e.groupChats?.["length"]) {
-          _0x356f79.push("群聊: " + _0x2e2d9e.groupChats.length + "个");
-          let _0xbd6981 = 0;
-          if (_0x2e2d9e.chatMessages?.["length"] && _0x2e2d9e.groupChats?.["length"]) {
-            const _0x1e2032 = _0x2e2d9e.groupChats.map(_0xffe326 => _0xffe326.id);
-            _0xbd6981 = _0x2e2d9e.chatMessages.filter(_0x288d38 => _0x1e2032.includes(_0x288d38.characterId)).length;
-          }
-          _0xbd6981 > 0 && _0x356f79.push("群聊消息: " + _0xbd6981 + "条");
-          let _0x31d6ba = 0;
-          _0x2e2d9e.groupChats?.["length"] && _0x2e2d9e.groupChats.forEach(_0x12aa3b => {
-            _0x12aa3b.members && Array.isArray(_0x12aa3b.members) && (_0x31d6ba += _0x12aa3b.members.length);
-          }), _0x31d6ba > 0 && _0x356f79.push("群聊成员: " + _0x31d6ba + "个");
-        }
-        if (_0x2e2d9e.coreMemory?.["length"]) _0x356f79.push("核心记忆: " + _0x2e2d9e.coreMemory.length + "条");
-        if (_0x2e2d9e.coreMemories?.["length"]) _0x356f79.push("核心记忆库: " + _0x2e2d9e.coreMemories.length + "条");
-        if (_0x2e2d9e.episodicMemory?.["length"]) _0x356f79.push("情节记忆: " + _0x2e2d9e.episodicMemory.length + "条");
-        if (_0x2e2d9e.episodicMemories?.["length"]) _0x356f79.push("情景记忆: " + _0x2e2d9e.episodicMemories.length + "条");
-        if (_0x2e2d9e.workingMemory?.["length"]) _0x356f79.push("工作记忆: " + _0x2e2d9e.workingMemory.length + "条");
-        if (_0x2e2d9e.memorySummaries?.["length"]) _0x356f79.push("记忆总结: " + _0x2e2d9e.memorySummaries.length + "条");
-        if (_0x2e2d9e.memoryEvents?.["length"]) _0x356f79.push("记忆事件: " + _0x2e2d9e.memoryEvents.length + "条");
-        if (_0x2e2d9e.crossAppTimeline?.["length"]) _0x356f79.push("时间线: " + _0x2e2d9e.crossAppTimeline.length + "条");
-        if (_0x2e2d9e.customEmojis?.["length"]) _0x356f79.push("自定义表情: " + _0x2e2d9e.customEmojis.length + "个");
-        if (_0x2e2d9e.recentEmojis?.["length"]) _0x356f79.push("最近表情: " + _0x2e2d9e.recentEmojis.length + "个");
-        if (_0x2e2d9e.wallpapers?.["length"]) _0x356f79.push("壁纸: " + _0x2e2d9e.wallpapers.length + "个");
-        if (_0x2e2d9e.appIcons?.["length"]) _0x356f79.push("应用图标: " + _0x2e2d9e.appIcons.length + "个");
-        if (_0x2e2d9e.characterGroups?.["length"]) _0x356f79.push("角色分组: " + _0x2e2d9e.characterGroups.length + "个");
-        if (_0x2e2d9e.personas?.["length"]) _0x356f79.push("用户面具: " + _0x2e2d9e.personas.length + "个");
-        if (_0x2e2d9e.globalSettings?.["length"]) _0x356f79.push("全局设置: " + _0x2e2d9e.globalSettings.length + "个");
-        if (_0x2e2d9e.characterDiaries?.["length"]) _0x356f79.push("角色日记: " + _0x2e2d9e.characterDiaries.length + "条");
-        if (_0x2e2d9e.moments?.["length"]) _0x356f79.push("动态: " + _0x2e2d9e.moments.length + "条");
-        if (_0x2e2d9e.momentComments?.["length"]) _0x356f79.push("动态评论: " + _0x2e2d9e.momentComments.length + "条");
-        if (_0x2e2d9e.momentLikes?.["length"]) _0x356f79.push("动态点赞: " + _0x2e2d9e.momentLikes.length + "条");
-        if (_0x2e2d9e.forums?.["length"]) _0x356f79.push("论坛: " + _0x2e2d9e.forums.length + "个");
-        if (_0x2e2d9e.forumPosts?.["length"]) _0x356f79.push("论坛帖子: " + _0x2e2d9e.forumPosts.length + "条");
-        if (_0x2e2d9e.forumReplies?.["length"]) _0x356f79.push("论坛回复: " + _0x2e2d9e.forumReplies.length + "条");
-        if (_0x2e2d9e.forumFavorites?.["length"]) _0x356f79.push("论坛收藏: " + _0x2e2d9e.forumFavorites.length + "条");
-        if (_0x2e2d9e.forumPostImages?.["length"]) _0x356f79.push("论坛图片: " + _0x2e2d9e.forumPostImages.length + "张");
-        if (_0x2e2d9e.forumMountedWorldbooks?.["length"]) _0x356f79.push("论坛世界书: " + _0x2e2d9e.forumMountedWorldbooks.length + "个");
-        if (_0x2e2d9e.worldbooks?.["length"]) _0x356f79.push("世界书: " + _0x2e2d9e.worldbooks.length + "个");
-        if (_0x2e2d9e.worldbookEntries?.["length"]) _0x356f79.push("世界书条目: " + _0x2e2d9e.worldbookEntries.length + "条");
-        if (_0x2e2d9e.anniversaries?.["length"]) _0x356f79.push("纪念日: " + _0x2e2d9e.anniversaries.length + "个");
-        if (_0x2e2d9e.appointments?.["length"]) _0x356f79.push("约定: " + _0x2e2d9e.appointments.length + "个");
-        if (_0x2e2d9e.bubbleStylePresets?.["length"]) _0x356f79.push("CSS气泡预设: " + _0x2e2d9e.bubbleStylePresets.length + "个");
-        if (_0x2e2d9e.momentsSettings?.["length"]) _0x356f79.push("动态设置: " + _0x2e2d9e.momentsSettings.length + "个");
-        if (_0x2e2d9e.diarySettings?.["length"]) _0x356f79.push("日记设置: " + _0x2e2d9e.diarySettings.length + "个");
-        if (_0x2e2d9e.innerThoughts?.["length"]) _0x356f79.push("心声: " + _0x2e2d9e.innerThoughts.length + "条");
-        if (_0x2e2d9e.blacklist?.["length"]) _0x356f79.push("拉黑列表: " + _0x2e2d9e.blacklist.length + "条");
-        if (_0x2e2d9e.blockedCharacters?.["length"]) _0x356f79.push("被拉黑角色: " + _0x2e2d9e.blockedCharacters.length + "个");
-        if (_0x2e2d9e.friendRequests?.["length"]) _0x356f79.push("好友申请: " + _0x2e2d9e.friendRequests.length + "条");
-        if (_0x2e2d9e.characterStatus?.["length"]) _0x356f79.push("角色状态: " + _0x2e2d9e.characterStatus.length + "条");
-        if (_0x2e2d9e.offlineHistoryRecords?.["length"]) _0x356f79.push("线下记录: " + _0x2e2d9e.offlineHistoryRecords.length + "条");
-        if (_0x2e2d9e.offlineUISettings?.["length"]) _0x356f79.push("线下界面设置: " + _0x2e2d9e.offlineUISettings.length + "个");
-        if (_0x2e2d9e.offlinePresets?.["length"]) _0x356f79.push("线下预设: " + _0x2e2d9e.offlinePresets.length + "个");
-        if (_0x2e2d9e.musicPlaylist?.["length"]) _0x356f79.push("音乐: " + _0x2e2d9e.musicPlaylist.length + "首");
-        if (_0x2e2d9e.musicCovers?.["length"]) _0x356f79.push("音乐封面: " + _0x2e2d9e.musicCovers.length + "个");
-        if (_0x2e2d9e.smsContacts?.["length"]) _0x356f79.push("短信联系人: " + _0x2e2d9e.smsContacts.length + "个");
-        if (_0x2e2d9e.smsMessages?.["length"]) _0x356f79.push("短信消息: " + _0x2e2d9e.smsMessages.length + "条");
-        if (_0x2e2d9e.favoriteMessages?.["length"]) _0x356f79.push("我的收藏: " + _0x2e2d9e.favoriteMessages.length + "条");
-        if (_0x2e2d9e.walletBalance?.["length"]) _0x356f79.push("钱包余额: " + _0x2e2d9e.walletBalance.length + "条");
-        if (_0x2e2d9e.walletTransactions?.["length"]) _0x356f79.push("钱包交易: " + _0x2e2d9e.walletTransactions.length + "条");
-        if (_0x2e2d9e.chatStreakFlames?.["length"]) _0x356f79.push("聊天火苗: " + _0x2e2d9e.chatStreakFlames.length + "条");
-        if (_0x2e2d9e.companionSettings?.["length"]) _0x356f79.push("陪伴设置: " + _0x2e2d9e.companionSettings.length + "个");
-        if (_0x2e2d9e.companionDailyStats?.["length"]) _0x356f79.push("陪伴每日统计: " + _0x2e2d9e.companionDailyStats.length + "条");
-        if (_0x2e2d9e.companionRecords?.["length"]) _0x356f79.push("陪伴记录: " + _0x2e2d9e.companionRecords.length + "条");
-        const _0x12f11c = _0x356f79.length ? "准备导入:\n" + _0x356f79.join("\n") + "\n\n确定继续？" : "文件无有效数据，继续？";
-        if (!confirm(_0x12f11c)) return;
-        showToast("⚡ 导入中...", "info");
-        let _0x278f24 = 0,
-          _0x53d2be = [];
-        if (_0x2e2d9e.characterGroups?.["length"]) try {
-          await db.characterGroups.clear();
-          const _0x54fdba = _0x2e2d9e.characterGroups.map(_0x416b10 => ({
-            ..._0x416b10,
-            "id": _0x416b10.id || "group_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.characterGroups.bulkPut(_0x54fdba), characterGroups = _0x54fdba, _0x278f24++, void 0;
-        } catch (_0x1f23e5) {
-          _0x53d2be.push("角色分组: " + _0x1f23e5.message);
-        }
-        if (_0x2e2d9e.characters?.["length"]) try {
-          await db.characters.clear();
-          const _0x2706fd = _0x2e2d9e.characters.filter(_0x2bdfc8 => _0x2bdfc8?.["name"]).map(_0x548353 => {
-            let _0x5d73fb = _0x548353.groupId;
-            if (_0x5d73fb && !characterGroups.find(_0x4f9e14 => _0x4f9e14.id === _0x5d73fb)) _0x5d73fb = "my_friends";else !_0x5d73fb && (_0x5d73fb = "my_friends");
-            return {
-              ..._0x548353,
-              "id": _0x548353.id || "char_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9),
-              "groupId": _0x5d73fb
-            };
-          });
-          await db.characters.bulkPut(_0x2706fd), characters = _0x2706fd, _0x278f24++, void 0;
-        } catch (_0xb5a2fd) {
-          _0x53d2be.push("角色: " + _0xb5a2fd.message);
-        }
-        if (_0x2e2d9e.chatMessages?.["length"]) try {
-          let _0x54d9fb = [];
-          const _0x909fe2 = _0x2e2d9e.chatMessages.some(_0x5d59cd => _0x5d59cd.messageData);
-          if (_0x909fe2) _0x54d9fb = _0x2e2d9e.chatMessages.map(_0x5b8f21 => ({
-            ..._0x5b8f21,
-            "id": _0x5b8f21.id || "msg_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));else {
-            const _0x33d274 = {};
-            for (const _0x4e5c2e of _0x2e2d9e.chatMessages) {
-              if (!_0x4e5c2e?.["content"]) continue;
-              const _0x5b6b48 = _0x4e5c2e.characterId || "unknown";
-              !_0x33d274[_0x5b6b48] && (_0x33d274[_0x5b6b48] = []);
-              const _0x3025e8 = {
-                ..._0x4e5c2e
-              };
-              _0x4e5c2e.replyTo && (_0x3025e8.replyTo = {
-                "id": _0x4e5c2e.replyTo.id || "unknown",
-                "content": _0x4e5c2e.replyTo.content || "[已删除]",
-                "sender": _0x4e5c2e.replyTo.sender || "unknown",
-                "senderName": _0x4e5c2e.replyTo.senderName || "未知",
-                "timestamp": _0x4e5c2e.replyTo.timestamp || Date.now(),
-                "_fixed": true
-              }), _0x33d274[_0x5b6b48].push(_0x3025e8);
-            }
-            let _0x112623 = 0;
-            for (const [_0x5dd5be, _0x1f26de] of Object.entries(_0x33d274)) {
-              for (let _0xcbb203 = 0; _0xcbb203 < _0x1f26de.length; _0xcbb203++) {
-                const _0x31aeed = _0x1f26de[_0xcbb203];
-                _0x54d9fb.push({
-                  "id": _0x5dd5be + "_" + _0x112623++,
-                  "characterId": _0x5dd5be,
-                  "timestamp": _0x31aeed.timestamp,
-                  "messageOrder": _0xcbb203,
-                  "originalMessageId": _0x31aeed.id,
-                  "messageData": _0x31aeed
-                });
-              }
-            }
-          }
-          await db.chatMessages.clear(), await db.chatMessages.bulkPut(_0x54d9fb), _0x278f24++, void 0;
-        } catch (_0x2dd26f) {
-          _0x53d2be.push("消息: " + _0x2dd26f.message);
-        }
-        if (_0x2e2d9e.chatSettings?.["length"]) try {
-          await db.chatSettings.clear();
-          const _0x41e4e5 = _0x2e2d9e.chatSettings.map(_0x368fc3 => ({
-            ..._0x368fc3,
-            "id": _0x368fc3.id || "set_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.chatSettings.bulkPut(_0x41e4e5), _0x278f24++;
-        } catch (_0x283495) {
-          _0x53d2be.push("设置: " + _0x283495.message);
-        }
-        if (_0x2e2d9e.coreMemories?.["length"]) try {
-          await db.coreMemories.clear();
-          const _0x588e06 = _0x2e2d9e.coreMemories.map(_0x2bd5df => ({
-            ..._0x2bd5df,
-            "id": _0x2bd5df.id || "core_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.coreMemories.bulkPut(_0x588e06), _0x278f24++;
-        } catch (_0x574a09) {
-          _0x53d2be.push("核心记忆: " + _0x574a09.message);
-        }
-        if (_0x2e2d9e.episodicMemories?.["length"]) try {
-          await db.episodicMemories.clear();
-          const _0x308c24 = _0x2e2d9e.episodicMemories.map(_0x4b4249 => ({
-            ..._0x4b4249,
-            "id": _0x4b4249.id || "episodic_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.episodicMemories.bulkPut(_0x308c24), _0x278f24++;
-        } catch (_0x1d5e9b) {
-          _0x53d2be.push("情节记忆: " + _0x1d5e9b.message);
-        }
-        if (_0x2e2d9e.crossAppTimeline?.["length"]) try {
-          await db.crossAppTimeline.clear();
-          const _0x23fd35 = _0x2e2d9e.crossAppTimeline.map(_0x2559bf => ({
-            ..._0x2559bf,
-            "id": _0x2559bf.id || "timeline_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.crossAppTimeline.bulkPut(_0x23fd35), _0x278f24++;
-        } catch (_0x5d6fc8) {
-          _0x53d2be.push("时间线: " + _0x5d6fc8.message);
-        }
-        if (_0x2e2d9e.customEmojis?.["length"]) try {
-          await db.customEmojis.filter(_0x510106 => _0x510106.isPersonal !== false).delete();
-          const _0x5a7006 = _0x2e2d9e.customEmojis.map(_0x4f4b16 => ({
-            ..._0x4f4b16,
-            "id": _0x4f4b16.id || "emoji_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9),
-            "isPersonal": _0x4f4b16.isPersonal !== false ? true : false
-          }));
-          await db.customEmojis.bulkPut(_0x5a7006), _0x278f24++;
-        } catch (_0x5b53c7) {
-          _0x53d2be.push("表情包: " + _0x5b53c7.message);
-        }
-        if (_0x2e2d9e.personas?.["length"]) try {
-          await db.personas.clear();
-          const _0xa4be5c = _0x2e2d9e.personas.map(_0x584d70 => ({
-            ..._0x584d70,
-            "id": _0x584d70.id || "persona_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.personas.bulkPut(_0xa4be5c), _0x278f24++;
-        } catch (_0x575e1e) {
-          _0x53d2be.push("用户面具: " + _0x575e1e.message);
-        }
-        if (_0x2e2d9e.moments?.["length"]) try {
-          await db.moments.clear();
-          const _0x39657 = _0x2e2d9e.moments.map(_0x1a7b2c => ({
-            ..._0x1a7b2c,
-            "id": _0x1a7b2c.id || "moment_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.moments.bulkPut(_0x39657), _0x278f24++;
-        } catch (_0x4e87a0) {
-          _0x53d2be.push("动态: " + _0x4e87a0.message);
-        }
-        if (_0x2e2d9e.momentComments?.["length"]) try {
-          await db.momentComments.clear();
-          const _0x12ac91 = _0x2e2d9e.momentComments.map(_0x315d65 => ({
-            ..._0x315d65,
-            "id": _0x315d65.id || "comment_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.momentComments.bulkPut(_0x12ac91), _0x278f24++;
-        } catch (_0x3f1d34) {
-          _0x53d2be.push("动态评论: " + _0x3f1d34.message);
-        }
-        if (_0x2e2d9e.characterDiaries?.["length"]) try {
-          await db.characterDiaries.clear();
-          const _0x2aa514 = _0x2e2d9e.characterDiaries.map(_0x135fd7 => ({
-            ..._0x135fd7,
-            "id": _0x135fd7.id || _0x135fd7.characterId + "_" + _0x135fd7.date,
-            "timestamp": _0x135fd7.timestamp || new Date(_0x135fd7.date).getTime(),
-            "weather": _0x135fd7.weather || "☀️"
-          }));
-          await db.characterDiaries.bulkPut(_0x2aa514), _0x278f24++;
-        } catch (_0x5d3d10) {
-          _0x53d2be.push("角色日记: " + _0x5d3d10.message);
-        }
-        if (_0x2e2d9e.forums?.["length"]) try {
-          await db.forums.clear();
-          const _0x56ad85 = _0x2e2d9e.forums.map(_0x525348 => ({
-            ..._0x525348,
-            "id": _0x525348.id || Date.now() + Math.floor(Math.random() * 1000)
-          }));
-          await db.forums.bulkPut(_0x56ad85), _0x278f24++;
-        } catch (_0x1b45c6) {
-          _0x53d2be.push("论坛: " + _0x1b45c6.message);
-        }
-        if (_0x2e2d9e.forumPosts?.["length"]) try {
-          await db.forumPosts.clear();
-          const _0x3d9ed4 = _0x2e2d9e.forumPosts.map(_0xafcdc7 => ({
-            ..._0xafcdc7,
-            "id": _0xafcdc7.id || Date.now() + Math.floor(Math.random() * 1000)
-          }));
-          await db.forumPosts.bulkPut(_0x3d9ed4), _0x278f24++;
-        } catch (_0x2fb158) {
-          _0x53d2be.push("论坛帖子: " + _0x2fb158.message);
-        }
-        if (_0x2e2d9e.forumReplies?.["length"]) try {
-          await db.forumReplies.clear();
-          const _0xf49d28 = _0x2e2d9e.forumReplies.map(_0x5f24e0 => ({
-            ..._0x5f24e0,
-            "id": _0x5f24e0.id || Date.now() + Math.floor(Math.random() * 1000)
-          }));
-          await db.forumReplies.bulkPut(_0xf49d28), _0x278f24++;
-        } catch (_0x5b5a06) {
-          _0x53d2be.push("论坛回复: " + _0x5b5a06.message);
-        }
-        if (_0x2e2d9e.forumFavorites?.["length"]) try {
-          await db.forumFavorites.clear();
-          const _0x23444a = _0x2e2d9e.forumFavorites.map(_0x56d570 => ({
-            ..._0x56d570,
-            "id": _0x56d570.id || Date.now() + Math.floor(Math.random() * 1000)
-          }));
-          await db.forumFavorites.bulkPut(_0x23444a), _0x278f24++;
-        } catch (_0x31cf04) {
-          _0x53d2be.push("论坛收藏: " + _0x31cf04.message);
-        }
-        if (_0x2e2d9e.groupChats?.["length"]) try {
-          await db.groupChats.clear();
-          const _0x1aee7f = _0x2e2d9e.groupChats.map(_0x4f552e => ({
-            ..._0x4f552e,
-            "id": _0x4f552e.id || "chat_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.groupChats.bulkPut(_0x1aee7f), _0x278f24++, void 0;
-        } catch (_0x1ddd70) {
-          _0x53d2be.push("群聊: " + _0x1ddd70.message);
-        }
-        if (_0x2e2d9e.worldbooks?.["length"]) try {
-          await db.worldbooks.clear();
-          const _0x1a70bf = _0x2e2d9e.worldbooks.map(_0x31909a => ({
-            ..._0x31909a,
-            "id": _0x31909a.id || "wb_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.worldbooks.bulkPut(_0x1a70bf), _0x278f24++;
-        } catch (_0x289e49) {
-          _0x53d2be.push("世界书: " + _0x289e49.message);
-        }
-        if (_0x2e2d9e.worldbookEntries?.["length"]) try {
-          await db.worldbookEntries.clear();
-          const _0x87da78 = _0x2e2d9e.worldbookEntries.map(_0x101b3e => ({
-            ..._0x101b3e,
-            "id": _0x101b3e.id || "entry_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.worldbookEntries.bulkPut(_0x87da78), _0x278f24++;
-        } catch (_0x42d954) {
-          _0x53d2be.push("世界书条目: " + _0x42d954.message);
-        }
-        if (_0x2e2d9e.workingMemory?.["length"]) try {
-          await db.workingMemory.clear();
-          const _0x3aa54c = _0x2e2d9e.workingMemory.map(_0x34c13c => ({
-            ..._0x34c13c,
-            "id": _0x34c13c.id || "work_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.workingMemory.bulkPut(_0x3aa54c), _0x278f24++;
-        } catch (_0x54e368) {
-          _0x53d2be.push("工作记忆: " + _0x54e368.message);
-        }
-        if (_0x2e2d9e.memorySummaries?.["length"]) try {
-          await db.memorySummaries.clear();
-          const _0x1c44a6 = _0x2e2d9e.memorySummaries.map(_0x37a44a => ({
-            ..._0x37a44a,
-            "id": _0x37a44a.id || "summary_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.memorySummaries.bulkPut(_0x1c44a6), _0x278f24++;
-        } catch (_0x13a485) {
-          _0x53d2be.push("记忆总结: " + _0x13a485.message);
-        }
-        if (_0x2e2d9e.memoryEvents?.["length"]) try {
-          await db.memoryEvents.clear();
-          const _0x40bb45 = _0x2e2d9e.memoryEvents.map(_0x451bf2 => ({
-            ..._0x451bf2,
-            "id": _0x451bf2.id || "event_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.memoryEvents.bulkPut(_0x40bb45), _0x278f24++;
-        } catch (_0x5260e3) {
-          _0x53d2be.push("记忆事件: " + _0x5260e3.message);
-        }
-        if (_0x2e2d9e.recentEmojis?.["length"]) try {
-          await db.recentEmojis.clear();
-          const _0x1877f6 = _0x2e2d9e.recentEmojis.map(_0xe9c53 => ({
-            ..._0xe9c53,
-            "id": _0xe9c53.id || "recent_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.recentEmojis.bulkPut(_0x1877f6), _0x278f24++;
-        } catch (_0x24087b) {
-          _0x53d2be.push("最近表情: " + _0x24087b.message);
-        }
-        if (_0x2e2d9e.wallpapers?.["length"]) try {
-          await db.wallpapers.clear();
-          const _0x9dcbec = _0x2e2d9e.wallpapers.map(_0x272f30 => ({
-            ..._0x272f30,
-            "id": _0x272f30.id || "wp_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.wallpapers.bulkPut(_0x9dcbec), _0x278f24++;
-        } catch (_0x25ea19) {
-          _0x53d2be.push("壁纸: " + _0x25ea19.message);
-        }
-        if (_0x2e2d9e.appIcons?.["length"]) try {
-          await db.appIcons.clear();
-          const _0x30c0e4 = _0x2e2d9e.appIcons.map(_0x497d70 => ({
-            ..._0x497d70,
-            "id": _0x497d70.id || "icon_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.appIcons.bulkPut(_0x30c0e4), _0x278f24++;
-        } catch (_0x2f28db) {
-          _0x53d2be.push("应用图标: " + _0x2f28db.message);
-        }
-        if (_0x2e2d9e.personas?.["length"]) try {
-          await db.personas.clear();
-          const _0x5f2d49 = _0x2e2d9e.personas.map(_0x5af282 => ({
-            ..._0x5af282,
-            "id": _0x5af282.id || "persona_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.personas.bulkPut(_0x5f2d49), _0x278f24++;
-        } catch (_0x56899a) {
-          _0x53d2be.push("用户面具: " + _0x56899a.message);
-        }
-        if (_0x2e2d9e.globalSettings?.["length"]) try {
-          await db.globalSettings.clear();
-          const _0x5ee956 = _0x2e2d9e.globalSettings.map(_0x2e5cf3 => ({
-            ..._0x2e5cf3,
-            "id": _0x2e5cf3.id || "global_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.globalSettings.bulkPut(_0x5ee956), _0x278f24++;
-        } catch (_0x5d198f) {
-          _0x53d2be.push("全局设置: " + _0x5d198f.message);
-        }
-        if (_0x2e2d9e.momentLikes?.["length"]) try {
-          await db.momentLikes.clear();
-          const _0x2c1b14 = _0x2e2d9e.momentLikes.map(_0x60c36c => ({
-            ..._0x60c36c,
-            "id": _0x60c36c.id || "like_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.momentLikes.bulkPut(_0x2c1b14), _0x278f24++;
-        } catch (_0x286c01) {
-          _0x53d2be.push("动态点赞: " + _0x286c01.message);
-        }
-        if (_0x2e2d9e.forumPostImages?.["length"]) try {
-          await db.forumPostImages.clear();
-          const _0x1b6fbf = _0x2e2d9e.forumPostImages.map(_0x305b4c => ({
-            ..._0x305b4c,
-            "id": _0x305b4c.id || "img_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.forumPostImages.bulkPut(_0x1b6fbf), _0x278f24++;
-        } catch (_0x402e8d) {
-          _0x53d2be.push("论坛图片: " + _0x402e8d.message);
-        }
-        if (_0x2e2d9e.forumMountedWorldbooks?.["length"]) try {
-          await db.forumMountedWorldbooks.clear();
-          const _0x2e37ea = _0x2e2d9e.forumMountedWorldbooks.map(_0x59e27a => ({
-            ..._0x59e27a,
-            "id": _0x59e27a.id || "mounted_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.forumMountedWorldbooks.bulkPut(_0x2e37ea), _0x278f24++;
-        } catch (_0x4bc58b) {
-          _0x53d2be.push("论坛世界书: " + _0x4bc58b.message);
-        }
-        if (_0x2e2d9e.anniversaries?.["length"]) try {
-          await db.anniversaries.clear();
-          const _0x5a26ff = _0x2e2d9e.anniversaries.map(_0x22129c => ({
-            ..._0x22129c,
-            "id": _0x22129c.id || "anni_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.anniversaries.bulkPut(_0x5a26ff), anniversaries = _0x5a26ff, _0x278f24++;
-        } catch (_0x1ec687) {
-          _0x53d2be.push("纪念日: " + _0x1ec687.message);
-        }
-        if (_0x2e2d9e.appointments?.["length"]) try {
-          await db.appointments.clear();
-          const _0x130ef2 = _0x2e2d9e.appointments.map(_0x20f598 => ({
-            ..._0x20f598,
-            "id": _0x20f598.id || "appt_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.appointments.bulkPut(_0x130ef2), appointments = _0x130ef2, _0x278f24++;
-        } catch (_0x46220f) {
-          _0x53d2be.push("约定: " + _0x46220f.message);
-        }
-        if (_0x2e2d9e.bubbleStylePresets?.["length"]) try {
-          await db.bubbleStylePresets.clear();
-          const _0x20d5b3 = _0x2e2d9e.bubbleStylePresets.map(_0x32384f => ({
-            ..._0x32384f,
-            "id": _0x32384f.id || "preset_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.bubbleStylePresets.bulkPut(_0x20d5b3), _0x278f24++;
-        } catch (_0x165b60) {
-          _0x53d2be.push("CSS气泡预设: " + _0x165b60.message);
-        }
-        if (_0x2e2d9e.momentsSettings?.["length"]) try {
-          await db.momentsSettings.clear();
-          const _0x59f0fc = _0x2e2d9e.momentsSettings.map(_0x4999fa => ({
-            ..._0x4999fa,
-            "id": _0x4999fa.id || "moments_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.momentsSettings.bulkPut(_0x59f0fc), _0x278f24++;
-        } catch (_0x5205fa) {
-          _0x53d2be.push("动态设置: " + _0x5205fa.message);
-        }
-        if (_0x2e2d9e.globalThemes?.["length"]) try {
-          await db.globalThemes.clear();
-          const _0x3a4d97 = _0x2e2d9e.globalThemes.map(_0x269fea => ({
-            ..._0x269fea,
-            "id": _0x269fea.id || "gtheme_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.globalThemes.bulkPut(_0x3a4d97), _0x278f24++;
-        } catch (_0x3c0877) {
-          _0x53d2be.push("全局主题: " + _0x3c0877.message);
-        }
-        if (_0x2e2d9e.chatThemes?.["length"]) try {
-          await db.chatThemes.clear();
-          const _0x1d7eca = _0x2e2d9e.chatThemes.map(_0x3ff535 => ({
-            ..._0x3ff535,
-            "id": _0x3ff535.id || "ctheme_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.chatThemes.bulkPut(_0x1d7eca), _0x278f24++;
-        } catch (_0x49a448) {
-          _0x53d2be.push("聊天主题: " + _0x49a448.message);
-        }
-        if (_0x2e2d9e.themeSettings?.["length"]) try {
-          await db.themeSettings.clear();
-          const _0x20ab76 = _0x2e2d9e.themeSettings.map(_0x3d6fee => ({
-            ..._0x3d6fee,
-            "id": _0x3d6fee.id || "tsetting_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.themeSettings.bulkPut(_0x20ab76), _0x278f24++;
-        } catch (_0x2bb6a7) {
-          _0x53d2be.push("主题设置: " + _0x2bb6a7.message);
-        }
-        if (_0x2e2d9e.diarySettings?.["length"]) try {
-          await db.diarySettings.clear();
-          const _0x387795 = _0x2e2d9e.diarySettings.map(_0x761ce6 => ({
-            ..._0x761ce6,
-            "id": _0x761ce6.id || "diary_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.diarySettings.bulkPut(_0x387795), _0x278f24++;
-        } catch (_0x8def65) {
-          _0x53d2be.push("日记设置: " + _0x8def65.message);
-        }
-        if (_0x2e2d9e.innerThoughts?.["length"]) try {
-          await db.innerThoughts.clear();
-          const _0xa993ff = _0x2e2d9e.innerThoughts.map(_0x50def5 => ({
-            ..._0x50def5,
-            "id": _0x50def5.id || "thought_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.innerThoughts.bulkPut(_0xa993ff), _0x278f24++;
-        } catch (_0x3c4fbd) {
-          _0x53d2be.push("心声: " + _0x3c4fbd.message);
-        }
-        if (_0x2e2d9e.blacklist?.["length"]) try {
-          await db.blacklist.clear();
-          const _0x333e12 = _0x2e2d9e.blacklist.map(_0xc95006 => ({
-            ..._0xc95006,
-            "id": _0xc95006.id || "black_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.blacklist.bulkPut(_0x333e12), _0x278f24++;
-        } catch (_0x2f82ea) {
-          _0x53d2be.push("拉黑列表: " + _0x2f82ea.message);
-        }
-        if (_0x2e2d9e.blockedCharacters?.["length"]) try {
-          await db.blockedCharacters.clear();
-          const _0x57b877 = _0x2e2d9e.blockedCharacters.map(_0x3a9ab1 => ({
-            ..._0x3a9ab1,
-            "id": _0x3a9ab1.id || "blocked_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.blockedCharacters.bulkPut(_0x57b877), _0x278f24++;
-        } catch (_0x44445b) {
-          _0x53d2be.push("被拉黑角色: " + _0x44445b.message);
-        }
-        if (_0x2e2d9e.friendRequests?.["length"]) try {
-          await db.friendRequests.clear();
-          const _0x1265a1 = _0x2e2d9e.friendRequests.map(_0x1ed08d => ({
-            ..._0x1ed08d,
-            "id": _0x1ed08d.id || "req_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.friendRequests.bulkPut(_0x1265a1), _0x278f24++;
-        } catch (_0x2b7109) {
-          _0x53d2be.push("好友申请: " + _0x2b7109.message);
-        }
-        if (_0x2e2d9e.characterStatus?.["length"]) try {
-          await db.characterStatus.clear();
-          const _0xb8a97 = _0x2e2d9e.characterStatus.map(_0x18d9d5 => ({
-            ..._0x18d9d5,
-            "id": _0x18d9d5.id || "status_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.characterStatus.bulkPut(_0xb8a97), _0x278f24++;
-        } catch (_0x221aa7) {
-          _0x53d2be.push("角色状态: " + _0x221aa7.message);
-        }
-        if (_0x2e2d9e.offlineHistoryRecords?.["length"]) try {
-          await db.offlineHistoryRecords.clear();
-          const _0x268dda = _0x2e2d9e.offlineHistoryRecords.map(_0x4e96e8 => ({
-            ..._0x4e96e8,
-            "id": _0x4e96e8.id || "offline_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.offlineHistoryRecords.bulkPut(_0x268dda), _0x278f24++;
-        } catch (_0x53dcba) {
-          _0x53d2be.push("线下记录: " + _0x53dcba.message);
-        }
-        if (_0x2e2d9e.offlineUISettings?.["length"]) try {
-          await db.offlineUISettings.clear();
-          const _0x107723 = _0x2e2d9e.offlineUISettings.map(_0xbaf4b2 => ({
-            ..._0xbaf4b2,
-            "id": _0xbaf4b2.id || "offui_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.offlineUISettings.bulkPut(_0x107723), _0x278f24++;
-        } catch (_0x1833db) {
-          _0x53d2be.push("线下界面设置: " + _0x1833db.message);
-        }
-        if (_0x2e2d9e.offlinePresets?.["length"]) try {
-          await db.offlinePresets.clear();
-          const _0x105470 = _0x2e2d9e.offlinePresets.map(_0x460f43 => ({
-            ..._0x460f43,
-            "id": _0x460f43.id || "preset_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.offlinePresets.bulkPut(_0x105470), _0x278f24++;
-        } catch (_0x3c5cf9) {
-          _0x53d2be.push("线下预设: " + _0x3c5cf9.message);
-        }
-        if (_0x2e2d9e.musicPlaylist?.["length"]) try {
-          await db.musicPlaylist.clear();
-          const _0x419fe9 = _0x2e2d9e.musicPlaylist.map(_0x5f3e7c => ({
-            ..._0x5f3e7c,
-            "id": _0x5f3e7c.id || "music_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.musicPlaylist.bulkPut(_0x419fe9), _0x278f24++;
-        } catch (_0x528951) {
-          _0x53d2be.push("音乐: " + _0x528951.message);
-        }
-        if (_0x2e2d9e.musicCovers?.["length"]) try {
-          await db.musicCovers.clear();
-          const _0x1e8b68 = _0x2e2d9e.musicCovers.map(_0x5ea903 => ({
-            ..._0x5ea903,
-            "id": _0x5ea903.id || "cover_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.musicCovers.bulkPut(_0x1e8b68), _0x278f24++;
-        } catch (_0x37fdbf) {
-          _0x53d2be.push("音乐封面: " + _0x37fdbf.message);
-        }
-        if (_0x2e2d9e.smsContacts?.["length"]) try {
-          await db.smsContacts.clear();
-          const _0xb5f4de = _0x2e2d9e.smsContacts.map(_0x1b0c3b => ({
-            ..._0x1b0c3b,
-            "id": _0x1b0c3b.id || "sms_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.smsContacts.bulkPut(_0xb5f4de), _0x278f24++;
-        } catch (_0x7a24f2) {
-          _0x53d2be.push("短信联系人: " + _0x7a24f2.message);
-        }
-        if (_0x2e2d9e.smsMessages?.["length"]) try {
-          await db.smsMessages.clear();
-          const _0x1ecf4a = _0x2e2d9e.smsMessages.map(_0x54d1c8 => ({
-            ..._0x54d1c8,
-            "id": _0x54d1c8.id || "smsg_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.smsMessages.bulkPut(_0x1ecf4a), _0x278f24++;
-        } catch (_0x18bb1c) {
-          _0x53d2be.push("短信消息: " + _0x18bb1c.message);
-        }
-        if (_0x2e2d9e.favoriteMessages?.["length"]) try {
-          await db.favoriteMessages.clear();
-          const _0x2ccbf4 = _0x2e2d9e.favoriteMessages.map(_0x5948e6 => ({
-            ..._0x5948e6,
-            "id": _0x5948e6.id || "fav_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.favoriteMessages.bulkPut(_0x2ccbf4), _0x278f24++;
-        } catch (_0xc96972) {
-          _0x53d2be.push("我的收藏: " + _0xc96972.message);
-        }
-        if (_0x2e2d9e.walletBalance?.["length"]) try {
-          await db.walletBalance.clear();
-          const _0x3b2f8b = _0x2e2d9e.walletBalance.map(_0x34fc51 => ({
-            ..._0x34fc51,
-            "id": _0x34fc51.id || "main"
-          }));
-          await db.walletBalance.bulkPut(_0x3b2f8b), _0x278f24++;
-        } catch (_0x1ad59e) {
-          _0x53d2be.push("钱包余额: " + _0x1ad59e.message);
-        }
-        if (_0x2e2d9e.walletTransactions?.["length"]) try {
-          await db.walletTransactions.clear();
-          const _0x3cc371 = _0x2e2d9e.walletTransactions.map(_0x26229c => ({
-            ..._0x26229c,
-            "id": _0x26229c.id || "trans_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.walletTransactions.bulkPut(_0x3cc371), _0x278f24++;
-        } catch (_0x32d6d7) {
-          _0x53d2be.push("钱包交易记录: " + _0x32d6d7.message);
-        }
-        if (_0x2e2d9e.chatStreakFlames?.["length"]) try {
-          await db.chatStreakFlames.clear();
-          const _0x4c619b = _0x2e2d9e.chatStreakFlames.map(_0x271efd => ({
-            ..._0x271efd,
-            "id": _0x271efd.id || _0x271efd.characterId
-          }));
-          await db.chatStreakFlames.bulkPut(_0x4c619b), await ChatStreakFlameManager.loadAllFlameData(), _0x278f24++;
-        } catch (_0x434d44) {
-          _0x53d2be.push("聊天火苗: " + _0x434d44.message);
-        }
-        if (_0x2e2d9e.companionSettings?.["length"]) try {
-          await db.companionSettings.clear();
-          const _0x33750d = _0x2e2d9e.companionSettings.map(_0x25d116 => ({
-            ..._0x25d116,
-            "id": _0x25d116.id || "comp_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.companionSettings.bulkPut(_0x33750d), _0x278f24++, void 0;
-        } catch (_0x207002) {
-          _0x53d2be.push("陪伴设置: " + _0x207002.message);
-        }
-        if (_0x2e2d9e.companionDailyStats?.["length"]) try {
-          await db.companionDailyStats.clear();
-          const _0x1174d4 = _0x2e2d9e.companionDailyStats.map(_0x5d2ee9 => ({
-            ..._0x5d2ee9,
-            "id": _0x5d2ee9.id || "stat_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.companionDailyStats.bulkPut(_0x1174d4), _0x278f24++, void 0;
-        } catch (_0xa80d5d) {
-          _0x53d2be.push("陪伴每日统计: " + _0xa80d5d.message);
-        }
-        if (_0x2e2d9e.companionRecords?.["length"]) try {
-          await db.companionRecords.clear();
-          const _0x32d9a3 = _0x2e2d9e.companionRecords.map(_0x216124 => ({
-            ..._0x216124,
-            "id": _0x216124.id || "rec_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.companionRecords.bulkPut(_0x32d9a3), _0x278f24++, void 0;
-        } catch (_0x54a3e3) {
-          _0x53d2be.push("陪伴记录: " + _0x54a3e3.message);
-        }
-        if (_0x2e2d9e.locationSettings?.["length"]) try {
-          await db.locationSettings.clear();
-          const _0x19afcc = _0x2e2d9e.locationSettings.map(_0x1404ab => ({
-            ..._0x1404ab,
-            "id": _0x1404ab.id || "loc_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.locationSettings.bulkPut(_0x19afcc), _0x278f24++, void 0;
-        } catch (_0x19c747) {
-          _0x53d2be.push("城市地点设置: " + _0x19c747.message);
-        }
-        if (_0x2e2d9e.chatColorSettingsV3?.["length"]) try {
-          await db.chatColorSettingsV3.clear();
-          const _0x49a24e = _0x2e2d9e.chatColorSettingsV3.map(_0x4a2bd3 => ({
-            ..._0x4a2bd3,
-            "id": _0x4a2bd3.id || _0x4a2bd3.chatId || "color_" + Date.now() + "_" + Math.random().toString(36).substr(2, 9)
-          }));
-          await db.chatColorSettingsV3.bulkPut(_0x49a24e), _0x278f24++, void 0;
-        } catch (_0x1d88ed) {
-          _0x53d2be.push("顶栏颜色设置: " + _0x1d88ed.message);
-        }
-        await loadCharacterGroups(), await loadCharacters(), await loadContacts(), await loadChatMessages(), await loadChatSettings(), await loadGroupChats(), await loadWorldbooks(), renderCharacterList(), renderContactList(), renderMessageList();
-        try {
-          await renderForumArchives(), renderWorldbookList();
-        } catch (_0x5eeb91) {}
-        try {
-          await loadAnniversaryList(), await loadAppointmentList();
-        } catch (_0x5c3ff) {}
-        try {
-          await loadCSSPresets();
-        } catch (_0xe18690) {}
-        const _0x5054ec = _0x278f24 > 0 ? "🎉 导入成功 " + _0x278f24 + " 项" + (_0x53d2be.length ? "\n⚠️ " + _0x53d2be.length + " 项失败" : "") : "❌ 导入失败\n" + _0x53d2be.join("\n");
-        showToast(_0x5054ec, _0x278f24 > 0 ? "success" : "error");
-      } catch (_0x10a419) {
-        showToast("❌ 导入失败: " + _0x10a419.message, "error"), _0x10a419.message.includes("JSON") && setTimeout(() => alert("文件格式错误！请确保是从\"导出所有数据\"生成的备份文件"), 1000);
-      }
-    }, _0x733d43.click();
-  };
-})(), function fixReplyIssues() {
-  const _0x217032 = window.generateReplyHTML;
-  window.generateReplyHTML = function (_0x45eb39) {
-    if (!_0x45eb39) return "";
-    let _0x50f390 = {
-      "id": _0x45eb39.id || "unknown",
-      "senderName": _0x45eb39.senderName || "未知",
-      "content": _0x45eb39.content || "[已删除]",
-      "timestamp": _0x45eb39.timestamp
-    };
-    if (_0x45eb39.id !== "unknown" && currentChatCharacter) {
-      const _0x50a39d = chatMessages[currentChatCharacter.id] || [],
-        _0x5e7dc5 = _0x50a39d.find(_0x51bc67 => _0x51bc67.id === _0x45eb39.id);
-      if (_0x5e7dc5) {
-        if (Array.isArray(_0x5e7dc5.content)) {
-          const _0x408b75 = _0x5e7dc5.content.find(_0x3dc0b1 => _0x3dc0b1.type === "text"),
-            _0x6a5e33 = _0x5e7dc5.content.find(_0x58c942 => _0x58c942.type === "image_url");
-          if (_0x408b75?.["text"]) _0x50f390.content = _0x408b75.text;else _0x6a5e33 ? _0x50f390.content = "[图片]" : _0x50f390.content = "[多媒体消息]";
-        } else _0x50f390.content = _0x5e7dc5.content || "[图片]";
-        _0x50f390.senderName = getSenderDisplayName(_0x5e7dc5), _0x50f390.timestamp = _0x5e7dc5.timestamp;
-      }
+async function restorePhoneBackup(data, characterId) {
+  const scoped = characterId != null;
+  if (scoped && data?.exportInfo?.characterId !== characterId) throw new Error("此备份属于其他角色，未修改任何记录。");
+  if (!scoped && data?.version !== "MirageAI-1") throw new Error("请选择小手机导出的备份文件。");
+  const scopedNames = new Set(["chatMessages", "smsMessages", "chatSettings", "coreMemories", "episodicMemories", "memorySummaries",
+    "crossAppTimeline", "companionSettings", "companionDailyStats", "companionRecords"]);
+  const tables = db.tables.filter(table => Object.hasOwn(data, table.name) && (!scoped || scopedNames.has(table.name)));
+  if (!tables.length || !Array.isArray(data.chatMessages)) throw new Error("备份中缺少聊天数据。");
+  const column = table => table.name === "chatSettings" ? "chatId" : "characterId";
+  for (const table of tables) {
+    const rows = data[table.name];
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || (scoped && row[column(table)] !== characterId))) {
+      throw new Error("备份内容与当前角色不匹配，未修改任何记录。");
     }
-    const _0x2dfd8a = truncateText(_0x50f390.content, 20),
-      _0x4abd91 = _0x50f390.timestamp ? formatTimeOnly(_0x50f390.timestamp) : "";
-    return "\n                    <div class=\"reply-reference\" data-reply-to-id=\"" + _0x50f390.id + "\">\n                        <div class=\"reply-reference-content\">\n                            <div class=\"reply-reference-sender\">" + _0x50f390.senderName + (_0x4abd91 ? " " + _0x4abd91 : "") + "</div>\n                            <div class=\"reply-reference-message\">" + _0x2dfd8a + "</div>\n                        </div>\n                        <button class=\"reply-jump-btn\" onclick=\"scrollToMessage('" + _0x50f390.id + "'); event.stopPropagation();\" title=\"跳转到原消息\">\n                            <svg width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n                                <line x1=\"2\" y1=\"3\" x2=\"14\" y2=\"3\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>\n                                <path d=\"M8 13 L8 5 M8 5 L5 8 M8 5 L11 8\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n                            </svg>\n                        </button>\n                    </div>\n                ";
-  };
-}();
-async function diagnoseDatabaseIssue() {
-  try {
-    if (!db) {
-      return;
+  }
+  if (data.chatMessages.some(row => !row.characterId || !row.messageData?.id || row.messageData.photoRef || !Number.isFinite(row.timestamp))) {
+    throw new Error("备份中存在不完整的聊天记录。");
+  }
+  await chatSave;
+  await db.transaction("rw", tables, async () => {
+    for (const table of tables) {
+      if (scoped) await table.where(column(table)).equals(characterId).delete();
+      else await table.clear();
+      const rows = data[table.name];
+      if (rows.length) await table.bulkAdd(rows);
     }
-    const _0x3de65e = ["crossAppTimeline", "memoryEvents", "characterStatus"];
-    for (const _0x32ff2b of _0x3de65e) {
-      if (db[_0x32ff2b]) {
-        try {
-          const _0x5a9215 = await db[_0x32ff2b].count();
-        } catch (_0x5a4637) {}
-      } else void 0;
-    }
-    const _0x4a5ebf = {
-      "id": "test_" + Date.now(),
-      "characterId": "test_character",
-      "appType": "test",
-      "action": "test_action",
-      "timestamp": Date.now(),
-      "context": {
-        "test": true
-      },
-      "messageId": null
-    };
-    try {
-      await db.crossAppTimeline.add(_0x4a5ebf), await db.crossAppTimeline.delete(_0x4a5ebf.id), void 0;
-    } catch (_0x33e178) {}
-  } catch (_0x4e7a05) {}
+  });
 }
-setTimeout(() => {
-  diagnoseDatabaseIssue();
-}, 5000);
+function importDataFromFile() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = ".json";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const backup = JSON.parse(await file.text());
+      if (backup?.version !== "MirageAI-1" || !Array.isArray(backup.chatMessages)) throw new Error("请选择小手机导出的备份文件。");
+      const count = backup.chatMessages.length;
+      if (!confirm(`备份包含 ${count} 条聊天记录。导入将替换备份涉及的整类数据，并同步到你的其他设备。确定继续吗？`)) return;
+      await restorePhoneBackup(backup);
+      await loadCharacterGroups();
+      await loadCharacters();
+      await loadContacts();
+      await loadChatMessages();
+      await loadChatSettings();
+      await loadGroupChats();
+      await loadPersonas();
+      await loadWorldbooks();
+      await loadSMSMessages();
+      window.publishMirageInbox();
+      showToast("备份已导入，请等云端同步完成再关闭页面。", "success");
+    } catch (error) {
+      showToast(`导入失败，请检查备份。${error.message}`, "error");
+    }
+  };
+  input.click();
+}
+
 
 let isOfflineMode = false,
   offlinePresets = [],
@@ -36183,7 +34798,8 @@ function loadOfflineHistoryPage() {
   if (chatMessages[_0x138dc4]) {
     const _0x46b6f3 = chatMessages[_0x138dc4],
       _0x190e8d = _0x46b6f3.filter(_0x1a36fb => _0x1a36fb.isOfflineMode);
-    const _0x50f827 = chatMessages[_0x138dc4].filter(_0x3324a2 => _0x3324a2.isOfflineMode).map(_0x23c473 => ({
+    const currentIDs = new Set(offlineCurrentMessages.map(item => String(item.id)));
+    const _0x50f827 = chatMessages[_0x138dc4].filter(_0x3324a2 => _0x3324a2.isOfflineMode && !currentIDs.has(String(_0x3324a2.id))).map(_0x23c473 => ({
       "id": _0x23c473.id.toString(),
       "sender": _0x23c473.sender === "sent" ? "user" : "ai",
       "content": _0x23c473.content,
@@ -36380,7 +34996,7 @@ async function sendOfflineMessage() {
     await saveChatMessagesImmediate();
   }
   const _0x39b205 = {
-    "id": Date.now().toString(),
+    "id": String(_0x324471.id),
     "sender": "user",
     "content": _0x4f9d78,
     "timestamp": new Date().toISOString()
@@ -36411,7 +35027,7 @@ async function sendOfflineMessage() {
       await saveChatMessagesImmediate();
     }
     const _0x2c3eda = {
-      "id": (Date.now() + 1).toString(),
+      "id": String(_0x389ea7.id),
       "sender": "ai",
       "content": _0xd25b9,
       "timestamp": new Date().toISOString()
@@ -36647,7 +35263,7 @@ async function regenerateLastOfflineMessage() {
     };
     offlineCurrentMessages.push(_0x2203ab), offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
     const _0x21ce82 = {
-        "id": Date.now() + 1,
+        "id": _0x2203ab.id,
         "sender": "received",
         "content": _0x3d76e1,
         "timestamp": Date.now() + 1,
@@ -36758,20 +35374,16 @@ async function saveEditedOfflineMessage(_0x5ab110) {
   if (_0x165278) {
     const _0x37ea3e = currentChatCharacter.id;
     try {
-      const _0x5dda76 = await db.chatMessages.where("characterId").equals(_0x37ea3e).toArray();
-      let _0x2f9112 = await db.chatMessages.where("characterId").equals(_0x37ea3e).and(_0xbba5e => _0xbba5e.messageData && _0xbba5e.messageData.isOfflineMode && _0xbba5e.originalMessageId === _0x5ab110).first();
-      if (!_0x2f9112) {
-        const _0x3dc182 = new Date(_0x165278.timestamp).getTime();
-        _0x2f9112 = await db.chatMessages.where("characterId").equals(_0x37ea3e).and(_0x191eb8 => _0x191eb8.messageData && _0x191eb8.messageData.isOfflineMode && Math.abs(_0x191eb8.messageData.timestamp - _0x3dc182) < 5000).first();
-      }
-      _0x2f9112 ? (_0x2f9112.messageData.content = _0xc6a0ed, await db.chatMessages.put(_0x2f9112), void 0) : void 0;
-      if (chatMessages[_0x37ea3e]) {
-        const _0x361231 = new Date(_0x165278.timestamp).getTime();
-        chatMessages[_0x37ea3e].forEach(_0x2a26c9 => {
-          _0x2a26c9.isOfflineMode && (_0x2a26c9.sender === "sent" && _0x165278.sender === "user" || _0x2a26c9.sender === "received" && _0x165278.sender === "ai") && Math.abs(_0x2a26c9.timestamp - _0x361231) < 5000 && (_0x2a26c9.content = _0xc6a0ed);
-        }), !_0x2f9112 && (await saveChatMessagesImmediate(), void 0);
-      }
-    } catch (_0x1af1d3) {}
+      const history = chatMessages[_0x37ea3e] || [];
+      const index = history.findIndex(item => item.isOfflineMode && String(item.id) === String(_0x5ab110));
+      if (index < 0) throw new Error("没有找到这条消息");
+      const edited = { ...history[index], content: _0xc6a0ed };
+      await db.chatMessages.put(chatRow(_0x37ea3e, edited, index));
+      history[index] = edited;
+    } catch {
+      showToast("未能保存这条消息，请重试。", "error");
+      return;
+    }
     const _0x861ea0 = offlineHistoryMessages.some(_0x27da30 => _0x27da30.id === _0x5ab110),
       _0x4057ce = offlineCurrentMessages.some(_0x5a9c82 => _0x5a9c82.id === _0x5ab110);
     if (_0x861ea0) {
@@ -36784,9 +35396,6 @@ async function saveEditedOfflineMessage(_0x5ab110) {
       }
     }
     offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages], saveOfflineMessages();
-    if (chatMessages[_0x37ea3e]) try {
-      await saveChatMessagesImmediate(), void 0;
-    } catch (_0x1e2fdd) {}
     renderOfflineMessages(), showToast("消息和记忆数据已更新", "success");
   }
   const _0x261781 = document.querySelector(".modal");
@@ -36864,7 +35473,7 @@ async function regenerateOfflineMessage(_0x4a9bdd) {
     };
     offlineCurrentMessages.push(_0x25a665), offlineMessages = [...offlineHistoryMessages, ...offlineCurrentMessages];
     const _0xfe0172 = {
-        "id": Date.now() + 1,
+        "id": _0x25a665.id,
         "sender": "received",
         "content": _0x198cce,
         "timestamp": Date.now() + 1,
@@ -37262,17 +35871,9 @@ async function generateOfflineContinuation() {
     return _0x36a2a3 || "抱歉，我现在无法继续剧情。";
   }
 }
-function formatOfflineText(_0x3fe3db) {
-  if (!_0x3fe3db) return "";
-  let _0x4e0ede = _0x3fe3db;
-  const _0x36248b = [];
-  return _0x4e0ede = _0x4e0ede.replace(/<details[^>]*>[\s\S]*?<\/details>/gi, _0xa42b62 => {
-    const _0x3421ef = "__DETAILS_PLACEHOLDER_" + _0x36248b.length + "__";
-    return _0x36248b.push(_0xa42b62), _0x3421ef;
-  }), _0x4e0ede = _0x4e0ede.replace(/<p>/gi, "").replace(/<\/p>/gi, "\n\n").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, ""), _0x36248b.forEach((_0x2dcb9, _0x22214a) => {
-    const _0x328ab4 = "__DETAILS_PLACEHOLDER_" + _0x22214a + "__";
-    _0x4e0ede = _0x4e0ede.replace(_0x328ab4, _0x2dcb9);
-  }), _0x4e0ede = _0x4e0ede.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>"), _0x4e0ede = _0x4e0ede.replace(/\*([^*]+)\*/g, "<em>$1</em>"), _0x4e0ede = _0x4e0ede.replace(/\n/g, "<br>"), _0x4e0ede = _0x4e0ede.replace(/(<br>\s*){3,}/g, "<br><br>"), _0x4e0ede;
+function formatOfflineText(text) {
+  return escapeHtml(text).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>").replace(/\n{3,}/g, "\n\n").replace(/\n/g, "<br>");
 }
 document.addEventListener("mirage-ready", function () {
   const _0x59e340 = document.getElementById("offline-input");
@@ -38331,7 +36932,7 @@ async function renderMyPostsWithCheckboxes() {
   const _0x3761eb = await Promise.all(_0x306d41.map(async _0xc1f359 => {
     const _0x2416e6 = (await db.forumPostImages.where("postId").equals(_0xc1f359.id).count()) > 0,
       _0x66fb05 = selectedPostIds.has(_0xc1f359.id);
-    return "\n                    <div class=\"post-item multi-select-item " + (_0x66fb05 ? "selected" : "") + "\" data-post-id=\"" + _0xc1f359.id + "\" onclick=\"togglePostSelection(" + _0xc1f359.id + ", event)\">\n                        <div class=\"post-checkbox\">\n                            <i class=\"fas " + (_0x66fb05 ? "fa-check-square" : "fa-square") + "\"></i>\n                        </div>\n                        <div class=\"post-content\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0xc1f359.title + "\n                                    " + (_0x2416e6 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                <span class=\"user-post-badge\">我</span>\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0xc1f359.authorName + "</span>\n                                <span>" + formatTime(_0xc1f359.timestamp) + "</span>\n                            </div>\n                        </div>\n                    </div>\n                ";
+    return "\n                    <div class=\"post-item multi-select-item " + (_0x66fb05 ? "selected" : "") + "\" data-post-id=\"" + _0xc1f359.id + "\" onclick=\"togglePostSelection(" + _0xc1f359.id + ", event)\">\n                        <div class=\"post-checkbox\">\n                            <i class=\"fas " + (_0x66fb05 ? "fa-check-square" : "fa-square") + "\"></i>\n                        </div>\n                        <div class=\"post-content\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0xc1f359.title) + "\n                                    " + (_0x2416e6 ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                <span class=\"user-post-badge\">我</span>\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0xc1f359.authorName) + "</span>\n                                <span>" + formatTime(_0xc1f359.timestamp) + "</span>\n                            </div>\n                        </div>\n                    </div>\n                ";
   }));
   _0x35f2ba.innerHTML = _0x3761eb.join("");
 }
@@ -38347,7 +36948,7 @@ async function renderFavoritePostsWithCheckboxes() {
     _0x271c12 = await Promise.all(_0x525276.sort((_0x315874, _0x438f6e) => _0x438f6e.timestamp - _0x315874.timestamp).map(async _0x576510 => {
       const _0x5f157b = (await db.forumPostImages.where("postId").equals(_0x576510.id).count()) > 0,
         _0x7d670d = selectedPostIds.has(_0x576510.id);
-      return "\n                    <div class=\"post-item multi-select-item " + (_0x7d670d ? "selected" : "") + "\" data-post-id=\"" + _0x576510.id + "\" onclick=\"togglePostSelection(" + _0x576510.id + ", event)\">\n                        <div class=\"post-checkbox\">\n                            <i class=\"fas " + (_0x7d670d ? "fa-check-square" : "fa-square") + "\"></i>\n                        </div>\n                        <div class=\"post-content\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + _0x576510.title + "\n                                    " + (_0x5f157b ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x576510.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + _0x576510.authorName + "</span>\n                                <span>" + formatTime(_0x576510.timestamp) + "</span>\n                            </div>\n                        </div>\n                    </div>\n                ";
+      return "\n                    <div class=\"post-item multi-select-item " + (_0x7d670d ? "selected" : "") + "\" data-post-id=\"" + _0x576510.id + "\" onclick=\"togglePostSelection(" + _0x576510.id + ", event)\">\n                        <div class=\"post-checkbox\">\n                            <i class=\"fas " + (_0x7d670d ? "fa-check-square" : "fa-square") + "\"></i>\n                        </div>\n                        <div class=\"post-content\">\n                            <div class=\"post-title-container\">\n                                <div class=\"post-title\">\n                                    " + escapeHtml(_0x576510.title) + "\n                                    " + (_0x5f157b ? "<svg class=\"image-post-badge\" viewBox=\"0 0 24 24\"><path d=\"M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z\"/></svg>" : "") + "\n                                </div>\n                                " + (_0x576510.isUserPost ? "<span class=\"user-post-badge\">我</span>" : "") + "\n                            </div>\n                            <div class=\"post-meta\">\n                                <span class=\"post-author\">" + escapeHtml(_0x576510.authorName) + "</span>\n                                <span>" + formatTime(_0x576510.timestamp) + "</span>\n                            </div>\n                        </div>\n                    </div>\n                ";
     }));
   _0x32a29c.innerHTML = _0x271c12.join("");
 }
@@ -38387,8 +36988,15 @@ async function confirmDeleteSelectedPosts() {
   }
 }
 async function deleteSelectedPosts() {
-  const _0x35139a = Array.from(selectedPostIds);
-  await Promise.all([db.forumPosts.where("id").anyOf(_0x35139a).delete(), db.forumReplies.where("postId").anyOf(_0x35139a).delete(), db.forumFavorites.where("postId").anyOf(_0x35139a).delete(), db.forumPostImages.where("postId").anyOf(_0x35139a).delete(), db.replyLikes.where("postId").anyOf(_0x35139a).delete()]);
+  const posts = [...selectedPostIds];
+  await db.transaction("rw", [db.forumPosts, db.forumReplies, db.replyLikes, db.forumFavorites, db.forumPostImages], async () => {
+    const replies = await db.forumReplies.where("postId").anyOf(posts).primaryKeys();
+    if (replies.length) await db.replyLikes.where("replyId").anyOf(replies).delete();
+    await db.forumReplies.bulkDelete(replies);
+    await db.forumFavorites.where("postId").anyOf(posts).delete();
+    await db.forumPostImages.where("postId").anyOf(posts).delete();
+    await db.forumPosts.bulkDelete(posts);
+  });
 }
 async function unfavoriteSelectedPosts() {
   const _0x1cc896 = Array.from(selectedPostIds);

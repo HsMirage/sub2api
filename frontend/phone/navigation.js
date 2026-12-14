@@ -116,7 +116,7 @@ window.mountMirageNavigation = function mountMirageNavigation(notify) {
     for (const overlay of document.querySelectorAll('.modal, .modal-overlay')) {
       if (overlay.style.display !== 'none') overlay.style.display = 'none'
     }
-    document.querySelectorAll('#persona-selection-modal, #theme-preview-modal').forEach(node => node.remove())
+    document.querySelectorAll('#persona-selection-modal, #theme-preview-modal, #memory-share-modal, #global-memory-modal').forEach(node => node.remove())
     groupDraft = undefined
   }
   window.resumeGroupBuilder = () => {
@@ -206,7 +206,9 @@ window.mountMirageNavigation = function mountMirageNavigation(notify) {
       }
       if (!person) return
       if (!person.isGroup && !contacts.includes(person.id)) { contacts.push(person.id); await saveContacts() }
-      if (!person.isGroup && !chatMessages[person.id]?.length && person.greetings?.length) await showGreetingSelectionModal(person)
+      if (!person.isGroup && !chatMessages[person.id]?.length && person.greetings?.length) {
+        if (await showGreetingSelectionModal(person) === false) return
+      }
       await startChat(person)
       publishInbox()
     } else if (payload.type === 'new') {

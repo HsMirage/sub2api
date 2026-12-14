@@ -55,7 +55,8 @@ vi.mock('@/stores/adminSettings', () => ({
 
 vi.mock('@/composables/useConfirmation', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
 
-vi.mock('@vueuse/core', () => ({
+vi.mock('@vueuse/core', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@vueuse/core')>(),
   useMediaQuery: () => ref(true),
 }))
 

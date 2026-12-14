@@ -69,7 +69,8 @@
         <progress :value="state.used_bytes" :max="state.plan_gb * 1e9"></progress>
         <p>{{ state.plan_gb === 1 ? '每个账号有 1 GB 免费空间。' : `有效期至 ${expiry}。` }} 同一有效期内仅可升档，每档限购一次。到期不自动扣费，超额仍可读取和清理。</p>
         <p>站内余额 <b>{{ Number(auth.user?.balance || 0).toFixed(2) }}</b> · 1 元对应 1 余额</p>
-        <template v-if="!purchase">
+        <button v-if="quoteUnavailable" class="primary" :disabled="busy" @click="refreshQuote">{{ busy ? '正在读取报价…' : '重新加载报价' }}</button>
+        <template v-else-if="!purchase">
           <button v-for="plan in state.plans.filter(p => p.gb > 1)" :key="plan.gb" class="plan" :disabled="busy || !plan.due_cents" @click="choose(plan)">
             <b>{{ plan.gb }} GB</b><span>{{ money(plan.cents / 100) }} / 月</span>
             <strong>{{ plan.gb === state.plan_gb ? '使用中' : plan.due_cents > 0 ? '升级' : '已包含' }}</strong>
@@ -94,8 +95,6 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { keysAPI } from '@/api'
-import { userGroupsAPI } from '@/api/groups'
 import type { phoneAPI, PhoneState, PhonePlan } from '@/api/phone'
 import { useAuthStore } from '@/stores'
 import type { Group, ApiKeyVerificationFactors, ApiKeyVerificationPayload } from '@/types'
@@ -126,6 +125,7 @@ const groupID = ref(props.state.group_id)
 const model = ref(props.state.model)
 const temperature = ref(props.state.temperature)
 const purchase = ref<{ plan: PhonePlan; id: string; version: number } | null>(null)
+const quoteUnavailable = ref(true)
 const expiry = computed(() => props.state.paid_until ? new Date(props.state.paid_until).toLocaleString('zh-CN', { hour12: false }) : '')
 const money = (amount: number) => `¥${Number.isInteger(amount) ? amount : amount.toFixed(2)}`
 function prettySize(n: number) {
@@ -177,7 +177,7 @@ async function loadGroups() {
   busy.value = loading.value = true
   error.value = ''
   try {
-    available.value = await userGroupsAPI.getAvailable()
+    available.value = await props.api.groups()
     groupID.value = groups.value.some(g => g.id === savedGroup.value) ? savedGroup.value : 0
     if (groupID.value && !disabledMode.value) await loadModels(images.value ? props.state.image_model : props.state.model)
   } catch (e) { error.value = text(e) } finally { busy.value = loading.value = false }
@@ -199,7 +199,7 @@ async function selectGroup(proof?: ApiKeyVerificationPayload) {
   } catch (e) {
     const reason = (e as { reason?: string }).reason
     if (reason?.startsWith('VERIFY_')) {
-      try { factors.value = await keysAPI.getVerificationFactors() } catch (failure) { error.value = text(failure) }
+      try { factors.value = await props.api.verificationFactors() } catch (failure) { error.value = text(failure) }
       if (proof && factors.value) error.value = (e as { message?: string }).message || '身份验证未通过，请重新验证。'
     } else error.value = text(e)
   } finally { busy.value = false }
@@ -228,6 +228,17 @@ function choose(plan: PhonePlan) {
   purchase.value = { plan, id: crypto.randomUUID(), version: props.state.plan_version }
   notice.value = error.value = ''
 }
+async function refreshQuote() {
+  busy.value = quoteUnavailable.value = true
+  purchase.value = null
+  error.value = ''
+  try {
+    emit('updated', await props.api.state())
+    quoteUnavailable.value = false
+  } catch (e) {
+    error.value = `无法获取最新报价。${text(e)}`
+  } finally { busy.value = false }
+}
 async function pay() {
   if (busy.value || !purchase.value) return
   const { plan, version, id } = purchase.value
@@ -243,17 +254,15 @@ async function pay() {
   } catch (e) {
     error.value = text(e)
     if ((e as {reason?: string}).reason === 'PHONE_CONFLICT') {
-      purchase.value = null
-      emit('updated', await props.api.state())
+      notice.value = '报价已变更，请重新选择容量并确认金额。'
+      await refreshQuote()
     }
   } finally { busy.value = false }
 }
 onMounted(async () => {
   dialog.value?.showModal()
   if (props.panel === 'api') return loadGroups()
-  busy.value = true
-  try { emit('updated', await props.api.state()) }
-  catch (e) { error.value = text(e) } finally { busy.value = false }
+  await refreshQuote()
 })
 </script>
 
