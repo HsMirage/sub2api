@@ -166,6 +166,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 		return nil, balancePreauthorizationUnavailable(errors.New("balance preauthorization dependency is unavailable"))
 	}
 	record, err := s.repo.PrepareBalancePreauthorization(ctx, &BalancePreauthorizationCommand{
+		UseLiveWallet:            true,
 		RequestID:                requestID,
 		APIKeyID:                 apiKeyID,
 		UserID:                   userID,
@@ -185,7 +186,7 @@ func (s *BalancePreauthorizationService) authorizeFixedHold(
 	}
 
 	attemptID := BalancePreauthorizationAttemptID(requestID, apiKeyID)
-	authorized, err := s.authorizePreauthWallet(ctx, userID, teamID, attemptID, record.HoldAmount)
+	authorized, err := s.authorizePreauthWallet(ctx, userID, teamID, attemptID, record.HoldAmount, record.RequiredWalletWatermark)
 	if err != nil {
 		s.compensateAuthorizationFailure(requestID, apiKeyID, userID, teamID)
 		return nil, balancePreauthorizationUnavailable(fmt.Errorf("authorize live balance: %w", err))

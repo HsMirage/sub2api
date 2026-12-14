@@ -1344,6 +1344,7 @@ var ProviderSet = wire.NewSet(
 	NewAffiliateService,
 	ProvidePaymentConfigService,
 	NewInvoiceService,
+	NewPhoneService,
 	ProvidePaymentService,
 	ProvideAPIKeyDatacenterAutoBlockService,
 	ProvideBalanceNotifyService,

@@ -447,6 +447,7 @@ import {
   apiIntervalsToForm,
   apiTimePricingToForm,
   apiVideoPricingToForm,
+  formVideoPricingToAPI,
   createDefaultVideoPricingForm,
   DEFAULT_DOMESTIC_CNY_EXCHANGE_RATE,
   DOMESTIC_MEDIA_PRESETS,
@@ -718,12 +719,12 @@ async function onModelsUpdate(newModels: string[]) {
   const addedModels = newModels.filter(m => !oldModels.includes(m))
   if (addedModels.length === 0) return
 
-  // 检查是否所有价格字段都为空（含视频时长层级）
+  // 与保存表单使用同一判断，避免默认价覆盖已有视频规则。
   const hasConfiguredPrices = (e: PricingFormEntry): boolean =>
     e.input_price != null || e.output_price != null ||
     e.cache_write_price != null || e.cache_write_1h_price != null || e.cache_write_12h_price != null || e.cache_read_price != null ||
     e.per_request_price != null || (e.intervals?.length ?? 0) > 0 ||
-    (e.video_pricing?.duration_tiers?.some(tier => tier.price != null && tier.price !== '') ?? false)
+    formVideoPricingToAPI(e.billing_mode, e.video_pricing) !== null
   if (hasConfiguredPrices(props.entry)) return
 
   // 查询第一个新增模型的默认价格

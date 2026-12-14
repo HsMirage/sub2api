@@ -514,6 +514,7 @@ function buildUserNavItems(): NavItem[] {
     },
   ]
   const toolItems: NavItem[] = [
+    { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagAITools },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
     { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
@@ -595,6 +596,7 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-tools',
       label: t('nav.sectionTools'),
       items: [
+        { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagAITools },
         { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
         { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
         { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },

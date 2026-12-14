@@ -909,3 +909,15 @@ func TestLiveBalanceAdjustmentOutboxWorker_TeamPollingIndependentOfBlockedUserCl
 		return len(repo.teamMarked) == 1 && repo.teamMarked[0] == 501
 	}, 2*time.Second, 10*time.Millisecond, "team outbox must drain even while personal outbox Claim is blocked")
 }
+
+func TestLiveBalanceAdjustmentOutboxRetainsDebitAtAttemptCap(t *testing.T) {
+	repo := &liveBalanceOutboxRepoStub{}
+	applier := &liveBalanceOutboxApplierStub{err: errLiveBalanceWatermarkConflict}
+	worker := newLiveBalanceAdjustmentOutboxWorker(repo, applier)
+	worker.processEventBatch(context.Background(), []LiveBalanceAdjustmentEvent{
+		{ID: 10, UserID: 7, DeltaUnits: -100, Attempts: liveBalanceOutboxMaxAttempts - 1},
+		{ID: 11, UserID: 7, PredecessorID: 10, DeltaUnits: 25, Attempts: liveBalanceOutboxMaxAttempts - 1},
+	})
+	require.Empty(t, repo.abandonedIDs)
+	require.Equal(t, [][]int64{{10, 11}}, repo.retriedBatches)
+}

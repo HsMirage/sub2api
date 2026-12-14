@@ -815,3 +815,26 @@ func TestRebuildLiveBalanceAtWatermarkRejectsInvalidInput(t *testing.T) {
 	_, err = cache.RebuildLiveBalanceAtWatermark(ctx, 90, service.LiveBalanceWatermarkState{}, math.NaN(), 1)
 	require.Error(t, err)
 }
+
+func TestAuthorizeExistingLiveBalanceRequiresAppliedDebitAndPreservesHold(t *testing.T) {
+	cache, client := newLiveBalanceTestCache(t)
+	ctx := context.Background()
+	_, err := cache.AuthorizeLiveBalanceAtWatermark(ctx, 51, "existing", 20, 7, 2)
+	require.NoError(t, err)
+	for _, initialize := range []bool{false, true} {
+		blocked, err := cache.AuthorizeLiveBalanceAtWatermarkIfSafe(ctx, 51, "new", 10, 9, 15, initialize)
+		require.NoError(t, err)
+		require.Equal(t, LiveBalanceOutcomeConflict, blocked.Outcome)
+		require.Equal(t, 18.0, blocked.AvailableBalance)
+		require.Zero(t, client.Exists(ctx, liveBalanceAttemptKey(51, "new")).Val())
+	}
+	adjusted, err := cache.AdjustLiveBalanceAtWatermark(ctx, 51, "outbox:9", 9, 7, -1000000000)
+	require.NoError(t, err)
+	require.Equal(t, 8.0, adjusted.AvailableBalance)
+	denied, err := cache.AuthorizeLiveBalanceAtWatermarkIfSafe(ctx, 51, "new", 0, 9, 15, false)
+	require.NoError(t, err)
+	require.Equal(t, LiveBalanceOutcomeInsufficient, denied.Outcome)
+	refunded, err := cache.RefundLiveBalance(ctx, 51, "existing")
+	require.NoError(t, err)
+	require.Equal(t, 10.0, refunded.AvailableBalance)
+}

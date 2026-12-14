@@ -1,0 +1,432 @@
+//go:build unit
+
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"math"
+	"mime/multipart"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func buildMinimalMP4(version byte, timescale uint32, duration uint64, moovAtEnd bool) []byte {
+	// FullBox version and flags followed by creation and modification times.
+	mvhdPayload := []byte{version, 0, 0, 0}
+	if version == 0 {
+		mvhdPayload = append(mvhdPayload, make([]byte, 8)...)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, timescale)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, uint32(duration))
+	} else {
+		mvhdPayload = append(mvhdPayload, make([]byte, 16)...)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, timescale)
+		mvhdPayload = binary.BigEndian.AppendUint64(mvhdPayload, duration)
+	}
+	mvhdPayload = append(mvhdPayload, make([]byte, 80)...)
+	makeBox := func(boxType string, payload []byte) []byte {
+		box := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload)))
+		box = append(box, boxType...)
+		return append(box, payload...)
+	}
+	ftyp := makeBox("ftyp", []byte("isom\x00\x00\x02\x00isommp41"))
+	moov := makeBox("moov", makeBox("mvhd", mvhdPayload))
+	mdat := makeBox("mdat", make([]byte, 64))
+	if moovAtEnd {
+		return bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+	}
+	return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
+}
+
+func buildMinimalWebM(timestampScale uint32, duration float64) []byte {
+	// EBML TimestampScale (4 bytes) and Duration (8 bytes).
+	info := []byte{0x2A, 0xD7, 0xB1, 0x84}
+	info = binary.BigEndian.AppendUint32(info, timestampScale)
+	info = append(info, 0x44, 0x89, 0x88)
+	info = binary.BigEndian.AppendUint64(info, math.Float64bits(duration))
+	// Empty EBML header and Info with a single-byte size.
+	out := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x15, 0x49, 0xA9, 0x66, byte(0x80 | len(info))}
+	return append(out, info...)
+}
+
+func TestParseVideoContainerDurationSeconds(t *testing.T) {
+	t.Run("MP4 v0 faststart", func(t *testing.T) {
+		mp4 := buildMinimalMP4(0, 1000, 8250, false)
+		dur, ok := ParseVideoContainerDurationSeconds(mp4)
+		require.True(t, ok)
+		require.InDelta(t, 8.25, dur, 1e-6)
+		require.Equal(t, 9, ceilReferenceVideoSeconds(dur))
+	})
+
+	t.Run("MP4 v1 non-faststart tail slice", func(t *testing.T) {
+		mp4 := buildMinimalMP4(1, 1000, 15000, true)
+		// Slice into the middle of mdat to simulate HTTP Range tail fetch
+		tail := mp4[30:]
+		dur, ok := ParseVideoContainerDurationSeconds(tail)
+		require.True(t, ok)
+		require.InDelta(t, 15.0, dur, 1e-6)
+		require.Equal(t, 15, ceilReferenceVideoSeconds(dur))
+	})
+
+	t.Run("WebM EBML duration", func(t *testing.T) {
+		webm := buildMinimalWebM(1000000, 12340.0) // 12.34s
+		dur, ok := ParseVideoContainerDurationSeconds(webm)
+		require.True(t, ok)
+		require.InDelta(t, 12.34, dur, 1e-6)
+		require.Equal(t, 13, ceilReferenceVideoSeconds(dur))
+	})
+}
+
+func TestVideoCardPricingCardsAndModes(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	testCards := []ChannelModelPricing{
+		{
+			Models: []string{"test-video-tier"}, Platform: PlatformComposite, BillingMode: BillingModeVideo,
+			VideoPricing: &ChannelVideoPricing{
+				Unit: ChannelVideoUnitPerSecond, ChargeReferenceVideoDuration: true,
+				DurationTiers: []ChannelVideoDurationTier{{DurationSeconds: 10, Price: 2}},
+			},
+		},
+		{
+			Models: []string{"test-video-free"}, Platform: PlatformComposite, BillingMode: BillingModeVideo,
+			PerRequestPrice: f(7),
+			VideoPricing: &ChannelVideoPricing{
+				Unit:       ChannelVideoUnitPerRequest,
+				ModePrices: map[string]map[string]float64{"i2v": {"1080p": 0}},
+			},
+		},
+		{
+			Models:          []string{"test-video-seconds"},
+			Platform:        PlatformComposite,
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(0.25),
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: f(0.15), SortOrder: 0},
+				{TierLabel: "720p", PerRequestPrice: f(0.25), SortOrder: 1},
+				{TierLabel: "1080p", PerRequestPrice: f(0.35), SortOrder: 2},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:                         ChannelVideoUnitPerSecond,
+				DefaultResolution:            "720p",
+				ChargeReferenceVideoDuration: true,
+			},
+		},
+		{
+			Models:          []string{"test-video-flat"},
+			Platform:        PlatformComposite,
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(7),
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: f(4.8), SortOrder: 0},
+				{TierLabel: "720p", PerRequestPrice: f(7), SortOrder: 1},
+				{TierLabel: "1080p", PerRequestPrice: f(11), SortOrder: 2},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: "720p",
+			},
+		},
+		{
+			Models:          []string{"test-video-720p"},
+			Platform:        PlatformComposite,
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(2),
+			Intervals:       []PricingInterval{{TierLabel: "720p", PerRequestPrice: f(2), SortOrder: 0}},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: "720p",
+			},
+		},
+		{
+			Models:          []string{"test-video-standard-i2v", "test-video-standard-r2v"},
+			Platform:        PlatformComposite,
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(0.8),
+			Intervals:       []PricingInterval{{TierLabel: "720p", PerRequestPrice: f(0.8), SortOrder: 0}},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: "720p",
+			},
+		},
+		{
+			Models:          []string{"test-video-mode"},
+			Platform:        PlatformComposite,
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(7.6),
+			Intervals: []PricingInterval{
+				{TierLabel: "480p", PerRequestPrice: f(5), SortOrder: 0},
+				{TierLabel: "720p", PerRequestPrice: f(7.6), SortOrder: 1},
+				{TierLabel: "1080p", PerRequestPrice: f(12), SortOrder: 2},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: "720p",
+				ModePrices: map[string]map[string]float64{
+					VideoModeTextToVideo:           {"480p": 5, "720p": 7.6, "1080p": 12},
+					VideoModeImageToVideo:          {"480p": 5, "720p": 7.6, "1080p": 14},
+					VideoModeFirstLastFrameToVideo: {"480p": 5, "720p": 7.6, "1080p": 14},
+					VideoModeReferenceToVideo:      {"480p": 5, "720p": 7.6, "1080p": 14},
+				},
+				ReferenceVideoSecondPrices: map[string]float64{
+					"480p":  0.15,
+					"720p":  0.25,
+					"1080p": 0.35,
+				},
+			},
+		},
+	}
+
+	for _, card := range testCards {
+		require.NoError(t, ValidateChannelVideoPricing(card.VideoPricing))
+	}
+
+	gw, mediaRepo, _, _ := newMediaBillingServiceTest(t)
+	mediaRepo.balance = 1000
+	resolver := NewModelPricingResolver(nil, nil)
+	gw.resolver = resolver
+
+	groupID := int64(412)
+	group := &Group{
+		ID:             groupID,
+		Name:           "VideoCard",
+		Platform:       PlatformComposite,
+		Status:         StatusActive,
+		Hydrated:       true,
+		RateMultiplier: 1.0,
+		ModelPricing:   testCards,
+	}
+	user := &User{ID: 101}
+	apiKey := &APIKey{ID: 202, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+	account := &Account{ID: 303, Platform: PlatformMiniMax, Type: AccountTypeAPIKey}
+	billingSvc := gw.billingService
+
+	ctx := context.Background()
+
+	runReserveAndSettle := func(provider, model, res, mode string, submitSec, actualSec, refSec int) (reserved, settled float64) {
+		t.Helper()
+		pending := GrokVideoPendingBilling{
+			Provider:                      provider,
+			GroupID:                       groupID,
+			BindingGroupID:                groupID,
+			Model:                         model,
+			BillingModel:                  model,
+			UpstreamModel:                 model,
+			VideoResolution:               res,
+			VideoDurationSeconds:          submitSec,
+			VideoMode:                     mode,
+			VideoReferenceDurationSeconds: refSec,
+		}
+		input := &OpenAIRecordUsageInput{
+			Result:  &OpenAIForwardResult{Model: model, BillingModel: model, UpstreamModel: model},
+			APIKey:  apiKey,
+			User:    user,
+			Account: account,
+		}
+		job, err := gw.CreateGrokVideoBillingJob(ctx, input, pending)
+		require.NoError(t, err)
+		require.NotNil(t, job)
+		require.NoError(t, gw.SubmitGrokVideoBillingJob(ctx, job, provider+":task-"+model, pending))
+		loaded, err := mediaRepo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		err = gw.SettleGrokVideoBillingJob(ctx, loaded, &OpenAIForwardResult{
+			VideoProvider:        provider,
+			VideoStatus:          "succeeded",
+			VideoCount:           1,
+			VideoDurationSeconds: actualSec,
+			VideoResolution:      res,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, loaded.Intent)
+		return job.ReservedAmount, loaded.Intent.Usage.ActualCost
+	}
+
+	// 1. Video per-second (both OpenAI /v1/videos and Ark /api/v3), including 45s + reference video duration
+	res, set := runReserveAndSettle(VideoProviderMiniMaxH3, "test-video-seconds", "480p", VideoModeTextToVideo, 10, 10, 0)
+	require.InDelta(t, 1.5, res, 1e-6)
+	require.InDelta(t, 1.5, set, 1e-6)
+
+	res, set = runReserveAndSettle(VideoProviderSeedance, "test-video-seconds", "1080p", VideoModeReferenceToVideo, 45, 45, 15)
+	require.InDelta(t, 21.0, res, 1e-6) // (45 + 15) * 0.35
+	require.InDelta(t, 21.0, set, 1e-6)
+
+	// Default resolution (omitted -> 720p = 0.25/s), actual duration differs from submitted
+	res, set = runReserveAndSettle(VideoProviderMiniMaxH3, "test-video-seconds", "", VideoModeReferenceToVideo, 5, 12, 8)
+	require.InDelta(t, 3.25, res, 1e-6) // (5 + 8) * 0.25
+	require.InDelta(t, 5.00, set, 1e-6) // (12 + 8) * 0.25
+
+	// 2. Video per-request (480p: 4.8, 720p: 7, 1080p: 11; ref video does not add cost)
+	for _, tc := range []struct {
+		res  string
+		want float64
+	}{
+		{"480p", 4.8},
+		{"720p", 7.0},
+		{"1080p", 11.0},
+		{"", 7.0}, // default_resolution = 720p
+	} {
+		r, s := runReserveAndSettle(VideoProviderMiniMaxH3, "test-video-flat", tc.res, VideoModeReferenceToVideo, 45, 45, 20)
+		require.InDelta(t, tc.want, r, 1e-6)
+		require.InDelta(t, tc.want, s, 1e-6)
+	}
+
+	// 3. Single resolution 720p flat 2
+	res, set = runReserveAndSettle(VideoProviderSeedance, "test-video-720p", "720p", VideoModeReferenceToVideo, 15, 15, 0)
+	require.InDelta(t, 2.0, res, 1e-6)
+	require.InDelta(t, 2.0, set, 1e-6)
+
+	// 4. Paired i2v & r2v flat 0.8
+	for _, m := range []string{"test-video-standard-i2v", "test-video-standard-r2v"} {
+		r, s := runReserveAndSettle(VideoProviderMiniMaxH3, m, "720p", VideoModeTextToVideo, 19, 19, 0)
+		require.InDelta(t, 0.8, r, 1e-6)
+		require.InDelta(t, 0.8, s, 1e-6)
+	}
+
+	// 5. Mode pricing: text-to-video (5 / 7.6 / 12) vs image/flf/reference (5 / 7.6 / 14) + reference video surcharge (0.15/0.25/0.35/s)
+	modeCases := []struct {
+		mode   string
+		res    string
+		refSec int
+		want   float64
+	}{
+		{VideoModeTextToVideo, "480p", 0, 5.0},
+		{VideoModeTextToVideo, "720p", 0, 7.6},
+		{VideoModeTextToVideo, "1080p", 0, 12.0},
+		{VideoModeImageToVideo, "480p", 0, 5.0},
+		{VideoModeImageToVideo, "720p", 0, 7.6},
+		{VideoModeImageToVideo, "1080p", 0, 14.0},
+		{VideoModeFirstLastFrameToVideo, "1080p", 0, 14.0},
+		{VideoModeReferenceToVideo, "1080p", 0, 14.0},
+		{VideoModeReferenceToVideo, "480p", 10, 6.5},   // 5 + 10*0.15
+		{VideoModeReferenceToVideo, "720p", 10, 10.1},  // 7.6 + 10*0.25
+		{VideoModeReferenceToVideo, "1080p", 10, 17.5}, // 14 + 10*0.35
+	}
+	for _, tc := range modeCases {
+		r, s := runReserveAndSettle(VideoProviderSeedance, "test-video-mode", tc.res, tc.mode, 30, 30, tc.refSec)
+		require.InDelta(t, tc.want, r, 1e-6, "mode reserve mode=%s res=%s ref=%d", tc.mode, tc.res, tc.refSec)
+		require.InDelta(t, tc.want, s, 1e-6, "mode settle mode=%s res=%s ref=%d", tc.mode, tc.res, tc.refSec)
+	}
+
+	for _, actual := range []int{10, 12} {
+		r, s := runReserveAndSettle(VideoProviderSeedance, "test-video-tier", "720p", VideoModeReferenceToVideo, 10, actual, 6)
+		require.Equal(t, 32.0, r)
+		require.Equal(t, 32.0, s)
+	}
+	r, settled := runReserveAndSettle(VideoProviderSeedance, "test-video-free", "1080p", VideoModeImageToVideo, 10, 10, 0)
+	require.Zero(t, r)
+	require.Zero(t, settled)
+
+	// Keep the video multiplier identity independent of the display unit.
+	plazaSvc := &ModelPlazaService{resolver: resolver, billingService: billingSvc}
+	timedDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-seconds", Platform: PlatformComposite}, group)
+	require.NotNil(t, timedDisplay)
+	require.Equal(t, BillingModeVideo, timedDisplay.BillingMode)
+
+	modeDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-mode", Platform: PlatformComposite}, group)
+	require.NotNil(t, modeDisplay)
+	require.Equal(t, BillingModeVideo, modeDisplay.BillingMode)
+	require.Equal(t, ChannelVideoUnitPerRequest, modeDisplay.VideoPricing.Unit)
+	cardDisplay := plazaPricingFromNonTokenCard(modeDisplay)
+	require.Equal(t, BillingModeVideo, cardDisplay.BillingMode)
+	require.Equal(t, modeDisplay.VideoPricing, cardDisplay.VideoPricing)
+}
+
+func TestVideoCardProtocolParsing(t *testing.T) {
+	t.Run("Ark CLI flags and multimodal mode inference", func(t *testing.T) {
+		body := []byte(`{
+			"model": "test-video-mode",
+			"content": [
+				{"type": "text", "text": "a cat walking --rs 1080p --dur 45"},
+				{"type": "image_url", "image_url": {"url": "https://example.com/1.png"}, "role": "first_frame"}
+			]
+		}`)
+		info, err := ParseSeedanceRequest(body)
+		require.NoError(t, err)
+		require.Equal(t, "1080p", info.Resolution)
+		require.Equal(t, 45, info.DurationSeconds)
+		require.Equal(t, VideoModeImageToVideo, info.VideoMode)
+
+		// An explicit image mode cannot override an attached video.
+		cheatBody := []byte(`{
+			"model": "test-video-mode",
+			"mode": "image-to-video",
+			"resolution": "1080p",
+			"content": [
+				{"type": "text", "text": "test"},
+				{"type": "video_url", "video_url": {"url": "https://example.com/ref.mp4"}}
+			]
+		}`)
+		cheatInfo, err := ParseSeedanceRequest(cheatBody)
+		require.NoError(t, err)
+		require.Equal(t, VideoModeReferenceToVideo, cheatInfo.VideoMode)
+		require.Equal(t, []string{"https://example.com/ref.mp4"}, cheatInfo.InputVideoURLs)
+	})
+
+	t.Run("OpenAI /v1/videos extended JSON and multipart", func(t *testing.T) {
+		longPrompt := string(bytes.Repeat([]byte("a"), 15000))
+		jsonBody := []byte(`{"model":"test-video-seconds","mode":"image-to-video","prompt":"` + longPrompt + `","duration":45,"size":"1920x1080","videos":["https://example.com/v.mp4"]}`)
+		info, err := ParseMiniMaxH3RequestWithOptions("application/json", jsonBody, 60, 50000, true)
+		require.NoError(t, err)
+		require.Equal(t, 45, info.DurationSeconds)
+		require.Equal(t, "1080p", info.Resolution)
+		require.Equal(t, VideoModeReferenceToVideo, info.VideoMode)
+		require.Equal(t, []string{"https://example.com/v.mp4"}, info.InputVideoURLs)
+
+		// Multipart upload with MP4 reference video
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		_ = w.WriteField("model", "test-video-seconds")
+		_ = w.WriteField("prompt", "ref video test")
+		_ = w.WriteField("seconds", "40")
+		_ = w.WriteField("size", "1280x720")
+		part, err := w.CreateFormFile("videos", "clip.mp4")
+		require.NoError(t, err)
+		_, err = part.Write(buildMinimalMP4(0, 1000, 6200, false))
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+
+		mpInfo, err := ParseMiniMaxH3RequestWithOptions(w.FormDataContentType(), buf.Bytes(), 60, 50000, true)
+		require.NoError(t, err)
+		require.Equal(t, 40, mpInfo.DurationSeconds)
+		require.Equal(t, "720p", mpInfo.Resolution)
+		require.Equal(t, VideoModeReferenceToVideo, mpInfo.VideoMode)
+		require.Len(t, mpInfo.InputVideoBlobs, 1)
+		dur, ok := ParseVideoContainerDurationSeconds(mpInfo.InputVideoBlobs[0])
+		require.True(t, ok)
+		require.Equal(t, 7, ceilReferenceVideoSeconds(dur))
+	})
+
+	t.Run("Ark non-token completion without usage.completion_tokens", func(t *testing.T) {
+		body := []byte(`{"id":"task-1","status":"succeeded","resolution":"1080p","duration":45,"content":{"video_url":"https://cdn.example/out.mp4"}}`)
+		// Legacy token-billed path must fail closed
+		require.Error(t, parseSeedanceCompletion(body, &OpenAIForwardResult{}))
+		// Non-token card-billed path succeeds and extracts duration & resolution
+		res := &OpenAIForwardResult{}
+		require.NoError(t, parseSeedanceCompletionWithOptions(body, res, false))
+		require.Equal(t, 1, res.VideoCount)
+		require.Equal(t, 45, res.VideoDurationSeconds)
+		require.Equal(t, "1080p", res.VideoResolution)
+		require.False(t, res.VideoTokenBilling)
+	})
+}
+
+func TestVideoCardPriceAliases(t *testing.T) {
+	for _, vp := range []*ChannelVideoPricing{
+		{ModePrices: map[string]map[string]float64{"i2v": {"hd": 1}, "image-to-video": {"720p": 2}}},
+		{ModePrices: map[string]map[string]float64{"i2v": {"hd": 1, " 720P ": 2}}},
+		{ReferenceVideoSecondPrices: map[string]float64{"1080p": 1, "FHD": 2}},
+		{ReferenceVideoSecondPrices: map[string]float64{" ": 1, " * ": 2}},
+	} {
+		require.Error(t, ValidateChannelVideoPricing(vp))
+	}
+	for _, wildcard := range []string{" * ", "  "} {
+		prices := map[string]float64{wildcard: 2, "720p": 3}
+		price, ok := lookupVideoResolutionFloat(prices, "1080p")
+		require.True(t, ok)
+		require.Equal(t, 2.0, price)
+		price, ok = lookupVideoResolutionFloat(prices, "hd")
+		require.True(t, ok)
+		require.Equal(t, 3.0, price)
+	}
+}

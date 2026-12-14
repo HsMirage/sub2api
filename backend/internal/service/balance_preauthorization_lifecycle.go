@@ -289,6 +289,7 @@ func (s *BalancePreauthorizationService) Preauthorize(
 	requestID := strings.TrimSpace(request.RequestID)
 	fingerprint := strings.TrimSpace(request.AuthorizationFingerprint)
 	record, err := s.repo.PrepareBalancePreauthorization(ctx, &BalancePreauthorizationCommand{
+		UseLiveWallet:            true,
 		RequestID:                requestID,
 		APIKeyID:                 request.APIKeyID,
 		UserID:                   request.UserID,
@@ -307,7 +308,7 @@ func (s *BalancePreauthorizationService) Preauthorize(
 	}
 
 	attemptID := BalancePreauthorizationAttemptID(requestID, request.APIKeyID)
-	authorized, err := s.authorizePreauthWallet(ctx, request.UserID, request.TeamID, attemptID, record.HoldAmount)
+	authorized, err := s.authorizePreauthWallet(ctx, request.UserID, request.TeamID, attemptID, record.HoldAmount, record.RequiredWalletWatermark)
 	if err != nil {
 		s.compensateAuthorizationFailure(requestID, request.APIKeyID, request.UserID, request.TeamID)
 		return nil, balancePreauthorizationUnavailable(fmt.Errorf("authorize live balance: %w", err))
@@ -548,6 +549,7 @@ func (s *BalancePreauthorizationService) authorizePreauthWallet(
 	teamID *int64,
 	attemptID string,
 	holdAmount float64,
+	requiredWatermark int64,
 ) (LiveBalanceResult, error) {
 	if teamID != nil && *teamID > 0 {
 		teamWallet, ok := s.wallet.(TeamLiveBalanceWallet)
@@ -576,15 +578,21 @@ func (s *BalancePreauthorizationService) authorizePreauthWallet(
 		}
 		return authorized, err
 	}
-	authorized, err := s.watermarkWallet.AuthorizeExistingLiveBalance(
-		ctx,
-		userID,
-		attemptID,
-		holdAmount,
-	)
+	var authorized LiveBalanceResult
+	var err error
+	if requiredWatermark > 0 {
+		authorized, err = s.watermarkWallet.AuthorizeLiveBalanceAtWatermarkIfSafe(
+			ctx, userID, attemptID, 0, requiredWatermark, holdAmount, false,
+		)
+	} else {
+		authorized, err = s.watermarkWallet.AuthorizeExistingLiveBalance(ctx, userID, attemptID, holdAmount)
+	}
 	if err == nil && authorized.Outcome == LiveBalanceOutcomeNotFound {
 		var snapshot LiveBalanceInitializationSnapshot
 		snapshot, err = s.snapshotReader.LoadLiveBalanceInitializationSnapshot(ctx, userID)
+		if err == nil && snapshot.Watermark < requiredWatermark {
+			return LiveBalanceResult{}, errors.New("live wallet snapshot behind required watermark")
+		}
 		if err == nil {
 			authorized, err = s.watermarkWallet.AuthorizeLiveBalanceAtWatermarkIfSafe(
 				ctx,

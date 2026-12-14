@@ -157,6 +157,9 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 		}
 
 		// Skip API routes
+		if servePhoneFrame(c, path) {
+			return
+		}
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
 			return
@@ -865,6 +868,9 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
 
+		if servePhoneFrame(c, path) {
+			return
+		}
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
 			return

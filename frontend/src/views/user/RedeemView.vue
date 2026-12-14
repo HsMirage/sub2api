@@ -506,7 +506,7 @@ const contactInfo = computed(() => {
 // Helper functions for history display
 const isBalanceType = (type: string) => {
   // crypto_revoke / invoice_fee / invoice_fee_refund 是服务端合成的余额流水，展示口径与余额一致。
-  return type === 'balance' || type === 'admin_balance' || type === 'payment_balance' || type === 'affiliate_balance' || type === 'crypto_revoke' || type === 'invoice_fee' || type === 'invoice_fee_refund' || isBonusRedeemType(type)
+  return type === 'balance' || type === 'admin_balance' || type === 'payment_balance' || type === 'affiliate_balance' || type === 'crypto_revoke' || type === 'phone_storage' || type === 'invoice_fee' || type === 'invoice_fee_refund' || isBonusRedeemType(type)
 }
 
 const isSubscriptionType = (type: string) => {
@@ -532,6 +532,8 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
     return item.value >= 0 ? t('redeem.balanceAddedAdmin') : t('redeem.balanceDeductedAdmin')
   } else if (item.type === 'crypto_revoke') {
     return t('redeem.balanceRevokedCrypto')
+  } else if (item.type === 'phone_storage') {
+    return t('redeem.phoneStorage')
   } else if (item.type === 'invoice_fee') {
     return t('redeem.invoiceFeeDeducted')
   } else if (item.type === 'invoice_fee_refund') {

@@ -152,17 +152,29 @@ func (s *OpenAIGatewayService) forwardVideoProviderContent(ctx context.Context, 
 }
 
 func parseSeedanceCompletion(body []byte, result *OpenAIForwardResult) error {
+	return parseSeedanceCompletionWithOptions(body, result, true)
+}
+
+func parseSeedanceCompletionWithOptions(body []byte, result *OpenAIForwardResult, requireTokenUsage bool) error {
 	result.VideoProvider = VideoProviderSeedance
 	result.VideoStatus = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "status").String()))
 	if result.VideoStatus != "succeeded" {
 		return nil
 	}
 	tokens := gjson.GetBytes(body, "usage.completion_tokens")
-	if tokens.Type != gjson.Number || tokens.Float() < 0 || tokens.Float() != float64(tokens.Int()) || tokens.Float() > float64(int(^uint(0)>>1)) {
-		return fmt.Errorf("completed Seedance task has no valid completion usage")
+	validTokens := tokens.Type == gjson.Number && tokens.Float() >= 0 && tokens.Float() == float64(tokens.Int()) && tokens.Float() <= float64(int(^uint(0)>>1))
+	if !validTokens {
+		if requireTokenUsage {
+			return fmt.Errorf("completed Seedance task has no valid completion usage")
+		}
+	} else {
+		result.VideoTokenBilling = true
+		result.Usage.OutputTokens = int(tokens.Int())
 	}
-	result.VideoCount, result.VideoTokenBilling = 1, true
-	result.Usage.OutputTokens = int(tokens.Int())
+	result.VideoCount = 1
 	result.VideoDurationSeconds = int(gjson.GetBytes(body, "duration").Int())
+	if res := strings.TrimSpace(gjson.GetBytes(body, "resolution").String()); res != "" {
+		result.VideoResolution = res
+	}
 	return nil
 }

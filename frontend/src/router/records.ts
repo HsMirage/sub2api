@@ -326,6 +326,12 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/phone',
+    name: 'MiragePhone',
+    component: () => import('@/views/user/PhoneView.vue'),
+    meta: { requiresAuth: true, requiresAdmin: false, requiresAITools: true, title: '小手机', titleKey: 'nav.phone' }
+  },
+  {
     path: '/infinite-canvas',
     name: 'InfiniteCanvas',
     component: () => import('@/views/user/InfiniteCanvasView.vue'),

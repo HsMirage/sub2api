@@ -167,12 +167,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrDuplicateModelField.Error())
 		return
 	}
-	var requestInfo service.GrokMediaRequestInfo
+	var requestInfo, miniMaxExtended service.GrokMediaRequestInfo
 	switch endpoint {
 	case service.SeedanceEndpointCreate:
 		requestInfo, err = service.ParseSeedanceRequest(body)
 	case service.MiniMaxH3EndpointCreate:
-		requestInfo, err = service.ParseMiniMaxH3RequestWithContentType(contentType, body)
+		// Resolve routing and moderation inputs without applying the primary
+		// group's duration limit to a different candidate group.
+		requestInfo, err = service.ParseMiniMaxH3RequestWithOptions(contentType, body, service.SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		miniMaxExtended = requestInfo
+
 	default:
 		requestInfo = service.ParseGrokMediaRequest(contentType, body)
 		err = requestInfo.ParseErr
@@ -642,12 +646,33 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Video billing group is unavailable")
 					return
 				}
-				quote, quoteErr := service.QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, requestInfo.DurationSeconds)
-				if quoteErr != nil {
-					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", quoteErr.Error())
+				if h.gatewayService.HasGroupVideoPricingCardForMiniMaxH3(requestCtx, routingModel, apiKey) {
+					requestInfo = miniMaxExtended
+					requestCtx = service.WithMiniMaxH3ExtendedVideo(requestCtx)
+				} else {
+					requestInfo, err = parseLegacyMiniMaxRequest(contentType, body, miniMaxExtended)
+					if err != nil {
+						h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+						return
+					}
+					quote, quoteErr := service.QuoteMiniMaxH3Video(apiKey.Group.VideoModelPrices, requestInfo.DurationSeconds)
+					if quoteErr != nil {
+						h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", quoteErr.Error())
+						return
+					}
+					miniMaxH3BaseCost = &quote
+				}
+			}
+			refVideoSeconds := 0
+			if vp := h.gatewayService.ResolveVideoPricingCard(requestCtx, routingModel, apiKey); vp != nil &&
+				vp.RequiresReferenceVideoDurationProbe() &&
+				(len(requestInfo.InputVideoURLs) > 0 || len(requestInfo.InputVideoBlobs) > 0) {
+				probedSec, probeErr := h.gatewayService.ProbeReferenceVideoDurationSeconds(requestCtx, account, requestInfo.InputVideoURLs, requestInfo.InputVideoBlobs)
+				if probeErr != nil {
+					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", probeErr.Error())
 					return
 				}
-				miniMaxH3BaseCost = &quote
+				refVideoSeconds = probedSec
 			}
 			pending := &service.GrokVideoPendingBilling{
 				Provider: provider, MiniMaxH3BaseCost: miniMaxH3BaseCost,
@@ -655,7 +680,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				Model: routingModel, OriginalModel: clientRequestedModel(c, requestModel), CreatedAt: videoCreateStartedAt,
 				BillingModel: routingModel, UpstreamModel: account.GetMappedModel(routingModel),
 				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: requestInfo.DurationSeconds,
-				VideoWithAudio: requestInfo.WithAudio,
+				VideoWithAudio: requestInfo.WithAudio, VideoMode: requestInfo.VideoMode,
+				VideoReferenceDurationSeconds: refVideoSeconds,
 			}
 			createJob, err = h.gatewayService.CreateGrokVideoBillingJob(requestCtx, &service.OpenAIRecordUsageInput{
 				Result: &service.OpenAIForwardResult{Model: routingModel, BillingModel: routingModel, UpstreamModel: pending.UpstreamModel},
@@ -687,6 +713,20 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 			}
 			requestCtx = service.ContextWithGrokVideoBindOwner(requestCtx, owner)
+		}
+		if endpoint == service.SeedanceEndpointStatus || endpoint == service.SeedanceEndpointContent || endpoint == service.SeedanceEndpointDelete {
+			nonToken := false
+			if durableVideo != nil {
+				nonToken = !service.GrokVideoBillingJobTokenBilled(durableVideo)
+			} else if videoPending != nil {
+				nonToken = !h.gatewayService.AsyncVideoTokenBilled(requestCtx, provider, firstNonEmptyString(videoPending.BillingModel, videoPending.Model), apiKey)
+			}
+			if nonToken {
+				requestCtx = service.WithSeedanceNonTokenBilling(requestCtx)
+			}
+		}
+		if endpoint == service.MiniMaxH3EndpointStatus && videoPending != nil && videoPending.MiniMaxH3BaseCost == nil {
+			requestCtx = service.WithMiniMaxH3ExtendedVideo(requestCtx)
 		}
 		if durableVideo != nil {
 			requestCtx = service.ContextWithGrokMediaBeforePublish(requestCtx, func(ctx context.Context, result *service.OpenAIForwardResult) error {
@@ -1125,6 +1165,16 @@ func prepareGrokVideoCompletionBilling(
 		}
 	}
 	return &merged
+}
+
+// The legacy parser only understands seconds. Reject the extended duration
+// alias if it would otherwise be silently billed at the default duration.
+func parseLegacyMiniMaxRequest(contentType string, body []byte, extended service.GrokMediaRequestInfo) (service.GrokMediaRequestInfo, error) {
+	info, err := service.ParseMiniMaxH3RequestWithContentType(contentType, body)
+	if err == nil && info.DurationSeconds != extended.DurationSeconds {
+		return info, errors.New("this video group requires seconds instead of duration")
+	}
+	return info, err
 }
 
 func firstNonEmptyString(values ...string) string {

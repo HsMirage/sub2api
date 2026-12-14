@@ -1303,6 +1303,40 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+// ResolveVideoPricingCard returns the structured ChannelVideoPricing on a resolved BillingModeVideo
+// card (group or channel), or nil if no structured video pricing is configured.
+func (s *OpenAIGatewayService) ResolveVideoPricingCard(ctx context.Context, billingModel string, apiKey *APIKey) *ChannelVideoPricing {
+	if s == nil || apiKey == nil || apiKey.Group == nil {
+		return nil
+	}
+	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	if resolved == nil || resolved.Mode != BillingModeVideo || resolved.channelPricing == nil {
+		return nil
+	}
+	return resolved.channelPricing.VideoPricing
+}
+
+// HasGroupVideoPricingCardForMiniMaxH3 reports whether a /v1/videos request should use the
+// unified group model_pricing BillingModeVideo engine instead of legacy video_model_prices["minimax-h3"].
+func (s *OpenAIGatewayService) HasGroupVideoPricingCardForMiniMaxH3(ctx context.Context, billingModel string, apiKey *APIKey) bool {
+	if s == nil || apiKey == nil || apiKey.Group == nil {
+		return false
+	}
+	if len(apiKey.Group.VideoModelPrices[MiniMaxH3PriceFamily]) > 0 {
+		return false
+	}
+	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	return resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo
+}
+
+func resolveCardDefaultVideoResolution(billingModel, rawResolution string, resolved *ResolvedPricing) string {
+	res := strings.TrimSpace(rawResolution)
+	if res == "" && resolved != nil && resolved.channelPricing != nil && resolved.channelPricing.VideoPricing != nil {
+		res = strings.TrimSpace(resolved.channelPricing.VideoPricing.DefaultResolution)
+	}
+	return NormalizeVideoBillingResolutionForModel(billingModel, res)
+}
+
 func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	ctx context.Context,
 	billingModel string,
@@ -1317,15 +1351,20 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	if videoCount <= 0 {
 		videoCount = 1
 	}
-	resolution := NormalizeVideoBillingResolutionForModel(billingModel, result.VideoResolution)
-	durationSeconds := NormalizeVideoBillingDurationSecondsForProvider(result.VideoProvider, result.VideoDurationSeconds)
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	resolution := resolveCardDefaultVideoResolution(billingModel, result.VideoResolution, resolved)
+	durationProvider := result.VideoProvider
+	if durationProvider == VideoProviderMiniMaxH3 && resolved != nil && resolved.Mode == BillingModeVideo {
+		durationProvider = VideoProviderSeedance
+	}
+	durationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, result.VideoDurationSeconds)
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
 			RequestCount: videoCount, UsageUnits: float64(videoCount * durationSeconds),
 			SizeTier: resolution, VideoDurationSeconds: durationSeconds, VideoWithAudio: result.VideoWithAudio,
+			VideoMode: result.VideoMode, VideoReferenceDurationSeconds: result.VideoReferenceDurationSeconds,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
@@ -1369,18 +1408,20 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 			units = float64(videoCount * durationSeconds)
 		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
-			Ctx:                  ctx,
-			Model:                billingModel,
-			GroupID:              &gid,
-			Group:                apiKey.Group,
-			RequestCount:         videoCount,
-			UsageUnits:           units,
-			SizeTier:             resolution,
-			VideoDurationSeconds: durationSeconds,
-			VideoWithAudio:       result.VideoWithAudio,
-			RateMultiplier:       multiplier,
-			Resolver:             s.resolver,
-			Resolved:             resolved,
+			Ctx:                           ctx,
+			Model:                         billingModel,
+			GroupID:                       &gid,
+			Group:                         apiKey.Group,
+			RequestCount:                  videoCount,
+			UsageUnits:                    units,
+			SizeTier:                      resolution,
+			VideoDurationSeconds:          durationSeconds,
+			VideoWithAudio:                result.VideoWithAudio,
+			VideoMode:                     result.VideoMode,
+			VideoReferenceDurationSeconds: result.VideoReferenceDurationSeconds,
+			RateMultiplier:                multiplier,
+			Resolver:                      s.resolver,
+			Resolved:                      resolved,
 		})
 		if err == nil {
 			cost.BillingMode = string(BillingModeVideo)

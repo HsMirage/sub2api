@@ -238,6 +238,7 @@ type UsageBillingApplyResult struct {
 }
 
 type BalancePreauthorizationCommand struct {
+	UseLiveWallet            bool
 	RequestID                string
 	APIKeyID                 int64
 	UserID                   int64
@@ -248,6 +249,7 @@ type BalancePreauthorizationCommand struct {
 }
 
 type BalancePreauthorizationRecord struct {
+	RequiredWalletWatermark  int64
 	RequestID                string
 	APIKeyID                 int64
 	UserID                   int64

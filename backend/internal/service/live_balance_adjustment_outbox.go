@@ -23,9 +23,8 @@ const (
 	// multi-million-row backlog never holds one transaction for minutes. Three
 	// batches every five minutes outpaces the ~350k rows/hour production creates.
 	liveBalanceOutboxCleanupMaxBatches = 3
-	// liveBalanceOutboxMaxAttempts is the hard stop for a poison row. Recoverable
-	// conflicts are healed before this is reached; once reached the worker records
-	// the error and abandons the row instead of retrying it forever.
+	// Personal debit batches keep retrying beyond this cap so an unapplied
+	// debit never becomes eligible for delivered-event cleanup.
 	liveBalanceOutboxMaxAttempts = 64
 )
 

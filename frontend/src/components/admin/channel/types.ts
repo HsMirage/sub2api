@@ -36,7 +36,7 @@ export interface VideoDurationTierFormEntry {
   unit: '' | ChannelVideoUnit
 }
 
-export interface VideoPricingFormEntry {
+export interface VideoPricingFormEntry extends Omit<ChannelVideoPricing, 'unit' | 'audio_price' | 'audio_multiplier' | 'duration_tiers'> {
   unit: ChannelVideoUnit
   audio_price: number | string | null
   audio_multiplier: number | string | null
@@ -100,6 +100,7 @@ export function createDefaultVideoPricingForm(): VideoPricingFormEntry {
 export function apiVideoPricingToForm(value: ChannelVideoPricing | null | undefined): VideoPricingFormEntry {
   if (!value) return createDefaultVideoPricingForm()
   return {
+    ...value,
     unit: value.unit === 'per_request' ? 'per_request' : 'per_second',
     audio_price: value.audio_price ?? null,
     audio_multiplier: value.audio_multiplier ?? null,
@@ -130,10 +131,13 @@ export function formVideoPricingToAPI(
       unit: (tier.unit || '') as ChannelVideoUnit | '',
     }))
   const hasCustomUnit = value.unit === 'per_request'
-  if (!hasCustomUnit && audioPrice === null && audioMultiplier === null && durationTiers.length === 0) {
+  const hasVideoRules = value.default_resolution || value.charge_reference_video_duration ||
+    Object.keys(value.mode_prices ?? {}).length || Object.keys(value.reference_video_second_prices ?? {}).length
+  if (!hasVideoRules && !hasCustomUnit && audioPrice === null && audioMultiplier === null && durationTiers.length === 0) {
     return null
   }
   return {
+    ...value,
     unit: value.unit || 'per_second',
     audio_price: audioPrice,
     audio_multiplier: audioMultiplier,

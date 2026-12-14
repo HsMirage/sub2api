@@ -541,12 +541,13 @@ func (s *OpenAIGatewayService) mediaBillingPostUsageParams(ctx context.Context, 
 }
 
 type grokVideoBillingSnapshot struct {
-	Pending             GrokVideoPendingBilling    `json:"pending"`
-	Unit                MediaBillingIntent         `json:"unit"`
-	PerSecond           bool                       `json:"per_second"`
-	TokenBilled         bool                       `json:"token_billed,omitempty"`
-	DurationUnits       map[int]MediaBillingIntent `json:"duration_units,omitempty"`
-	StrictDurationTiers bool                       `json:"strict_duration_tiers,omitempty"`
+	Pending                      GrokVideoPendingBilling    `json:"pending"`
+	Unit                         MediaBillingIntent         `json:"unit"`
+	PerSecond                    bool                       `json:"per_second"`
+	ChargeReferenceVideoDuration bool                       `json:"charge_reference_video_duration,omitempty"`
+	TokenBilled                  bool                       `json:"token_billed,omitempty"`
+	DurationUnits                map[int]MediaBillingIntent `json:"duration_units,omitempty"`
+	StrictDurationTiers          bool                       `json:"strict_duration_tiers,omitempty"`
 }
 
 func asyncVideoMaxDurationSecondsForProvider(provider string) int {
@@ -556,11 +557,35 @@ func asyncVideoMaxDurationSecondsForProvider(provider string) int {
 	return VideoBillingMaxDurationSeconds
 }
 
-// hasExplicitFreeVideoTier reports whether a BillingModeVideo card explicitly configures
-// a zero price for the requested video (either a matched duration_tier with Price == 0
-// or an explicitly matched zero-priced resolution interval alongside a positive default),
-// distinguishing an intentional free tier from an unconfigured/zero-cost Seedance card.
-func (s *OpenAIGatewayService) hasExplicitFreeVideoTier(ctx context.Context, billingModel string, apiKey *APIKey, resolution string, durationSeconds int, withAudio bool) bool {
+func asyncVideoMaxDurationSecondsForPending(pending GrokVideoPendingBilling) int {
+	if pending.Provider == VideoProviderSeedance || (pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil) {
+		return SeedanceVideoBillingMaxDurationSeconds
+	}
+	return asyncVideoMaxDurationSecondsForProvider(pending.Provider)
+}
+
+func normalizeVideoDurationForPending(pending GrokVideoPendingBilling, durationSeconds int) int {
+	if pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil {
+		return NormalizeVideoBillingDurationSecondsForProvider(VideoProviderSeedance, durationSeconds)
+	}
+	return NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, durationSeconds)
+}
+
+// GrokVideoBillingJobTokenBilled reports whether a durable video job uses upstream token billing.
+func GrokVideoBillingJobTokenBilled(job *MediaBillingJob) bool {
+	if job == nil || len(job.Snapshot) == 0 {
+		return false
+	}
+	var snapshot grokVideoBillingSnapshot
+	if err := json.Unmarshal(job.Snapshot, &snapshot); err != nil {
+		return false
+	}
+	return snapshot.TokenBilled
+}
+
+// Match the same price precedence as calculateChannelVideoCost. A missing
+// price should never be interpreted as an explicitly configured free tier.
+func (s *OpenAIGatewayService) hasExplicitFreeVideoTier(ctx context.Context, billingModel string, apiKey *APIKey, resolution, mode string, durationSeconds int, withAudio bool) bool {
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if resolved == nil || resolved.Mode != BillingModeVideo || resolved.channelPricing == nil || resolved.channelPricing.VideoPricing == nil {
 		return false
@@ -568,6 +593,9 @@ func (s *OpenAIGatewayService) hasExplicitFreeVideoTier(ctx context.Context, bil
 	vp := resolved.channelPricing.VideoPricing
 	if tier := matchVideoDurationTier(vp.DurationTiers, resolution, durationSeconds, withAudio); tier != nil {
 		return tier.Price == 0
+	}
+	if price, ok := lookupVideoModePrice(vp.ModePrices, mode, resolution); ok {
+		return price == 0
 	}
 	if s.resolver != nil && strings.TrimSpace(resolution) != "" {
 		if price, ok := s.resolver.LookupRequestTierPrice(resolved, resolution); ok && price == 0 && resolved.DefaultPerRequestPrice > 0 {
@@ -726,18 +754,34 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	if !s.HasDurableMediaBilling() {
 		return nil, nil
 	}
-	if pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil {
-		return nil, errors.New("MiniMax-H3 video price is not configured")
-	}
 	copyInput := *input
 	result := *input.Result
 	result.RequestID = "grok-video-pending:" + uuid.NewString()
 	result.ResponseID = result.RequestID
 	billingModel := firstNonEmptyString(pending.BillingModel, pending.Model, result.BillingModel, result.Model)
+	isLegacyMiniMaxH3 := pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost != nil
+	if pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil && !s.HasGroupVideoPricingCardForMiniMaxH3(ctx, billingModel, input.APIKey) {
+		return nil, errors.New("MiniMax-H3 video price is not configured")
+	}
+	vp := s.ResolveVideoPricingCard(ctx, billingModel, input.APIKey)
+	chargeRefDur := vp != nil && vp.ChargeReferenceVideoDuration
+	rawRes := strings.TrimSpace(pending.VideoResolution)
+	if rawRes == "" && vp != nil {
+		rawRes = strings.TrimSpace(vp.DefaultResolution)
+	}
 	result.VideoCount, result.VideoDurationSeconds = 1, 1
 	result.VideoProvider = pending.Provider
-	result.VideoResolution = NormalizeVideoBillingResolutionForModel(billingModel, pending.VideoResolution)
+	result.VideoResolution = NormalizeVideoBillingResolutionForModel(billingModel, rawRes)
 	result.VideoWithAudio = pending.VideoWithAudio
+	result.VideoMode = pending.VideoMode
+	// Freeze full prices for duration tiers, including any reference footage.
+	result.VideoReferenceDurationSeconds = pending.VideoReferenceDurationSeconds
+	billedDuration := func(seconds int) int {
+		if chargeRefDur && pending.VideoReferenceDurationSeconds > 0 {
+			return seconds + pending.VideoReferenceDurationSeconds
+		}
+		return seconds
+	}
 	// Ark reports completion tokens on completion, but the tariff decides the
 	// billed unit. Forcing token billing would reject per_request / video cards
 	// at submission time and made Seedance impossible to price per task/second.
@@ -746,18 +790,18 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		result.VideoTokenBilling = true
 		result.Usage = OpenAIUsage{OutputTokens: 1}
 	}
-	if pending.Provider == VideoProviderMiniMaxH3 {
+	if isLegacyMiniMaxH3 {
 		result.MiniMaxH3BaseCost = pending.MiniMaxH3BaseCost
 	}
 	copyInput.Result = &result
-	seconds := NormalizeVideoBillingDurationSecondsForProvider(pending.Provider, pending.VideoDurationSeconds)
+	seconds := normalizeVideoDurationForPending(pending, pending.VideoDurationSeconds)
 	perSecond := false
 	strictDurationTiers := false
 	var unit *MediaBillingIntent
 	var durationUnits map[int]MediaBillingIntent
 	var estimated MediaBillingIntent
 
-	if tokenBilled || pending.Provider == VideoProviderMiniMaxH3 {
+	if tokenBilled || isLegacyMiniMaxH3 {
 		var err error
 		unit, err = s.prepareMediaUsage(ctx, &copyInput)
 		if err != nil {
@@ -766,7 +810,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if unit.Usage.BillingMode == nil || (!tokenBilled && *unit.Usage.BillingMode == string(BillingModeToken)) || (tokenBilled && *unit.Usage.BillingMode != string(BillingModeToken)) {
 			return nil, errors.New("asynchronous video requires duration or request pricing")
 		}
-		explicitFreeMiniMax := pending.Provider == VideoProviderMiniMaxH3 &&
+		explicitFreeMiniMax := isLegacyMiniMaxH3 &&
 			unit.Usage.TotalCost == 0 &&
 			pending.MiniMaxH3BaseCost != nil && *pending.MiniMaxH3BaseCost == 0 &&
 			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds)
@@ -808,13 +852,13 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		// requested video unless an operator explicitly configured a free tier
 		// (0-priced duration_tier, 0-priced resolution tier alongside a positive
 		// default, or an unshadowed group video price override set to 0).
-		explicitFreeExact := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, seconds, result.VideoWithAudio) ||
+		explicitFreeExact := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, result.VideoMode, seconds, result.VideoWithAudio) ||
 			s.hasExplicitFreeGroupVideoPrice(ctx, billingModel, input.APIKey, result.VideoResolution)
 		if exact.Usage.TotalCost <= 0 && !explicitFreeExact {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}
 
-		maxDuration := asyncVideoMaxDurationSecondsForProvider(pending.Provider)
+		maxDuration := asyncVideoMaxDurationSecondsForPending(pending)
 		tierDurations := s.collectAsyncVideoTierDurations(ctx, billingModel, input.APIKey)
 		tierDurationSet := make(map[int]struct{}, len(tierDurations))
 		for _, d := range tierDurations {
@@ -841,15 +885,15 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 			if err != nil {
 				return nil, err
 			}
-			explicitFreeFallback := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, p1, result.VideoWithAudio) ||
+			explicitFreeFallback := s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, result.VideoMode, p1, result.VideoWithAudio) ||
 				s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution)
 			perSecond = (i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0) &&
 				(i2.Usage.TotalCost != i1.Usage.TotalCost || i2.Usage.ActualCost != i1.Usage.ActualCost)
 			if i1.Usage.TotalCost > 0 || i1.Usage.ActualCost > 0 || explicitFreeFallback {
-				if perSecond && p1 != 1 {
-					normalized := scaleVideoMediaIntent(*i1, 1.0/float64(p1), 1)
+				if billed := billedDuration(p1); perSecond && billed != 1 {
+					normalized := scaleVideoMediaIntent(*i1, 1.0/float64(billed), 1)
 					for idx := range normalized.RawAmounts {
-						normalized.RawAmounts[idx] = i1.RawAmounts[idx] / float64(p1)
+						normalized.RawAmounts[idx] = i1.RawAmounts[idx] / float64(billed)
 					}
 					nonTierUnit = &normalized
 				} else {
@@ -872,7 +916,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 					return nil, err
 				}
 				if tierIntent.Usage.TotalCost > 0 || tierIntent.Usage.ActualCost > 0 ||
-					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, d, result.VideoWithAudio) ||
+					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, result.VideoMode, d, result.VideoWithAudio) ||
 					s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution) {
 					durationUnits[d] = *tierIntent
 				}
@@ -884,7 +928,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 					return nil, err
 				}
 				if onlyIntent.Usage.TotalCost > 0 || onlyIntent.Usage.ActualCost > 0 ||
-					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, onlyNonTier, result.VideoWithAudio) ||
+					s.hasExplicitFreeVideoTier(ctx, billingModel, input.APIKey, result.VideoResolution, result.VideoMode, onlyNonTier, result.VideoWithAudio) ||
 					s.hasEffectiveGroupVideoPriceFallback(ctx, billingModel, input.APIKey, result.VideoResolution) {
 					durationUnits[onlyNonTier] = *onlyIntent
 				}
@@ -906,8 +950,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		baselineTotal := unit.Usage.TotalCost
 		baselineActual := unit.Usage.ActualCost
 		if perSecond {
-			baselineTotal *= float64(seconds)
-			baselineActual *= float64(seconds)
+			baselineTotal *= float64(billedDuration(seconds))
+			baselineActual *= float64(billedDuration(seconds))
 		}
 		if math.Abs(exact.Usage.TotalCost-baselineTotal) > 1e-9 || math.Abs(exact.Usage.ActualCost-baselineActual) > 1e-9 {
 			if durationUnits == nil {
@@ -919,7 +963,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		if tierIntent, ok := durationUnits[seconds]; ok {
 			estimated = scaleVideoMediaIntent(tierIntent, 1.0, seconds)
 		} else if perSecond {
-			estimated = scaleVideoMediaIntent(*unit, float64(seconds), seconds)
+			billedSeconds := billedDuration(seconds)
+			estimated = scaleVideoMediaIntent(*unit, float64(billedSeconds), billedSeconds)
 		} else {
 			estimated = scaleVideoMediaIntent(*unit, 1.0, seconds)
 		}
@@ -929,12 +974,13 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		reservedAmount = QuantizeUsageBillingAmount(minSeedanceTokenReserveUSD)
 	}
 	snapshot, err := json.Marshal(grokVideoBillingSnapshot{
-		Pending:             pending,
-		Unit:                *unit,
-		PerSecond:           perSecond,
-		TokenBilled:         tokenBilled,
-		DurationUnits:       durationUnits,
-		StrictDurationTiers: strictDurationTiers,
+		Pending:                      pending,
+		Unit:                         *unit,
+		PerSecond:                    perSecond,
+		ChargeReferenceVideoDuration: chargeRefDur,
+		TokenBilled:                  tokenBilled,
+		DurationUnits:                durationUnits,
+		StrictDurationTiers:          strictDurationTiers,
 	})
 	if err != nil {
 		return nil, err
@@ -1093,13 +1139,13 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 			return err
 		}
 		seconds := result.VideoDurationSeconds
-		if snapshot.Pending.Provider == VideoProviderMiniMaxH3 {
+		if snapshot.Pending.Provider == VideoProviderMiniMaxH3 && snapshot.Pending.MiniMaxH3BaseCost != nil {
 			seconds = snapshot.Pending.VideoDurationSeconds
 		}
 		if seconds <= 0 {
 			seconds = snapshot.Pending.VideoDurationSeconds
 		}
-		seconds = NormalizeVideoBillingDurationSecondsForProvider(snapshot.Pending.Provider, seconds)
+		seconds = normalizeVideoDurationForPending(snapshot.Pending, seconds)
 		var intent MediaBillingIntent
 		if snapshot.TokenBilled {
 			if !result.VideoTokenBilling || result.VideoStatus != "succeeded" || result.Usage.OutputTokens < 0 {
@@ -1130,11 +1176,15 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 			)
 			intent = scaleVideoMediaIntent(fallbackIntent, 1.0, seconds)
 		} else {
+			billedSeconds := seconds
 			factor := 1.0
 			if snapshot.PerSecond {
-				factor = float64(seconds)
+				if snapshot.ChargeReferenceVideoDuration && snapshot.Pending.VideoReferenceDurationSeconds > 0 {
+					billedSeconds += snapshot.Pending.VideoReferenceDurationSeconds
+				}
+				factor = float64(billedSeconds)
 			}
-			intent = scaleVideoMediaIntent(snapshot.Unit, factor, seconds)
+			intent = scaleVideoMediaIntent(snapshot.Unit, factor, billedSeconds)
 		}
 		if snapshot.TokenBilled {
 			intent.Usage.OutputTokens = result.Usage.OutputTokens
@@ -1497,9 +1547,15 @@ func (s *OpenAIGatewayService) pollGrokVideoBillingJob(ctx context.Context, job 
 	endpoint := GrokMediaEndpointVideoStatus
 	if pending.Provider == VideoProviderSeedance {
 		endpoint = SeedanceEndpointStatus
+		if !GrokVideoBillingJobTokenBilled(job) {
+			ctx = WithSeedanceNonTokenBilling(ctx)
+		}
 	}
 	if pending.Provider == VideoProviderMiniMaxH3 {
 		endpoint = MiniMaxH3EndpointStatus
+		if pending.MiniMaxH3BaseCost == nil {
+			ctx = WithMiniMaxH3ExtendedVideo(ctx)
+		}
 	}
 	result, err := s.ForwardGrokMedia(ctx, c, account, endpoint, job.UpstreamTaskID, nil, "")
 	if err != nil {

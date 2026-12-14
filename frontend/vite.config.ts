@@ -1,3 +1,4 @@
+import { phoneFrame } from './phone/build.ts'
 import { defineConfig, loadEnv, Plugin, searchForWorkspaceRoot } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
@@ -164,6 +165,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [
+      phoneFrame(),
       vue({
         template: {
           compilerOptions: {

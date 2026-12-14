@@ -82,6 +82,15 @@ if state ~= false then
   return {2, state, wallet, reserved, actual}
 end
 
+-- A delivered timestamp can also mean that delivery was abandoned.
+-- Compare inside the same operation as the hold. Never reset an existing
+-- wallet from a database snapshot, which could discard outstanding holds.
+if wallet ~= false and tonumber(ARGV[2]) > 0 and tonumber(ARGV[3]) > 0 then
+  if not tonumber(watermark) or tonumber(watermark) < tonumber(ARGV[3]) then
+    return {3, 0, wallet, '0', '0'}
+  end
+end
+
 if wallet == false then
 	if ARGV[4] ~= '1' then
 		return {4, 0, '0', '0', '0'}

@@ -1,0 +1,19 @@
+.mirage-sticker {
+  display: inline-block;
+  flex: none;
+  width: var(--sticker-size, 32px);
+  height: var(--sticker-size, 32px);
+  background: url('../src/assets/phone/friends.png') var(--x, 0%) var(--y, 0%) / 400% 400% no-repeat;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.mirage-sticker:is(.cat,.camera,.letter,.gear) { --x: 33.3333%; }
+.mirage-sticker:is(.compass,.date,.star,.paint) { --x: 66.6667%; }
+.mirage-sticker:is(.bunny,.jar,.chicks,.plane) { --x: 100%; }
+.mirage-sticker:is(.book,.camera,.date,.jar) { --y: 33.3333%; }
+.mirage-sticker:is(.friends,.letter,.star,.chicks) { --y: 66.6667%; }
+.mirage-sticker:is(.cloud,.gear,.paint,.plane) { --y: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .mirage-sticker { transition: transform 180ms ease-out; }
+  button:hover > .mirage-sticker { transform: translateY(-2px) rotate(-5deg); }
+}

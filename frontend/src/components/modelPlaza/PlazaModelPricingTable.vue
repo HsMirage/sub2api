@@ -255,7 +255,8 @@
               </span>
               <span class="text-xs text-dimmed">{{ perUnitSuffix(m) }}</span>
             </div>
-            <span v-else class="text-xs text-dimmed">-</span>
+            <span v-else-if="!m.pricing?.video_pricing" class="text-xs text-dimmed">-</span>
+            <div v-for="(line, index) in videoPriceLines(m)" :key="index" class="mt-1 text-xs text-muted">{{ line }}</div>
           </template>
         </div>
 
@@ -605,7 +606,8 @@
                 </span>
                 <span class="ml-1 text-xs text-dimmed">{{ perUnitSuffix(m) }}</span>
               </template>
-              <span v-else class="text-dimmed">-</span>
+              <span v-else-if="!m.pricing?.video_pricing" class="text-dimmed">-</span>
+              <div v-for="(line, index) in videoPriceLines(m)" :key="index" class="mt-1 text-xs text-muted">{{ line }}</div>
             </td>
           </template>
 
@@ -900,7 +902,7 @@ function billingModeLabel(m: PlazaModel): string {
     case BILLING_MODE_IMAGE:
       return t('modelPlaza.table.perImage')
     case BILLING_MODE_VIDEO:
-      return t('modelPlaza.table.perVideo')
+      return t(m.pricing?.video_pricing?.unit === 'per_request' ? 'modelPlaza.table.perRequest' : 'modelPlaza.table.perVideo')
     default:
       return t('modelPlaza.table.perRequest')
   }
@@ -970,6 +972,44 @@ function hasMobileOfficialPricing(m: PlazaModel): boolean {
   return m.official_pricing.per_request_price != null
 }
 
+function videoUnit(unit?: string): string {
+  return t(unit === 'per_request' ? 'modelPlaza.table.perUnitRequest' : 'modelPlaza.table.perUnitVideo')
+}
+
+function videoPriceLines(m: PlazaModel): string[] {
+  const video = m.pricing?.video_pricing
+  if (billingMode(m) !== BILLING_MODE_VIDEO || !video) return []
+  const lines: string[] = []
+  const resolution = (key = '') => key && key !== '*' ? key : t('modelPlaza.table.otherResolutions')
+  const modes: Record<string, string> = {
+    'text-to-video': t('modelPlaza.table.textToVideo'),
+    'image-to-video': t('modelPlaza.table.imageToVideo'),
+    'first-last-frame-to-video': t('modelPlaza.table.framesToVideo'),
+    'reference-to-video': t('modelPlaza.table.referenceToVideo'),
+  }
+  if (video.default_resolution) lines.push(`${t('modelPlaza.table.defaultResolution')} ${video.default_resolution}`)
+  for (const tier of video.duration_tiers ?? []) {
+    const label = [resolution(tier.resolution)]
+    if (tier.duration_seconds) label.push(`${tier.duration_seconds}s`)
+    if (tier.with_audio != null) label.push(t(tier.with_audio ? 'modelPlaza.table.withAudio' : 'modelPlaza.table.noAudio'))
+    lines.push(`${label.join(' · ')} ${paidRequestPrice(m, tier.price)} ${videoUnit(tier.unit || video.unit)}`)
+  }
+  for (const [mode, prices] of Object.entries(video.mode_prices ?? {})) {
+    for (const [key, price] of Object.entries(prices)) {
+      lines.push(`${modes[mode] ?? mode} · ${resolution(key)} ${paidRequestPrice(m, price)} ${videoUnit(video.unit)}`)
+    }
+  }
+  const audio = []
+  if (video.audio_multiplier && video.audio_multiplier !== 1) audio.push(`×${video.audio_multiplier}`)
+  if (video.audio_price) audio.push(`+${paidRequestPrice(m, video.audio_price)}`)
+  if (audio.length) lines.push(`${t('modelPlaza.table.audioAdjustment')} ${audio.join(' ')}`)
+  if (video.charge_reference_video_duration) lines.push(t('modelPlaza.table.referenceDuration'))
+  for (const [key, price] of Object.entries(video.reference_video_second_prices ?? {})) {
+    lines.push(`${t('modelPlaza.table.referenceSurcharge')} · ${resolution(key)} +${paidRequestPrice(m, price)} ${videoUnit('per_second')}`)
+  }
+  return lines
+}
+
 /** 非 token 计费的单位后缀:DeepSeek 工具按各自单位展示,其余按图片 → "/ 张",按秒 → "/ 秒",按次 → "/ 次"。 */
 function perUnitSuffix(m: PlazaModel): string {
   const toolSpec = getDeepSeekToolSpec(m.name)
@@ -980,7 +1020,7 @@ function perUnitSuffix(m: PlazaModel): string {
     case BILLING_MODE_IMAGE:
       return t('modelPlaza.table.perUnitImage')
     case BILLING_MODE_VIDEO:
-      return t('modelPlaza.table.perUnitVideo')
+      return videoUnit(m.pricing?.video_pricing?.unit)
     default:
       return t('modelPlaza.table.perUnitRequest')
   }

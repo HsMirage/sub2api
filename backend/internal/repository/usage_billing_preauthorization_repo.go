@@ -86,9 +86,9 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 			expires_at,
 			updated_at
 	`
-	var row *sql.Row
+	query := r.db.QueryRowContext
 	var tx *sql.Tx
-	if teamID.Valid {
+	if teamID.Valid || (cmd.UseLiveWallet && holdAmount > 0) {
 		var txErr error
 		tx, txErr = r.db.BeginTx(ctx, nil)
 		if txErr != nil {
@@ -99,6 +99,9 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 				_ = tx.Rollback()
 			}
 		}()
+		query = tx.QueryRowContext
+	}
+	if teamID.Valid {
 		if _, lockErr := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock_shared($1::bigint)`, teamBalanceWithdrawLockKey(teamID.Int64)); lockErr != nil {
 			return nil, lockErr
 		}
@@ -112,22 +115,36 @@ func (r *usageBillingRepository) PrepareBalancePreauthorization(
 		if teamStatus != service.TeamStatusActive {
 			return nil, service.ErrTeamDisabled
 		}
-		row = tx.QueryRowContext(ctx, prepareSQL,
-			requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
-			service.BalanceSettlementPrepared,
-			expiresAt,
-			service.BalanceSettlementPrepared,
-			service.BalanceSettlementAuthorized,
-		)
-	} else {
-		row = r.db.QueryRowContext(ctx, prepareSQL,
-			requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
-			service.BalanceSettlementPrepared,
-			expiresAt,
-			service.BalanceSettlementPrepared,
-			service.BalanceSettlementAuthorized,
-		)
+	} else if tx != nil {
+		// Purchases lock the user FOR UPDATE before totaling prepared holds.
+		// If a purchase won, read its outbox event in a fresh statement snapshot.
+		var id int64
+		if err := query(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, cmd.UserID).Scan(&id); err != nil {
+			return nil, err
+		}
+		var pending bool
+		// An abandoned event can have delivered_at set without ever reaching
+		// Redis. Require the wallet to cover the processed prefix, even after
+		// old outbox rows are purged. Pending credits need not block a hold.
+		if err := query(ctx, `SELECT EXISTS(SELECT 1 FROM live_balance_adjustment_outbox
+			WHERE user_id=$1 AND delivered_at IS NULL AND delta<0),
+			COALESCE((SELECT predecessor_id FROM live_balance_adjustment_outbox
+				WHERE user_id=$1 AND delivered_at IS NULL ORDER BY id LIMIT 1),
+				(SELECT last_event_id FROM live_balance_adjustment_heads WHERE user_id=$1),0)`, id).
+			Scan(&pending, &record.RequiredWalletWatermark); err != nil {
+			return nil, err
+		}
+		if pending {
+			return nil, errors.New("live wallet debit pending delivery")
+		}
 	}
+	row := query(ctx, prepareSQL,
+		requestID, cmd.APIKeyID, fingerprint, cmd.UserID, teamID, holdAmount,
+		service.BalanceSettlementPrepared,
+		expiresAt,
+		service.BalanceSettlementPrepared,
+		service.BalanceSettlementAuthorized,
+	)
 	var scannedTeamID sql.NullInt64
 	err := row.Scan(
 		&record.RequestID,

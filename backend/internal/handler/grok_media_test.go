@@ -177,3 +177,14 @@ func TestEnsureGrokMediaAccountEligibility(t *testing.T) {
 		require.Equal(t, "billing_unobserved", reason)
 	})
 }
+
+func TestGrokMediaMiniMaxValidationAfterRouteSelection(t *testing.T) {
+	for _, field := range []string{"seconds", "duration"} {
+		body := []byte(`{"model":"test-video","prompt":"test","` + field + `":45}`)
+		info, err := service.ParseMiniMaxH3RequestWithOptions("application/json", body, 60, 50000, true)
+		require.NoError(t, err)
+		require.Equal(t, 45, info.DurationSeconds)
+		_, err = parseLegacyMiniMaxRequest("application/json", body, info)
+		require.Error(t, err)
+	}
+}

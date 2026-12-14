@@ -1,0 +1,320 @@
+:root {
+  --m-ink: #173f63;
+  --m-secondary: #526f8b;
+  --m-primary: #176ab8;
+  --m-paper: #fff;
+  --m-blue: #e3f3ff;
+  --m-wash: #f3faff;
+  --m-line: #d2e5f4;
+  --m-pink: #f48680;
+  --m-action: #1675cc;
+  --m-shadow: 0 2px 0 #b9d6ee7a, 0 12px 30px #2767970d;
+  --m-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --m-title: ui-rounded, "Hiragino Maru Gothic ProN", "Yuanti SC", var(--m-body);
+  --m-gutter: clamp(14px, 4vw, 38px);
+  --m-width: 820px;
+  --m-inset: max(var(--m-gutter), (100% - var(--m-width)) / 2);
+}
+body[data-theme="cute"] {
+  --m-ink: #61324d;
+  --m-secondary: #875873;
+  --m-primary: #af376b;
+  --m-blue: #ffe1ed;
+  --m-wash: #fff7fb;
+  --m-line: #f6d2e1;
+  --m-action: #b44174;
+  --m-shadow: 0 2px 0 #eccbda8a, 0 12px 30px #a445750e;
+}
+body[data-theme="dark"] {
+  --m-ink: #ecf6ff;
+  --m-secondary: #adc6dd;
+  --m-primary: #91d2ff;
+  --m-paper: #1c334a;
+  --m-blue: #254461;
+  --m-wash: #142639;
+  --m-line: #37516b;
+  --m-shadow: 0 2px 0 #0d2238, 0 12px 30px #08121c24;
+  color-scheme: dark;
+}
+html, body, #phone-screen {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  max-height: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  transform: none !important;
+}
+body, body[data-theme] {
+  color: var(--m-ink);
+  background: var(--m-wash);
+  font: 15px/1.6 var(--m-body);
+  --theme-button-bg: var(--m-primary);
+  --theme-app-bg: var(--m-wash);
+  --theme-input-bg: var(--m-paper);
+  --theme-input-border: var(--m-line);
+  --theme-header-bg: var(--m-paper);
+  --theme-border-radius: 16px;
+}
+#phone-screen { position: relative !important; }
+#phone-screen .app-screen {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  flex-direction: column;
+  overflow: hidden;
+  isolation: isolate;
+}
+#phone-screen .app-screen:not(#phone-call-screen,#video-call-screen,#incoming-call-screen,#incoming-video-call-screen,#companion-mode-screen) {
+  background: linear-gradient(var(--m-blue), var(--m-wash) min(460px,70vh));
+  color: var(--m-ink);
+}
+#phone-screen .app-top-container {
+  position: relative;
+  inset: auto;
+  order: -2;
+  flex: none;
+  background: none !important;
+  box-shadow: none !important;
+  z-index: 20;
+}
+#phone-screen .app-screen > .app-content {
+  flex: 1 1 0;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  box-sizing: border-box;
+  background: transparent;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #85aece80 transparent;
+}
+#phone-screen .app-screen:not(#api-chat-screen,#sms-chat-screen,#video-call-screen,#phone-call-screen,#incoming-call-screen,#incoming-video-call-screen,#companion-mode-screen) > .app-content {
+  padding: clamp(14px, 2.5vw, 25px) var(--m-inset) calc(32px + env(safe-area-inset-bottom)) !important;
+}
+#phone-screen button { font-family: var(--m-title); cursor: pointer; }
+
+/* Keep the page title and its actions on a single shared baseline. */
+#phone-screen .app-screen :is(.app-header, .header):not(.diary-mode-header) {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: clamp(8px, 2vw, 14px);
+  height: auto !important;
+  min-height: 64px;
+  padding: 12px var(--m-inset) !important;
+  box-sizing: border-box;
+  background: none !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: var(--m-ink);
+}
+#phone-screen .app-header > *,
+#phone-screen .app-header > [class*="header-actions"] > *,
+#phone-screen .header :is(.back-btn,.header-actions,.save-btn,.header-title) {
+  position: static !important;
+  transform: none !important;
+  margin: 0 !important;
+}
+#phone-screen .app-header > .mirage-sticker {
+  --sticker-size: clamp(34px, 7vw, 42px);
+  margin-right: -4px !important;
+}
+#phone-screen .app-header .app-title,
+#phone-screen .header .header-title {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font: 750 clamp(19px, 4vw, 24px)/1.35 var(--m-title) !important;
+  color: var(--m-ink) !important;
+  letter-spacing: .015em;
+}
+#phone-screen :is(.app-header > [class*="header-actions"],.header .header-actions) {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 8px;
+  height: auto;
+}
+#phone-screen .app-screen :is(.back-btn,.back-button,.app-header [class*="header-actions"] > *,.app-header > [class$="-btn"],.header .action-btn,.app-header > button) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  min-width: 40px !important;
+  width: auto !important;
+  height: 40px !important;
+  min-height: 40px;
+  padding: 0 10px !important;
+  border: 0 !important;
+  border-radius: 15px !important;
+  color: var(--m-primary) !important;
+  background: var(--m-paper) !important;
+  box-shadow: var(--m-shadow) !important;
+  cursor: pointer;
+  font: 650 15px/1 var(--m-title) !important;
+}
+#phone-screen .app-screen :is(.app-header,.header) :is(button.back-button, button.back-btn) {
+  font: 400 30px/1 Arial, sans-serif !important;
+  color: var(--m-ink) !important;
+  padding: 0 0 3px !important;
+}
+#phone-screen .app-screen .app-header :is(.worldbook-add-btn,.add-anniversary-btn,.add-forum-btn,.add-message-btn,.add-btn,.add-core-memory-btn,.save-worldbook-btn) {
+  background: var(--m-action) !important;
+  color: white !important;
+  box-shadow: inset 0 -3px #004d9c3d, 0 4px 8px #176ab81f !important;
+}
+#phone-screen .app-header :is([class*="header-actions"],[class$="-btn"]) i:not(.mirage-sticker),
+#phone-screen .header .action-btn i {
+  color: inherit !important;
+  font-size: 19px !important;
+}
+#phone-screen .app-screen :is(.app-header,.header) [onclick]:active { filter: brightness(.92); }
+
+/* Shared fields and actions */
+#phone-screen :is(.form-label, .form-group > label, .setting-label, .section-title, .data-section-title) {
+  color: var(--m-ink) !important;
+  font: 700 15px/1.5 var(--m-title);
+}
+#phone-screen :is(.form-hint,.setting-desc,.setting-description,.form-label > span,.form-group > small) {
+  color: var(--m-secondary) !important;
+  font: 400 13px/1.6 var(--m-body);
+}
+#phone-screen :is(.settings-item-left, .settings-item-left div, .setting-left, .setting-desc) {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#phone-screen :is(input[type="text"],input[type="url"],input[type="search"],input[type="number"],input[type="date"],input[type="time"],select,textarea):not(.chat-input,#offline-input,.sms-message-input,.call-text-input) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 45px;
+  box-sizing: border-box;
+  padding: 10px 13px !important;
+  color: var(--m-ink) !important;
+  font: 400 16px/1.55 var(--m-body) !important;
+  background: var(--m-wash) !important;
+  border-radius: 14px !important;
+  border: 1px solid var(--m-line) !important;
+  box-shadow: inset 0 2px 3px #18568305 !important;
+}
+#phone-screen :is(input, textarea)::placeholder { color: var(--m-secondary); opacity: .8; }
+#phone-screen :is(input[type="range"],input[type="checkbox"],input[type="radio"]) { accent-color: var(--m-action); }
+#phone-screen :is(.form-submit,.save-button,.submit-btn,.btn-primary,.sky-empty button,.add-greeting-btn,.upload-button,.save-btn) {
+  padding: 11px 21px !important;
+  min-height: 44px;
+  border: 0 !important;
+  border-radius: 16px !important;
+  font: 700 15px/1.5 var(--m-title) !important;
+  background: linear-gradient(color-mix(in srgb, var(--m-action), white 9%), var(--m-action)) !important;
+  color: white !important;
+  box-shadow: inset 0 -3px #004d9c3d, 0 5px 10px #176ab824 !important;
+}
+#phone-screen .avatar-upload .upload-button, #phone-screen .character-form .add-greeting-btn {
+  background: var(--m-blue) !important;
+  color: var(--m-primary) !important;
+  box-shadow: none !important;
+}
+#phone-screen :is(.sky-empty button,.form-submit,.btn-primary):active { transform: translateY(1px); }
+#phone-screen .app-content :is(.data-section,.settings-group,.setting-group,.character-form,.worldbook-form,.memory-card,.contact-section,.forum-archive-item,.worldbook-item,.anniversary-item,.appointment-item,.post-item,.persona-section,.emoji-library-section,.bookshelf-section,.favorite-item,.sms-message-item,.moment-item) {
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0 0 17px;
+  background: var(--m-paper) !important;
+  border: 1px solid var(--m-line) !important;
+  border-radius: 22px !important;
+  box-shadow: var(--m-shadow) !important;
+  color: var(--m-ink) !important;
+}
+body :is(.modal-overlay, .modal, .sms-manage-modal) {
+  background-color: #092c4c55;
+  backdrop-filter: blur(7px);
+}
+body :is(.modal-content, .sms-manage-modal-content, .chat-options-content, .dialog-content, .custom-modal-content) {
+  box-sizing: border-box;
+  max-width: min(530px, 100% - 28px) !important;
+  max-height: calc(100dvh - 38px) !important;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 24px !important;
+  border: 1px solid var(--m-line) !important;
+  background: var(--m-paper) !important;
+  color: var(--m-ink);
+  box-shadow: 0 16px 65px #062e5238 !important;
+}
+body :is(.modal-title, .modal-header h3, .chat-option-title) {
+  color: var(--m-ink) !important;
+  font-family: var(--m-title);
+}
+body .modal > .modal-content { width: min(480px, 100% - 28px); }
+body .modal-content .modal-header {
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--m-line);
+  background: linear-gradient(120deg, var(--m-blue), var(--m-paper));
+}
+body .modal-header .modal-close {
+  width: 36px;
+  height: 36px;
+  border-radius: 13px;
+  background: var(--m-wash);
+  color: var(--m-secondary);
+}
+body .modal-content .modal-body { max-height: 60dvh; padding: 18px; }
+body .modal-content .modal-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--m-line);
+  padding: 14px 18px;
+  gap: 10px;
+}
+body .modal-button {
+  border: 0;
+  padding: 10px 17px;
+  border-radius: 14px;
+  font: 650 15px/1.5 var(--m-title);
+}
+body .modal-button.modal-primary { background: var(--m-action); color: white; }
+body .modal-button.modal-secondary { background: var(--m-blue); color: var(--m-primary); }
+body > .toast {
+  top: auto !important;
+  bottom: calc(env(safe-area-inset-bottom) + 100px);
+  width: max-content;
+  max-width: min(80%, 480px);
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
+  border-radius: 17px !important;
+  text-align: center;
+  background: #234561 !important;
+  pointer-events: none;
+}
+body > .toast.toast-error { background: #af3645 !important; }
+@media (hover: hover) {
+  #phone-screen :is(.app-header,.header,.sky-empty,.form-actions,.settings-section,.data-section) :is(button,[onclick]):hover {
+    filter: brightness(.96);
+  }
+}
+@media (max-width: 380px) {
+  #phone-screen .app-screen :is(.app-header,.header):not(.diary-mode-header) { gap: 6px; }
+  #phone-screen .app-header > .mirage-sticker { --sticker-size: 28px; }
+  #phone-screen .app-header .app-title { font-size: 17px !important; }
+}
+:is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid #4a99e8 !important;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
