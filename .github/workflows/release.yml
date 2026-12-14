@@ -407,6 +407,20 @@ jobs:
           owner="$(printf '%s' "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           printf 'owner=%s\n' "$owner" >> "$GITHUB_OUTPUT"
 
+      # The archive includes deploy/*. Pin its examples to the matching tag.
+      - name: Prepare installation templates for stable multi-arch packages
+        if: ${{ env.PUBLISH_GHCR == 'true' && env.SIMPLE_RELEASE != 'true' }}
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            # Use the packaging tool from this workflow, even when the release
+            # source is an earlier tag. Only the checked-out templates change.
+            git show "${WORKFLOW_SHA}:.github/ci/deployment_versions.py" |
+              python3 - "${RELEASE_TAG#v}"
+          fi
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         with:
@@ -515,8 +529,17 @@ jobs:
               }')"
 
   sync-version-file:
-    needs: [resolve_release_ref, release]
-    if: ${{ github.event.inputs.ghcr_only != 'true' && needs.release.result == 'success' && needs.resolve_release_ref.result == 'success' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'v')) || (github.event_name == 'create' && github.event.ref_type == 'tag' && startsWith(github.event.ref, 'v'))) }}
+    needs: [resolve_release_ref, release, publish-ghcr]
+    concurrency:
+      group: sync-release-defaults
+      # Do not let a slower, older release replace a newer pending sync.
+      queue: max
+    # Image-only backfills skip release. All-platform and binary-only runs
+    # skip the separate publish-ghcr job, so account for both paths.
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' &&
+      (needs.publish-ghcr.result == 'success' || needs.publish-ghcr.result == 'skipped') &&
+      github.event.inputs.push_latest != 'false' }}
     permissions:
       # This maintenance job commits the released VERSION to the default branch.
       contents: write
@@ -529,27 +552,31 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Sync VERSION file to released tag
+      - name: Sync stable version and published installation defaults
         env:
           RELEASE_TAG: ${{ needs.resolve_release_ref.outputs.release_tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MULTIARCH: ${{ needs.publish-ghcr.result == 'success' || (env.ALL_PLATFORMS == 'true' && env.PUBLISH_GHCR == 'true' && env.SIMPLE_RELEASE != 'true') }}
         run: |
           set -euo pipefail
-          VERSION="$RELEASE_TAG"
-          VERSION=${VERSION#v}
-
-          CURRENT_VERSION=$(tr -d '\r\n' < backend/cmd/server/VERSION || true)
-          if [ "$CURRENT_VERSION" = "$VERSION" ]; then
-            echo "VERSION file already matches $VERSION"
+          VERSION=${RELEASE_TAG#v}
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Keeping stable defaults for a non-stable tag"
             exit 0
           fi
-
-          echo "$VERSION" > backend/cmd/server/VERSION
-
+          python3 .github/ci/deployment_versions.py "$VERSION" --sync "$MULTIARCH"
+          git add -- backend/cmd/server/VERSION
+          if [[ "$MULTIARCH" == true ]]; then
+            git add -- deploy/.env.example deploy/APPLE_CONTAINER.md deploy/apple-container.sh \
+              deploy/docker-compose{,.local,.standalone}.yml
+          fi
+          if git diff --cached --quiet; then
+            echo "Release defaults are current"
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add backend/cmd/server/VERSION
-          git commit -m "chore: sync VERSION to ${VERSION} [skip ci]"
+          git commit -m "chore: sync release defaults to ${VERSION} [skip ci]"
           git push origin "HEAD:${DEFAULT_BRANCH}"
 
   # Asynchronously publish multi-arch (linux/amd64 + linux/arm64) GHCR images
