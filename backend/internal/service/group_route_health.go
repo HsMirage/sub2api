@@ -317,11 +317,11 @@ func (t *RouteGroupHealthTracker) RecordFailureWithProbeGen(groupID int64, model
 		return
 	}
 	entry.appendEvent(now, false)
-	entry.recoveredUntil = time.Time{}
 
 	// A failed half-open probe immediately re-enters cooldown with doubled duration,
 	// but only when the failing attempt owns the active probe generation.
 	if probeGen > 0 && entry.probeInFlight && entry.probeGen == probeGen {
+		entry.recoveredUntil = time.Time{}
 		entry.probeInFlight = false
 		entry.probeStartedAt = time.Time{}
 		entry.probeGen = 0
@@ -348,6 +348,7 @@ func (t *RouteGroupHealthTracker) RecordFailureWithProbeGen(groupID int64, model
 	if !tripped {
 		return
 	}
+	entry.recoveredUntil = time.Time{}
 	if entry.cooldownLevel <= 0 {
 		entry.cooldownLevel = 1
 	} else {
@@ -377,7 +378,7 @@ func (t *RouteGroupHealthTracker) IsCooling(groupID int64, model string) bool {
 	return entry.probeInFlight && now.Sub(entry.probeStartedAt) < routeHealthProbeTimeout
 }
 
-// recentlyRecovered is queried only for groups with a failing monitor snapshot.
+// recentlyRecovered lets a verified probe supersede stale monitor data.
 func (t *RouteGroupHealthTracker) recentlyRecovered(groupID int64, model string) bool {
 	if t == nil {
 		return false

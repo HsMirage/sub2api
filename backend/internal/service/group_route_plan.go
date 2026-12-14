@@ -625,20 +625,55 @@ func routeGroupLookup(ctx context.Context, apiKey *APIKey, snapshot *SchedulerSn
 	}
 }
 
+// A cold process cache is not proof that the default price applies. Personal
+// routes use the overrides loaded with the key. Subsite rates require a live
+// pricing snapshot. Unknown prices are excluded from price comparisons.
+func routeRateLookup(key *APIKey, resolver *userGroupRateResolver, subsites *SubsiteService) func(int64, int64, float64) float64 {
+	if resolver != nil && resolver.subsiteService != nil {
+		subsites = resolver.subsiteService
+	}
+	return func(userID, groupID int64, def float64) float64 {
+		if key == nil {
+			return math.NaN()
+		}
+		team := key.TeamID != nil && *key.TeamID > 0
+		if subsite := key.EffectiveSubsiteID(); subsite != nil {
+			var rate float64
+			var known bool
+			if team {
+				rate, known = subsites.ResolveSubsiteRateForTeamSnapshotOnly(*subsite, groupID, def)
+			} else {
+				rate, known = subsites.ResolveSubsiteRateSnapshotOnly(userID, groupID, def)
+			}
+			if !known {
+				return math.NaN()
+			}
+			return rate
+		}
+		if team {
+			return def
+		}
+		if key.routeRates != nil {
+			if price, ok := key.routeRates[groupID]; ok {
+				return price
+			}
+			return def
+		}
+		if resolver != nil && resolver.repo != nil {
+			return math.NaN()
+		}
+		return resolver.ResolveSnapshotOnly(userID, groupID, def)
+	}
+}
+
 // routeGroupDeps wires planning to the Claude/Gemini gateway service.
 func (s *GatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKey) routeGroupDeps {
-	rateFn := s.getUserGroupRateMultiplierSnapshotOnly
-	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-		rateFn = func(userID, groupID int64, groupDefault float64) float64 {
-			return s.resolveAPIKeyRateMultiplierSnapshotOnly(apiKey, userID, groupID, groupDefault)
-		}
-	}
 	deps := routeGroupDeps{
 		quality: s.groupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     stickySessionTTL,
 		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
-		rate:    rateFn,
+		rate:    routeRateLookup(apiKey, s.userGroupRateResolver, s.subsiteService),
 	}
 	if bindings, ok := s.cache.(RouteGroupBindingCache); ok {
 		deps.bindings = bindings
@@ -653,18 +688,12 @@ func (s *OpenAIGatewayService) routeGroupDeps(ctx context.Context, apiKey *APIKe
 	if s.cfg != nil && s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds > 0 {
 		ttl = time.Duration(s.cfg.Gateway.OpenAIWS.StickySessionTTLSeconds) * time.Second
 	}
-	rateFn := s.resolveUserGroupRateMultiplierSnapshotOnly
-	if apiKey != nil && apiKey.TeamID != nil && *apiKey.TeamID > 0 {
-		rateFn = func(userID, groupID int64, groupDefault float64) float64 {
-			return s.resolveAPIKeyRateMultiplierSnapshotOnly(apiKey, userID, groupID, groupDefault)
-		}
-	}
 	deps := routeGroupDeps{
 		quality: DefaultGroupRouteQualityCache().Current(ctx),
 		health:  s.routeGroupHealthTracker(),
 		ttl:     ttl,
 		group:   routeGroupLookup(ctx, apiKey, s.schedulerSnapshot),
-		rate:    rateFn,
+		rate:    routeRateLookup(apiKey, s.userGroupRateResolver, s.subsiteService),
 	}
 	if bindings, ok := s.cache.(RouteGroupBindingCache); ok {
 		deps.bindings = bindings

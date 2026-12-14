@@ -621,8 +621,8 @@ func TestGroupSubsiteOnlyAuthCacheAndMultiGroupRouting(t *testing.T) {
 	g117 := &Group{ID: gid117, Name: "DS-117", Platform: PlatformDeepseek, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, SubsiteDistributable: true, SubsiteOnly: true, Hydrated: true}
 	g200 := &Group{ID: gid200, Name: "DS-200", Platform: PlatformDeepseek, Status: StatusActive, SubscriptionType: SubscriptionTypeStandard, RateMultiplier: 1.0, SubsiteDistributable: true, SubsiteOnly: false, Hydrated: true}
 
-	t.Run("auth cache schema v31 rejects v30 and preserves SubsiteOnly", func(t *testing.T) {
-		require.Equal(t, 31, APIKeyAuthCacheSchemaVersion)
+	t.Run("auth cache rejects v30 and preserves SubsiteOnly", func(t *testing.T) {
+		require.GreaterOrEqual(t, APIKeyAuthCacheSchemaVersion, 31)
 		svc := &APIKeyService{}
 
 		// Stale v30 snapshot MUST be rejected so SubsiteOnly is never silently defaulted to false.
@@ -640,7 +640,7 @@ func TestGroupSubsiteOnlyAuthCacheAndMultiGroupRouting(t *testing.T) {
 		}
 		snap := svc.snapshotFromAPIKey(ctx, src)
 		require.NotNil(t, snap)
-		require.Equal(t, 31, snap.Version)
+		require.Equal(t, APIKeyAuthCacheSchemaVersion, snap.Version)
 		require.NotNil(t, snap.Group)
 		require.True(t, snap.Group.SubsiteOnly)
 

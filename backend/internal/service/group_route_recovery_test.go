@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 	"time"
@@ -46,6 +47,8 @@ func TestSmartRouteRecoverySameSession(t *testing.T) {
 	probe := plan("same")
 	require.Equal(t, int64(1), probe.Order[0], "a lagging monitor must not prevent a real probe")
 	tracker.RecordSuccessWithProbeGen(1, model, probe.probeGenFor(1))
+	tracker.RecordFailure(1, model)
+	require.True(t, tracker.recentlyRecovered(1, model), "an isolated error must not cancel a verified recovery")
 	bindings.bind(key.ID, model, "another", 2)
 	for _, session := range []string{"same", "another", ""} {
 		recovered := plan(session)
@@ -58,6 +61,53 @@ func TestSmartRouteRecoverySameSession(t *testing.T) {
 	require.Equal(t, int64(2), planRouteGroups(context.Background(), deps, key, ids, "different-model", "same").Order[0])
 	now = now.Add(groupRouteQualityWindow + groupRouteQualityTTL)
 	require.Equal(t, int64(2), plan("same").Order[0], "live recovery cannot permanently mask a fresh monitor failure")
+}
+
+type routeRateRepository struct {
+	UserGroupRateRepository
+	prices map[int64]float64
+	err    error
+	reads  int
+}
+
+func (r *routeRateRepository) GetByUserID(context.Context, int64) (map[int64]float64, error) {
+	r.reads++
+	return r.prices, r.err
+}
+
+func (*routeRateRepository) GetRPMOverrideByUserAndGroup(context.Context, int64, int64) (*int, error) {
+	return nil, nil
+}
+
+func TestSmartRouteAuthSnapshotColdPricing(t *testing.T) {
+	ctx := context.Background()
+	groups := []*Group{routeTestGroup(1, PlatformOpenAI, 0.25), routeTestGroup(2, PlatformOpenAI, 1)}
+	key := routeTestKey(groups...)
+	bindings := &fakeRouteBindings{}
+	bindings.bind(key.ID, "m", "s", 2)
+	repo := &routeRateRepository{prices: map[int64]float64{1: 2, 9: 5}}
+	svc := &APIKeyService{userGroupRateRepo: repo}
+	resolver := newUserGroupRateResolver(repo, nil, time.Minute, nil, "")
+	plan := func() int64 {
+		data, err := json.Marshal(svc.snapshotFromAPIKey(ctx, key))
+		require.NoError(t, err)
+		var snapshot APIKeyAuthSnapshot
+		require.NoError(t, json.Unmarshal(data, &snapshot))
+		require.NotContains(t, snapshot.RouteRates, int64(9))
+		restored := svc.snapshotToAPIKey("test", &snapshot)
+		deps := routeTestDeps(groups, nil, bindings)
+		deps.rate = routeRateLookup(restored, resolver, nil)
+		return planRouteGroups(ctx, deps, restored, []int64{1, 2}, "m", "s").Order[0]
+	}
+	require.Equal(t, int64(2), plan(), "higher user-specific price must not replace the backup")
+	repo.prices = nil
+	require.Equal(t, int64(1), plan(), "confirmed defaults survive the Redis round trip")
+	repo.err = context.DeadlineExceeded
+	require.Equal(t, int64(2), plan(), "an unknown user price must not replace the binding")
+	teamID := int64(3)
+	key.TeamID = &teamID
+	require.Equal(t, int64(1), plan(), "main-site team rates ignore personal overrides")
+	require.Equal(t, 3, repo.reads)
 }
 
 func TestSmartRouteRecoveryConcurrentBoundRequests(t *testing.T) {
