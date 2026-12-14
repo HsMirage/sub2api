@@ -30,6 +30,12 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 | `EDGE_SECURITY.md` | Reverse proxy, CDN/WAF, trusted proxy, and ingress hardening guide |
 | `spa/` | SPA bundle contract check used by CI and `make verify-spa` |
 
+## 版本与升级
+
+新装使用经过发布的固定镜像版本。Compose 通过 `SUB2API_VERSION` 选择版本，Apple Container 使用 `APPLE_CONTAINER_SUB2API_IMAGE`。从历史发行包部署时，应对照目标版本的正式镜像核对这些值。升级已有实例前，请保留现有环境文件、安装密钥和数据卷。
+
+常规升级优先从后台版本面板执行。涉及镜像或挂载调整时，先核对备份和迁移清单，再分阶段切换。操作步骤见[发布和升级规范](../docs/agents/release-notes.md#升级及回退)。
+
 ## 内置充值钱包部署
 
 加密货币充值的钱包管理、地址派生和交易签名均在主 `sub2api` 进程内运行。标准 Docker 环境只需一个 `sub2api` 应用服务及其 PostgreSQL、Redis 依赖；使用外部数据库和缓存时，`docker-compose.standalone.yml` 只启动 `sub2api`。

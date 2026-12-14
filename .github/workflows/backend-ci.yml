@@ -34,17 +34,13 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "backend=true" >> "$GITHUB_OUTPUT"
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'backend=true' 'frontend=true' 'deploy=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # actions/checkout checks out the PR merge commit; its first parent is the base tip.
           if [ "$(git rev-list --parents -n 1 HEAD | wc -w)" -ne 3 ]; then
             echo "HEAD is not a merge commit, running everything"
-            echo "backend=true" >> "$GITHUB_OUTPUT"
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' 'backend=true' 'frontend=true' 'deploy=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git -c core.quotePath=false diff --name-only --no-renames -z HEAD^1 HEAD | bash .github/ci/changed-paths.sh -z | tee -a "$GITHUB_OUTPUT"
@@ -153,7 +149,7 @@ jobs:
   # /bin/bash) alongside deploy compose/Caddy checks. Gated by deploy=true on
   # PRs so normal backend/frontend PRs do not pay macOS runner cost.
   shell:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.deploy == 'true'
@@ -161,6 +157,7 @@ jobs:
       - uses: actions/checkout@v6
       - name: Check deployment and CI scripts
         run: |
+          python3 -B -m unittest discover -s .github/ci -p test_deployment_versions.py
           /bin/bash -n deploy/apple-container.sh
           /bin/bash deploy/tests/apple-container-test.sh
           /bin/bash .github/ci/changed-paths_test.sh

@@ -50,51 +50,18 @@ scripts/release/gen-release-notes.sh 2.3.153 --publish --dry-run
 
 ## 2. 标准发版步骤
 
-```bash
-# 0. 确认工作区干净、基于最新 main
-git fetch origin && git switch main && git pull --ff-only
-```
+1. 从最新 `main` 建立分支，关联本次 Issue。在打标签前生成并审阅 `docs/release-notes/v<版本号>.md`。把用户可见变化、待执行的迁移文件名、配置变化、验证与回滚影响写清楚。生产地址、个人身份、备份路径和真实业务数据只留在本地运维记录。
+2. 通过 PR 提交说明和对应版本的变更。提交前检查文件、提交消息和署名。等待适用检查通过并处理审查意见。合并时核对 PR 最新提交，显式使用已经核实的 GitHub 隐私邮箱。远端合并时生成的署名可能与本机 Git 设置不同，打标前再核对合并提交。
+3. 获取远端 `main`，确认本次合并提交包含已审阅的代码，且同名标签尚未使用。基于该提交创建带说明的 `vX.Y.Z` 标签，只推送本次标签。`release.yml` 优先使用仓库内的发版说明。如果文件不存在，则使用带注释标签的正文。两者都为空会停止发布。
+4. 等待正式发行包、校验清单和本次所需镜像全部就绪。确认镜像的版本、来源提交、架构和摘要。当镜像复用发行包的可执行文件时，比对两边的 SHA-256。检查主分支的 `VERSION` 和安装模板。稳定版的多架构镜像发布成功后，工作流同步 Compose 和 Apple Container 的模板版本。已有部署保留自己的版本选择。
+5. 若需纠正已发布的说明，先用 `--publish --dry-run` 预览，再用 `--publish` 回填。常规发版直接由标签触发，无需重复发布。
 
-1. **生成** notes（tag 之前）：
+### 升级及回退
 
-   ```bash
-   scripts/release/gen-release-notes.sh 2.3.153
-   ```
-
-2. **人工评审** `docs/release-notes/v2.3.153.md`：
-   - 本版重点是否抓住用户能感知的变化；
-   - 分组是否缺项（脚本按前缀归类，标题写错就会落到「其他」）；
-   - 迁移表是否与 `./sub2api -check-migrations` 的待执行列表一致；
-   - 上线/回滚段落是否需要按本版补充（例如特殊开关、灰度比例）。
-   - 需要细调可直接改文件，脚本只在生成时覆盖。
-
-3. **提交**（只提交 notes，不夹带业务改动）：
-
-   ```bash
-   git add docs/release-notes/v2.3.153.md
-   git commit -m "docs: release notes for 2.3.153"
-   git push origin main
-   ```
-
-4. **打 tag**（annotation 至少写一句；有 notes 文件时 release.yml 优先用文件内容）：
-
-   ```bash
-   git tag -a v2.3.153 -m "release v2.3.153"
-   git push origin v2.3.153
-   ```
-
-   `release.yml` 会读 `docs/release-notes/v2.3.153.md` 作为 release body（goreleaser 另外补 header 与安装说明），**没有 notes 文件时 release 步骤会直接失败**。
-
-5. **（可选）回填已有 Release**：仅当 release 已存在但说明为空/需要纠正时：
-
-   ```bash
-   scripts/release/gen-release-notes.sh 2.3.153 --publish --dry-run   # 先预览
-   scripts/release/gen-release-notes.sh 2.3.153 --publish             # 再回填
-   ```
-
-   回填会保留 goreleaser 自动加的 `> header` 与 `## 📥 Installation` 安装段，只替换中间正文。release 不存在时脚本只打印 draft 创建命令，不自动发版。
-
-默认流程不需要 `--publish`：tag push 时 release body 已经来自仓库里的 notes 文件。
+- 先核对实际运行程序和版本、配置与挂载、更新来源及已上线的修复。常规更新优先使用后台版本面板，完成后检查就绪、实际版本和关键业务。基础镜像、环境或挂载需要改变时，使用已经校验的正式镜像和发行包替换服务。
+- 迁移前备份数据库、应用数据、运行程序及配置，验证备份清单和可读性。用目标程序执行 `-check-migrations`，仅执行已核对的迁移，结束后复查。长期运行的服务保持 `DATABASE_MIGRATION_MODE=validate`。
+- 只有新旧实例能安全共享当前数据结构和后台任务时才并行切换。先在内部验证新版，保留旧实例，将 API 流量按 1%、20%、全量逐步切换。每步确认实际请求、错误率、延迟、重启次数与长连接，核对主站、分站和其他直接入口。异常时先切回健康实例。
+- 新版接管后，替换主实例并核对就绪、页面、静态资源、认证和网关。各入口切回主实例后，等待临时实例连接排空，再优雅停止。回滚程序和配置前检查旧版能否读取当前数据，保留上线后新增订单及用户内容。恢复数据库须单独评估数据增量与密钥，避免用旧备份覆盖新增数据。
 
 ## 3. PR 标题规范
 
@@ -146,7 +113,8 @@ chore(ci): 发版说明改为脚本生成
 
   ```bash
   ./sub2api -check-migrations   # 只读校验
-  ./sub2api -migrate-only       # 显式执行（先备份）
+  DATABASE_MIGRATION_MODE=apply ./sub2api -migrate-only   # 仅本次命令，先核对备份和待执行清单
+  ./sub2api -check-migrations   # 复查实际结果
   ```
 
 生成的 notes 会自动把区间内新增迁移列成「编号 + 文件名」表格，发版前与该表核对待执行列表。
