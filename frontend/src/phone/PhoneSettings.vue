@@ -292,10 +292,10 @@ button{cursor:pointer}button:disabled{cursor:default;opacity:.65}
 .limit input{margin-left:auto;width:90px;border:1px solid var(--ui-border,#dce1ef);border-radius:12px;padding:9px 11px;background:var(--ui-bg,#fff)}
 .limit input[aria-invalid=true]{border-color:#d54545}
 .settings-paper>*{min-width:0}
-.settings-paper select{max-width:100%}
+.settings-paper select{min-height:44px;max-width:100%}
 @media(max-width:500px){
   .settings-paper{padding:18px;gap:12px}
-  .settings-paper select,.limit input{font-size:16px}
+  .settings-paper select,.limit input{font-size:16px;min-height:44px}
   .image-note{--sticker-size:39px}
 }
 </style>

@@ -1,3 +1,5 @@
+//go:build unit
+
 package service
 
 import (
@@ -12,62 +14,41 @@ import (
 )
 
 func buildMinimalMP4(version byte, timescale uint32, duration uint64, moovAtEnd bool) []byte {
-	var mvhdPayload bytes.Buffer
-	mvhdPayload.WriteByte(version)
-	mvhdPayload.Write([]byte{0, 0, 0}) // flags
+	// FullBox version and flags followed by creation and modification times.
+	mvhdPayload := []byte{version, 0, 0, 0}
 	if version == 0 {
-		mvhdPayload.Write(make([]byte, 8)) // creation_time + modification_time
-		_ = binary.Write(&mvhdPayload, binary.BigEndian, timescale)
-		_ = binary.Write(&mvhdPayload, binary.BigEndian, uint32(duration))
-		mvhdPayload.Write(make([]byte, 80)) // rest of mvhd v0
+		mvhdPayload = append(mvhdPayload, make([]byte, 8)...)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, timescale)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, uint32(duration))
 	} else {
-		mvhdPayload.Write(make([]byte, 16)) // creation_time + modification_time (64-bit)
-		_ = binary.Write(&mvhdPayload, binary.BigEndian, timescale)
-		_ = binary.Write(&mvhdPayload, binary.BigEndian, duration)
-		mvhdPayload.Write(make([]byte, 80)) // rest of mvhd v1
+		mvhdPayload = append(mvhdPayload, make([]byte, 16)...)
+		mvhdPayload = binary.BigEndian.AppendUint32(mvhdPayload, timescale)
+		mvhdPayload = binary.BigEndian.AppendUint64(mvhdPayload, duration)
 	}
-
+	mvhdPayload = append(mvhdPayload, make([]byte, 80)...)
 	makeBox := func(boxType string, payload []byte) []byte {
-		var b bytes.Buffer
-		_ = binary.Write(&b, binary.BigEndian, uint32(8+len(payload)))
-		b.WriteString(boxType)
-		b.Write(payload)
-		return b.Bytes()
+		box := binary.BigEndian.AppendUint32(nil, uint32(8+len(payload)))
+		box = append(box, boxType...)
+		return append(box, payload...)
 	}
-
 	ftyp := makeBox("ftyp", []byte("isom\x00\x00\x02\x00isommp41"))
-	mvhd := makeBox("mvhd", mvhdPayload.Bytes())
-	moov := makeBox("moov", mvhd)
+	moov := makeBox("moov", makeBox("mvhd", mvhdPayload))
 	mdat := makeBox("mdat", make([]byte, 64))
-
-	var out bytes.Buffer
-	out.Write(ftyp)
 	if moovAtEnd {
-		out.Write(mdat)
-		out.Write(moov)
-	} else {
-		out.Write(moov)
-		out.Write(mdat)
+		return bytes.Join([][]byte{ftyp, mdat, moov}, nil)
 	}
-	return out.Bytes()
+	return bytes.Join([][]byte{ftyp, moov, mdat}, nil)
 }
 
 func buildMinimalWebM(timestampScale uint32, duration float64) []byte {
-	var info bytes.Buffer
-	// TimestampScale element ID 0x2AD7B1, size 4 (0x84)
-	info.Write([]byte{0x2A, 0xD7, 0xB1, 0x84})
-	_ = binary.Write(&info, binary.BigEndian, timestampScale)
-	// Duration element ID 0x4489, size 8 (0x88)
-	info.Write([]byte{0x44, 0x89, 0x88})
-	_ = binary.Write(&info, binary.BigEndian, math.Float64bits(duration))
-
-	var out bytes.Buffer
-	// EBML header magic + minimal payload
-	out.Write([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x80})
-	// Info element ID 0x1549A966 + 1-byte vint size
-	out.Write([]byte{0x15, 0x49, 0xA9, 0x66, byte(0x80 | info.Len())})
-	out.Write(info.Bytes())
-	return out.Bytes()
+	// EBML TimestampScale (4 bytes) and Duration (8 bytes).
+	info := []byte{0x2A, 0xD7, 0xB1, 0x84}
+	info = binary.BigEndian.AppendUint32(info, timestampScale)
+	info = append(info, 0x44, 0x89, 0x88)
+	info = binary.BigEndian.AppendUint64(info, math.Float64bits(duration))
+	// Empty EBML header and Info with a single-byte size.
+	out := []byte{0x1A, 0x45, 0xDF, 0xA3, 0x80, 0x15, 0x49, 0xA9, 0x66, byte(0x80 | len(info))}
+	return append(out, info...)
 }
 
 func TestParseVideoContainerDurationSeconds(t *testing.T) {

@@ -96,9 +96,10 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 		case "image_url":
 			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())
 			role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
-			if role == "last_frame" {
+			switch role {
+			case "last_frame":
 				hasFirstLastFrame = true
-			} else if role == "reference_image" {
+			case "reference_image":
 				hasReferenceImageRole = true
 			}
 		case "video_url":

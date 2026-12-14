@@ -751,8 +751,8 @@ type GrokVideoPendingBilling struct {
 	UpstreamModel     string   `json:"upstream_model,omitempty"`
 	// GroupID is the smart-route group selected for the create request. The
 	// authenticated API key's primary group is not authoritative after routing.
-	GroupID              int64  `json:"group_id,omitempty"`
-	BindingGroupID       int64  `json:"binding_group_id,omitempty"`
+	GroupID                       int64  `json:"group_id,omitempty"`
+	BindingGroupID                int64  `json:"binding_group_id,omitempty"`
 	VideoResolution               string `json:"video_resolution,omitempty"`
 	VideoDurationSeconds          int    `json:"video_duration_seconds,omitempty"`
 	VideoWithAudio                bool   `json:"video_with_audio,omitempty"`

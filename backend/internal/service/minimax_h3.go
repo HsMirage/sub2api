@@ -58,10 +58,6 @@ func isMiniMaxH3ExtendedVideo(ctx context.Context) bool {
 	return v
 }
 
-func parseMiniMaxH3SecondsString(raw string) (int, error) {
-	return parseMiniMaxH3SecondsStringMax(raw, MiniMaxH3VideoBillingMaxDurationSeconds)
-}
-
 func parseMiniMaxH3SecondsStringMax(raw string, maxSeconds int) (int, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -223,9 +219,10 @@ func ParseMiniMaxH3RequestWithOptions(contentType string, body []byte, maxSecond
 		case "image_url":
 			info.InputImageURLs = append(info.InputImageURLs, item.Get("image_url.url").String())
 			role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
-			if role == "last_frame" {
+			switch role {
+			case "last_frame":
 				hasFirstLastFrame = true
-			} else if role == "reference_image" {
+			case "reference_image":
 				hasReferenceImageRole = true
 			}
 		case "video_url":
@@ -282,10 +279,6 @@ func isMultipartAudioPart(fieldName, fileName, contentType string) bool {
 		}
 	}
 	return false
-}
-
-func parseMiniMaxH3MultipartRequest(boundary string, body []byte) (GrokMediaRequestInfo, error) {
-	return parseMiniMaxH3MultipartRequestWithOptions(boundary, body, MiniMaxH3VideoBillingMaxDurationSeconds, 7000, false)
 }
 
 func parseMiniMaxH3MultipartRequestWithOptions(boundary string, body []byte, maxSeconds int, maxPromptRunes int, extended bool) (GrokMediaRequestInfo, error) {
