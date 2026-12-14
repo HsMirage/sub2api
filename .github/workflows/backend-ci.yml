@@ -163,16 +163,15 @@ jobs:
           /bin/sh deploy/tests/docker-runtime-resources-test.sh
           /bin/sh deploy/test-caddyfile-cache.sh
 
-  # Use the system Bash, plutil and BSD stat on macOS for the full lifecycle.
+  # The container CLI is a fixture. Bash, plutil and BSD stat run on macOS.
   apple-container:
-    runs-on: macos-26
-    timeout-minutes: 45
+    runs-on: macos-26-intel
+    timeout-minutes: 15
     needs: changes
     if: needs.changes.outputs.deploy == 'true'
     steps:
       - uses: actions/checkout@v6
       - name: Check Apple Container lifecycle
-        timeout-minutes: 5
         run: |
           /bin/bash -n deploy/apple-container.sh
           /bin/bash deploy/tests/apple-container-test.sh

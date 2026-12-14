@@ -34,7 +34,10 @@ This directory contains files for deploying Sub2API on Linux servers and Apple-s
 
 新装使用经过发布的固定镜像版本。Compose 通过 `SUB2API_VERSION` 选择版本，Apple Container 使用 `APPLE_CONTAINER_SUB2API_IMAGE`。从历史发行包部署时，应对照目标版本的正式镜像核对这些值。升级已有实例前，请保留现有环境文件、安装密钥和数据卷。
 
-常规升级优先从后台版本面板执行。涉及镜像或挂载调整时，先核对备份和迁移清单，再分阶段切换。操作步骤见[发布和升级规范](https://github.com/HsMirage/sub2api/blob/main/docs/agents/release-notes.md#升级及回退)。
+升级前先核对备份和迁移清单，再按实际部署方式选用更新路径。
+
+- **默认 Compose 部署** 使用 `UPDATE_STRATEGY=binary`。面板替换的容器内程序会在容器重建时丢失。请在 `.env` 中将 `SUB2API_VERSION` 设为核验过的正式镜像版本，拉取镜像并重建应用。使用内置 PostgreSQL 和 Redis 时，等待两者健康后再验证应用。
+- **持久化部署** 已确认启动命令指向可写的持久化程序路径，且重建后仍会使用该路径时，常规更新可优先使用后台版本面板。涉及基础镜像、环境或挂载调整时，按[发布和升级规范](https://github.com/HsMirage/sub2api/blob/main/docs/agents/release-notes.md#升级及回退)替换服务。更新后核对实际运行版本和 `/readyz`。
 
 ## 内置充值钱包部署
 
@@ -285,7 +288,7 @@ docker compose -f docker-compose.local.yml restart sub2api
 
 # After backup and migration checks, set SUB2API_VERSION in .env to the verified release.
 docker compose -f docker-compose.local.yml pull sub2api
-docker compose -f docker-compose.local.yml up -d --no-deps sub2api
+docker compose -f docker-compose.local.yml up -d --wait sub2api
 
 # Remove all data (caution!)
 docker compose -f docker-compose.local.yml down
@@ -309,7 +312,7 @@ docker compose restart sub2api
 
 # After backup and migration checks, set SUB2API_VERSION in .env to the verified release.
 docker compose pull sub2api
-docker compose up -d --no-deps sub2api
+docker compose up -d --wait sub2api
 
 # Remove all data (caution!)
 docker compose down -v
