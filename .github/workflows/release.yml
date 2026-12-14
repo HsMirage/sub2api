@@ -532,7 +532,6 @@ jobs:
     needs: [resolve_release_ref, release, publish-ghcr]
     concurrency:
       group: sync-release-defaults
-      queue: max
     # Image-only backfills skip release. All-platform and binary-only runs
     # skip the separate publish-ghcr job, so account for both paths.
     if: >-
