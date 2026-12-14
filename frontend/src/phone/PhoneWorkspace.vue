@@ -153,11 +153,12 @@ const state = ref<PhoneState>()
 const used = computed(() => { const size = state.value?.used_bytes || 0; return size < 1e6 ? `${(size/1e3).toFixed(1)} KB` : size < 1e9 ? `${(size/1e6).toFixed(1)} MB` : `${(size/1e9).toFixed(2)} GB` })
 const status = ref<CloudStatus>('loading')
 const remoteChange = ref(false)
-const syncLabel = computed(() => ({loading:'同步中',saving:'保存中',synced:'已同步',pending:'待同步',conflict:'存在冲突',quota:'空间不足',failed:'本地写入失败'})[status.value])
+const syncLabel = computed(() => ({loading:'同步中',saving:'保存中',synced:'已同步',pending:'待同步',conflict:'存在冲突',quota:'空间不足',capacity:'云端空间紧张',failed:'本地写入失败'})[status.value])
 const needsAttention = computed(() => !['loading','saving','synced'].includes(status.value))
 const statusMessage = computed(() => {
   if (status.value === 'conflict') return '另一台设备也修改了这条记录。云端原文已保留，本机修改等待处理。'
   if (status.value === 'quota') return '云空间已满，本机新内容还未上传。请清理或升级后重试。'
+  if (status.value === 'capacity') return '服务器剩余空间不足，新增内容暂存在本机。无需升级个人套餐，请稍后重试。'
   if (status.value === 'failed') return '无法保存更改，请保留此页面并检查设备存储空间。'
   if (status.value === 'pending') return '修改保留在本机，恢复连接后将继续同步。'
   return '其他设备已更新记录。'

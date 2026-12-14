@@ -83,6 +83,18 @@ afterEach(async () => {
 })
 
 describe('小手机云端同步', () => {
+  it('服务器空间紧张时保留本机修改，允许删除和重试，不提示购买个人套餐', async () => {
+    const api = account()
+    const first = await open(api)
+    await first.write(message('旧消息'))
+    api.save.mockRejectedValueOnce({ reason: 'PHONE_CAPACITY' })
+    await first.write(message('本机待上传', 2))
+    expect(first.status).toHaveBeenLastCalledWith('capacity')
+    expect(JSON.stringify(await first.cloud.exportPending())).toContain('本机待上传')
+    await first.write(message(null))
+    expect(api.save.mock.calls[2][0][0].value).toBeNull()
+    expect((await open(api)).rows).toEqual([message('本机待上传', 2)])
+  })
   it('打开聊天只下载角色图片索引，按需分块读取，重复保存引用不重复上传原图', async () => {
     const api = account()
     const first = await open(api)
@@ -196,6 +208,21 @@ describe('小手机云端同步', () => {
     await second.cloud.discardPending()
     const other = await open(api)
     expect(await other.cloud.photo(restoredPhoto(other.rows).photoRef)).toBe(image)
+  })
+
+  it('两张大图开头分块相同时，替换冲突仍能离线备份完整新图', async () => {
+    const api = account()
+    const first = await open(api)
+    const common = image + 'C'.repeat(4 << 20)
+    await first.write(photo(common + 'AAAA'))
+    const second = await open(api)
+    await first.write(photo(common + 'BBBB'))
+    await second.write(photo(common + 'CCCC'))
+    expect(second.status).toHaveBeenLastCalledWith('conflict')
+    const backup = await second.cloud.exportPending()
+    const parts = backup.flatMap(entry => entry && 'name' in entry && entry.name.startsWith('2') && entry.value ? [entry.value] : [])
+    expect(parts.map(value => value.length).reduce((a, b) => a + b, 0)).toBe(common.length + 4)
+    expect(await second.cloud.photo(restoredPhoto(second.rows).photoRef) === common + 'CCCC').toBe(true)
   })
 
   it('另一设备删除图片后不能用旧引用重建，重新打开时清除本地索引', async () => {

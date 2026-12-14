@@ -1,0 +1,80 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"testing"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+)
+
+func TestPhoneCapacitySaveAndImage(t *testing.T) {
+	ctx := context.Background()
+	uid := phoneUser(t, 0)
+	t.Setenv("PHONE_STORAGE_VOLUME", "")
+	plain := NewPhoneRepository(integrationDB)
+	change := []service.PhoneEntry{phoneEntry("a", "original", 0)}
+	_, err := plain.Save(ctx, uid, change)
+	require.NoError(t, err)
+	t.Setenv("PHONE_STORAGE_VOLUME", t.TempDir()+"/missing")
+	guarded := NewPhoneRepository(integrationDB)
+	_, err = guarded.Save(ctx, uid, change)
+	require.NoError(t, err)
+	_, err = guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "larger data", 1)})
+	require.ErrorIs(t, err, errPhoneCapacity)
+	state, err := guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "x", 1)})
+	require.NoError(t, err)
+	require.Equal(t, int64(65), state.UsedBytes)
+	_, err = guarded.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "", 2)})
+	require.NoError(t, err)
+	group := mustCreateGroup(t, testEntClient(t), &service.Group{Name: uuid.NewString()})
+	t.Cleanup(func() {
+		_, err := integrationDB.Exec(`DELETE FROM groups WHERE id=$1`, group.ID)
+		require.NoError(t, err)
+	})
+	_, err = integrationDB.Exec(`UPDATE phone_accounts SET image_mode='auto',image_group_id=$2,image_model='gpt-image-1' WHERE user_id=$1`, uid, group.ID)
+	require.NoError(t, err)
+	input := service.PhoneImageRequest{GroupID: group.ID, Model: "gpt-image-1", Trigger: "auto", RequestID: uuid.NewString()}
+	require.ErrorIs(t, guarded.SubmitImage(ctx, uid, input), errPhoneCapacity)
+	state, err = guarded.State(ctx, uid)
+	require.NoError(t, err)
+	require.Zero(t, state.ImageUsedToday)
+	require.Zero(t, state.UsedBytes)
+}
+
+func TestPhoneCapacityPurchase(t *testing.T) {
+	ctx := context.Background()
+	// Far less than one plan's maximum, but sufficient to store actual records.
+	free := uint64(phoneDiskReserve + 1024)
+	r := &phoneRepository{db: integrationDB, freeBytes: func(context.Context) (uint64, error) { return free, nil }}
+	users := []int64{phoneUser(t, 200), phoneUser(t, 200)}
+	order := service.PhonePurchase{ID: uuid.NewString(), GB: 100, Cents: 18800}
+	for _, uid := range users {
+		charged, err := r.Purchase(ctx, uid, order)
+		require.NoError(t, err)
+		require.True(t, charged)
+		state, err := r.State(ctx, uid)
+		require.NoError(t, err)
+		require.Equal(t, 100, state.PlanGB)
+		require.Zero(t, state.UsedBytes)
+		state, err = r.Save(ctx, uid, []service.PhoneEntry{phoneEntry("a", "x", 0)})
+		require.NoError(t, err)
+		require.Equal(t, int64(65), state.UsedBytes)
+	}
+	free = phoneDiskReserve + 1
+	_, err := r.Save(ctx, users[0], []service.PhoneEntry{phoneEntry("a", "xyz", 1)})
+	require.ErrorIs(t, err, errPhoneCapacity)
+	free = phoneDiskReserve
+	charged, err := r.Purchase(ctx, users[0], order)
+	require.NoError(t, err)
+	require.False(t, charged)
+	other := phoneUser(t, 200)
+	_, err = r.Purchase(ctx, other, order)
+	require.ErrorIs(t, err, errPhoneCapacity)
+	var balance int
+	require.NoError(t, integrationDB.QueryRow(`SELECT balance::int FROM users WHERE id=$1`, other).Scan(&balance))
+	require.Equal(t, 200, balance)
+}

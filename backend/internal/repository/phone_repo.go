@@ -12,10 +12,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-type phoneRepository struct{ db *sql.DB }
-
-func NewPhoneRepository(db *sql.DB) service.PhoneRepository { return &phoneRepository{db: db} }
-
 const phoneStateSQL = `SELECT revision, used_bytes,
     CASE WHEN paid_until > NOW() THEN plan_gb ELSE 1 END,
     paid_until, plan_version, COALESCE(group_id,0), model, temperature,
@@ -108,8 +104,8 @@ func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service
 	}
 	start := state.UsedBytes
 	state.Written = make(map[string]int64, len(changes))
-	// An upload is a compare-and-swap per record. Different devices can append
-	// messages concurrently. An identical retry after a lost response is safe.
+	pending := make([]service.PhoneEntry, 0, len(changes))
+	// Resolve retries and calculate net growth before writing any payloads.
 	for _, change := range changes {
 		var oldVersion, oldSize int64
 		var same bool
@@ -128,6 +124,7 @@ func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service
 		if oldVersion != change.Revision {
 			return empty, service.ErrPhoneConflict
 		}
+		pending = append(pending, change)
 		state.Revision++
 		state.Written[change.Name] = state.Revision
 		if oldVersion != 0 {
@@ -135,18 +132,28 @@ func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service
 		}
 		if change.Value == nil {
 			state.Written[change.Name] = 0
-			_, err = tx.ExecContext(ctx, `DELETE FROM phone_records WHERE user_id=$1 AND name=$2`, uid, change.Name)
 		} else {
 			state.UsedBytes += int64(len(payload) + len(change.Name))
+		}
+	}
+	if growth := state.UsedBytes - start; growth > 0 {
+		if state.UsedBytes > int64(state.PlanGB)*service.PhoneGB {
+			return empty, service.ErrPhoneQuota
+		}
+		if err = r.checkCapacity(ctx, uint64(growth)); err != nil {
+			return empty, err
+		}
+	}
+	for _, change := range pending {
+		if change.Value == nil {
+			_, err = tx.ExecContext(ctx, `DELETE FROM phone_records WHERE user_id=$1 AND name=$2`, uid, change.Name)
+		} else {
 			_, err = tx.ExecContext(ctx, `INSERT INTO phone_records(user_id,name,revision,payload) VALUES($1,$2,$3,$4)
-                ON CONFLICT(user_id,name) DO UPDATE SET revision=EXCLUDED.revision,payload=EXCLUDED.payload`, uid, change.Name, state.Revision, payload)
+                ON CONFLICT(user_id,name) DO UPDATE SET revision=EXCLUDED.revision,payload=EXCLUDED.payload`, uid, change.Name, state.Written[change.Name], []byte(*change.Value))
 		}
 		if err != nil {
 			return empty, err
 		}
-	}
-	if state.UsedBytes > int64(state.PlanGB)*service.PhoneGB && state.UsedBytes > start {
-		return empty, service.ErrPhoneQuota
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE phone_accounts SET revision=$2,used_bytes=$3 WHERE user_id=$1`, uid, state.Revision, state.UsedBytes); err != nil {
 		return empty, err
@@ -258,6 +265,9 @@ func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service
 	amount := decimal.New(int64(order.Cents), -2)
 	if balance.Sub(reserved).LessThan(amount) {
 		return false, service.ErrPhoneBalance
+	}
+	if err := r.checkCapacity(ctx, 0); err != nil {
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE users SET balance=balance-$2,updated_at=NOW() WHERE id=$1`, uid, amount.StringFixed(2)); err != nil {
 		return false, err

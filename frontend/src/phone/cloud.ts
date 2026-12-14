@@ -2,7 +2,7 @@ import Dexie, { type Table } from 'dexie'
 import type { phoneAPI, PhoneState, ManifestEntry, RecordChange } from '@/api/phone'
 
 export type Row = [string, unknown, unknown]
-export type CloudStatus = 'loading' | 'synced' | 'saving' | 'pending' | 'conflict' | 'quota' | 'failed'
+export type CloudStatus = 'loading' | 'synced' | 'saving' | 'pending' | 'conflict' | 'quota' | 'capacity' | 'failed'
 enum Stage { Clean, Delete, Part, Row, Obsolete }
 interface CacheEntry extends RecordChange { stage: Stage; stamp: string; parent?: string }
 interface Batch { id: string; edits: CacheEntry[] }
@@ -245,7 +245,7 @@ export class PhoneCloud {
         const rows = this.queue[0]
         await this.store(rows)
         this.queue.shift()
-        if ((this.blocked === 'quota' || this.blocked === 'conflict') && rows.some(row => row[2] == null)) {
+        if ((this.blocked === 'quota' || this.blocked === 'capacity' || this.blocked === 'conflict') && rows.some(row => row[2] == null)) {
           this.blocked = undefined
         }
       }
@@ -294,7 +294,13 @@ export class PhoneCloud {
         for (const [key, piece] of items) {
           if (key === name) continue
           const prior = await this.cache.get(key)
-          if (prior?.value === piece || (key.startsWith('2') && prior?.stage === Stage.Clean)) continue
+          if (prior?.value === piece) continue
+          if (key.startsWith('2') && prior?.stage === Stage.Clean) {
+            // An in-flight replacement can share a prefix with the old image.
+            // Keep that data for offline export without uploading it again.
+            await this.cache.update(key, { value: piece })
+            continue
+          }
           await this.cache.put({ name: key, value: piece, revision: prior?.revision ?? 0,
             stage: Stage.Part, stamp: crypto.randomUUID() })
         }
@@ -396,12 +402,12 @@ export class PhoneCloud {
     } catch (error) {
       if (this.closed) return
       const reason = (error as {reason?:string})?.reason
-      if (batch && (reason === 'PHONE_QUOTA' || reason === 'PHONE_CONFLICT')) {
+      if (batch && (reason === 'PHONE_QUOTA' || reason === 'PHONE_CONFLICT' || reason === 'PHONE_CAPACITY')) {
         await this.outbox.delete(batch.id)
         if (batch.edits[0].stage !== Stage.Delete && await this.cache.where('stage').equals(Stage.Delete).count()) {
           return this.upload()
         }
-        this.stop(reason === 'PHONE_QUOTA' ? 'quota' : 'conflict')
+        this.stop(reason === 'PHONE_QUOTA' ? 'quota' : reason === 'PHONE_CAPACITY' ? 'capacity' : 'conflict')
       } else this.stop('pending')
     }
   }
