@@ -17,13 +17,15 @@ const phoneStateSQL = `SELECT revision, used_bytes,
     paid_until, plan_version, COALESCE(group_id,0), model, temperature,
     COALESCE(image_group_id,0), image_model, image_mode, image_daily_limit,
     (SELECT count(*) FROM phone_image_requests WHERE user_id=$1
-     AND used_on=(COALESCE($2::timestamptz,statement_timestamp()) AT TIME ZONE 'Asia/Shanghai')::date)
+     AND used_on=(COALESCE($2::timestamptz,statement_timestamp()) AT TIME ZONE 'Asia/Shanghai')::date),
+    COALESCE(video_group_id,0), video_model
     FROM phone_accounts WHERE user_id=$1`
 
 func phoneState(row *sql.Row) (service.PhoneState, error) {
 	var s service.PhoneState
 	err := row.Scan(&s.Revision, &s.UsedBytes, &s.PlanGB, &s.PaidUntil, &s.PlanVersion, &s.GroupID, &s.Model, &s.Temperature,
-		&s.ImageGroupID, &s.ImageModel, &s.ImageMode, &s.ImageDailyLimit, &s.ImageUsedToday)
+		&s.ImageGroupID, &s.ImageModel, &s.ImageMode, &s.ImageDailyLimit, &s.ImageUsedToday,
+		&s.VideoGroupID, &s.VideoModel)
 	return s, err
 }
 func (r *phoneRepository) State(ctx context.Context, uid int64) (service.PhoneState, error) {
@@ -306,7 +308,7 @@ func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service
 	if _, err = tx.ExecContext(ctx, `INSERT INTO phone_storage_orders(user_id,order_id,plan_gb,amount_cents,paid_until,created_at) VALUES($1,$2,$3,$4,$5,$6)`, uid, order.ID, order.GB, order.Cents, expiry, now); err != nil {
 		return nil, err
 	}
-	if err = insertBalanceLedgerRowTx(ctx, tx, uid, service.RedeemTypePhoneStorage, amount.Neg(), fmt.Sprintf("phone:%d:%s", uid, order.ID), fmt.Sprintf("小手机云空间 %d GB，有效期至 %s", order.GB, expiry.Format("2006-01-02"))); err != nil {
+	if err = insertBalanceLedgerRowTx(ctx, tx, uid, service.RedeemTypePhoneStorage, amount.Neg(), fmt.Sprintf("phone:%d:%s", uid, order.ID), fmt.Sprintf("幻境空间云空间 %d GB，有效期至 %s", order.GB, expiry.Format("2006-01-02"))); err != nil {
 		return nil, err
 	}
 	if err = tx.Commit(); err != nil {

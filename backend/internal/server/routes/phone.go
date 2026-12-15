@@ -36,5 +36,11 @@ func RegisterPhoneRoutes(v1 *gin.RouterGroup, engine http.Handler, h *handler.Ph
 	ai.POST("/image-group", middleware.RequestBodyLimit(8192), limit.KeyVerification(), h.SelectImageGroup)
 	ai.GET("/image-models", h.ImageModels(engine))
 	ai.PUT("/image-settings", middleware.RequestBodyLimit(4096), h.ImageSettings(engine))
-	ai.POST("/image", middleware.RequestBodyLimit(64<<10), h.Image(engine))
+	ai.POST("/image", middleware.RequestBodyLimit(16<<20), h.Image(engine))
+	ai.POST("/video-group", middleware.RequestBodyLimit(8192), limit.KeyVerification(), h.SelectVideoGroup)
+	ai.GET("/video-models", h.VideoModels(engine))
+	ai.PUT("/video-settings", middleware.RequestBodyLimit(4096), h.VideoSettings(engine))
+	ai.POST("/video", middleware.RequestBodyLimit(16<<20), h.Video(engine))
+	ai.GET("/video/:task_id", h.VideoStatus(engine))
+	ai.GET("/video/:task_id/content", h.VideoContent(engine))
 }

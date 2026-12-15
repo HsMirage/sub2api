@@ -41,7 +41,9 @@ function request(type, payload, timeoutMs) {
     const timeout = setTimeout(() => {
       calls.delete(id)
       reject(new Error(type === 'image' ? '图片等待超时，请先检查用量。' :
-        type === 'read-photo' ? '图片读取超时，请重新加载。' : '回复等待超时，请稍后重试'))
+        type === 'read-photo' ? '图片读取超时，请重新加载。' :
+        type === 'video-create' || type === 'video-status' || type === 'video-content' ? '视频请求等待超时，请稍后重试。' :
+        '回复等待超时，请稍后重试'))
     }, timeoutMs)
     calls.set(id, { resolve, reject, timeout })
     notify(type, { id, ...payload })
@@ -75,6 +77,9 @@ function phoneConfiguration() {
   return Object.freeze({
     base: '/v1', configured: Boolean(account.group_id && account.model),
     model: account.model || '', temperature: account.temperature ?? 0.7, type: 'openai',
+    videoGroupId: account.video_group_id || 0,
+    videoModel: account.video_model || '',
+    videoConfigured: Boolean(account.video_group_id && account.video_model),
   })
 }
 
@@ -257,14 +262,24 @@ Object.assign(window, {
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
   exportMiragePhotos: rows => exportPhotos(rows, readPhoto),
   prepareMiragePhotoTurn: (chatID, text, messageID) => preparePhotoTurn(chatID, messageID, text, account, sendPhoto,
-    message => window.showToast(message, 'warning')),
+    message => window.showToast(message, 'warning'), {
+      getReferenceImages: (id, prompt) => typeof window.getMirageReferenceImages === 'function'
+        ? window.getMirageReferenceImages(id, prompt) : [],
+    }),
   phoneMessageKey(chatID, message) {
     message.id ??= phoneRandomUUID()
     return JSON.stringify([chatID, message.id])
   },
-  openMirageSettings: () => notify('settings'),
+  openMirageSettings: tab => notify('settings', tab ? { tab } : undefined),
   openMirageStorage: () => notify('storage'),
   requestPhoneReload: () => notify('reload'),
+  fetchMirageVideoModels: () => request('video-models', {}, 45000).then(res => Array.isArray(res?.models) ? res.models : []),
+  createMirageVideoTask: payload => request('video-create', payload, 185000),
+  pollMirageVideoTask: task_id => request('video-status', { task_id }, 65000),
+  downloadMirageVideoBlob: async task_id => {
+    const res = await request('video-content', { task_id }, 365000)
+    return new Blob([res.buffer], { type: res.type || 'video/mp4' })
+  },
 })
 
 async function receive({ type, payload }) {
@@ -283,7 +298,7 @@ async function receive({ type, payload }) {
     document.body.append(script)
     script.remove()
     document.dispatchEvent(new Event('mirage-ready'))
-    if (!window.phoneReady) throw new Error('无法初始化小手机')
+    if (!window.phoneReady) throw new Error('无法初始化幻境空间')
     await window.phoneReady()
     window.mountMirageNavigation(notify)
     notify('ready')
@@ -310,7 +325,7 @@ window.addEventListener('message', event => {
     // A navigation may wait indefinitely for a greeting selection.
     if (event.data.type === 'answer') return receive(event.data)
     if (event.data.type === 'flush' && live) return flush(event.data.payload.id)
-    task = task.then(() => receive(event.data)).catch(() => notify('error', '读取失败，请重新打开小手机。已有云端数据不会被清空。'))
+    task = task.then(() => receive(event.data)).catch(() => notify('error', '读取失败，请重新打开幻境空间。已有云端数据不会被清空。'))
   }
   notify('connected')
 })

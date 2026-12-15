@@ -6,7 +6,7 @@
           <i class="mirage-sticker" :class="panel === 'api' ? 'gear' : 'cloud'" aria-hidden="true" />
           <div>
             <h2 id="phone-settings-title">{{ panel === 'api' ? 'API 设置' : '云空间' }}</h2>
-            <p class="heading-sub">{{ panel === 'api' ? '选择站内分组、对话模型与角色发图规则' : '查看跨设备云同步占用与容量套餐' }}</p>
+            <p class="heading-sub">{{ panel === 'api' ? '选择站内分组、对话模型、角色发图与剧情视频' : '查看跨设备云同步占用与容量套餐' }}</p>
           </div>
         </div>
         <button type="button" class="close" aria-label="关闭" @click="close">
@@ -17,11 +17,12 @@
       <div class="settings-paper">
         <template v-if="panel === 'api'">
           <div class="settings-switch" role="group" aria-label="设置类别">
-            <button type="button" :aria-pressed="!images" :disabled="busy" @click="changeTab(false)">聊天</button>
-            <button type="button" :aria-pressed="images" :disabled="busy" @click="changeTab(true)">角色发图</button>
+            <button type="button" :aria-pressed="activeTab === 'chat'" :disabled="busy" @click="changeTab('chat')">聊天</button>
+            <button type="button" :aria-pressed="activeTab === 'image'" :disabled="busy" @click="changeTab('image')">角色发图</button>
+            <button type="button" :aria-pressed="activeTab === 'video'" :disabled="busy" @click="changeTab('video')">剧情视频</button>
           </div>
 
-          <template v-if="images">
+          <template v-if="activeTab === 'image'">
             <div class="image-note">
               <i class="mirage-sticker camera" aria-hidden="true" />
               <div>
@@ -69,17 +70,25 @@
             </div>
           </template>
 
+          <div v-else-if="activeTab === 'video'" class="image-note">
+            <i class="mirage-sticker camera" aria-hidden="true" />
+            <div>
+              <strong>线下剧情视频单独计费</strong>
+              <p>选择支持视频生成的站内分组和模型，在线下剧情模式中可直接将剧情生成视频。</p>
+            </div>
+          </div>
+
           <div v-else class="info-banner">
             <UIcon name="i-lucide-sparkles" />
-            <p>选择站内分组后自动创建或复用小手机专用密钥。聊天费用按分组和模型结算。</p>
+            <p>选择站内分组后自动创建或复用幻境空间专用密钥。聊天费用按分组和模型结算。</p>
           </div>
 
           <div v-if="!disabledMode" class="form-card">
             <label class="field">
-              <span class="field-label">{{ images ? '生图分组' : '可用分组' }}</span>
+              <span class="field-label">{{ groupFieldLabel }}</span>
               <select
                 v-model.number="groupID"
-                :aria-label="images ? '生图分组' : '可用分组'"
+                :aria-label="groupFieldLabel"
                 :disabled="busy || !groups.length"
                 @change="selectGroup()"
               >
@@ -95,15 +104,26 @@
             </template>
 
             <template v-else-if="groupID && savedGroup === groupID">
-              <label class="field">
-                <span class="field-label">{{ images ? '图像模型' : '聊天模型' }}</span>
-                <select v-model="model" :aria-label="images ? '图像模型' : '聊天模型'" :disabled="busy || !models.length">
+              <div class="field">
+                <div class="field-head">
+                  <span class="field-label">{{ modelFieldLabel }}</span>
+                  <button
+                    type="button"
+                    class="fetch-models-btn"
+                    :disabled="busy"
+                    @click="fetchModels"
+                  >
+                    <UIcon name="i-lucide-refresh-cw" :class="{ 'animate-spin': fetchingModels }" />
+                    {{ fetchingModels ? '拉取中…' : '拉取模型' }}
+                  </button>
+                </div>
+                <select v-model="model" :aria-label="modelFieldLabel" :disabled="busy || !models.length">
                   <option value="" disabled>{{ busy ? '正在加载…' : models.length ? '选择模型' : '当前分组没有可用模型' }}</option>
                   <option v-for="name in models" :key="name" :value="name">{{ name }}</option>
                 </select>
-              </label>
+              </div>
 
-              <label v-if="!images" class="temperature">
+              <label v-if="activeTab === 'chat'" class="temperature">
                 <span class="temp-head">
                   <span class="field-label">回复随机性</span>
                   <span class="temp-badge">{{ temperature.toFixed(2) }} · {{ temperatureMood }}</span>
@@ -118,17 +138,18 @@
             <button v-if="disabledMode" type="button" class="primary" :disabled="busy || !validLimit" @click="save">保存设置</button>
             <button v-else-if="factors" type="button" class="primary" :disabled="busy" @click="verify">验证并创建密钥</button>
             <template v-else-if="groupID && savedGroup === groupID">
-              <button v-if="!models.length" type="button" class="secondary-btn" :disabled="busy" @click="reloadModels">重新加载模型</button>
+              <button v-if="!models.length" type="button" class="secondary-btn" :disabled="busy" @click="fetchModels">重新加载模型</button>
               <button
                 type="button"
                 class="primary"
-                :disabled="busy || !model || !models.includes(model) || (images && !validLimit)"
+                :disabled="busy || !model || !models.includes(model) || (activeTab === 'image' && !validLimit)"
                 @click="save"
               >保存设置</button>
             </template>
             <button v-else-if="groupID" type="button" class="primary" :disabled="busy" @click="selectGroup()">{{ busy ? '正在配置…' : '重试' }}</button>
             <template v-else-if="!groups.length && !loading">
-              <p v-if="images && !error" class="helper-note">当前账号没有可用的生图分组。请确认站内分组已开启图片生成。</p>
+              <p v-if="activeTab === 'image' && !error" class="helper-note">当前账号没有可用的生图分组。请确认站内分组已开启图片生成。</p>
+              <p v-else-if="activeTab === 'video' && !error" class="helper-note">当前账号没有可用的视频分组。请确认站内已开通支持视频模型的分组。</p>
               <button type="button" class="secondary-btn" :disabled="busy" @click="loadGroups">重新加载分组</button>
             </template>
           </div>
@@ -188,7 +209,7 @@
           </template>
 
           <button type="button" class="manage-link" :disabled="busy" @click="emit('manage')">
-            <UIcon name="i-lucide-hard-drive" />管理小手机数据
+            <UIcon name="i-lucide-hard-drive" />管理幻境空间数据
           </button>
         </template>
 
@@ -207,20 +228,46 @@ import type { Group, ApiKeyVerificationFactors, ApiKeyVerificationPayload } from
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { phoneUUID } from './uuid'
 
-const props = defineProps<{ api: ReturnType<typeof phoneAPI>; state: PhoneState; panel: 'api' | 'storage' }>()
+export type SettingsTab = 'chat' | 'image' | 'video'
+
+const props = defineProps<{
+  api: ReturnType<typeof phoneAPI>
+  state: PhoneState
+  panel: 'api' | 'storage'
+  initialTab?: SettingsTab
+}>()
 const emit = defineEmits<{ close: []; updated: [state: PhoneState]; manage: []; purchased: [] }>()
 const auth = useAuthStore()
 const dialog = ref<HTMLDialogElement>()
 const available = ref<Group[]>([])
-const images = ref(false)
-const groups = computed(() => images.value
-  ? available.value.filter(g => g.allow_image_generation && ['openai', 'grok', 'composite'].includes(g.platform))
-  : available.value)
+const activeTab = ref<SettingsTab>(props.initialTab || 'chat')
+const groups = computed(() => {
+  if (activeTab.value === 'image') {
+    return available.value.filter(g => g.allow_image_generation && ['openai', 'grok', 'composite'].includes(g.platform))
+  }
+  if (activeTab.value === 'video') {
+    return available.value.filter(g =>
+      (g.platform === 'grok' && g.allow_image_generation) || ['minimax', 'openai', 'composite'].includes(g.platform),
+    )
+  }
+  return available.value
+})
+const groupFieldLabel = computed(() => activeTab.value === 'image' ? '生图分组' : activeTab.value === 'video' ? '视频分组' : '可用分组')
+const modelFieldLabel = computed(() => activeTab.value === 'image' ? '图像模型' : activeTab.value === 'video' ? '视频模型' : '聊天模型')
 const mode = ref(props.state.image_mode)
 const limit = ref(props.state.image_daily_limit)
 const validLimit = computed(() => Number.isInteger(limit.value) && limit.value >= 1 && limit.value <= 100)
-const disabledMode = computed(() => images.value && mode.value === 'off')
-const savedGroup = computed(() => images.value ? props.state.image_group_id : props.state.group_id)
+const disabledMode = computed(() => activeTab.value === 'image' && mode.value === 'off')
+const savedGroup = computed(() => activeTab.value === 'image'
+  ? props.state.image_group_id
+  : activeTab.value === 'video'
+    ? (props.state.video_group_id || 0)
+    : props.state.group_id)
+const savedModel = computed(() => activeTab.value === 'image'
+  ? props.state.image_model
+  : activeTab.value === 'video'
+    ? (props.state.video_model || '')
+    : props.state.model)
 const models = ref<string[]>([])
 const factors = ref<ApiKeyVerificationFactors | null>(null)
 const verification = ref<InstanceType<typeof KeyFactorVerification>>()
@@ -228,8 +275,9 @@ const error = ref('')
 const notice = ref('')
 const busy = ref(false)
 const loading = ref(false)
-const groupID = ref(props.state.group_id)
-const model = ref(props.state.model)
+const fetchingModels = ref(false)
+const groupID = ref(savedGroup.value)
+const model = ref(savedModel.value)
 const temperature = ref(props.state.temperature)
 const temperatureMood = computed(() => temperature.value <= 0.4 ? '严谨' : temperature.value <= 1.0 ? '均衡' : '灵动')
 const usagePercent = computed(() => Math.min(100, Math.round(((props.state.used_bytes || 0) / ((props.state.plan_gb || 1) * 1e9)) * 100)))
@@ -250,7 +298,7 @@ watch([
     if (limit.value === oldLimit) limit.value = nextLimit
     else if (limit.value !== nextLimit) imageConflict.value = true
   }
-  if (!images.value || localSwitch) return
+  if (activeTab.value !== 'image' || localSwitch) return
   if (oldGroup !== nextGroup) {
     factors.value = null
     groupID.value = groups.value.some(g => g.id === nextGroup) ? nextGroup : 0
@@ -283,18 +331,26 @@ function text(e: unknown) {
     PHONE_IMAGE_DISABLED: '角色发图已关闭，请先在设置中开启。',
     PHONE_IMAGE_MODEL: '当前分组或图像模型不可用，请重新选择。',
     PHONE_IMAGE_GATEWAY: '站内生图服务暂时无法完成请求，请检查分组和账户余额。',
+    PHONE_VIDEO_MODEL: '当前分组或视频模型不可用，请重新选择。',
+    PHONE_VIDEO_GATEWAY: '站内视频生成服务暂时无法完成请求，请检查分组和账户余额。',
   }
   return messages[err.reason || ''] || err.message || '请求失败，请稍后重试。'
 }
 async function loadModels(current: string) {
-  models.value = images.value ? await props.api.imageModels() : await props.api.models()
+  const list = activeTab.value === 'image'
+    ? await props.api.imageModels()
+    : activeTab.value === 'video'
+      ? await props.api.videoModels()
+      : await props.api.models()
+  models.value = [...new Set((list || []).filter(Boolean))]
   model.value = models.value.includes(current) ? current : models.value[0] || ''
 }
-function changeTab(image: boolean) {
-  if (busy.value || images.value === image) return
-  images.value = image
+function changeTab(nextTab: SettingsTab) {
+  if (busy.value || activeTab.value === nextTab) return
+  activeTab.value = nextTab
   factors.value = null
   error.value = ''
+  notice.value = ''
   models.value = []
   model.value = ''
   groupID.value = groups.value.some(g => g.id === savedGroup.value) ? savedGroup.value : 0
@@ -302,41 +358,63 @@ function changeTab(image: boolean) {
 }
 function modeChanged() {
   error.value = ''
+  notice.value = ''
   if (disabledMode.value) {
     factors.value = null
     groupID.value = groups.value.some(g => g.id === savedGroup.value) ? savedGroup.value : 0
   } else if (groupID.value && !models.value.length && !factors.value) void reloadModels()
 }
-async function reloadModels() {
+async function reloadModels(showFeedback = false) {
   busy.value = true
+  fetchingModels.value = true
   error.value = ''
-  try { await loadModels(images.value ? props.state.image_model : props.state.model) }
-  catch (e) { error.value = text(e) } finally { busy.value = false }
+  if (showFeedback) notice.value = ''
+  try {
+    await loadModels(model.value || savedModel.value)
+    if (showFeedback) {
+      notice.value = models.value.length ? `已拉取 ${models.value.length} 个可用模型` : '当前分组暂无可用模型'
+    }
+  } catch (e) { error.value = text(e) } finally {
+    busy.value = false
+    fetchingModels.value = false
+  }
+}
+function fetchModels() {
+  return reloadModels(true)
 }
 async function loadGroups() {
   busy.value = loading.value = true
   error.value = ''
+  notice.value = ''
   try {
     available.value = await props.api.groups()
     groupID.value = groups.value.some(g => g.id === savedGroup.value) ? savedGroup.value : 0
-    if (groupID.value && !disabledMode.value) await loadModels(images.value ? props.state.image_model : props.state.model)
+    if (groupID.value && !disabledMode.value) await loadModels(savedModel.value)
   } catch (e) { error.value = text(e) } finally { busy.value = loading.value = false }
 }
 async function selectGroup(proof?: ApiKeyVerificationPayload) {
   if (!groupID.value || busy.value) return
   busy.value = true
   error.value = ''
+  notice.value = ''
   models.value = []
   model.value = ''
   factors.value = null
   try {
-    const next = images.value
+    const next = activeTab.value === 'image'
       ? await props.api.selectImageGroup(groupID.value, proof)
-      : await props.api.select(groupID.value, proof)
+      : activeTab.value === 'video'
+        ? await props.api.selectVideoGroup(groupID.value, proof)
+        : await props.api.select(groupID.value, proof)
     // Changing groups pauses generation on the server. Keep the user's draft until Save.
-    if (images.value) switchingTo = next.image_group_id
+    if (activeTab.value === 'image') switchingTo = next.image_group_id
     emit('updated', next)
-    await loadModels(images.value ? next.image_model : next.model)
+    const nextModel = activeTab.value === 'image'
+      ? next.image_model
+      : activeTab.value === 'video'
+        ? (next.video_model || '')
+        : next.model
+    await loadModels(nextModel)
   } catch (e) {
     const reason = (e as { reason?: string }).reason
     if (reason?.startsWith('VERIFY_')) {
@@ -350,9 +428,9 @@ function verify() {
   if (proof) void selectGroup(proof)
 }
 async function save() {
-  if (busy.value || (images.value && !validLimit.value)) return
+  if (busy.value || (activeTab.value === 'image' && !validLimit.value)) return
   if (!disabledMode.value && (!groupID.value || groupID.value !== savedGroup.value || !models.value.includes(model.value))) return
-  if (images.value && imageConflict.value) {
+  if (activeTab.value === 'image' && imageConflict.value) {
     const labels = { off: '关闭', request: '仅按要求发图', auto: '允许角色主动发图' }
     const current = `其他设备已更新发图设置。云端为“${labels[props.state.image_mode]}”，每天最多 ${props.state.image_daily_limit} 次。`
     if (!window.confirm(`${current}\n确认改为“${labels[mode.value]}”，每天最多 ${limit.value} 次吗？`)) return
@@ -360,12 +438,14 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
-    const next = images.value
+    const next = activeTab.value === 'image'
       ? await props.api.imageSettings({
         group_id: savedGroup.value, model: disabledMode.value ? '' : model.value,
         mode: mode.value, daily_limit: limit.value,
       })
-      : await props.api.model(groupID.value, model.value, temperature.value)
+      : activeTab.value === 'video'
+        ? await props.api.videoSettings({ group_id: savedGroup.value, model: model.value })
+        : await props.api.model(groupID.value, model.value, temperature.value)
     emit('updated', next)
     emit('close')
   } catch (e) { error.value = text(e) } finally { busy.value = false }
@@ -516,7 +596,22 @@ button:disabled { cursor: default; opacity: .6; }
   box-shadow: 0 2px 10px rgba(20, 62, 114, .05);
 }
 .field { display: flex; flex-direction: column; gap: 5px; }
+.field-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .field-label { font-size: 13px; font-weight: 650; color: #1a3b5c; }
+.fetch-models-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid #cfe1f5;
+  background: #f0f7ff;
+  color: #1668cc;
+  font-size: 12px;
+  font-weight: 640;
+}
+.fetch-models-btn:hover:not(:disabled) { background: #e3f0fe; border-color: #9dc5f6; }
+.fetch-models-btn :deep(.iconify) { font-size: 13px; }
 .settings-paper select {
   display: inline-block;
   appearance: none;

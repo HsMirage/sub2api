@@ -283,11 +283,21 @@ func (h *PhoneHandler) Image(engine http.Handler) gin.HandlerFunc {
 		if response.ErrorFrom(c, err) {
 			return
 		}
-		body, err := json.Marshal(gin.H{"model": input.Model, "prompt": input.Prompt, "n": 1, "response_format": "b64_json"})
+		gatewayPath := "/v1/images/generations"
+		payload := gin.H{"model": input.Model, "prompt": input.Prompt, "n": 1, "response_format": "b64_json"}
+		if len(input.ReferenceImages) > 0 {
+			gatewayPath = "/v1/images/edits"
+			images := make([]gin.H, 0, len(input.ReferenceImages))
+			for _, ref := range input.ReferenceImages {
+				images = append(images, gin.H{"image_url": ref})
+			}
+			payload["images"] = images
+		}
+		body, err := json.Marshal(payload)
 		if response.ErrorFrom(c, err) {
 			return
 		}
-		req := phoneGatewayRequest(c, "/v1/images/generations", key, body)
+		req := phoneGatewayRequest(c, gatewayPath, key, body)
 		req = req.WithContext(context.WithValue(req.Context(), phoneInternalImageContextKey{}, true))
 		// Commit the single-use receipt immediately before submission. An
 		// ambiguous gateway outcome must never cause a second paid request.

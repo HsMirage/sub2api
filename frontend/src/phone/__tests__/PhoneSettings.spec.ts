@@ -23,6 +23,7 @@ const api = {
   groups, verificationFactors: factors, purchase: vi.fn(),
   state: vi.fn(), models: vi.fn(), model: vi.fn(), select: vi.fn(),
   imageSettings: vi.fn(), imageModels: vi.fn(), selectImageGroup: vi.fn(),
+  videoSettings: vi.fn(), videoModels: vi.fn(), selectVideoGroup: vi.fn(),
 }
 beforeEach(() => {
   vi.resetAllMocks()
@@ -41,6 +42,9 @@ beforeEach(() => {
   api.selectImageGroup.mockResolvedValue(selected)
   api.imageModels.mockResolvedValue(['gpt-image-1', 'gpt-image-2'])
   api.imageSettings.mockResolvedValue(selected)
+  api.selectVideoGroup.mockResolvedValue({ ...state, video_group_id: 14 })
+  api.videoModels.mockResolvedValue(['grok-imagine-video-1.5', 'grok-imagine-video'])
+  api.videoSettings.mockResolvedValue({ ...state, video_group_id: 14, video_model: 'grok-imagine-video-1.5' })
 })
 async function open(initial = state, panel: 'api' | 'storage' = 'api') {
   const wrapper = mount(PhoneSettings, {
@@ -203,5 +207,27 @@ describe('小手机设置', () => {
     expect(api.purchase).toHaveBeenCalledTimes(1)
     await wrapper.get('.plan').trigger('click')
     expect(wrapper.get('.primary').text()).toContain('¥12')
+  })
+  it('二次打开后可直接点击拉取模型刷新完整模型列表', async () => {
+    api.models.mockResolvedValueOnce(['chat-model']).mockResolvedValueOnce(['chat-model', 'gpt-5', 'claude-sonnet-4'])
+    const { wrapper, field } = await open()
+    expect(field('聊天模型').findAll('option').map(o => o.text()).slice(1)).toEqual(['chat-model'])
+    await wrapper.get('.fetch-models-btn').trigger('click')
+    await flushPromises()
+    expect(api.models).toHaveBeenCalledTimes(2)
+    expect(field('聊天模型').findAll('option').map(o => o.text()).slice(1)).toEqual(['chat-model', 'gpt-5', 'claude-sonnet-4'])
+    expect(wrapper.get('[role="status"]').text()).toContain('已拉取 3 个可用模型')
+  })
+  it('剧情视频页支持选择视频分组、拉取视频模型并保存设置', async () => {
+    const { wrapper, press, field } = await open()
+    await press('剧情视频')
+    await field('视频分组').setValue('14')
+    await flushPromises()
+    const videoSelected = { ...state, video_group_id: 14 }
+    expect(api.selectVideoGroup).toHaveBeenCalledWith(14, undefined)
+    await wrapper.setProps({ state: videoSelected })
+    await field('视频模型').setValue('grok-imagine-video-1.5')
+    await press('保存设置')
+    expect(api.videoSettings).toHaveBeenCalledWith({ group_id: 14, model: 'grok-imagine-video-1.5' })
   })
 })

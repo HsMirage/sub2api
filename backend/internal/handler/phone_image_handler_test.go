@@ -125,6 +125,14 @@ func TestPhoneImageGateway(t *testing.T) {
 			w.WriteHeader(resultStatus)
 			_, err = io.WriteString(w, result)
 			require.NoError(t, err)
+		case "/v1/images/edits":
+			submitted++
+			require.Equal(t, "POST", r.Method)
+			body, err := io.ReadAll(r.Body)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"model":"gpt-image-1","prompt":"test","n":1,"response_format":"b64_json","images":[{"image_url":"data:image/png;base64,`+pngBase64+`"}]}`, string(body))
+			_, err = io.WriteString(w, result)
+			require.NoError(t, err)
 		default:
 			t.Fatal("unexpected gateway route")
 		}
@@ -172,6 +180,13 @@ func TestPhoneImageGateway(t *testing.T) {
 	request("POST", "/image", next, 502)
 	request("POST", "/image", next, 409)
 	require.Equal(t, 2, submitted)
+	result = `{"data":[{"b64_json":"` + pngBase64 + `"}]}`
+	withRef := `{"group_id":3,"model":"gpt-image-1","prompt":"test","trigger":"request","request_id":"c86b56ea-5ac8-4df3-8eb2-cb5c092263e5","reference_images":["data:image/png;base64,` + pngBase64 + `"]}`
+	require.JSONEq(t, `{"image":"data:image/png;base64,`+pngBase64+`"}`, request("POST", "/image", withRef, 200))
+	require.Equal(t, 3, submitted)
+	badRef := `{"group_id":3,"model":"gpt-image-1","prompt":"test","trigger":"request","request_id":"c86b56eb-5ac8-4df3-8eb2-cb5c092263e5","reference_images":["https://example.invalid/x.png"]}`
+	request("POST", "/image", badRef, 400)
+	require.Equal(t, 3, submitted)
 
 	// Upstream 400 content moderation rejection returns a clear message and releases the daily count
 	// (even if the first ReleaseImage attempt encounters a transient DB error).
@@ -217,7 +232,6 @@ func TestPhoneImageGateway(t *testing.T) {
 	resultStatus = http.StatusOK
 	result = `{"data":[{"b64_json":"` + pngBase64 + `"}]}`
 	require.JSONEq(t, `{"image":"data:image/png;base64,`+pngBase64+`"}`, request("POST", "/image", blockedBody, 200))
-
 	request("PUT", "/settings", `{"group_id":3,"model":"","mode":"off","daily_limit":3}`, 200)
 }
 

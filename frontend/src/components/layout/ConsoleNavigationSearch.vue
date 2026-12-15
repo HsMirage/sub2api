@@ -132,7 +132,7 @@ const destinations = computed((): Destination[] => {
     { path: '/connect/deepseek-harness', label: t('nav.connectDeepSeekHarness'), brandIcon: 'deepseek-harness', group: 'personal', keywords: ['deepseek', 'dsh', 'harness', '接入'] },
     { path: '/connect/pi', label: t('nav.connectPi'), brandIcon: 'pi', group: 'personal', keywords: ['pi', 'coding agent', '接入'] },
     ...(isFeatureFlagEnabled(FeatureFlags.aiTools)
-      ? [{ path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', group: 'personal' as const, keywords: ['小手机', '聊天', 'phone', 'mirage'] },
+      ? [{ path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', group: 'personal' as const, keywords: ['幻境空间', '小手机', '聊天', 'phone', 'mirage'] },
         { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', group: 'personal' as const, keywords: ['canvas', '无限画布', '画布'] }]
       : []),
     ...(!auth.isSimpleMode && isFeatureFlagEnabled(FeatureFlags.aiTools) && canUseBatchImage.value ? [{ path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', group: 'personal' as const, keywords: ['batch', 'image', '批量生图', '图片'] }] : []),

@@ -83,7 +83,7 @@ export default {
     quickActions: 'Quick Actions',
     createApiKey: 'Create API Key',
     batchImageAgent: 'Batch Image Assistant',
-    phone: 'Pocket Phone',
+    phone: 'Mirage Space',
     infiniteCanvas: 'Infinite Canvas',
     viewUsage: 'View Usage',
     redeemCode: 'Redeem Code',
@@ -1293,7 +1293,7 @@ export default {
     balanceAddedAdmin: 'Balance Added (Admin)',
     balanceDeductedAdmin: 'Balance Deducted (Admin)',
     balanceRevokedCrypto: 'Balance Deducted (On-chain deposit reversed)',
-    phoneStorage: 'Phone cloud storage',
+    phoneStorage: 'Mirage Space cloud storage',
     invoiceFeeDeducted: 'Invoice Service Fee Deducted',
     invoiceFeeRefunded: 'Invoice Service Fee Refunded',
     // A negative balance means a provisional credit was rolled back after the

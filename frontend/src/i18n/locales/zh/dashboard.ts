@@ -83,7 +83,7 @@ export default {
     quickActions: '快捷操作',
     createApiKey: '创建 API 密钥',
     batchImageAgent: '批量生图助手',
-    phone: '小手机',
+    phone: '幻境空间',
     infiniteCanvas: '无限画布',
     viewUsage: '查看使用记录',
     redeemCode: '兑换码',
@@ -1296,7 +1296,7 @@ export default {
     balanceAddedAdmin: '余额充值（管理员）',
     balanceDeductedAdmin: '余额扣除（管理员）',
     balanceRevokedCrypto: '余额扣回（链上充值回滚）',
-    phoneStorage: '小手机云空间',
+    phoneStorage: '幻境空间云空间',
     invoiceFeeDeducted: '发票服务费扣除',
     invoiceFeeRefunded: '发票服务费退回',
     // 负余额是「临时入账被链上回滚 + 已消费」的结果，必须说清楚，避免用户以为系统乱扣。

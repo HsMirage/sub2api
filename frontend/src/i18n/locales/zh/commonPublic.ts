@@ -167,7 +167,7 @@ export default {
     dashboard: '仪表盘',
     announcements: '公告',
     apiKeys: 'API 密钥',
-    phone: '小手机',
+    phone: '幻境空间',
     infiniteCanvas: '无限画布',
     batchImage: '批量生图',
     usage: '使用记录',

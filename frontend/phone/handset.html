@@ -2736,6 +2736,19 @@ color: #FFFFFF !important;
                                 <label class="form-label" for="character-bio">人物设定</label>
                                 <textarea class="form-textarea" id="character-bio" placeholder="写下角色的性格、经历和说话习惯…"></textarea>
                             </div>
+                            <div class="form-group mirage-design-group">
+                                <label class="form-label">角色设计（三视图 / 细节图）</label>
+                                <div class="form-hint">上传角色的三视图、服饰或外观细节图（最多 6 张），对话生图与剧情视频将自动用作参考图。</div>
+                                <div class="mirage-design-actions">
+                                    <button type="button" class="mirage-design-btn" onclick="triggerCharacterDesignUpload('三视图')">
+                                        <i class="fas fa-images"></i> 上传三视图
+                                    </button>
+                                    <button type="button" class="mirage-design-btn" onclick="triggerCharacterDesignUpload('细节图')">
+                                        <i class="fas fa-image"></i> 上传细节图
+                                    </button>
+                                </div>
+                                <div id="character-design-images-list" class="mirage-design-grid"></div>
+                            </div>
                             <div class="form-group">
                                 <label class="form-label">开场白（可选）</label>
                                 <div class="form-hint">可以准备几种开场方式，新对话开始时再选。</div>
@@ -2773,6 +2786,19 @@ color: #FFFFFF !important;
                             <div class="form-group">
                                 <label class="form-label">我的描述</label>
                                 <textarea class="form-textarea" id="persona-description" placeholder="比如和角色的关系、爱好和说话习惯"></textarea>
+                            </div>
+                            <div class="form-group mirage-design-group">
+                                <label class="form-label">角色照片设计（参考图）</label>
+                                <div class="form-hint">上传你在故事中的形象照、三视图或细节图（最多 4 张），对话生图与剧情视频将用作参考图。</div>
+                                <div class="mirage-design-actions">
+                                    <button type="button" class="mirage-design-btn" onclick="triggerPersonaDesignUpload('三视图')">
+                                        <i class="fas fa-images"></i> 上传三视图
+                                    </button>
+                                    <button type="button" class="mirage-design-btn" onclick="triggerPersonaDesignUpload('细节图')">
+                                        <i class="fas fa-image"></i> 上传细节图
+                                    </button>
+                                </div>
+                                <div id="persona-design-images-list" class="mirage-design-grid"></div>
                             </div>
 <input type="hidden" id="persona-voice-id">
                             <div class="form-group">
@@ -3139,6 +3165,9 @@ color: #FFFFFF !important;
                                 <span id="offline-selection-delete-btn" onclick="confirmOfflineMultiDelete()">删除</span>
                             </div>
                             <div class="header-actions">
+                                <span class="action-btn" onclick="openOfflineVideoModal()" title="将这段剧情生成视频" role="button" tabindex="0" aria-label="将这段剧情生成视频">
+                                    <i class="fas fa-film"></i>
+                                </span>
                                 <span class="action-btn" onclick="showOfflineHistoryModal()" title="查看聊天记录">
                                     <i class="fas fa-history"></i>
                                 </span>
@@ -5230,7 +5259,99 @@ color: #FFFFFF !important;
                             <button class="btn btn-primary" onclick="saveOfflineUISettings()">保存设置</button>
                         </div>
                     </div>
-                </div><input type="file" id="avatar-upload" accept="image/*" style="display: none;"><input type="file" id="character-card-upload" accept="*/*" style="display: none;"><input type="file" id="persona-avatar-upload" accept="image/*" style="display: none;"><input type="file" id="emoji-library-upload" accept="image/*" multiple="" style="display: none;"><input type="file" id="emoji-library-import" accept="*/*" style="display: none;"><div id="emoji-library-form-modal" class="modal-overlay" style="display: none;" onclick="hideEmojiLibraryForm(event)">
+                </div><input type="file" id="avatar-upload" accept="image/*" style="display: none;"><input type="file" id="character-design-upload" accept="image/*" multiple="" style="display: none;"><input type="file" id="character-card-upload" accept="*/*" style="display: none;"><input type="file" id="persona-avatar-upload" accept="image/*" style="display: none;"><input type="file" id="persona-design-upload" accept="image/*" multiple="" style="display: none;"><input type="file" id="emoji-library-upload" accept="image/*" multiple="" style="display: none;"><input type="file" id="emoji-library-import" accept="*/*" style="display: none;"><div id="offline-video-modal" role="dialog" aria-modal="true" aria-labelledby="offline-video-modal-title" onclick="if(event.target===this) closeOfflineVideoModal()">
+                    <div class="mirage-video-dialog" onclick="event.stopPropagation()">
+                        <div class="mirage-video-header">
+                            <h3 id="offline-video-modal-title"><i class="fas fa-film"></i> 将线下剧情生成视频</h3>
+                            <button type="button" class="mirage-video-close" onclick="closeOfflineVideoModal()" aria-label="关闭"><i class="fas fa-times"></i></button>
+                        </div>
+                        <div class="mirage-video-body">
+                            <div class="mirage-video-row">
+                                <div class="mirage-video-row-head">
+                                    <label class="mirage-video-label" for="offline-video-model">视频模型</label>
+                                    <div class="mirage-video-mini-actions">
+                                        <button type="button" class="mirage-video-pill-btn" id="offline-video-refresh-models-btn" onclick="refreshOfflineVideoModels(true)">
+                                            <i class="fas fa-sync-alt"></i> 拉取模型
+                                        </button>
+                                        <button type="button" class="mirage-video-pill-btn" onclick="openMirageSettings('video')">
+                                            <i class="fas fa-cog"></i> 配置分组
+                                        </button>
+                                    </div>
+                                </div>
+                                <select id="offline-video-model" aria-label="视频模型">
+                                    <option value="">请先在 API 设置中配置视频分组</option>
+                                </select>
+                            </div>
+                            <div class="mirage-video-grid">
+                                <div class="mirage-video-row">
+                                    <label class="mirage-video-label" for="offline-video-resolution">分辨率</label>
+                                    <select id="offline-video-resolution" aria-label="分辨率">
+                                        <option value="480p">480p（标清）</option>
+                                        <option value="720p" selected="">720p（高清）</option>
+                                        <option value="1080p">1080p（超清）</option>
+                                    </select>
+                                </div>
+                                <div class="mirage-video-row">
+                                    <label class="mirage-video-label" for="offline-video-duration">视频时长</label>
+                                    <select id="offline-video-duration" aria-label="视频时长">
+                                        <option value="5">5 秒</option>
+                                        <option value="6">6 秒</option>
+                                        <option value="8" selected="">8 秒</option>
+                                        <option value="10">10 秒</option>
+                                        <option value="12">12 秒</option>
+                                        <option value="15">15 秒</option>
+                                    </select>
+                                </div>
+                                <div class="mirage-video-row">
+                                    <label class="mirage-video-label" for="offline-video-ratio">画面比例</label>
+                                    <select id="offline-video-ratio" aria-label="画面比例">
+                                        <option value="16:9" selected="">16:9（横屏）</option>
+                                        <option value="9:16">9:16（竖屏）</option>
+                                        <option value="1:1">1:1（方形）</option>
+                                    </select>
+                                </div>
+                                <div class="mirage-video-row">
+                                    <label class="mirage-video-label" for="offline-video-scope">剧情范围</label>
+                                    <select id="offline-video-scope" aria-label="剧情范围">
+                                        <option value="all" selected="">当前全部线下剧情</option>
+                                        <option value="6">最近 6 条剧情消息</option>
+                                        <option value="12">最近 12 条剧情消息</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div id="offline-video-refs-wrap" class="mirage-video-row" style="display: none;">
+                                <label class="mirage-video-refs-toggle">
+                                    <input type="checkbox" id="offline-video-use-refs" checked="">
+                                    <span>附带角色 / 面具设计图作为视频参考图</span>
+                                </label>
+                                <div id="offline-video-refs-preview" class="mirage-video-refs-strip"></div>
+                            </div>
+                            <div class="mirage-video-row">
+                                <div class="mirage-video-row-head">
+                                    <label class="mirage-video-label" for="offline-video-prompt">视频分镜提示词</label>
+                                    <button type="button" class="mirage-video-pill-btn" id="offline-video-prompt-btn" onclick="generateOfflineVideoPrompt()">
+                                        <i class="fas fa-magic"></i> AI 生成分镜提示词
+                                    </button>
+                                </div>
+                                <p class="mirage-video-hint">由当前对话 AI 根据线下剧情编写时间轴分镜（模版：0-3秒：画面与人物，3-6秒：互动与运镜，6-8秒：特写收尾），生成前可自由修改。</p>
+                                <textarea id="offline-video-prompt" placeholder="点击上方“AI 生成分镜提示词”，或手动输入：&#10;0-3秒：画面氛围与角色初始动作；&#10;3-6秒：镜头推进与关键互动；&#10;6-8秒：情绪特写与余韵收尾。"></textarea>
+                            </div>
+                            <div id="offline-video-status" class="mirage-video-status" style="display: none;"></div>
+                            <div id="offline-video-result" class="mirage-video-result" style="display: none;">
+                                <video id="offline-video-player" controls="" playsinline=""></video>
+                                <a id="offline-video-download" class="mirage-video-download-btn" download="mirage-story-video.mp4">
+                                    <i class="fas fa-download"></i> 下载视频 (MP4)
+                                </a>
+                            </div>
+                        </div>
+                        <div class="mirage-video-footer">
+                            <button type="button" class="mirage-video-btn-secondary" onclick="closeOfflineVideoModal()">关闭</button>
+                            <button type="button" class="mirage-video-btn-primary" id="offline-video-generate-btn" onclick="startOfflineVideoGeneration()">
+                                <i class="fas fa-film"></i> 开始生成视频
+                            </button>
+                        </div>
+                    </div>
+                </div><div id="emoji-library-form-modal" class="modal-overlay" style="display: none;" onclick="hideEmojiLibraryForm(event)">
                     <div class="modal-content emoji-library-form-modal" onclick="event.stopPropagation()">
                         <div class="modal-header">
                             <h3 id="emoji-library-form-title">新建表情包库</h3>

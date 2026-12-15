@@ -646,7 +646,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
-			spec.writeErr(c, http.StatusForbidden, "permission_error", "请通过小手机的角色发图设置使用生图模型")
+			spec.writeErr(c, http.StatusForbidden, "permission_error", "请通过幻境空间的角色发图设置使用生图模型")
 			return
 		}
 		if selection.ProfitGateActive() {
