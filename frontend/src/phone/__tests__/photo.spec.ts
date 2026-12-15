@@ -193,4 +193,39 @@ describe('角色发图的计费触发条件', () => {
     invalid.turn.read(JSON.stringify(['这是一个示例：' + marker]))
     expect(invalid.turn.needsPromptFallback()).toBe(false)
   })
+
+  it.each([
+    [
+      'JSON 数组外换行追加标记',
+      '["哎呀，怎么还没收到？", "那我再发一次，这次可别再说没看到了", "就这一张，看完赶紧说点好听的"]\n[[MIRAGE_PHOTO:浴室暖光下，一件黑色吊带滑落肩头]]',
+      '["哎呀，怎么还没收到？","那我再发一次，这次可别再说没看到了","就这一张，看完赶紧说点好听的"]',
+    ],
+    [
+      '文字气泡末尾内联标记',
+      JSON.stringify(['哎呀，怎么还没收到？', '就这一张，看完赶紧说点好听的 [[MIRAGE_PHOTO:浴室暖光下，一件黑色吊带滑落肩头]]']),
+      '["哎呀，怎么还没收到？","就这一张，看完赶紧说点好听的"]',
+    ],
+    [
+      '标记后带中文句号',
+      JSON.stringify(['就这一张', '[[MIRAGE_PHOTO:浴室暖光下，一件黑色吊带滑落肩头]]。']),
+      '["就这一张"]',
+    ],
+    [
+      '漏写第二个右括号',
+      JSON.stringify(['就这一张', '[[MIRAGE_PHOTO:浴室暖光下，一件黑色吊带滑落肩头]']),
+      '["就这一张"]',
+    ],
+    [
+      '使用 type:image 与 content 字段',
+      JSON.stringify(['就这一张', { type: 'image', content: '浴室暖光下，一件黑色吊带滑落肩头' }]),
+      '["就这一张"]',
+    ],
+  ])('真实模型多种非严格格式输出仍正常剥离并触发生图：%s', async (_label, raw, expectedText) => {
+    const { turn, submit, alertUser } = setup('这张照片还没发给我', { image_mode: 'auto' })
+    expect(turn.read(raw)).toBe(expectedText)
+    await turn.send()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1].prompt).toBe('浴室暖光下，一件黑色吊带滑落肩头')
+    expect(alertUser).not.toHaveBeenCalled()
+  })
 })
