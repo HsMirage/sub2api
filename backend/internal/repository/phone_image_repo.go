@@ -77,3 +77,8 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	}
 	return tx.Commit()
 }
+
+func (r *phoneRepository) ReleaseImage(ctx context.Context, uid int64, requestID string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM phone_image_requests WHERE user_id=$1 AND request_id=$2`, uid, requestID)
+	return err
+}

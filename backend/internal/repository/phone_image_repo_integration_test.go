@@ -136,6 +136,14 @@ func TestPhoneConcurrentImageBudget(t *testing.T) {
 	require.NoError(t, s.SetImageSettings(ctx, uid, settings, models))
 	request.Trigger = "auto"
 	require.NoError(t, s.SubmitImage(ctx, uid, request, models))
+	state, err = s.State(ctx, uid)
+	require.NoError(t, err)
+	require.Equal(t, 1, state.ImageUsedToday)
+	require.NoError(t, s.ReleaseImage(ctx, uid, request.RequestID))
+	state, err = s.State(ctx, uid)
+	require.NoError(t, err)
+	require.Zero(t, state.ImageUsedToday)
+	require.NoError(t, s.SubmitImage(ctx, uid, request, models))
 	settings.Mode, settings.Model = "off", ""
 	require.NoError(t, s.SetImageSettings(ctx, uid, settings, nil))
 	request.RequestID = uuid.NewString()

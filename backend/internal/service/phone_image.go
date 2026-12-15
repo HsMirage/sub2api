@@ -16,6 +16,7 @@ var (
 	ErrPhoneImageModel     = infraerrors.BadRequest("PHONE_IMAGE_MODEL", "请选择支持生图的站内分组和可用模型")
 	ErrPhoneImageLimit     = infraerrors.TooManyRequests("PHONE_IMAGE_LIMIT", "已达到每日生图次数上限，北京时间零点重置")
 	ErrPhoneImageDuplicate = infraerrors.Conflict("PHONE_IMAGE_DUPLICATE", "此生图请求已提交，请勿重复发送")
+	ErrPhoneImageBlocked   = infraerrors.BadRequest("PHONE_IMAGE_BLOCKED", "画面描述触发了生图模型的安全限制，请调整场景描述后重试")
 	ErrPhoneImageGateway   = infraerrors.New(http.StatusBadGateway, "PHONE_IMAGE_GATEWAY", "站内生图服务未返回可用结果，请检查模型和账户余额")
 )
 
@@ -133,4 +134,8 @@ func (s *PhoneService) SubmitImage(ctx context.Context, uid int64, request Phone
 		return ErrPhoneImageModel
 	}
 	return s.repo.SubmitImage(ctx, uid, request)
+}
+
+func (s *PhoneService) ReleaseImage(ctx context.Context, uid int64, requestID string) error {
+	return s.repo.ReleaseImage(ctx, uid, requestID)
 }

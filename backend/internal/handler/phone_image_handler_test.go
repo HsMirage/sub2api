@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/png"
 	"io"
@@ -39,8 +40,10 @@ func (phoneImageSubs) ListActiveByUserID(context.Context, int64) ([]service.User
 
 type phoneImageRepoStub struct {
 	phoneGatewayRepo
-	state     service.PhoneState
-	submitted string
+	state        service.PhoneState
+	submitted    map[string]bool
+	released     []string
+	releaseFails int
 }
 
 func (r *phoneImageRepoStub) State(context.Context, int64) (service.PhoneState, error) {
@@ -53,10 +56,23 @@ func (r *phoneImageRepoStub) ImageSettings(_ context.Context, _ int64, settings 
 }
 
 func (r *phoneImageRepoStub) SubmitImage(_ context.Context, _ int64, request service.PhoneImageRequest) error {
-	if request.RequestID == r.submitted {
+	if r.submitted == nil {
+		r.submitted = make(map[string]bool)
+	}
+	if r.submitted[request.RequestID] {
 		return service.ErrPhoneImageDuplicate
 	}
-	r.submitted = request.RequestID
+	r.submitted[request.RequestID] = true
+	return nil
+}
+
+func (r *phoneImageRepoStub) ReleaseImage(_ context.Context, _ int64, requestID string) error {
+	if r.releaseFails > 0 {
+		r.releaseFails--
+		return errors.New("transient db timeout")
+	}
+	delete(r.submitted, requestID)
+	r.released = append(r.released, requestID)
 	return nil
 }
 
@@ -86,6 +102,7 @@ func TestPhoneImageGateway(t *testing.T) {
 	const image = `{"group_id":3,"model":"gpt-image-1","prompt":"test","trigger":"request","request_id":"c86b56e5-5ac8-4df3-8eb2-cb5c092263e5"}`
 	const settings = `{"group_id":3,"model":"gpt-image-1","mode":"request","daily_limit":3}`
 	result := `{"data":[{"b64_json":"` + pngBase64 + `"}]}`
+	resultStatus := http.StatusOK
 	models := `{"data":[{"id":"gpt-image-1"},{"id":"gpt-image-1"},{"id":"gpt-4"},{"id":"grok-imagine-video"},{"id":"gpt-image-*"}]}`
 	submitted := 0
 	engine := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -101,9 +118,11 @@ func TestPhoneImageGateway(t *testing.T) {
 		case "/v1/images/generations":
 			submitted++
 			require.Equal(t, "POST", r.Method)
+			require.True(t, isPhoneInternalImageRequest(r.Context()))
 			body, err := io.ReadAll(r.Body)
 			require.NoError(t, err)
 			require.JSONEq(t, `{"model":"gpt-image-1","prompt":"test","n":1,"response_format":"b64_json"}`, string(body))
+			w.WriteHeader(resultStatus)
 			_, err = io.WriteString(w, result)
 			require.NoError(t, err)
 		default:
@@ -153,5 +172,113 @@ func TestPhoneImageGateway(t *testing.T) {
 	request("POST", "/image", next, 502)
 	request("POST", "/image", next, 409)
 	require.Equal(t, 2, submitted)
+
+	// Upstream 400 content moderation rejection returns a clear message and releases the daily count
+	// (even if the first ReleaseImage attempt encounters a transient DB error).
+	blockedID := "c86b56e7-5ac8-4df3-8eb2-cb5c092263e5"
+	blockedBody := strings.Replace(image, "c86b56e5-5ac8-4df3-8eb2-cb5c092263e5", blockedID, 1)
+	repo.releaseFails = 1
+	resultStatus = http.StatusBadRequest
+	result = `{"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"非常抱歉，生成的图片可能违反了关于裸露、色情或情色内容的防护限制。"}}`
+	req := httptest.NewRequest("POST", "/image", strings.NewReader(blockedBody))
+	req.Header.Set("X-Phone-Owner", "7")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "PHONE_IMAGE_BLOCKED")
+	require.Contains(t, w.Body.String(), "画面描述触发了生图模型的安全限制，请调整场景描述后重试")
+	require.NotContains(t, w.Body.String(), "裸露")
+	require.Equal(t, []string{blockedID}, repo.released)
+	require.False(t, repo.submitted[blockedID])
+
+	// Late moderation error appended after keepalive whitespace on HTTP 200 is still classified and refunded.
+	lateID := "c86b56e9-5ac8-4df3-8eb2-cb5c092263e5"
+	lateBody := strings.Replace(image, "c86b56e5-5ac8-4df3-8eb2-cb5c092263e5", lateID, 1)
+	resultStatus = http.StatusOK
+	result = "   \n" + `{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"guardrails around nudity"}}`
+	reqLate := httptest.NewRequest("POST", "/image", strings.NewReader(lateBody))
+	reqLate.Header.Set("X-Phone-Owner", "7")
+	wLate := httptest.NewRecorder()
+	router.ServeHTTP(wLate, reqLate)
+	require.Equal(t, http.StatusBadRequest, wLate.Code, wLate.Body.String())
+	require.Contains(t, wLate.Body.String(), "PHONE_IMAGE_BLOCKED")
+	require.False(t, repo.submitted[lateID])
+	require.Equal(t, []string{blockedID, lateID}, repo.released)
+
+	// Non-moderation 400 (e.g. insufficient balance or bad parameter) stays 502 and keeps quota consumed.
+	balanceID := "c86b56e8-5ac8-4df3-8eb2-cb5c092263e5"
+	balanceBody := strings.Replace(image, "c86b56e5-5ac8-4df3-8eb2-cb5c092263e5", balanceID, 1)
+	resultStatus = http.StatusBadRequest
+	result = `{"error":{"type":"invalid_request_error","code":"insufficient_balance","message":"balance not enough"}}`
+	request("POST", "/image", balanceBody, 502)
+	require.True(t, repo.submitted[balanceID])
+	require.Equal(t, []string{blockedID, lateID}, repo.released)
+
+	resultStatus = http.StatusOK
+	result = `{"data":[{"b64_json":"` + pngBase64 + `"}]}`
+	require.JSONEq(t, `{"image":"data:image/png;base64,`+pngBase64+`"}`, request("POST", "/image", blockedBody, 200))
+
 	request("PUT", "/settings", `{"group_id":3,"model":"","mode":"off","daily_limit":3}`, 200)
+}
+
+func TestIsPhoneImageModerationBlock(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "chinese guardrail 400",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"非常抱歉，生成的图片可能违反了关于裸露、色情或情色内容的防护限制。如果你认为此判断有误，请重试或修改提示语。"}}`,
+			want:   true,
+		},
+		{
+			name:   "english guardrail 400",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"We’re so sorry, but the image we created may violate our guardrails around nudity, sexuality, or erotic content."}}`,
+			want:   true,
+		},
+		{
+			name:   "openai content policy violation",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"Your request was rejected."}}`,
+			want:   true,
+		},
+		{
+			name:   "moderation_blocked 422",
+			status: http.StatusUnprocessableEntity,
+			body:   `{"error":{"code":"moderation_blocked","message":"rejected"}}`,
+			want:   true,
+		},
+		{
+			name:   "insufficient balance 400 is not moderation",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"code":"insufficient_balance","message":"safety balance check failed"}}`,
+			want:   false,
+		},
+		{
+			name:   "generic 400 bad size is not moderation",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"type":"invalid_request_error","code":"unsupported_parameter","message":"unsupported size"}}`,
+			want:   false,
+		},
+		{
+			name:   "502 gateway error is not moderation",
+			status: http.StatusBadGateway,
+			body:   `{"error":{"code":"content_policy_violation","message":"guardrails"}}`,
+			want:   false,
+		},
+		{
+			name:   "429 rate limit is not moderation",
+			status: http.StatusTooManyRequests,
+			body:   `{"error":{"code":"rate_limit_exceeded","message":"too many requests"}}`,
+			want:   false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isPhoneImageModerationBlock(tc.status, []byte(tc.body)))
+		})
+	}
 }
