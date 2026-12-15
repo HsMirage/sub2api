@@ -22,6 +22,10 @@ const (
 	DiagFlagUpstreamAccepted     int16 = 1 << 6
 	DiagFlagPolicyRefusal        int16 = 1 << 7
 	DiagFlagCancelGuardTriggered int16 = 1 << 8
+	DiagFlagExplicitFree         int16 = 1 << 9  // 512: 显式 $0 定价 / rate_multiplier=0 / 配置免费模型
+	DiagFlagPricingMissing       int16 = 1 << 10 // 1024: ErrModelPricingUnavailable 兜底 $0
+	DiagFlagBillingFallback      int16 = 1 << 11 // 2048: 主计费模型无价回退到候选/具体模型
+	DiagFlagPricingIncomplete    int16 = 1 << 12 // 4096: 计费模式/阶梯缺失或定价计算异常
 )
 
 type RequestType int16
@@ -298,6 +302,7 @@ type usageLogRequestTypeInput struct {
 	Stream                   bool
 	OpenAIWSMode             bool
 	ClaudeRefusal            bool
+	PolicyRefusalBilled      bool
 	ClientDisconnect         bool
 	NonBillableUpstreamError bool
 	OutputTokens             int
@@ -309,7 +314,8 @@ type usageLogRequestTypeInput struct {
 
 // resolveUsageLogRequestType 在计费落库前统一判定 usageLog.RequestType：
 //  1. 已显式归类为 CyberBlocked(4) / Live(5) / WSV2(3) 时保持不变；
-//  2. Claude 违规拒答（type=6）优先于上游零输出（type=7），避免拒答被覆写；
+//  2. 合规/安全策略拒答（Claude 拒答、Gemini promptFeedback.blockReason、DeepSeek/OpenAI 安全拒答，type=6）
+//     优先于上游零输出（type=7），避免策略拒答被误标为上游零输出；
 //  3. 仅当有效类型为 Sync(1) 或 Stream(2)，且上游已受理（upstream_request_id 非空）、
 //     output_tokens==0、非拒答、非客户端断开、非免扣上游错误且非天然无文本输出类型时，
 //     归类为 RequestTypeUpstreamZeroOutput(7)；
@@ -320,7 +326,7 @@ func resolveUsageLogRequestType(in usageLogRequestTypeInput) RequestType {
 	if current == RequestTypeCyberBlocked || current == RequestTypeLive || current == RequestTypeWSV2 {
 		return current
 	}
-	if in.ClaudeRefusal || current == RequestTypeClaudeRefusal {
+	if in.ClaudeRefusal || in.PolicyRefusalBilled || current == RequestTypeClaudeRefusal {
 		return RequestTypeClaudeRefusal
 	}
 	effective := current

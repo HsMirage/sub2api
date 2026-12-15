@@ -937,6 +937,7 @@ export function useSettingsViewState() {
     openai_advanced_scheduler_enabled: boolean;
     openai_advanced_scheduler_sticky_weighted_enabled: boolean;
     openai_advanced_scheduler_subscription_priority_enabled: boolean;
+    openai_capability_auto_detect_enabled: boolean;
     openai_advanced_scheduler_lb_top_k: string;
     openai_advanced_scheduler_weight_priority: string;
     openai_advanced_scheduler_weight_load: string;
@@ -964,6 +965,14 @@ export function useSettingsViewState() {
     zero_output_cancel_guard_enabled: boolean;
     zero_output_cancel_guard_hourly_threshold: number;
     zero_output_cancel_guard_ratio_threshold: number;
+    max_output_tokens_cap_enabled: boolean;
+    max_output_tokens_global_cap: number;
+    billing_pricing_guard_settings: {
+      mode: 'legacy' | 'allow_warn' | 'reject';
+      fallback_policy: 'default' | 'strict' | 'mapping_chain';
+      free_models: string[];
+      group_overrides: Record<string, { mode?: 'legacy' | 'allow_warn' | 'reject' | ''; fallback_policy?: 'default' | 'strict' | 'mapping_chain' | '' }>;
+    };
   };
 
   const schedulingThresholdPlatforms = SCHEDULING_THRESHOLD_PLATFORMS;
@@ -1214,6 +1223,7 @@ export function useSettingsViewState() {
     openai_advanced_scheduler_enabled: false,
     openai_advanced_scheduler_sticky_weighted_enabled: false,
     openai_advanced_scheduler_subscription_priority_enabled: false,
+    openai_capability_auto_detect_enabled: true,
     openai_advanced_scheduler_lb_top_k: "",
     openai_advanced_scheduler_weight_priority: "",
     openai_advanced_scheduler_weight_load: "",
@@ -1237,11 +1247,20 @@ export function useSettingsViewState() {
     // 两套预扣费系统运行时开关，默认都关
     billing_balance_preauthorization_enabled: false,
     billing_inflight_reservation_enabled: false,
+    billing_pricing_guard_settings: {
+      mode: "legacy",
+      fallback_policy: "default",
+      free_models: [],
+      group_overrides: {},
+    },
     // 0 输出客户端撤单全局默认策略与防刷守卫
     zero_output_client_cancel_default_policy: "bill_after_accepted" as ZeroOutputEffectivePolicy,
     zero_output_cancel_guard_enabled: true,
     zero_output_cancel_guard_hourly_threshold: 100,
     zero_output_cancel_guard_ratio_threshold: 0.6,
+    // 出站 max_output_tokens 自动钳制保护（默认开启，兜底上限 1.1M）
+    max_output_tokens_cap_enabled: true,
+    max_output_tokens_global_cap: 1100000,
     rewrite_message_cache_control: false,
     enable_client_dateline_normalization: true,
     antigravity_user_agent_version: "",
@@ -2429,6 +2448,32 @@ export function useSettingsViewState() {
       Number.isFinite(settings.zero_output_cancel_guard_ratio_threshold)
         ? Math.min(1, Math.max(0, settings.zero_output_cancel_guard_ratio_threshold))
         : 0.6;
+    form.max_output_tokens_cap_enabled =
+      settings.max_output_tokens_cap_enabled !== false;
+    const rawPricingGuard = settings.billing_pricing_guard_settings;
+    form.billing_pricing_guard_settings = {
+      mode:
+        rawPricingGuard?.mode === "allow_warn" || rawPricingGuard?.mode === "reject"
+          ? rawPricingGuard.mode
+          : "legacy",
+      fallback_policy:
+        rawPricingGuard?.fallback_policy === "strict" || rawPricingGuard?.fallback_policy === "mapping_chain"
+          ? rawPricingGuard.fallback_policy
+          : "default",
+      free_models: Array.isArray(rawPricingGuard?.free_models)
+        ? rawPricingGuard.free_models.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        : [],
+      group_overrides:
+        rawPricingGuard?.group_overrides && typeof rawPricingGuard.group_overrides === "object"
+          ? { ...rawPricingGuard.group_overrides }
+          : {},
+    };
+    form.max_output_tokens_global_cap =
+      typeof settings.max_output_tokens_global_cap === "number" &&
+      Number.isFinite(settings.max_output_tokens_global_cap) &&
+      settings.max_output_tokens_global_cap >= 1024
+        ? Math.min(10000000, Math.trunc(settings.max_output_tokens_global_cap))
+        : 1100000;
     form.default_subscriptions = normalizeDefaultSubscriptionSettings(
       settings.default_subscriptions,
     );
@@ -2893,6 +2938,12 @@ export function useSettingsViewState() {
           form.billing_balance_preauthorization_enabled,
         billing_inflight_reservation_enabled:
           form.billing_inflight_reservation_enabled,
+        billing_pricing_guard_settings: {
+          mode: form.billing_pricing_guard_settings.mode,
+          fallback_policy: form.billing_pricing_guard_settings.fallback_policy,
+          free_models: [...form.billing_pricing_guard_settings.free_models],
+          group_overrides: { ...form.billing_pricing_guard_settings.group_overrides },
+        },
         zero_output_client_cancel_default_policy: normalizeZeroOutputEffectivePolicy(
           form.zero_output_client_cancel_default_policy,
           "bill_after_accepted",
@@ -2909,6 +2960,16 @@ export function useSettingsViewState() {
           Math.max(0.05, Number.isFinite(Number(form.zero_output_cancel_guard_ratio_threshold))
             ? Number(form.zero_output_cancel_guard_ratio_threshold)
             : 0.6),
+        ),
+        max_output_tokens_cap_enabled: Boolean(
+          form.max_output_tokens_cap_enabled,
+        ),
+        max_output_tokens_global_cap: Math.min(
+          10000000,
+          Math.max(
+            1024,
+            Math.trunc(Number(form.max_output_tokens_global_cap) || 1100000),
+          ),
         ),
         rewrite_message_cache_control: form.rewrite_message_cache_control,
         enable_client_dateline_normalization:
@@ -3004,6 +3065,8 @@ export function useSettingsViewState() {
           form.openai_advanced_scheduler_sticky_weighted_enabled,
         openai_advanced_scheduler_subscription_priority_enabled:
           form.openai_advanced_scheduler_subscription_priority_enabled,
+        openai_capability_auto_detect_enabled:
+          form.openai_capability_auto_detect_enabled,
         openai_advanced_scheduler_lb_top_k:
           form.openai_advanced_scheduler_lb_top_k.trim(),
         openai_advanced_scheduler_weight_priority:

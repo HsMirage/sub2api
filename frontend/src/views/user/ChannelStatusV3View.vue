@@ -3,18 +3,39 @@
     <div class="signal-channel-page signal-channel-v3 space-y-5 pb-12">
       <UserPageHeader flush :title="t('channelMonitorV3.title')">
         <template #description>
-          <span class="inline-flex flex-wrap items-center gap-2">
+          <span class="channel-status-header-meta inline-flex min-w-0 flex-nowrap items-center gap-1.5 text-xs sm:gap-2 sm:text-sm">
             <span class="size-2 shrink-0 rounded-full" :class="refreshing ? 'bg-(--ui-text-dimmed)' : 'bg-emerald-500'" />
-            <span>{{ snapshot ? t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) }) : t('common.loading') }}</span>
+            <span
+              v-if="snapshot"
+              class="truncate tabular-nums"
+              :title="t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) })"
+            >
+              <span class="sm:hidden">{{ formatCompactTime(snapshot.coverage.data_through) }}</span>
+              <span class="hidden sm:inline">{{ t('channelMonitorV3.updatedTo', { time: formatTime(snapshot.coverage.data_through) }) }}</span>
+            </span>
+            <span v-else class="truncate">{{ t('common.loading') }}</span>
             <ChannelMonitorRefreshCountdown :interval-seconds="refreshIntervalSeconds" :reset-seq="refreshCountdownSeq" />
-            <UBadge v-if="snapshot && !snapshot.coverage.coverage_complete" color="warning" variant="subtle">{{ t('channelMonitorV3.partialCoverage') }}</UBadge>
+            <UBadge
+              v-if="snapshot && !snapshot.coverage.coverage_complete"
+              color="warning"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-triangle-alert"
+              class="shrink-0"
+              :title="t('channelMonitorV3.partialCoverage')"
+              :aria-label="t('channelMonitorV3.partialCoverage')"
+            >
+              <span class="hidden sm:inline">{{ t('channelMonitorV3.partialCoverage') }}</span>
+            </UBadge>
           </span>
         </template>
         <template #actions>
           <UButton
             color="neutral"
             variant="outline"
+            size="sm"
             icon="i-lucide-activity"
+            class="shrink-0 whitespace-nowrap sm:h-8"
             data-testid="channel-status-vendor-btn"
             :title="t('vendorStatus.buttonTitle')"
             @click="vendorDrawerOpen = true"
@@ -41,6 +62,9 @@
           <UButton
             color="neutral"
             variant="outline"
+            size="sm"
+            square
+            class="shrink-0 justify-center sm:h-8 sm:w-8"
             icon="i-lucide-refresh-cw"
             :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
             :disabled="loading || refreshing"
@@ -76,8 +100,8 @@
         />
       </div>
 
-      <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 rounded-lg md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-        <div v-for="i in 8" :key="i" class="h-72 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none" />
+      <div v-if="showLoadingGrid" class="signal-channel-loading-grid grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+        <div v-for="i in 6" :key="i" class="h-60 animate-pulse rounded-[20px] bg-elevated motion-reduce:animate-none" />
       </div>
       <div v-else-if="loading && !hasLoadedOnce" class="min-h-72" aria-busy="true" />
       <EmptyState v-else-if="rows.length === 0" :title="t('channelMonitorV3.emptyTitle')" :description="t('channelMonitorV3.emptyDescription')" />
@@ -94,7 +118,7 @@
               <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">{{ block.rows.length }}</UBadge>
               <VendorPlatformBadge :platform="block.platform" />
             </h2>
-            <div class="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+            <div class="grid grid-cols-1 items-start gap-5 md:grid-cols-2 xl:grid-cols-3">
               <ChannelMonitorV3Card
                 v-for="row in block.rows"
                 :key="row.group_id ?? `${row.platform}:${row.group_name ?? ''}`"
@@ -113,7 +137,7 @@
           </template>
           <div
             v-else
-            class="grid grid-cols-1 gap-5 rounded-md md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+            class="grid grid-cols-1 items-start gap-5 md:grid-cols-2 xl:grid-cols-3"
           >
             <div
               v-for="item in block.items"
@@ -126,7 +150,6 @@
                 <VendorPlatformBadge :platform="item.platform" />
               </h2>
               <ChannelMonitorV3Card
-                class="flex-1"
                 :row="item.row"
                 :user-rate-multiplier="getUserRateMultiplier(item.row.group_id)"
                 :signals="groupSignals[item.row.group_id ?? 0] ?? null"
@@ -148,7 +171,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import './channel-signal.css'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -163,6 +186,7 @@ import type { MonitorFilter, MonitorMatrixResponse, MonitorRange, MonitorSnapsho
 import type { Group } from '@/types'
 import ChannelMonitorV3Card from '@/components/user/monitor/ChannelMonitorV3Card.vue'
 import ChannelMonitorRefreshCountdown from '@/components/user/monitor/ChannelMonitorRefreshCountdown.vue'
+import { CHANNEL_MONITOR_COUNTDOWN_KEY } from '@/components/user/monitor/channelMonitorCountdown'
 import VendorStatusBanner from '@/components/user/monitor/VendorStatusBanner.vue'
 import VendorStatusDrawer from '@/components/user/monitor/VendorStatusDrawer.vue'
 import VendorPlatformBadge from '@/components/user/monitor/VendorPlatformBadge.vue'
@@ -230,6 +254,9 @@ const watchSubscriptionsState = ref<'loading' | 'ready' | 'error'>(cachedWatchSu
 let watchLoadSeq = 0
 const refreshIntervalSeconds = ref(0)
 const refreshCountdownSeq = ref(0)
+// Single page-level countdown ref driven by ChannelMonitorRefreshCountdown.
+// Provided without reading in this view's template so ticks never re-render cards.
+provide(CHANNEL_MONITOR_COUNTDOWN_KEY, ref<number | null>(null))
 let controller: AbortController | null = null
 let refreshTimer: number | null = null
 
@@ -280,6 +307,12 @@ function formatTime(value?: string) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '-'
   return new Intl.DateTimeFormat(locale.value || undefined, { dateStyle: 'short', timeStyle: 'short' }).format(date)
+}
+function formatCompactTime(value?: string) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+  return new Intl.DateTimeFormat(locale.value || undefined, { hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
 }
 function setRange(value: MonitorRange) { filter.value = { ...filter.value, range: value } }
 
@@ -343,15 +376,18 @@ async function toggleGroupWatch(groupId: number) {
   try {
     if (nextSubscribed) {
       await groupWatchAPI.subscribe(groupId)
-      appStore.showSuccess(t('channelMonitorV3.watchSubscribedToast', { name: resolveGroupName(groupId) }))
     } else {
       await groupWatchAPI.unsubscribe(groupId)
+    }
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    if (nextSubscribed) {
+      appStore.showSuccess(t('channelMonitorV3.watchSubscribedToast', { name: resolveGroupName(groupId) }))
+    } else {
       appStore.showSuccess(t('channelMonitorV3.watchUnsubscribedToast', { name: resolveGroupName(groupId) }))
     }
-    if (isViewCacheGenerationCurrent(cacheGen)) {
-      setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
-    }
+    setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, [...subscribedGroupIds.value], { generation: cacheGen })
   } catch (error) {
+    if (!isViewCacheGenerationCurrent(cacheGen)) return
     const reverted = new Set(subscribedGroupIds.value)
     if (wasSubscribed) reverted.add(groupId)
     else reverted.delete(groupId)

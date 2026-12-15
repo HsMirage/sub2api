@@ -2063,6 +2063,19 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled
 
 	breakdown := s.computeTokenBreakdownWithCacheTTL(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx, input.CacheCreationTTLHint)
+	// 渠道自定义区间定价跳过官方目录阶梯（避免二次叠乘），仍需把实际触发的高档加价
+	// 反映到 LongContextBillingApplied，否则后台用量表会漏挂 x2 标识。
+	// 仅当请求命中了不同于第一档（1 token）的区间时才计算第一档基线，保持热路径零开销。
+	if !breakdown.LongContextBillingApplied && len(resolved.Intervals) > 0 && contextTierPricingEnabled && pricingContext > 1 &&
+		FindMatchingInterval(resolved.Intervals, pricingContext) != FindMatchingInterval(resolved.Intervals, 1) {
+		if basePricing := input.Resolver.GetIntervalPricing(resolved, 1); basePricing != nil {
+			basePricing = s.applyModelSpecificPricingPolicyEx(input.Model, basePricing, resolved.Source == PricingSourceLiteLLM, input.PricingAt)
+			baseBreakdown := s.computeTokenBreakdownWithCacheTTL(basePricing, input.Tokens, input.RateMultiplier, input.ServiceTier, false, input.CacheCreationTTLHint)
+			if breakdown.ActualCost > baseBreakdown.ActualCost {
+				breakdown.LongContextBillingApplied = true
+			}
+		}
+	}
 	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 	return breakdown, nil
@@ -2667,35 +2680,6 @@ func (s *BillingService) CalculateWebSearchCost(callCount int, groupPrice *float
 	}
 }
 
-// CalculateOCRCost bills document parsing / OCR by page count, per 1,000 pages.
-// groupPricePer1kPages: nil -> defaultOCRPricePer1kPages; explicit 0 -> free;
-// >0 -> that rate. Negative values are treated as free rather than as a credit.
-func (s *BillingService) CalculateOCRCost(pages int, groupPricePer1kPages *float64, rateMultiplier float64) *CostBreakdown {
-	if pages <= 0 {
-		return &CostBreakdown{}
-	}
-	pricePer1k := defaultOCRPricePer1kPages
-	if groupPricePer1kPages != nil {
-		if *groupPricePer1kPages < 0 {
-			return &CostBreakdown{}
-		}
-		pricePer1k = *groupPricePer1kPages
-	}
-	if pricePer1k == 0 {
-		return &CostBreakdown{}
-	}
-	if rateMultiplier < 0 {
-		rateMultiplier = 0
-	}
-	unit := pricePer1k / 1000.0
-	total := unit * float64(pages)
-	return &CostBreakdown{
-		TotalCost:   total,
-		ActualCost:  total * rateMultiplier,
-		BillingMode: string(BillingModePerRequest),
-	}
-}
-
 // CalculateSearchCost bills search/tool invocations (e.g. web_search) per 1k calls.
 // groupPricePer1k: nil → defaultSearchPricePer1k; explicit 0 → free; >0 → that rate.
 func (s *BillingService) CalculateSearchCost(numCalls int, groupPricePer1k *float64, rateMultiplier float64) *CostBreakdown {
@@ -2992,4 +2976,53 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 	default:
 		return 0, false
 	}
+}
+
+// IsCatalogDegraded reports whether the underlying dynamic pricing catalog is
+// empty or failed its latest refresh. Callers such as the missing-price guard
+// fail-open when this returns true.
+func (s *BillingService) IsCatalogDegraded() bool {
+	if s == nil {
+		return true
+	}
+	if s.pricingService == nil {
+		return false
+	}
+	return s.pricingService.IsCatalogDegraded()
+}
+
+// HasDefaultImagePricing reports whether the model has a known built-in or
+// catalog image price (OutputCostPerImage or Grok imagine defaults).
+func (s *BillingService) HasDefaultImagePricing(model string) bool {
+	if s == nil {
+		return false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	if _, ok := getDefaultGrokImagineImagePrice(model, ImageBillingSize2K); ok {
+		return true
+	}
+	if s.pricingService != nil {
+		if p := s.pricingService.GetModelPricing(strings.ToLower(model)); p != nil && (p.OutputCostPerImage > 0 || p.OutputCostPerImageToken > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasDefaultVideoPricing reports whether the model has a known built-in video price.
+func (s *BillingService) HasDefaultVideoPricing(model string) bool {
+	if s == nil {
+		return false
+	}
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return false
+	}
+	if _, ok := getDefaultGrokImagineVideoPrice(model, VideoBillingResolution480P); ok {
+		return true
+	}
+	return false
 }

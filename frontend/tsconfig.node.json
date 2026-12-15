@@ -3,6 +3,8 @@
     "composite": true,
     "emitDeclarationOnly": true,
     "allowImportingTsExtensions": true,
+    "outDir": "./node_modules/.tmp/tsconfig-node",
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.node.tsbuildinfo",
     "skipLibCheck": true,
     "module": "ESNext",
     "moduleResolution": "bundler",

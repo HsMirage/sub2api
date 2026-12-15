@@ -368,7 +368,7 @@ func (s *BatchImagePublicService) SubmitWithPreCreateCheck(
 				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
 				return nil, ErrBatchImageBillingHoldFailed
 			}
-			bonusBal, balErr := s.SubsiteService.BonusRepository().GetBalance(ctx, *pricingSnapshot.SubsiteID, owner.UserID)
+			bonusBal, balErr := s.SubsiteService.GetBonusBalanceCached(ctx, *pricingSnapshot.SubsiteID, owner.UserID)
 			if balErr != nil {
 				_ = s.Repo.RecordBatchImageJobSubmitFailure(ctx, job.BatchID, "BILLING_HOLD_FAILED", sanitizeBatchImagePublicMessage(balErr.Error()), true)
 				s.hidePreUpstreamSubmitFailure(ctx, owner, job)
@@ -1225,8 +1225,6 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 			snapSubsiteID = &sidCopy
 			modeCopy := group.NormalizedSelfOperatedFundingMode()
 			snapFundingMode = &modeCopy
-			r := group.RateMultiplier
-			snapEffectiveRate = &r
 		}
 		groupDefaultMultiplier := group.RateMultiplier
 		if groupDefaultMultiplier < 0 {
@@ -1249,7 +1247,11 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 					}
 				}
 			} else {
-				subRes := s.SubsiteService.ResolveSubsiteRate(ctx, nil, group, owner.UserID, group.ID, groupDefaultMultiplier)
+				var ownerUser *User
+				if owner.APIKey != nil {
+					ownerUser = owner.APIKey.User
+				}
+				subRes := s.SubsiteService.ResolveSubsiteRate(ctx, ownerUser, group, owner.UserID, group.ID, groupDefaultMultiplier)
 				if subRes.Applied {
 					subsiteApplied = true
 					effectiveGroupMultiplier = subRes.EffectiveRate
@@ -1260,7 +1262,7 @@ func (s *BatchImagePublicService) resolvePricingSnapshot(ctx context.Context, ow
 				}
 			}
 		}
-		if !isTeamOwner && !subsiteApplied && s.UserGroupRateRepo != nil {
+		if !isTeamOwner && !subsiteApplied && !snapSelfOperated && s.UserGroupRateRepo != nil {
 			userRate, rateErr := s.UserGroupRateRepo.GetByUserAndGroup(ctx, owner.UserID, group.ID)
 			if rateErr != nil {
 				return nil, ErrBatchImageSettlementPricingMissing

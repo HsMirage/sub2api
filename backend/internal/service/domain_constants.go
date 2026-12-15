@@ -652,17 +652,19 @@ const (
 	SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled = "openai_advanced_scheduler_sticky_weighted_enabled"
 	// SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled OpenAI 高级调度下是否优先使用订阅账号池。
 	SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled = "openai_advanced_scheduler_subscription_priority_enabled"
-	SettingKeyOpenAIAdvancedSchedulerLBTopK                      = "openai_advanced_scheduler_lb_top_k"
-	SettingKeyOpenAIAdvancedSchedulerWeightPriority              = "openai_advanced_scheduler_weight_priority"
-	SettingKeyOpenAIAdvancedSchedulerWeightLoad                  = "openai_advanced_scheduler_weight_load"
-	SettingKeyOpenAIAdvancedSchedulerWeightQueue                 = "openai_advanced_scheduler_weight_queue"
-	SettingKeyOpenAIAdvancedSchedulerWeightErrorRate             = "openai_advanced_scheduler_weight_error_rate"
-	SettingKeyOpenAIAdvancedSchedulerWeightTTFT                  = "openai_advanced_scheduler_weight_ttft"
-	SettingKeyOpenAIAdvancedSchedulerWeightReset                 = "openai_advanced_scheduler_weight_reset"
-	SettingKeyOpenAIAdvancedSchedulerWeightQuotaHeadroom         = "openai_advanced_scheduler_weight_quota_headroom"
-	SettingKeyOpenAIAdvancedSchedulerWeightUpstreamCost          = "openai_advanced_scheduler_weight_upstream_cost"
-	SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse      = "openai_advanced_scheduler_weight_previous_response"
-	SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky         = "openai_advanced_scheduler_weight_session_sticky"
+	// SettingKeyOpenAICapabilityAutoDetectEnabled 是否开启 OpenAI 上游能力自动探测与分流（默认 true）。
+	SettingKeyOpenAICapabilityAutoDetectEnabled             = "openai_capability_auto_detect_enabled"
+	SettingKeyOpenAIAdvancedSchedulerLBTopK                 = "openai_advanced_scheduler_lb_top_k"
+	SettingKeyOpenAIAdvancedSchedulerWeightPriority         = "openai_advanced_scheduler_weight_priority"
+	SettingKeyOpenAIAdvancedSchedulerWeightLoad             = "openai_advanced_scheduler_weight_load"
+	SettingKeyOpenAIAdvancedSchedulerWeightQueue            = "openai_advanced_scheduler_weight_queue"
+	SettingKeyOpenAIAdvancedSchedulerWeightErrorRate        = "openai_advanced_scheduler_weight_error_rate"
+	SettingKeyOpenAIAdvancedSchedulerWeightTTFT             = "openai_advanced_scheduler_weight_ttft"
+	SettingKeyOpenAIAdvancedSchedulerWeightReset            = "openai_advanced_scheduler_weight_reset"
+	SettingKeyOpenAIAdvancedSchedulerWeightQuotaHeadroom    = "openai_advanced_scheduler_weight_quota_headroom"
+	SettingKeyOpenAIAdvancedSchedulerWeightUpstreamCost     = "openai_advanced_scheduler_weight_upstream_cost"
+	SettingKeyOpenAIAdvancedSchedulerWeightPreviousResponse = "openai_advanced_scheduler_weight_previous_response"
+	SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky    = "openai_advanced_scheduler_weight_session_sticky"
 
 	// SettingKeyBackendModeEnabled Backend 模式：禁用用户注册和自助服务，仅管理员可登录
 	SettingKeyBackendModeEnabled = "backend_mode_enabled"
@@ -694,6 +696,8 @@ const (
 	// SettingKeyBillingInflightReservationEnabled 余额模式「在途预留」运行时开关（默认 false）。
 	// 空值时回退到部署配置 billing.inflight_reservation.enabled。
 	SettingKeyBillingInflightReservationEnabled = "billing_inflight_reservation_enabled"
+	// SettingKeyBillingPricingGuardSettings 缺失定价守卫与回退策略配置（JSON，默认 legacy + default）。
+	SettingKeyBillingPricingGuardSettings = "billing_pricing_guard_settings"
 	// SettingKeyEnableClientDatelineNormalization 是否对 Anthropic OAuth/SetupToken 账号
 	// 的 /v1/messages 请求体做客户端 dateline 归一化（默认 true）。
 	// 归一化把 system prompt / <system-reminder> 块中 "Today's date is …" 语句里的
@@ -780,6 +784,17 @@ const SettingKeyUsageUserRankingEnabled = "usage_user_ranking_enabled"
 // custom subsite domains. Empty value falls back to cfg.Subsite.CnameTarget.
 const SettingKeySubsiteCnameTarget = "subsite_cname_target"
 
+// Isolated neutral wildcard base-domain provisioning settings for subsites (Issue #1034).
+const (
+	SettingKeySubsiteWildcardBaseDomains   = "subsite_wildcard_base_domains"
+	SettingKeySubsiteWildcardMaxPerSubsite = "subsite_wildcard_max_per_subsite"
+
+	SubsiteDefaultWildcardMaxPerSubsite = 1
+	SubsiteMinWildcardMaxPerSubsite     = 1
+	SubsiteMaxWildcardMaxPerSubsite     = 10
+	SubsiteMaxWildcardBaseDomains       = 10
+)
+
 // Subsite self-application configuration keys and defaults.
 const (
 	SettingKeySubsiteSelfApplyEnabled       = "subsite_self_apply_enabled"
@@ -834,3 +849,13 @@ const (
 	SettingKeyZeroOutputCancelGuardHourlyThreshold = "zero_output_cancel_guard_hourly_threshold"
 	SettingKeyZeroOutputCancelGuardRatioThreshold  = "zero_output_cancel_guard_ratio_threshold"
 )
+
+// Outbound max-output-tokens auto-clamping protection settings.
+const (
+	SettingKeyMaxOutputTokensCapEnabled = "max_output_tokens_cap_enabled"
+	SettingKeyMaxOutputTokensGlobalCap  = "max_output_tokens_global_cap"
+)
+
+// Sanitized in-app release changelog JSON override (Issue #1072).
+// Empty value falls back to the embedded sanitized release notes for the current build.
+const SettingKeyReleaseChangelog = "release_changelog"

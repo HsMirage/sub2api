@@ -8,6 +8,7 @@ import ConfirmHost from '@/components/common/ConfirmHost.vue'
 import StepUpGate from '@/components/auth/StepUpGate.vue'
 import AppUpdateBanner from '@/components/common/AppUpdateBanner.vue'
 import { useAppUpdate } from '@/composables/useAppUpdate'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { stepUpSkipVisible } from '@/composables/useStepUpSkip'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -27,6 +28,7 @@ const AppLayout = defineAsyncComponent(() => import('@/components/layout/AppLayo
 const AnnouncementPopup = defineAsyncComponent(() => import('@/components/common/AnnouncementPopup.vue'))
 const AdminComplianceDialog = defineAsyncComponent(() => import('@/components/admin/AdminComplianceDialog.vue'))
 const AppUpdateDialog = defineAsyncComponent(() => import('@/components/common/AppUpdateDialog.vue'))
+const ReleaseChangelogModal = defineAsyncComponent(() => import('@/components/common/ReleaseChangelogModal.vue'))
 const StepUpSkipNotice = defineAsyncComponent(() => import('@/components/auth/StepUpSkipNotice.vue'))
 
 type SubscriptionStore = ReturnType<typeof import('@/stores/subscriptions').useSubscriptionStore>
@@ -45,6 +47,7 @@ useClientAnchorNavigation(router)
 useRouteIntentPrefetch(router)
 // 标签页开着不刷新会一直跑旧代码；发现服务端有新版前端就提示，并在下一次跳转时整页加载。
 const appUpdate = useAppUpdate()
+const releaseChangelog = useReleaseChangelog()
 let stopAppUpdate: (() => void) | null = null
 const nuxtUiLocale = useNuxtUiLocale()
 const route = useRoute()
@@ -113,6 +116,7 @@ const showAdminComplianceDialog = computed(
 const hasAnnouncementPopup = computed(() => Boolean(sessionStores.value?.announcements.currentPopup))
 const showStepUpSkipNotice = computed(() => stepUpSkipVisible.value)
 const showAppUpdateDialog = computed(() => appUpdate.blockingOpen.value)
+const showReleaseChangelogModal = computed(() => releaseChangelog.modalOpen.value)
 
 watch(
   [
@@ -142,11 +146,26 @@ function updateDocumentTitle() {
 // the light/dark class is only reset when the site default mode itself changed.
 const { theme: appliedSiteTheme } = useSiteTheme()
 watch(
-  () => JSON.stringify(normalizeSiteTheme(appStore.cachedPublicSettings)),
-  (next) => {
-    if (next === JSON.stringify(appliedSiteTheme.value)) return
+  [
+    () => appStore.cachedPublicSettings?.theme_primary,
+    () => appStore.cachedPublicSettings?.theme_neutral,
+    () => appStore.cachedPublicSettings?.theme_radius,
+    () => appStore.cachedPublicSettings?.theme_font,
+    () => appStore.cachedPublicSettings?.theme_default_mode,
+  ],
+  () => {
     const theme = normalizeSiteTheme(appStore.cachedPublicSettings)
-    applySiteTheme(theme, { colorMode: theme.theme_default_mode !== appliedSiteTheme.value.theme_default_mode })
+    const applied = appliedSiteTheme.value
+    if (
+      theme.theme_primary === applied.theme_primary &&
+      theme.theme_neutral === applied.theme_neutral &&
+      theme.theme_radius === applied.theme_radius &&
+      theme.theme_font === applied.theme_font &&
+      theme.theme_default_mode === applied.theme_default_mode
+    ) {
+      return
+    }
+    applySiteTheme(theme, { colorMode: theme.theme_default_mode !== applied.theme_default_mode })
   }
 )
 
@@ -163,6 +182,19 @@ watch(
   { immediate: true }
 )
 
+const activeCustomMenuLabel = computed(() => {
+  if (route.name !== 'CustomPage') return ''
+  const id = typeof route.params.id === 'string' ? route.params.id : ''
+  if (!id || appStore.isSubsite || authStore.isSubsiteUser) return ''
+  const publicItems = appStore.effectiveCustomMenuItems ?? appStore.cachedPublicSettings?.custom_menu_items ?? []
+  const matchedPublic = publicItems.find((item) => item.id === id)
+  if (matchedPublic) return matchedPublic.label
+  if (authStore.isAdmin) {
+    return readLoadedAdminCustomMenuItems().find((item) => item.id === id)?.label ?? ''
+  }
+  return ''
+})
+
 watch(
   [
     () => route.fullPath,
@@ -170,12 +202,10 @@ watch(
     () => route.meta.titleKey,
     () => appStore.effectiveSiteName,
     () => appStore.effectiveSiteSubtitle,
-    () => appStore.effectiveCustomMenuItems,
     () => authStore.isAdmin,
-    () => readLoadedAdminCustomMenuItems(),
+    activeCustomMenuLabel,
   ],
   updateDocumentTitle,
-  { deep: true }
 )
 
 // Badge counts only. Announcement bodies, the announcement timeline and the
@@ -376,8 +406,9 @@ onMounted(async () => {
     <StepUpGate />
     <!-- 5 分钟免授权窗口内跳过 2FA 时，右下角展示「已跳过 + 剩余倒计时」 -->
     <StepUpSkipNotice v-if="showStepUpSkipNotice" />
-    <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 -->
+    <!-- 页面版本过期：底部提示条 + 敏感操作前的必须刷新对话框 + 脱敏更新日志弹窗 -->
     <AppUpdateBanner />
     <AppUpdateDialog v-if="showAppUpdateDialog" />
+    <ReleaseChangelogModal v-if="showReleaseChangelogModal" />
   </UApp>
 </template>
