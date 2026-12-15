@@ -1225,6 +1225,27 @@ func TestSubsiteR4_PreauthBonusExhaustionAndConcurrentRace(t *testing.T) {
 	err = guard.ObserveStreamingOutput(ctxBonus, 25)
 	require.ErrorIs(t, err, ErrBalanceWithholdingFailed)
 	require.NoError(t, guard.Refund(ctxBonus))
+
+	// 3. Large initial output window on subsite bonus hold must NOT double-hold on first byte.
+	largeCalc := &r4ThreadSafeCostCalculatorStub{
+		outputUnitPrice: 0.001, // 4096 tokens = $4.096 <= $5.00, whereas double-hold $8.192 > $5.00!
+	}
+	preauthSvc.costCalculator = largeCalc
+	largeGuard, err := preauthSvc.Preauthorize(ctxBonus, BalancePreauthorizationRequest{
+		RequestID:                 "bonus-stream-large-window",
+		APIKeyID:                  1,
+		UserID:                    101,
+		AuthorizationFingerprint:  "fp-bonus-large",
+		BillingType:               BillingTypeBalance,
+		InitialOutputWindowTokens: 4096,
+		SubsiteBonusSnapshot:      snapBonus,
+		CostInput:                 CostInput{Model: "gpt-4o", Tokens: UsageTokens{InputTokens: 10}, RateMultiplier: 1.0},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, largeGuard)
+	require.NoError(t, largeGuard.ObserveStreamingOutput(ctxBonus, 1))
+	require.NoError(t, largeGuard.ObserveStreamingOutput(ctxBonus, 3839))
+	require.NoError(t, largeGuard.Refund(ctxBonus))
 }
 
 func TestSubsiteR4_TopUpFixedAmountBonusOnlyWithoutLiveWallet(t *testing.T) {

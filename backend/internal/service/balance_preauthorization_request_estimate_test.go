@@ -253,3 +253,62 @@ func TestEstimateBalancePreauthorizationTokensClampsOversizedUnrecognizedBody(t 
 	got := EstimateBalancePreauthorizationTokens(body)
 	require.Equal(t, defaultIncompleteInputCapFallback, got.InputTokens)
 }
+
+func TestEstimateBalancePreauthorizationTokensCapsStreamingOversizedMaxTokens(t *testing.T) {
+	tests := []struct {
+		name             string
+		body             string
+		wantStreamOutput int
+		wantNonStreamOut int
+	}{
+		{
+			name:             "chat completions huge max_tokens capped for streaming only",
+			body:             `{"model":"deepseek-v4.1-flash-1214","stream":true,"max_tokens":393216,"messages":[{"role":"user","content":"hello"}]}`,
+			wantStreamOutput: MaxStreamingBalancePreauthorizationOutputWindow,
+			wantNonStreamOut: 393216,
+		},
+		{
+			name:             "chat completions huge max_completion_tokens capped for streaming only",
+			body:             `{"model":"gpt-5","stream":true,"max_completion_tokens":65536,"messages":[{"role":"user","content":"hello"}]}`,
+			wantStreamOutput: MaxStreamingBalancePreauthorizationOutputWindow,
+			wantNonStreamOut: 65536,
+		},
+		{
+			name:             "responses huge max_output_tokens capped for streaming only",
+			body:             `{"model":"gpt-5","stream":true,"max_output_tokens":131072,"input":"hello"}`,
+			wantStreamOutput: MaxStreamingBalancePreauthorizationOutputWindow,
+			wantNonStreamOut: 131072,
+		},
+		{
+			name:             "gemini huge maxOutputTokens capped for streaming only",
+			body:             `{"contents":[{"parts":[{"text":"hello"}]}],"generationConfig":{"maxOutputTokens":65536}}`,
+			wantStreamOutput: MaxStreamingBalancePreauthorizationOutputWindow,
+			wantNonStreamOut: 65536,
+		},
+		{
+			name:             "anthropic huge thinking budget capped for streaming only",
+			body:             `{"model":"claude-sonnet-4","stream":true,"max_tokens":64000,"thinking":{"type":"enabled","budget_tokens":32000},"messages":[{"role":"user","content":"hello"}]}`,
+			wantStreamOutput: MaxStreamingBalancePreauthorizationOutputWindow,
+			wantNonStreamOut: 64000,
+		},
+		{
+			name:             "streaming max_tokens at cap remains unchanged",
+			body:             `{"model":"deepseek-v4.1-flash-1214","stream":true,"max_tokens":4096,"messages":[{"role":"user","content":"hello"}]}`,
+			wantStreamOutput: 4096,
+			wantNonStreamOut: 4096,
+		},
+		{
+			name:             "streaming max_tokens below cap remains unchanged",
+			body:             `{"model":"deepseek-v4.1-flash-1214","stream":true,"max_tokens":1024,"messages":[{"role":"user","content":"hello"}]}`,
+			wantStreamOutput: 1024,
+			wantNonStreamOut: 1024,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.wantStreamOutput, EstimateBalancePreauthorizationTokensForStream([]byte(tt.body), true).OutputTokens)
+			require.Equal(t, tt.wantNonStreamOut, EstimateBalancePreauthorizationTokensForStream([]byte(tt.body), false).OutputTokens)
+		})
+	}
+}

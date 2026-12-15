@@ -346,13 +346,32 @@ func (s *BalancePreauthorizationService) Preauthorize(
 	// output window and non-free output. NewBillingOutputHoldTracker returns nil
 	// otherwise, so the hot path stays a no-op for per-request and free traffic.
 	core.outputHoldTracker = NewBillingOutputHoldTracker(
-		outputWindow,
+		streamingOutputHoldTopUpWindow(outputWindow),
 		outputWindow,
 		record.HoldAmount,
 		estimate.OutputUnitPrice,
 		1,
 	)
 	return &BalancePreauthorizationGuard{core: core, ownerToken: 1}, nil
+}
+
+// streamingOutputHoldTopUpWindow returns the incremental top-up step (and
+// required lookahead lead) for BillingOutputHoldTracker.
+//
+// PlanBillingOutputHoldTopUp maintains one full windowTokens ahead of observed
+// output (target = observed + windowTokens). Using a large initial outputWindow
+// (e.g. 4096 or 393216) as windowTokens would trigger an immediate second
+// full-window top-up on the very first emitted byte, doubling the held amount.
+// Bounding the step to DefaultBalancePreauthorizationOutputWindow ensures
+// requests consume their existing reserve before topping up in small steps.
+func streamingOutputHoldTopUpWindow(reservedOutputTokens int) int {
+	if reservedOutputTokens <= 0 {
+		return 0
+	}
+	if reservedOutputTokens > DefaultBalancePreauthorizationOutputWindow {
+		return DefaultBalancePreauthorizationOutputWindow
+	}
+	return reservedOutputTokens
 }
 
 // balancePreauthorizationEstimate is the frozen pricing result of a request.
@@ -388,13 +407,16 @@ func (s *BalancePreauthorizationService) estimateTokenUpperBoundHold(
 	ctx context.Context,
 	request BalancePreauthorizationRequest,
 ) (balancePreauthorizationEstimate, error) {
+	isStream, hasStreamHint := BalancePreauthorizationStreamHintFromContext(ctx)
 	outputWindow := request.InitialOutputWindowTokens
 	if outputWindow == 0 {
-		if isStream, hasHint := BalancePreauthorizationStreamHintFromContext(ctx); hasHint && !isStream {
+		if hasStreamHint && !isStream {
 			outputWindow = DefaultBalancePreauthorizationNonStreamOutputWindow
 		} else {
 			outputWindow = DefaultBalancePreauthorizationOutputWindow
 		}
+	} else if hasStreamHint && isStream && outputWindow > MaxStreamingBalancePreauthorizationOutputWindow {
+		outputWindow = MaxStreamingBalancePreauthorizationOutputWindow
 	}
 	base, err := s.resolvedPricingCostInput(ctx, request.CostInput)
 	if err != nil {

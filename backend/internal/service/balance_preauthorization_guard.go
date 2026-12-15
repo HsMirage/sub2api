@@ -280,7 +280,7 @@ func (g *BalancePreauthorizationGuard) RepriceForRoute(ctx context.Context, requ
 	// Use the new price's base, not the possibly larger retained hold. Output
 	// consumes that surplus before any further wallet top-up is needed.
 	g.core.outputHoldTracker = NewBillingOutputHoldTracker(
-		estimate.OutputWindow, estimate.OutputWindow, estimate.HoldAmount, estimate.OutputUnitPrice, 1,
+		streamingOutputHoldTopUpWindow(estimate.OutputWindow), estimate.OutputWindow, estimate.HoldAmount, estimate.OutputUnitPrice, 1,
 	)
 	g.core.outputWindow = estimate.OutputWindow
 	return nil
