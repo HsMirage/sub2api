@@ -39,9 +39,7 @@
   justify-content: space-between;
   gap: 14px;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, .92);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: #ffffff;
   border-bottom: 1px solid var(--edge);
   position: relative;
   z-index: 4;
@@ -475,11 +473,9 @@
 }
 .sky-cta.primary:hover { transform: translateY(-2px); background: #f3f9ff; }
 .sky-cta.glass {
-  background: rgba(255, 255, 255, .18);
+  background: rgba(255, 255, 255, .22);
   color: #fff;
-  border: 1px solid rgba(255, 255, 255, .32);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, .36);
 }
 .sky-cta.glass:hover { background: rgba(255, 255, 255, .28); transform: translateY(-2px); }
 .sky-cta.model { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
@@ -701,9 +697,8 @@
   font-weight: 600;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, .18);
-  border: 1px solid rgba(255, 255, 255, .26);
-  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, .22);
+  border: 1px solid rgba(255, 255, 255, .3);
 }
 .profile-card .profile-action {
   display: inline-flex;
@@ -814,8 +809,7 @@
     border-radius: 0;
     border: 0;
     border-top: 1px solid var(--edge);
-    background: rgba(255, 255, 255, .96);
-    backdrop-filter: blur(16px);
+    background: #ffffff;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
     justify-content: space-around;
   }

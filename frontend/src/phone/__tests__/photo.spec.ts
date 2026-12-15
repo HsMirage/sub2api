@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { preparePhotoTurn } from '../../../phone/photo.js'
+import { preparePhotoTurn, sanitizeAiReply, stripThinkingTags } from '../../../phone/photo.js'
 
 const marker = '[[MIRAGE_PHOTO: 海边的晚霞 ]]'
 const reply = JSON.stringify(['好呀', marker])
@@ -134,5 +134,63 @@ describe('角色发图的计费触发条件', () => {
     await Promise.all([b.send(), a.send()])
     expect(submit.mock.calls.map(([id, payload]) => [id, payload.prompt])).toEqual([['b', '月光'], ['a', '海边的晚霞']])
     expect(submit.mock.calls[0][1].request_id).not.toBe(submit.mock.calls[1][1].request_id)
+  })
+
+  it('兼容中文标点残缺的 photo JSON 与 <thinking> 标签：剥离代码并自动触发生图', async () => {
+    const scene = '浴室暖光下，一件黑色吊带滑落肩头，锁骨到胸口的曲线若隐若现，水汽朦胧'
+    const broken = `<thinking>用户想要一张浴室自拍</thinking>\n{“type":"photo"，"description":"${scene}”“`
+    const { turn, submit, alertUser } = setup('宝贝给我发张自拍')
+    expect(turn.read(broken)).toBe('')
+    await turn.send()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit).toHaveBeenCalledWith('a', expect.objectContaining({
+      group_id: 9, model: config.image_model, trigger: 'request', prompt: scene,
+    }))
+    expect(alertUser).not.toHaveBeenCalled()
+  })
+
+  it('数组内混有 <thinking> 和残缺/合法 photo 对象时保留文字并触发生图', async () => {
+    const scene = '浴室暖光下，一件黑色吊带滑落肩头，锁骨到胸口的曲线若隐若现，水汽朦胧'
+    const mixed = `<thinking></thinking>["刚洗完澡呀", {“type":"photo"，"description":"${scene}”“]`
+    const { turn, submit } = setup('拍张浴照给我看看')
+    expect(turn.read(mixed)).toBe('["刚洗完澡呀"]')
+    await turn.send()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1].prompt).toBe(scene)
+
+    const validObj = setup('发张生活照')
+    expect(validObj.turn.read(JSON.stringify(['给你看看', { type: 'photo', description: '阳光洒在窗台上的咖啡杯' }]))).toBe('["给你看看"]')
+    await validObj.turn.send()
+    expect(validObj.submit).toHaveBeenCalledTimes(1)
+    expect(validObj.submit.mock.calls[0][1].prompt).toBe('阳光洒在窗台上的咖啡杯')
+  })
+
+  it('关闭发图时仍剥离 <thinking> 与 photo 代码，不触发生图', async () => {
+    const raw = '<thinking>想想</thinking>["你好", {"type":"photo","description":"窗外蓝天"}]'
+    const { turn, submit } = setup('发张照片', { image_mode: 'off' })
+    expect(turn.read(raw)).toBe('["你好"]')
+    await turn.send()
+    expect(submit).not.toHaveBeenCalled()
+    expect(stripThinkingTags('<thinking></thinking>你好<think>内心独白</think>')).toBe('你好')
+    expect(sanitizeAiReply('<thinking>思考</thinking>{“type":"photo"，"description":"测试”“')).toBe('')
+  })
+
+  it('明确要图但角色漏写画面描述时允许补全一次，角色拒绝或遇到非法标记时不补全', async () => {
+    const omitted = setup('给我发张照片')
+    expect(omitted.turn.read('["好呀，刚拍好给你看看"]')).toBe('["好呀，刚拍好给你看看"]')
+    expect(omitted.turn.needsPromptFallback()).toBe(true)
+    expect(omitted.turn.acceptFallback('<thinking>补全</thinking>[[MIRAGE_PHOTO:窗边逆光下的短发女孩微笑自拍]]')).toBe(true)
+    await omitted.turn.send()
+    expect(omitted.submit).toHaveBeenCalledWith('a', expect.objectContaining({
+      prompt: '窗边逆光下的短发女孩微笑自拍',
+    }))
+
+    const refused = setup('给我发张照片')
+    refused.turn.read('["不好意思现在不太方便发照片哦"]')
+    expect(refused.turn.needsPromptFallback()).toBe(false)
+
+    const invalid = setup('给我发张照片')
+    invalid.turn.read(JSON.stringify(['这是一个示例：' + marker]))
+    expect(invalid.turn.needsPromptFallback()).toBe(false)
   })
 })

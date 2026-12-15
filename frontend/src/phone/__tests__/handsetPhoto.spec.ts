@@ -151,4 +151,22 @@ describe('一对一角色发图', () => {
     await actions.loadMoments()
     expect(list.textContent).toBe('已有动态')
   })
+
+  it('角色遗漏画面描述时自动发起一次补全并触发生图', async () => {
+    const { context, actions, photoTurn } = phone()
+    const acceptFallback = vi.fn(() => true)
+    Object.assign(photoTurn, {
+      needsPromptFallback: vi.fn(() => true),
+      fallbackContext: vi.fn(() => ({ userMessage: '给我发张照片', assistantReply: '好呀给你看看' })),
+      acceptFallback,
+    })
+    context.requestPhoneCompletion
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: '["好呀给你看看"]' } }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ choices: [{ message: { content: '[[MIRAGE_PHOTO:暖光下的窗边微笑自拍]]' } }] }) })
+    actions.triggerSmartReply()
+    await vi.waitFor(() => expect(context.isWaitingForReply).toBe(false))
+    expect(context.requestPhoneCompletion).toHaveBeenCalledTimes(2)
+    expect(acceptFallback).toHaveBeenCalledWith('[[MIRAGE_PHOTO:暖光下的窗边微笑自拍]]')
+    expect(photoTurn.send).toHaveBeenCalledTimes(1)
+  })
 })

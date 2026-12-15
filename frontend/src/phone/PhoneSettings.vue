@@ -429,9 +429,8 @@ onMounted(async () => {
   padding: 0;
 }
 .phone-settings::backdrop {
-  background: rgba(10, 26, 52, .48);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(10, 26, 52, .54);
+  backdrop-filter: none;
 }
 .settings-shell { display: flex; flex-direction: column; }
 .settings-heading {
@@ -541,7 +540,6 @@ button:disabled { cursor: default; opacity: .6; }
   border-radius: 12px;
   cursor: pointer;
 }
-.settings-paper select::picker-icon { display: none; }
 .settings-paper select:focus { outline: none; border-color: #3b89e6; background: #fff; box-shadow: 0 0 0 3px #186bd117; }
 .helper-note { font-size: 12.5px; line-height: 1.55; color: #5c7693; margin: 0; }
 

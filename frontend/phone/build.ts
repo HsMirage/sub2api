@@ -84,7 +84,10 @@ async function renderPhone(): Promise<string> {
   const app = await transform(scripts, { loader: 'js', minifyWhitespace: true, minifyIdentifiers: true, target: 'es2022', charset: 'utf8' })
   const stickers = read('stickers.css').replace('../src/assets/phone/friends.png', image('friends.png', 'png'))
   const sky = `:root { --sky-cover: url("${image('sky.jpg', 'jpeg')}") }`
-  const css = await transform([styles, sky, read('themes.css'), stickers, read('screen.css'), read('pages.css'), read('controls.css')].join('\n'), { loader: 'css', minify: true, charset: 'utf8' })
+  // Legacy themes.css defines 220+ backdrop-filter blur layers that trigger GPU compositing
+  // instability (STATUS_ACCESS_VIOLATION) inside sandboxed cross-process iframes on Chromium.
+  const sanitizedThemes = read('themes.css').replace(/(?:-webkit-)?backdrop-filter\s*:[^;{}]+;?/gi, '')
+  const css = await transform([styles, sky, sanitizedThemes, stickers, read('screen.css'), read('pages.css'), read('controls.css')].join('\n'), { loader: 'css', minify: true, charset: 'utf8' })
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>小手机 · 幻境 MirageAI</title><style>${css.code}</style></head><body>${html}<script id="application" type="text/plain">${app.code.replace(/<\/script/gi, '<\\/script')}</script><script>${bridge.outputFiles[0].text}</script></body></html>`
 }
 
