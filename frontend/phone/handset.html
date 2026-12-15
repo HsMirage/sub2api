@@ -3080,7 +3080,7 @@ color: #FFFFFF !important;
                                     </div>
                                 </div>
                                 <div class="input-controls">
-                                <button class="chat-action-btn toggle-tools-btn" onclick="toggleToolsPanel()" title="功能菜单" id="toggle-tools-btn">
+                                <button type="button" class="chat-action-btn toggle-tools-btn" onclick="toggleToolsPanel()" title="功能菜单" aria-label="功能菜单" aria-expanded="false" id="toggle-tools-btn">
                                     <i class="fas fa-plus"></i>
                                 </button>
                                 <div style="position: relative; flex: 1; min-width: 0;">
@@ -3089,10 +3089,10 @@ color: #FFFFFF !important;
                                     </div>
                                 </div>
                                     <button type="button" id="mode-button" title="切换自动或手动回复" onclick="window.changeReplyMode()">自动回复</button>
-                                <button class="chat-action-btn" id="smart-reply-btn" onclick="triggerSmartReply()" aria-label="获取回复" title="获取回复">
+                                <button type="button" class="chat-action-btn" id="smart-reply-btn" onclick="triggerSmartReply()" aria-label="获取回复" title="获取回复">
                                         <i class="fas fa-comment-dots"></i>
                                 </button>
-                                <button class="send-button" aria-label="发送" onclick="handleSendButtonClick()">
+                                <button type="button" class="send-button" aria-label="发送" onclick="handleSendButtonClick()">
                                     发送
                                 </button>
                                 </div>

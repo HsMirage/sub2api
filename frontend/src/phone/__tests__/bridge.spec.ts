@@ -86,4 +86,20 @@ describe('小手机页面通信', () => {
     expect(post).toHaveBeenCalledWith({ type: 'changes', payload: [['characters', 'original', null]] })
     expect(post).toHaveBeenLastCalledWith({ type: 'flushed', payload: { id: 3 } })
   })
+
+  it('不透明沙盒 iframe 缺少 crypto.randomUUID 时仍可安全生成 UUID 和消息主键', async () => {
+    const originalCrypto = globalThis.crypto
+    vi.stubGlobal('crypto', { getRandomValues: originalCrypto.getRandomValues.bind(originalCrypto) })
+    try {
+      const { frame } = await phone()
+      const uuid = frame.phoneRandomUUID()
+      expect(uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      const msg: { id?: string; content: string } = { content: '你好' }
+      const key = frame.phoneMessageKey('chat-1', msg)
+      expect(msg.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+      expect(key).toBe(JSON.stringify(['chat-1', msg.id]))
+    } finally {
+      vi.stubGlobal('crypto', originalCrypto)
+    }
+  })
 })

@@ -5,6 +5,27 @@ import schema from './schema.json'
 import { preparePhotoTurn } from './photo'
 import { attachPhoto, exportPhotos } from './history'
 
+// Opaque-origin sandboxed iframes are not secure contexts, so crypto.randomUUID
+// may be undefined even when crypto.getRandomValues is available.
+function phoneRandomUUID() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    try { return crypto.randomUUID() } catch { /* Fall back when opaque context restricts randomUUID. */ }
+  }
+  const bytes = new Uint8Array(16)
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+if (typeof crypto !== 'undefined' && typeof crypto.randomUUID !== 'function') {
+  try { Object.defineProperty(crypto, 'randomUUID', { value: phoneRandomUUID, configurable: true }) } catch { /* Ignore non-configurable Crypto prototype. */ }
+}
+
 const db = new Dexie('MiragePhone')
 db.version(1).stores(schema)
 const calls = new Map()
@@ -230,13 +251,13 @@ const DeviceSpeech = {
 }
 const readPhoto = name => request('read-photo', { name }, 135000)
 Object.assign(window, {
-  db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus,
+  db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus, phoneRandomUUID,
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
   exportMiragePhotos: rows => exportPhotos(rows, readPhoto),
   prepareMiragePhotoTurn: (chatID, text, messageID) => preparePhotoTurn(chatID, messageID, text, account, sendPhoto,
     message => window.showToast(message, 'warning')),
   phoneMessageKey(chatID, message) {
-    message.id ??= crypto.randomUUID()
+    message.id ??= phoneRandomUUID()
     return JSON.stringify([chatID, message.id])
   },
   openMirageSettings: () => notify('settings'),

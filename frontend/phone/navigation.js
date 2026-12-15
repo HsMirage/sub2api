@@ -1,8 +1,8 @@
 /* global currentChatCharacter, characters, groupChats, chatMessages, isPinned, apiSettings,
    showToast, isWaitingForReply, getRandomColor, saveCharacters, db, phoneMessageKey,
    contacts, saveContacts, showGreetingSelectionModal, startChat, showCharacterForm,
-   gotoHome, switchChatTab, openMyFavorites, switchWorldbookTab, personas, showApp,
-   showPersonaForm, createGroupChat */
+   gotoHome, switchChatTab, openMyFavorites, openMyBookshelf, openMyWallet, openCompanionStats,
+   switchWorldbookTab, personas, showApp, showPersonaForm, createGroupChat */
 /* exported skyEmpty, showGroupChatSelector, mountMirageNavigation */
 
 // All actions and text are fixed by the application. No user content in this markup.
@@ -177,8 +177,24 @@ window.mountMirageNavigation = function mountMirageNavigation(notify) {
   })
   function updateMode() {
     const manual = localStorage.getItem('replyMode') === 'manual'
-    element('smart-reply-btn').hidden = !manual
-    element('mode-button').textContent = manual ? '手动回复' : '自动回复'
+    const smartBtn = element('smart-reply-btn')
+    const modeBtn = element('mode-button')
+    if (smartBtn) smartBtn.hidden = !manual
+    if (modeBtn) {
+      modeBtn.textContent = manual ? '手动回复' : '自动回复'
+      modeBtn.classList.toggle('is-manual', manual)
+    }
+  }
+  const toolsPanel = element('tools-panel')
+  const toggleToolsBtn = element('toggle-tools-btn')
+  if (toolsPanel && toggleToolsBtn) {
+    const syncToolsState = () => {
+      const open = toolsPanel.style.display !== 'none' && toolsPanel.style.display !== ''
+      toggleToolsBtn.classList.toggle('is-open', open)
+      toggleToolsBtn.setAttribute('aria-expanded', String(open))
+    }
+    new MutationObserver(syncToolsState).observe(toolsPanel, { attributes: true, attributeFilter: ['style', 'class'] })
+    syncToolsState()
   }
   window.changeReplyMode = () => {
     localStorage.setItem('replyMode', localStorage.getItem('replyMode') === 'manual' ? 'auto' : 'manual')
@@ -226,8 +242,16 @@ window.mountMirageNavigation = function mountMirageNavigation(notify) {
     } else if (payload.type === 'favorites') {
       await openMyFavorites()
     } else if (payload.type === 'screen') {
-      show(payload.id)
-      if (payload.id === 'worldbook-screen') switchWorldbookTab('global')
+      if (payload.id === 'bookshelf-screen') {
+        await openMyBookshelf()
+      } else if (payload.id === 'wallet-screen') {
+        await openMyWallet()
+      } else if (payload.id === 'companion-stats-screen') {
+        await openCompanionStats()
+      } else {
+        show(payload.id)
+        if (payload.id === 'worldbook-screen') switchWorldbookTab('global')
+      }
     }
     report()
   }

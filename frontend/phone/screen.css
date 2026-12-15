@@ -1,41 +1,50 @@
 :root {
-  --m-ink: #173f63;
-  --m-secondary: #526f8b;
-  --m-primary: #176ab8;
-  --m-paper: #fff;
-  --m-blue: #e3f3ff;
-  --m-wash: #f3faff;
-  --m-line: #d2e5f4;
+  --m-ink: #153454;
+  --m-secondary: #58728f;
+  --m-primary: #186bd1;
+  --m-paper: #ffffff;
+  --m-blue: #e7f3ff;
+  --m-wash: #f4f9fe;
+  --m-line: #dce8f5;
   --m-pink: #f48680;
-  --m-action: #1675cc;
-  --m-shadow: 0 2px 0 #b9d6ee7a, 0 12px 30px #2767970d;
-  --m-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --m-action: #1668cc;
+  --m-action-top: #257be8;
+  --m-header-bg: rgba(244, 249, 254, .88);
+  --m-shadow: 0 2px 0 #c5dcf159, 0 10px 26px #1a4b820d;
+  --m-shadow-lg: 0 18px 54px rgba(10, 35, 72, .26);
+  --m-body: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
   --m-title: ui-rounded, "Hiragino Maru Gothic ProN", "Yuanti SC", var(--m-body);
-  --m-gutter: clamp(14px, 4vw, 38px);
-  --m-width: 820px;
+  --m-gutter: clamp(14px, 3.6vw, 36px);
+  --m-width: 840px;
   --m-inset: max(var(--m-gutter), (100% - var(--m-width)) / 2);
 }
 body[data-theme="cute"] {
-  --m-ink: #61324d;
-  --m-secondary: #875873;
-  --m-primary: #af376b;
-  --m-blue: #ffe1ed;
-  --m-wash: #fff7fb;
-  --m-line: #f6d2e1;
-  --m-action: #b44174;
-  --m-shadow: 0 2px 0 #eccbda8a, 0 12px 30px #a445750e;
+  --m-ink: #5b2e47;
+  --m-secondary: #865773;
+  --m-primary: #b2386c;
+  --m-blue: #ffe3ef;
+  --m-wash: #fff8fb;
+  --m-line: #f5d4e2;
+  --m-action: #b64073;
+  --m-action-top: #cf5689;
+  --m-header-bg: rgba(255, 248, 251, .9);
+  --m-shadow: 0 2px 0 #eccbda78, 0 10px 26px #a445750f;
 }
 body[data-theme="dark"] {
-  --m-ink: #ecf6ff;
-  --m-secondary: #adc6dd;
-  --m-primary: #91d2ff;
-  --m-paper: #1c334a;
-  --m-blue: #254461;
-  --m-wash: #142639;
-  --m-line: #37516b;
-  --m-shadow: 0 2px 0 #0d2238, 0 12px 30px #08121c24;
+  --m-ink: #ecf5ff;
+  --m-secondary: #a8c0d8;
+  --m-primary: #7ec4ff;
+  --m-paper: #192d42;
+  --m-blue: #223d58;
+  --m-wash: #112132;
+  --m-line: #2d4762;
+  --m-action: #2b7ee0;
+  --m-action-top: #3e8fec;
+  --m-header-bg: rgba(17, 33, 50, .88);
+  --m-shadow: 0 2px 0 #0b1b2b, 0 12px 28px #06101a38;
   color-scheme: dark;
 }
+
 html, body, #phone-screen {
   width: 100% !important;
   height: 100% !important;
@@ -53,7 +62,7 @@ body, body[data-theme] {
   color: var(--m-ink);
   background: var(--m-wash);
   font: 15px/1.6 var(--m-body);
-  --theme-button-bg: var(--m-primary);
+  --theme-button-bg: var(--m-action);
   --theme-app-bg: var(--m-wash);
   --theme-input-bg: var(--m-paper);
   --theme-input-border: var(--m-line);
@@ -72,7 +81,7 @@ body, body[data-theme] {
   isolation: isolate;
 }
 #phone-screen .app-screen:not(#phone-call-screen,#video-call-screen,#incoming-call-screen,#incoming-video-call-screen,#companion-mode-screen) {
-  background: linear-gradient(var(--m-blue), var(--m-wash) min(460px,70vh));
+  background: linear-gradient(180deg, var(--m-blue) 0%, var(--m-wash) min(380px, 56vh));
   color: var(--m-ink);
 }
 #phone-screen .app-top-container {
@@ -80,7 +89,10 @@ body, body[data-theme] {
   inset: auto;
   order: -2;
   flex: none;
-  background: none !important;
+  background: var(--m-header-bg) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--m-line);
   box-shadow: none !important;
   z-index: 20;
 }
@@ -98,24 +110,31 @@ body, body[data-theme] {
   scrollbar-color: #85aece80 transparent;
 }
 #phone-screen .app-screen:not(#api-chat-screen,#sms-chat-screen,#video-call-screen,#phone-call-screen,#incoming-call-screen,#incoming-video-call-screen,#companion-mode-screen) > .app-content {
-  padding: clamp(14px, 2.5vw, 25px) var(--m-inset) calc(32px + env(safe-area-inset-bottom)) !important;
+  padding: clamp(16px, 2.4vw, 26px) var(--m-inset) calc(36px + env(safe-area-inset-bottom)) !important;
 }
 #phone-screen button { font-family: var(--m-title); cursor: pointer; }
 
-/* Keep the page title and its actions on a single shared baseline. */
+/* Unified Page Header */
 #phone-screen .app-screen :is(.app-header, .header):not(.diary-mode-header) {
   display: flex;
   justify-content: flex-start;
   align-items: center;
-  gap: clamp(8px, 2vw, 14px);
+  gap: clamp(8px, 1.8vw, 13px);
   height: auto !important;
-  min-height: 64px;
-  padding: 12px var(--m-inset) !important;
+  min-height: 60px;
+  padding: 10px var(--m-inset) !important;
   box-sizing: border-box;
   background: none !important;
   border: 0 !important;
   box-shadow: none !important;
   color: var(--m-ink);
+}
+#phone-screen .app-screen > .app-header {
+  background: var(--m-header-bg) !important;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--m-line) !important;
+  z-index: 20;
 }
 #phone-screen .app-header > *,
 #phone-screen .app-header > [class*="header-actions"] > *,
@@ -125,8 +144,8 @@ body, body[data-theme] {
   margin: 0 !important;
 }
 #phone-screen .app-header > .mirage-sticker {
-  --sticker-size: clamp(34px, 7vw, 42px);
-  margin-right: -4px !important;
+  --sticker-size: clamp(32px, 6vw, 38px);
+  margin-right: -3px !important;
 }
 #phone-screen .app-header .app-title,
 #phone-screen .header .header-title {
@@ -138,9 +157,9 @@ body, body[data-theme] {
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
-  font: 750 clamp(19px, 4vw, 24px)/1.35 var(--m-title) !important;
+  font: 740 clamp(18px, 3.4vw, 22px)/1.3 var(--m-title) !important;
   color: var(--m-ink) !important;
-  letter-spacing: .015em;
+  letter-spacing: .01em;
 }
 #phone-screen :is(.app-header > [class*="header-actions"],.header .header-actions) {
   display: flex;
@@ -155,44 +174,47 @@ body, body[data-theme] {
   justify-content: center;
   flex: none;
   box-sizing: border-box;
-  min-width: 40px !important;
+  min-width: 38px !important;
   width: auto !important;
-  height: 40px !important;
-  min-height: 40px;
-  padding: 0 10px !important;
-  border: 0 !important;
-  border-radius: 15px !important;
+  height: 38px !important;
+  min-height: 38px;
+  padding: 0 11px !important;
+  border: 1px solid var(--m-line) !important;
+  border-radius: 13px !important;
   color: var(--m-primary) !important;
   background: var(--m-paper) !important;
-  box-shadow: var(--m-shadow) !important;
+  box-shadow: 0 2px 8px #184e8d0d !important;
   cursor: pointer;
-  font: 650 15px/1 var(--m-title) !important;
+  font: 650 14px/1 var(--m-title) !important;
+  transition: background-color .16s ease, border-color .16s ease, transform .14s ease;
 }
 #phone-screen .app-screen :is(.app-header,.header) :is(button.back-button, button.back-btn) {
-  font: 400 30px/1 Arial, sans-serif !important;
+  font: 400 28px/1 Arial, sans-serif !important;
   color: var(--m-ink) !important;
   padding: 0 0 3px !important;
+  width: 38px !important;
 }
 #phone-screen .app-screen .app-header :is(.worldbook-add-btn,.add-anniversary-btn,.add-forum-btn,.add-message-btn,.add-btn,.add-core-memory-btn,.save-worldbook-btn) {
-  background: var(--m-action) !important;
-  color: white !important;
-  box-shadow: inset 0 -3px #004d9c3d, 0 4px 8px #176ab81f !important;
+  background: linear-gradient(180deg, var(--m-action-top), var(--m-action)) !important;
+  border-color: transparent !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px #1668cc2e !important;
 }
 #phone-screen .app-header :is([class*="header-actions"],[class$="-btn"]) i:not(.mirage-sticker),
 #phone-screen .header .action-btn i {
   color: inherit !important;
-  font-size: 19px !important;
+  font-size: 17px !important;
 }
-#phone-screen .app-screen :is(.app-header,.header) [onclick]:active { filter: brightness(.92); }
+#phone-screen .app-screen :is(.app-header,.header) [onclick]:active { transform: scale(.96); }
 
-/* Shared fields and actions */
+/* Shared Fields, Typography & Action Buttons */
 #phone-screen :is(.form-label, .form-group > label, .setting-label, .section-title, .data-section-title) {
   color: var(--m-ink) !important;
-  font: 700 15px/1.5 var(--m-title);
+  font: 700 14.5px/1.5 var(--m-title);
 }
 #phone-screen :is(.form-hint,.setting-desc,.setting-description,.form-label > span,.form-group > small) {
   color: var(--m-secondary) !important;
-  font: 400 13px/1.6 var(--m-body);
+  font: 400 12.5px/1.6 var(--m-body);
 }
 #phone-screen :is(.settings-item-left, .settings-item-left div, .setting-left, .setting-desc) {
   min-width: 0;
@@ -202,27 +224,46 @@ body, body[data-theme] {
 #phone-screen :is(input[type="text"],input[type="url"],input[type="search"],input[type="number"],input[type="date"],input[type="time"],select,textarea):not(.chat-input,#offline-input,.sms-message-input,.call-text-input) {
   min-width: 0;
   max-width: 100%;
-  min-height: 45px;
+  min-height: 44px;
   box-sizing: border-box;
   padding: 10px 13px !important;
   color: var(--m-ink) !important;
-  font: 400 16px/1.55 var(--m-body) !important;
+  font: 400 15px/1.55 var(--m-body) !important;
   background: var(--m-wash) !important;
-  border-radius: 14px !important;
+  border-radius: 13px !important;
   border: 1px solid var(--m-line) !important;
-  box-shadow: inset 0 2px 3px #18568305 !important;
+  box-shadow: none !important;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
-#phone-screen :is(input, textarea)::placeholder { color: var(--m-secondary); opacity: .8; }
+#phone-screen :is(input[type="text"],input[type="url"],input[type="search"],input[type="number"],input[type="date"],input[type="time"],select,textarea):not(.chat-input,#offline-input,.sms-message-input,.call-text-input):focus {
+  outline: none !important;
+  border-color: var(--m-primary) !important;
+  background: var(--m-paper) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--m-primary), transparent 84%) !important;
+}
+#phone-screen :is(input, textarea)::placeholder { color: var(--m-secondary); opacity: .78; }
 #phone-screen :is(input[type="range"],input[type="checkbox"],input[type="radio"]) { accent-color: var(--m-action); }
+
 #phone-screen :is(.form-submit,.save-button,.submit-btn,.btn-primary,.sky-empty button,.add-greeting-btn,.upload-button,.save-btn) {
-  padding: 11px 21px !important;
+  padding: 10px 20px !important;
   min-height: 44px;
   border: 0 !important;
-  border-radius: 16px !important;
-  font: 700 15px/1.5 var(--m-title) !important;
-  background: linear-gradient(color-mix(in srgb, var(--m-action), white 9%), var(--m-action)) !important;
-  color: white !important;
-  box-shadow: inset 0 -3px #004d9c3d, 0 5px 10px #176ab824 !important;
+  border-radius: 14px !important;
+  font: 680 14.5px/1.45 var(--m-title) !important;
+  background: linear-gradient(180deg, var(--m-action-top), var(--m-action)) !important;
+  color: #ffffff !important;
+  box-shadow: 0 5px 14px color-mix(in srgb, var(--m-action), transparent 72%) !important;
+  transition: filter .16s ease, transform .14s ease;
+}
+#phone-screen .btn-secondary {
+  padding: 10px 18px !important;
+  min-height: 44px;
+  border: 1px solid var(--m-line) !important;
+  border-radius: 14px !important;
+  font: 650 14px/1.45 var(--m-title) !important;
+  background: var(--m-blue) !important;
+  color: var(--m-primary) !important;
+  box-shadow: none !important;
 }
 #phone-screen .avatar-upload .upload-button, #phone-screen .character-form .add-greeting-btn {
   background: var(--m-blue) !important;
@@ -230,80 +271,165 @@ body, body[data-theme] {
   box-shadow: none !important;
 }
 #phone-screen :is(.sky-empty button,.form-submit,.btn-primary):active { transform: translateY(1px); }
-#phone-screen .app-content :is(.data-section,.settings-group,.setting-group,.character-form,.worldbook-form,.memory-card,.contact-section,.forum-archive-item,.worldbook-item,.anniversary-item,.appointment-item,.post-item,.persona-section,.emoji-library-section,.bookshelf-section,.favorite-item,.sms-message-item,.moment-item) {
+
+/* Unified Card Containers */
+#phone-screen .app-content :is(.data-section,.settings-group,.setting-group,.character-form,.worldbook-form,.memory-card,.contact-section,.forum-archive-item,.worldbook-item,.anniversary-item,.appointment-item,.post-item,.persona-section,.emoji-library-section,.bookshelf-section,.favorite-item,.sms-message-item,.moment-item,.font-size-preview,.font-size-slider-container,.sound-setting-item,.custom-theme-section,.group-info-card,.group-members-section,.diary-entry-card) {
   min-width: 0;
   box-sizing: border-box;
-  margin: 0 0 17px;
+  margin: 0 0 16px;
   background: var(--m-paper) !important;
   border: 1px solid var(--m-line) !important;
-  border-radius: 22px !important;
+  border-radius: 20px !important;
   box-shadow: var(--m-shadow) !important;
   color: var(--m-ink) !important;
 }
-body :is(.modal-overlay, .modal, .sms-manage-modal) {
-  background-color: #092c4c55;
-  backdrop-filter: blur(7px);
+
+/* Unified Toggle Switches across all settings subpages */
+#phone-screen :is(.toggle-switch, .settings-toggle) {
+  position: relative;
+  display: inline-block;
+  width: 46px;
+  height: 26px;
+  flex: none;
 }
-body :is(.modal-content, .sms-manage-modal-content, .chat-options-content, .dialog-content, .custom-modal-content) {
+#phone-screen :is(.toggle-switch, .settings-toggle) input { opacity: 0; width: 0; height: 0; }
+#phone-screen :is(.toggle-slider, .settings-slider) {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  border-radius: 999px;
+  background: var(--m-line) !important;
+  transition: background-color .2s ease;
+}
+#phone-screen :is(.toggle-slider, .settings-slider)::before {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  left: 3px;
+  top: 3px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 5px rgba(15, 38, 70, .2);
+  transition: transform .2s ease;
+}
+#phone-screen :is(.toggle-switch, .settings-toggle) input:checked + :is(.toggle-slider, .settings-slider) {
+  background: var(--m-action) !important;
+}
+#phone-screen :is(.toggle-switch, .settings-toggle) input:checked + :is(.toggle-slider, .settings-slider)::before {
+  transform: translateX(20px);
+}
+
+/* Unified Modals & Dialogs */
+body :is(.modal-overlay, .modal, .sms-manage-modal, #transfer-modal) {
+  background-color: rgba(10, 26, 52, .48) !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+body :is(.modal-content, .sms-manage-modal-content, .chat-options-content, .dialog-content, .custom-modal-content, .transfer-content) {
   box-sizing: border-box;
-  max-width: min(530px, 100% - 28px) !important;
-  max-height: calc(100dvh - 38px) !important;
+  max-width: min(500px, 100% - 28px) !important;
+  max-height: calc(100dvh - 36px) !important;
   overflow: auto;
   overscroll-behavior: contain;
   border-radius: 24px !important;
   border: 1px solid var(--m-line) !important;
   background: var(--m-paper) !important;
-  color: var(--m-ink);
-  box-shadow: 0 16px 65px #062e5238 !important;
+  color: var(--m-ink) !important;
+  box-shadow: var(--m-shadow-lg) !important;
 }
-body :is(.modal-title, .modal-header h3, .chat-option-title) {
+body :is(.modal-title, .modal-header h3, .chat-option-title, .transfer-header) {
   color: var(--m-ink) !important;
   font-family: var(--m-title);
+  font-weight: 740 !important;
 }
-body .modal > .modal-content { width: min(480px, 100% - 28px); }
+body .modal > .modal-content { width: min(476px, 100% - 28px); }
 body .modal-content .modal-header {
-  padding: 16px 18px;
-  border-bottom: 1px solid var(--m-line);
-  background: linear-gradient(120deg, var(--m-blue), var(--m-paper));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px !important;
+  border-bottom: 1px solid var(--m-line) !important;
+  background: linear-gradient(135deg, var(--m-blue), var(--m-paper) 78%) !important;
 }
 body .modal-header .modal-close {
-  width: 36px;
-  height: 36px;
-  border-radius: 13px;
-  background: var(--m-wash);
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 12px;
+  border: 1px solid var(--m-line);
+  background: var(--m-paper);
   color: var(--m-secondary);
+  font-size: 20px;
+  line-height: 1;
 }
-body .modal-content .modal-body { max-height: 60dvh; padding: 18px; }
+body .modal-header .modal-close:hover { background: var(--m-blue); color: var(--m-ink); }
+body .modal-content .modal-body {
+  max-height: 62dvh;
+  overflow-y: auto;
+  padding: 18px 20px !important;
+  color: var(--m-ink);
+}
 body .modal-content .modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
-  border-top: 1px solid var(--m-line);
-  padding: 14px 18px;
-  gap: 10px;
+  border-top: 1px solid var(--m-line) !important;
+  background: var(--m-wash);
+  padding: 14px 20px !important;
+  gap: 10px !important;
 }
-body .modal-button {
-  border: 0;
-  padding: 10px 17px;
-  border-radius: 14px;
-  font: 650 15px/1.5 var(--m-title);
+body .modal-button, body .transfer-actions button {
+  border: 0 !important;
+  min-height: 40px;
+  padding: 9px 18px !important;
+  border-radius: 13px !important;
+  font: 660 14px/1.4 var(--m-title) !important;
+  cursor: pointer;
 }
-body .modal-button.modal-primary { background: var(--m-action); color: white; }
-body .modal-button.modal-secondary { background: var(--m-blue); color: var(--m-primary); }
+body .modal-button.modal-primary, body #transfer-confirm-btn {
+  background: linear-gradient(180deg, var(--m-action-top), var(--m-action)) !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--m-action), transparent 74%);
+}
+body .modal-button.modal-secondary, body #transfer-cancel-btn {
+  background: var(--m-blue) !important;
+  color: var(--m-primary) !important;
+}
+body .transfer-content { padding: 22px !important; }
+body .transfer-header { font-size: 18px; margin-bottom: 16px; }
+body .transfer-input-group { margin-bottom: 14px; }
+body .transfer-input-group label { display: block; margin-bottom: 6px; font-weight: 650; font-size: 13.5px; color: var(--m-ink); }
+body .transfer-actions { display: flex; gap: 10px; margin-top: 18px; }
+body .transfer-actions button { flex: 1; }
+
+/* Unified Toast */
 body > .toast {
   top: auto !important;
-  bottom: calc(env(safe-area-inset-bottom) + 100px);
+  bottom: calc(env(safe-area-inset-bottom) + 92px);
   width: max-content;
-  max-width: min(80%, 480px);
+  max-width: min(84%, 460px);
   box-sizing: border-box;
   overflow-wrap: anywhere;
-  border-radius: 17px !important;
+  padding: 10px 18px !important;
+  border-radius: 14px !important;
   text-align: center;
-  background: #234561 !important;
+  font-size: 13.5px !important;
+  font-weight: 600;
+  background: #173a5c !important;
+  color: #ffffff !important;
+  box-shadow: 0 10px 28px rgba(8, 28, 56, .28) !important;
   pointer-events: none;
 }
-body > .toast.toast-error { background: #af3645 !important; }
+body > .toast.toast-error { background: #ba3346 !important; }
+body > .toast.toast-success { background: #147d5b !important; }
+
 @media (hover: hover) {
   #phone-screen :is(.app-header,.header,.sky-empty,.form-actions,.settings-section,.data-section) :is(button,[onclick]):hover {
-    filter: brightness(.96);
+    filter: brightness(.97);
   }
 }
 @media (max-width: 380px) {
