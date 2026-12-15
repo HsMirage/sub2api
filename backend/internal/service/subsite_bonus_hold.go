@@ -320,7 +320,7 @@ func (s *BalancePreauthorizationService) preauthorizeSubsiteBonus(
 	}
 	if outputWindow > 0 && outputUnitPrice > 0 {
 		core.outputHoldTracker = NewBillingOutputHoldTracker(
-			outputWindow,
+			streamingOutputHoldTopUpWindow(outputWindow),
 			outputWindow,
 			holdAmount,
 			outputUnitPrice,
