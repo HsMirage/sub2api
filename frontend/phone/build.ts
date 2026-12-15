@@ -62,7 +62,7 @@ function iconCSS(source: string) {
   for (const name of Array.from(names).sort()) {
     const key = glyphs[name] ?? lucide.aliases?.[name]?.parent ?? name
     const icon = lucide.icons[key]
-    if (!icon) throw new Error(`小手机缺少图标映射 fa-${name}`)
+    if (!icon) throw new Error(`幻境空间缺少图标映射 fa-${name}`)
     const mask = (body: string) => {
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${lucide.width} ${lucide.height}">${body}</svg>`
       return `url("data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}")`
@@ -88,7 +88,7 @@ async function renderPhone(): Promise<string> {
   // instability (STATUS_ACCESS_VIOLATION) inside sandboxed cross-process iframes on Chromium.
   const sanitizedThemes = read('themes.css').replace(/(?:-webkit-)?backdrop-filter\s*:[^;{}]+;?/gi, '')
   const css = await transform([styles, sky, sanitizedThemes, stickers, read('screen.css'), read('pages.css'), read('controls.css')].join('\n'), { loader: 'css', minify: true, charset: 'utf8' })
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>小手机 · 幻境 MirageAI</title><style>${css.code}</style></head><body>${html}<script id="application" type="text/plain">${app.code.replace(/<\/script/gi, '<\\/script')}</script><script>${bridge.outputFiles[0].text}</script></body></html>`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>幻境空间 · 幻境 MirageAI</title><style>${css.code}</style></head><body>${html}<script id="application" type="text/plain">${app.code.replace(/<\/script/gi, '<\\/script')}</script><script>${bridge.outputFiles[0].text}</script></body></html>`
 }
 
 export function phoneFrame(): Plugin {

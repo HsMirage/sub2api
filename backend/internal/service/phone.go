@@ -23,7 +23,7 @@ const (
 )
 
 var (
-	ErrPhoneInvalid  = infraerrors.BadRequest("PHONE_INVALID", "小手机请求格式不正确")
+	ErrPhoneInvalid  = infraerrors.BadRequest("PHONE_INVALID", "幻境空间请求格式不正确")
 	ErrPhoneConflict = infraerrors.Conflict("PHONE_CONFLICT", "其他设备已更新，重新同步后再试")
 	ErrPhoneQuota    = infraerrors.Conflict("PHONE_QUOTA", "云空间不足，请清理数据或升级容量。已有数据仍可读取。")
 	ErrPhoneKey      = infraerrors.Conflict("PHONE_KEY_UNAVAILABLE", "分组密钥不可用，请在密钥管理中检查后重新选择分组")
@@ -43,6 +43,7 @@ func PhonePlans() []PhonePlan {
 
 type PhoneState struct {
 	PhoneImageState
+	PhoneVideoState
 	Written     map[string]int64 `json:"written,omitempty"`
 	Revision    int64            `json:"revision"`
 	UsedBytes   int64            `json:"used_bytes"`
@@ -101,8 +102,10 @@ type PhoneRepository interface {
 	Purchase(ctx context.Context, userID int64, order PhonePurchase) (*float64, error)
 	Binding(ctx context.Context, userID, groupID int64) (PhoneBinding, error)
 	Bind(ctx context.Context, userID, groupID int64, binding PhoneBinding, previousID int64, image bool) error
+	BindVideo(ctx context.Context, userID, groupID int64, binding PhoneBinding, previousID int64) error
 	Model(ctx context.Context, userID, groupID int64, model string, temperature float64) error
 	ImageSettings(ctx context.Context, uid int64, settings PhoneImageSettings) error
+	VideoSettings(ctx context.Context, uid int64, settings PhoneVideoSettings) error
 	SubmitImage(ctx context.Context, uid int64, request PhoneImageRequest) error
 }
 
@@ -202,13 +205,36 @@ func (s *PhoneService) ChatModelAllowed(model string) bool {
 		!isChatCompletionsImageModel(model) && !s.extraImageModel(model)
 }
 
+type phoneBindTarget int
+
+const (
+	phoneBindChat phoneBindTarget = iota
+	phoneBindImage
+	phoneBindVideo
+)
+
 // SelectGroup reuses a per-user, per-group key across devices. Only newly
 // created keys require the normal creation challenge. No key reaches the UI.
 func (s *PhoneService) SelectGroup(ctx context.Context, uid, gid int64, verify func() error) error {
-	return s.selectGroup(ctx, uid, gid, verify, false)
+	return s.selectGroupTarget(ctx, uid, gid, verify, phoneBindChat)
 }
 
 func (s *PhoneService) selectGroup(ctx context.Context, uid, gid int64, verify func() error, image bool) error {
+	target := phoneBindChat
+	if image {
+		target = phoneBindImage
+	}
+	return s.selectGroupTarget(ctx, uid, gid, verify, target)
+}
+
+func (s *PhoneService) bindGroupTarget(ctx context.Context, uid, gid int64, binding PhoneBinding, previous int64, target phoneBindTarget) error {
+	if target == phoneBindVideo {
+		return s.repo.BindVideo(ctx, uid, gid, binding, previous)
+	}
+	return s.repo.Bind(ctx, uid, gid, binding, previous, target == phoneBindImage)
+}
+
+func (s *PhoneService) selectGroupTarget(ctx context.Context, uid, gid int64, verify func() error, target phoneBindTarget) error {
 	if gid <= 0 {
 		return ErrPhoneInvalid
 	}
@@ -219,8 +245,11 @@ func (s *PhoneService) selectGroup(ctx context.Context, uid, gid int64, verify f
 	allowed := false
 	for _, g := range groups {
 		if g.ID == gid {
-			if image && !phoneImageGroup(&g) {
+			if target == phoneBindImage && !phoneImageGroup(&g) {
 				return ErrPhoneImageModel
+			}
+			if target == phoneBindVideo && !phoneVideoGroup(&g) {
+				return ErrPhoneVideoModel
 			}
 			allowed = true
 			break
@@ -247,20 +276,20 @@ func (s *PhoneService) selectGroup(ctx context.Context, uid, gid int64, verify f
 				return infraerrors.Conflict("PHONE_KEY_CHANGED", "原密钥已变更并保留，请在密钥管理中确认分组，或删除不再需要的密钥后重选分组")
 			}
 			if !key.IsExpired() && key.Status != StatusAPIKeyExpired {
-				return s.repo.Bind(ctx, uid, gid, binding, previous, image)
+				return s.bindGroupTarget(ctx, uid, gid, binding, previous, target)
 			}
 		}
 	}
 	if err := verify(); err != nil {
 		return err
 	}
-	key, err := s.keys.Create(ctx, uid, CreateAPIKeyRequest{Name: fmt.Sprintf("小手机 · %d", gid), GroupID: &gid})
+	key, err := s.keys.Create(ctx, uid, CreateAPIKeyRequest{Name: fmt.Sprintf("幻境空间 · %d", gid), GroupID: &gid})
 	if err != nil {
 		return err
 	}
 	sealed, err := s.seal.Encrypt(key.Key)
 	if err == nil {
-		err = s.repo.Bind(ctx, uid, gid, PhoneBinding{KeyID: key.ID, Sealed: sealed}, previous, image)
+		err = s.bindGroupTarget(ctx, uid, gid, PhoneBinding{KeyID: key.ID, Sealed: sealed}, previous, target)
 	}
 	if err != nil {
 		// Another device may have won the race. Never delete a row that was
@@ -273,7 +302,7 @@ func (s *PhoneService) selectGroup(ctx context.Context, uid, gid int64, verify f
 				return errors.Join(err, delErr)
 			}
 			if errors.Is(err, ErrPhoneConflict) && current.KeyID != 0 {
-				return s.repo.Bind(cleanup, uid, gid, current, current.KeyID, image)
+				return s.bindGroupTarget(cleanup, uid, gid, current, current.KeyID, target)
 			}
 		}
 		return err

@@ -91,7 +91,7 @@ export default {
     generateNewKey: 'Generate a new API key',
     batchImageAgent: 'Batch Image Assistant',
     batchImageAgentDesc: 'Copy instructions for an agent',
-    phone: 'Pocket Phone',
+    phone: 'Mirage Space',
     infiniteCanvas: 'Infinite Canvas',
     infiniteCanvasDesc: 'Draw, video, and chat inside the sidebar',
     viewUsage: 'View Usage',
@@ -1351,7 +1351,7 @@ export default {
     balanceAddedAdmin: 'Balance Added (Admin)',
     balanceDeductedAdmin: 'Balance Deducted (Admin)',
     balanceRevokedCrypto: 'Balance Deducted (On-chain deposit reversed)',
-    phoneStorage: 'Phone cloud storage',
+    phoneStorage: 'Mirage Space cloud storage',
     invoiceFeeDeducted: 'Invoice Service Fee Deducted',
     invoiceFeeRefunded: 'Invoice Service Fee Refunded',
     // A negative balance means a provisional credit was rolled back after the

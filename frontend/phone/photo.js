@@ -118,7 +118,7 @@ export function sanitizeAiReply(raw, { stripLegacyPhoto = true } = {}) {
   return text
 }
 
-export function preparePhotoTurn(chatID, messageID, text, config, submit, alertUser) {
+export function preparePhotoTurn(chatID, messageID, text, config, submit, alertUser, options = {}) {
   const message = typeof text === 'string' ? text.trim() : ''
   const requested = message.split(/[，。！？、,!?；;\n]/).some(part => {
     const clause = part.trim()
@@ -309,10 +309,17 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
         return
       }
       try {
-        await submit(chatID, {
+        const requestBody = {
           request_id: photoReceipt(chatID, messageID), group_id: config.image_group_id,
           model: config.image_model, prompt, trigger,
-        })
+        }
+        const refs = typeof options?.getReferenceImages === 'function'
+          ? options.getReferenceImages(chatID, prompt)
+          : null
+        if (Array.isArray(refs) && refs.length > 0) {
+          requestBody.reference_images = refs
+        }
+        await submit(chatID, requestBody)
       } catch (err) {
         alertUser(err?.message || '图片没有生成成功，文字消息已保留。')
       }

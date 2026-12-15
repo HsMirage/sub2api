@@ -18,11 +18,11 @@
             <path d="M26 3.5l1.2 3.3 3.3 1.1-3.3 1.2-1.2 3.4-1.1-3.4-3.4-1.2 3.4-1.1Z" fill="#a3ebff" />
           </svg>
           <span class="brand-name">幻境 <b>MirageAI</b></span>
-          <small class="brand-pill">小手机</small>
+          <small class="brand-pill">幻境空间</small>
         </button>
       </div>
 
-      <nav class="phone-navigation" aria-label="小手机导航">
+      <nav class="phone-navigation" aria-label="幻境空间导航">
         <button
           v-for="item in tabs"
           :key="item.id"
@@ -55,7 +55,7 @@
           :class="{ unconfigured: !state?.model }"
           aria-label="API 设置"
           :title="state?.model ? `当前模型：${state.model}` : 'API 设置'"
-          @click="panel = 'api'"
+          @click="openSettings('chat')"
         >
           <i class="mirage-sticker gear" aria-hidden="true" />
           <span>{{ state?.model || 'API 设置' }}</span>
@@ -176,7 +176,7 @@
           <section v-if="tab === 'inbox'" class="sky">
             <div class="sky-text">
               <div class="sky-eyebrow"><span />幻境 MirageAI</div>
-              <h1>小手机</h1>
+              <h1>幻境空间</h1>
               <div class="sky-date">{{ dateText }}<i />{{ timeText }}</div>
             </div>
             <div class="sky-actions">
@@ -186,7 +186,7 @@
               <button type="button" class="sky-cta glass" @click="navigate('group')">
                 <UIcon name="i-lucide-users" />发起群聊
               </button>
-              <button type="button" class="sky-cta glass model" @click="panel = 'api'">
+              <button type="button" class="sky-cta glass model" @click="openSettings('chat')">
                 <UIcon name="i-lucide-sparkles" />{{ state?.model || '选择聊天模型' }}
               </button>
             </div>
@@ -349,7 +349,7 @@
                   <span class="tag">{{ used }} / {{ state?.plan_gb }} GB</span>
                 </div>
               </div>
-              <button type="button" class="profile-action" @click="panel = 'api'">
+              <button type="button" class="profile-action" @click="openSettings('chat')">
                 <UIcon name="i-lucide-sliders-horizontal" />配置模型
               </button>
             </div>
@@ -358,9 +358,9 @@
               <div class="mine-group">
                 <h3>模型与云端</h3>
                 <div class="mine-card">
-                  <button type="button" @click="panel = 'api'">
+                  <button type="button" @click="openSettings('chat')">
                     <i class="mirage-sticker gear" aria-hidden="true" />
-                    <span class="mine-label"><b>API 设置</b><small>分组、对话模型与角色发图</small></span>
+                    <span class="mine-label"><b>API 设置</b><small>分组、对话模型、发图与剧情视频</small></span>
                     <em class="mine-val">{{ state?.model || '未设置' }}</em>
                     <UIcon name="i-lucide-chevron-right" />
                   </button>
@@ -400,7 +400,7 @@
 
         <iframe
           ref="frame"
-          title="幻境小手机应用"
+          title="幻境空间应用"
           class="application"
           :class="{ 'application-open': screen !== 'home' }"
           src="/phone.html"
@@ -413,10 +413,11 @@
 
     <PhoneSettings
       v-if="state && panel"
-      :key="panel"
+      :key="`${panel}-${settingsTab}`"
       :api="api"
       :state="state"
       :panel="panel"
+      :initial-tab="settingsTab"
       @updated="update"
       @close="panel = null"
       @purchased="retry"
@@ -432,7 +433,7 @@ import { phoneAPI, type PhoneState } from '@/api/phone'
 import { PhoneCloud, type CloudStatus, type Row } from './cloud'
 import { companions, portrait } from './characters'
 import { phoneUUID } from './uuid'
-import PhoneSettings from './PhoneSettings.vue'
+import PhoneSettings, { type SettingsTab } from './PhoneSettings.vue'
 import '../../phone/stickers.css'
 
 const props = defineProps<{ userId: number }>()
@@ -490,7 +491,7 @@ const personal = [
   { id: 'appearance-screen', label: '外观与主题', hint: '晴空蓝、蜜桃粉、深夜蓝与装扮', icon: 'paint', type: 'screen' },
   { id: 'display-screen', label: '字体与字号', hint: '调节全局阅读字号与字距', icon: 'book', type: 'screen' },
   { id: 'sound-settings-screen', label: '提示音设置', hint: '自定义消息与来电本地音效', icon: 'letter', type: 'screen' },
-  { id: 'settings-screen', label: '更多设置', hint: '全部小手机偏好入口', icon: 'compass', type: 'screen' },
+  { id: 'settings-screen', label: '更多设置', hint: '全部幻境空间偏好入口', icon: 'compass', type: 'screen' },
 ]
 
 interface Conversation {
@@ -517,6 +518,11 @@ const results = computed(() => inbox.value.filter(item => {
 
 const frame = ref<HTMLIFrameElement>()
 const panel = ref<'api' | 'storage' | null>(null)
+const settingsTab = ref<SettingsTab>('chat')
+function openSettings(tabName: SettingsTab = 'chat') {
+  settingsTab.value = tabName
+  panel.value = 'api'
+}
 const tab = ref('inbox')
 const screen = ref('home')
 const active = ref('')
@@ -583,12 +589,16 @@ let startup: ReturnType<typeof setTimeout>
 let latest = 0
 let waiting: { id: string; finish: (error?: string) => void } | undefined
 
-function post(type: string, payload?: unknown) { port?.postMessage({ type, payload }) }
+function post(type: string, payload?: unknown, transfer?: ArrayBuffer[]) {
+  if (transfer?.length) port?.postMessage({ type, payload }, transfer)
+  else port?.postMessage({ type, payload })
+}
 function phoneConfig(next: PhoneState) {
   return {
     group_id: next.group_id, model: next.model, temperature: next.temperature,
     image_group_id: next.image_group_id, image_model: next.image_model, image_mode: next.image_mode,
     image_daily_limit: next.image_daily_limit, image_used_today: next.image_used_today,
+    video_group_id: next.video_group_id || 0, video_model: next.video_model || '',
   }
 }
 function update(next: PhoneState) {
@@ -617,7 +627,7 @@ async function restore(rows: Row[]) {
 
 async function connect() {
   if (!frame.value?.contentWindow || controller.signal.aborted) return
-  if (port) { ready.value = false; failure.value = '小手机页面已重新载入，请重新连接。'; return }
+  if (port) { ready.value = false; failure.value = '幻境空间页面已重新载入，请重新连接。'; return }
   const channel = new MessageChannel()
   port = channel.port1
   port.onmessage = async ({ data: { type, payload } }) => {
@@ -636,7 +646,7 @@ async function connect() {
     else if (type === 'ready') { ready.value = true; failure.value = ''; clearTimeout(startup) }
     else if (type === 'error') failure.value = String(payload)
     else if (type === 'changes' && Array.isArray(payload)) cloud.enqueue(payload)
-    else if (type === 'settings') panel.value = 'api'
+    else if (type === 'settings') openSettings(payload?.tab === 'image' || payload?.tab === 'video' ? payload.tab : 'chat')
     else if (type === 'storage') panel.value = 'storage'
     else if (type === 'reload') void reload()
     else if (type === 'active') active.value = payload
@@ -671,6 +681,42 @@ async function connect() {
         // A submitted generation counts even if the upstream model could not finish.
         void checkUpdates(true)
       }
+    } else if (type === 'video-models' && ready.value) {
+      try {
+        const models = await api.videoModels()
+        post('answer', { id: payload.id, data: { models } })
+      } catch (err) {
+        post('answer', { id: payload.id, error: (err as { message?: string }).message || '无法拉取视频模型，请检查视频分组设置。' })
+      }
+    } else if (type === 'video-create' && ready.value) {
+      try {
+        await cloud.flush()
+        if (needsAttention.value || !state.value) throw new Error('请先完成云端同步')
+        const current = state.value
+        if (!current.video_group_id || payload.group_id !== current.video_group_id) {
+          throw new Error('请先在 API 设置的“剧情视频”中选择视频分组和模型。')
+        }
+        const data = await api.createVideo(payload)
+        post('answer', { id: payload.id, data })
+      } catch (err) {
+        const reason = (err as { reason?: string }).reason
+        if (reason === 'PHONE_KEY_UNAVAILABLE' || reason === 'PHONE_VIDEO_MODEL' || reason === 'PHONE_CONFLICT') openSettings('video')
+        post('answer', { id: payload.id, error: (err as { message?: string }).message || '视频生成任务提交失败，请稍后重试。' })
+      }
+    } else if (type === 'video-status' && ready.value) {
+      try {
+        const data = await api.videoStatus(payload.task_id)
+        post('answer', { id: payload.id, data })
+      } catch (err) {
+        post('answer', { id: payload.id, error: (err as { message?: string }).message || '查询视频进度失败，请稍后重试。' })
+      }
+    } else if (type === 'video-content' && ready.value) {
+      try {
+        const { buffer, type: mimeType } = await api.videoContent(payload.task_id)
+        post('answer', { id: payload.id, data: { buffer, type: mimeType } }, [buffer])
+      } catch (err) {
+        post('answer', { id: payload.id, error: (err as { message?: string }).message || '加载生成的视频失败，请稍后重试。' })
+      }
     } else if (type === 'chat' && ready.value) {
       try {
         await cloud.flush()
@@ -679,7 +725,7 @@ async function connect() {
         post('answer', { id: payload.id, data })
       } catch (err) {
         const reason = (err as { reason?: string }).reason
-        if (reason === 'PHONE_KEY_UNAVAILABLE' || reason === 'PHONE_CONFLICT') panel.value = 'api'
+        if (reason === 'PHONE_KEY_UNAVAILABLE' || reason === 'PHONE_CONFLICT') openSettings('chat')
         post('answer', { id: payload.id, error: (err as { message?: string }).message || '暂时无法回复，请稍后重试' })
       }
     }
@@ -704,7 +750,7 @@ async function retry() { await cloud.retry() }
 function currentAccount() { return !controller.signal.aborted && props.userId === auth.user?.id }
 function flushFrame() {
   return new Promise<void>((resolve, reject) => {
-    if (!ready.value || !currentAccount()) return reject(new Error('小手机尚未连接'))
+    if (!ready.value || !currentAccount()) return reject(new Error('幻境空间尚未连接'))
     const id = phoneUUID()
     function finish(error?: string) {
       clearTimeout(timeout)
@@ -782,7 +828,7 @@ function online() { if (status.value === 'pending') void retry() }
 function flush() { void cloud.flush() }
 
 onMounted(() => {
-  startup = setTimeout(() => { if (!ready.value) failure.value = '小手机连接超时，请重试。' }, 60000)
+  startup = setTimeout(() => { if (!ready.value) failure.value = '幻境空间连接超时，请重试。' }, 60000)
   timer = setInterval(checkUpdates, 30000)
   window.addEventListener('online', online)
   window.addEventListener('pagehide', flush)
@@ -795,7 +841,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', flush)
   document.removeEventListener('visibilitychange', whenVisible)
   controller.abort()
-  waiting?.finish('已退出小手机')
+  waiting?.finish('已退出幻境空间')
   restored?.()
   port?.close()
   void cloud.close()

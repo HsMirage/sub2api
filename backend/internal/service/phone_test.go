@@ -1,7 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 	"time"
@@ -117,4 +121,57 @@ func TestPhonePurchaseCacheFillOrder(t *testing.T) {
 		require.Zero(t, cache.deductCalls)
 		require.Zero(t, cache.adjustCalls)
 	}
+}
+
+func TestPhoneVideoCapabilitiesAndValidation(t *testing.T) {
+	s := &PhoneService{}
+	grok := &Group{Platform: PlatformGrok, AllowImageGeneration: true}
+	require.Equal(t, PhoneVideoProtocolGrok, s.VideoProtocol(grok, "grok-imagine-video-1.5"))
+	require.Empty(t, s.VideoProtocol(grok, "grok-4"))
+	grok.AllowImageGeneration = false
+	require.Empty(t, s.VideoProtocol(grok, "grok-imagine-video-1.5"))
+
+	openai := &Group{Platform: PlatformOpenAI}
+	require.Equal(t, PhoneVideoProtocolSeedance, s.VideoProtocol(openai, "doubao-seedance-1-5-pro"))
+	require.Empty(t, s.VideoProtocol(openai, "gpt-5"))
+
+	minimax := &Group{Platform: PlatformMiniMax}
+	require.Equal(t, PhoneVideoProtocolOpenAIVideos, s.VideoProtocol(minimax, "minimax-h3"))
+	require.Equal(t, PhoneVideoProtocolOpenAIVideos, s.VideoProtocol(minimax, "hailuo-02"))
+
+	composite := &Group{Platform: PlatformComposite}
+	require.Equal(t, PhoneVideoProtocolGrok, s.VideoProtocol(composite, "grok-imagine-video"))
+	require.Equal(t, PhoneVideoProtocolSeedance, s.VideoProtocol(composite, "seedance-2.0"))
+	require.Equal(t, PhoneVideoProtocolOpenAIVideos, s.VideoProtocol(composite, "h3-video"))
+
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))))
+	validRef := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+
+	req := PhoneVideoRequest{
+		GroupID:         1,
+		Model:           "grok-imagine-video-1.5",
+		Prompt:          "0-3秒：微风拂过，3-8秒：微笑特写",
+		Resolution:      "720p",
+		Duration:        8,
+		AspectRatio:     "16:9",
+		ReferenceImages: []string{validRef},
+	}
+	require.NoError(t, req.Validate())
+
+	badRef := req
+	badRef.ReferenceImages = []string{"https://example.invalid/ssrf.png"}
+	require.ErrorIs(t, badRef.Validate(), ErrPhoneInvalid)
+
+	tooManyRefs := req
+	tooManyRefs.ReferenceImages = []string{validRef, validRef, validRef, validRef}
+	require.ErrorIs(t, tooManyRefs.Validate(), ErrPhoneInvalid)
+
+	badRes := req
+	badRes.Resolution = "4k"
+	require.ErrorIs(t, badRes.Validate(), ErrPhoneInvalid)
+
+	badDur := req
+	badDur.Duration = 0
+	require.ErrorIs(t, badDur.Validate(), ErrPhoneInvalid)
 }

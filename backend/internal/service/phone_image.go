@@ -35,11 +35,12 @@ type PhoneImageSettings struct {
 }
 
 type PhoneImageRequest struct {
-	GroupID   int64  `json:"group_id"`
-	Model     string `json:"model"`
-	Prompt    string `json:"prompt"`
-	RequestID string `json:"request_id"`
-	Trigger   string `json:"trigger"`
+	GroupID         int64    `json:"group_id"`
+	Model           string   `json:"model"`
+	Prompt          string   `json:"prompt"`
+	RequestID       string   `json:"request_id"`
+	Trigger         string   `json:"trigger"`
+	ReferenceImages []string `json:"reference_images,omitempty"`
 }
 
 func phoneImageGroup(group *Group) bool {
@@ -113,7 +114,7 @@ func (r PhoneImageRequest) Validate() error {
 		(r.Trigger != "request" && r.Trigger != "auto") {
 		return ErrPhoneInvalid
 	}
-	return nil
+	return ValidatePhoneReferenceImages(r.ReferenceImages, phoneMaxReferenceImages)
 }
 
 // Recheck under the account lock so a concurrent change of group, model or

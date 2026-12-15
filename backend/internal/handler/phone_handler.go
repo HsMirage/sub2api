@@ -33,7 +33,7 @@ func PhoneSession(c *gin.Context) {
 		c.GetHeader("Sec-Fetch-Site") == "cross-site" ||
 		c.GetHeader("X-Phone-Owner") != strconv.FormatInt(subject.UserID, 10) {
 		c.Abort()
-		response.Forbidden(c, "请使用当前登录账号重新打开小手机")
+		response.Forbidden(c, "请使用当前登录账号重新打开幻境空间")
 		return
 	}
 	c.Header("Cache-Control", "private, no-store")

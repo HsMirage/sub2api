@@ -1,4 +1,4 @@
-/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, phoneRandomUUID, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos, sanitizeMirageReply, stripMirageThinking */
+/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, phoneRandomUUID, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos, sanitizeMirageReply, stripMirageThinking, fetchMirageVideoModels, createMirageVideoTask, pollMirageVideoTask, downloadMirageVideoBlob */
 let dataLoadedPromise, resolveDataLoaded, rejectDataLoad;
 function initializeDataLoadPromise() {
   dataLoadedPromise = new Promise((resolve, reject) => {
@@ -573,7 +573,7 @@ document.addEventListener("mirage-ready", async function () {
   try {
     initializeWindowId(), void 0;
     const _0x31419d = await checkDatabaseHealth();
-    if (!_0x31419d) throw new Error("无法读取个人数据，请重新打开小手机");
+    if (!_0x31419d) throw new Error("无法读取个人数据，请重新打开幻境空间");
     await Promise.all([loadCharacterGroups(), loadCharacters(), loadChatMessages(), loadMemoryConfig(), loadChatSettings(), loadApiSettings(), loadCustomEmojis(), loadEmojiLibraries(), loadGlobalWorldbookSettings(), initGlobalMemoryDB(), migrateFootprintsFromLocalStorage(), cleanupFootprintsCache(), DeviceSpeech.init()]), cleanupBlockedSystemMessages(), void 0;
     const _0x2ab5e6 = await autoFixCorruptedMessages();
     _0x2ab5e6 > 0 && void 0;
@@ -6517,6 +6517,7 @@ window.debugMomentsSystem = debugMomentsSystem;
 
 async function loadApiSettings() {
   apiSettings = phoneConfiguration();
+  if (typeof refreshOfflineVideoModelsIfOpen === "function") void refreshOfflineVideoModelsIfOpen();
 }
 
 function renderMessageList() {
@@ -7769,11 +7770,12 @@ function showCharacterForm(_0x504772 = null) {
   currentEditingCharacterId = _0x504772, document.getElementById("character-form-title").textContent = _0x504772 ? "编辑角色" : "新建角色", document.getElementById("character-name").value = "", document.getElementById("character-bio").value = "", document.getElementById("avatar-upload").value = "", renderGreetingsList([]), document.getElementById("character-voice-id").value = "", document.getElementById("character-voice-speed").value = "1.0", document.getElementById("character-voice-speed-value").textContent = "1.0", document.getElementById("character-language-boost").value = "";
   const _0x519620 = document.getElementById("avatar-preview"),
     _0x2ff3da = document.getElementById("avatar-preview-text");
-  _0x519620.classList.remove("has-image"), _0x519620.style.removeProperty("background"), _0x519620.style.removeProperty("background-size"), _0x519620.style.removeProperty("background-position"), _0x519620.style.removeProperty("background-repeat"), _0x2ff3da.style.display = "block", _0x2ff3da.textContent = "A", window.selectedAvatarData = null;
+  _0x519620.classList.remove("has-image"), _0x519620.style.removeProperty("background"), _0x519620.style.removeProperty("background-size"), _0x519620.style.removeProperty("background-position"), _0x519620.style.removeProperty("background-repeat"), _0x2ff3da.style.display = "block", _0x2ff3da.textContent = "A", window.selectedAvatarData = null, window.selectedCharacterDesignImages = [];
   if (_0x504772) {
     const _0x5078ad = characters.find(_0x123585 => _0x123585.id === _0x504772);
     if (_0x5078ad) {
       document.getElementById("character-name").value = _0x5078ad.name, document.getElementById("character-bio").value = _0x5078ad.bio;
+      window.selectedCharacterDesignImages = cloneDesignImages(_0x5078ad.designImages);
       _0x5078ad.greetings && Array.isArray(_0x5078ad.greetings) ? renderGreetingsList(_0x5078ad.greetings) : renderGreetingsList([]);
       document.getElementById("character-voice-id").value = _0x5078ad.voiceId || "";
       const _0x5e64d1 = _0x5078ad.voiceSpeed || 1;
@@ -7794,8 +7796,8 @@ function showCharacterForm(_0x504772 = null) {
     if (_0x53f1ce) _0x53f1ce.style.display = "flex";
     if (_0x52e3ea) _0x52e3ea.style.display = "none";
   }
-  showApp("character-form-screen"), setTimeout(() => {
-    initializeAvatarUpload();
+  showApp("character-form-screen"), renderDesignImagesGrid("character"), setTimeout(() => {
+    initializeAvatarUpload(), initializeDesignImageUploads();
   }, 100);
 }
 async function saveCharacter(_0x4fbab1 = null) {
@@ -7827,6 +7829,7 @@ async function saveCharacter(_0x4fbab1 = null) {
           "voiceSpeed": _0x1a7643,
           "languageBoost": _0x24f9ff,
           "avatarUrl": _0x593af8 || characters[_0x164128].avatarUrl || "",
+          "designImages": cloneDesignImages(window.selectedCharacterDesignImages),
           "color": characters[_0x164128].color || getRandomColor()
         }, _0x593af8 && _0x593af8 !== _0x5474b8 && updateCharacterAvatarInGroups(_0x4fbab1, _0x593af8), _0x207951 && _0x207951 !== _0x17fe8a && (await updateCharacterNameInGroups(_0x4fbab1, _0x207951)), await saveCharacters(), renderContactList(), renderMessageList(), currentChatCharacter && currentChatCharacter.id === _0x4fbab1 && renderChatMessages(currentChatCharacter.id), showToast("角色 \"" + _0x207951 + "\" 已更新！", "success"), hideCharacterForm();
       }
@@ -7840,6 +7843,7 @@ async function saveCharacter(_0x4fbab1 = null) {
         "voiceSpeed": _0x1a7643,
         "languageBoost": _0x24f9ff,
         "avatarUrl": _0x593af8 || "",
+        "designImages": cloneDesignImages(window.selectedCharacterDesignImages),
         "color": getRandomColor(),
         "groupId": "my_friends"
       };
@@ -7853,7 +7857,7 @@ function clearCharacterForm() {
   document.getElementById("character-name").value = "", document.getElementById("character-bio").value = "", document.getElementById("avatar-upload").value = "", renderGreetingsList([]);
   const _0x287f0e = document.getElementById("avatar-preview"),
     _0x395059 = document.getElementById("avatar-preview-text");
-  _0x287f0e.classList.remove("has-image"), _0x287f0e.style.removeProperty("background"), _0x287f0e.style.removeProperty("background-size"), _0x287f0e.style.removeProperty("background-position"), _0x287f0e.style.removeProperty("background-repeat"), _0x395059 && (_0x395059.style.display = "block", _0x395059.textContent = "A"), window.selectedAvatarData = null;
+  _0x287f0e.classList.remove("has-image"), _0x287f0e.style.removeProperty("background"), _0x287f0e.style.removeProperty("background-size"), _0x287f0e.style.removeProperty("background-position"), _0x287f0e.style.removeProperty("background-repeat"), _0x395059 && (_0x395059.style.display = "block", _0x395059.textContent = "A"), window.selectedAvatarData = null, window.selectedCharacterDesignImages = [], renderDesignImagesGrid("character");
 }
 async function showRegenerateModal() {
   return new Promise(_0x5a73d0 => {
@@ -13873,10 +13877,11 @@ function showPersonaForm(_0x505e4c = null) {
   editingPersona = _0x505e4c ? personas.find(_0x59345a => _0x59345a.id === _0x505e4c) : null, document.getElementById("persona-form-title").textContent = editingPersona ? "编辑面具" : "新建面具", document.getElementById("persona-name").value = editingPersona ? editingPersona.name : "", document.getElementById("persona-description").value = editingPersona ? editingPersona.description : "", document.getElementById("persona-voice-id").value = editingPersona ? editingPersona.voiceId || "" : "", document.getElementById("persona-voice-speed").value = editingPersona ? editingPersona.voiceSpeed || 1 : 1, document.getElementById("persona-voice-setting").value = editingPersona ? editingPersona.voiceSetting || "" : "", updatePersonaVoiceSpeedDisplay(editingPersona ? editingPersona.voiceSpeed || 1 : 1);
   const _0x1de4cf = document.getElementById("persona-avatar-preview"),
     _0x156cbc = document.getElementById("persona-avatar-preview-text");
-  _0x1de4cf.classList.remove("has-image"), _0x1de4cf.style.removeProperty("background"), _0x1de4cf.style.removeProperty("background-size"), _0x1de4cf.style.removeProperty("background-position"), _0x1de4cf.style.removeProperty("background-repeat"), editingPersona && editingPersona.avatarUrl ? (_0x1de4cf.classList.add("has-image"), _0x1de4cf.style.setProperty("background", "url(" + editingPersona.avatarUrl + ")", "important"), _0x1de4cf.style.setProperty("background-size", "cover", "important"), _0x1de4cf.style.setProperty("background-position", "center", "important"), _0x1de4cf.style.setProperty("background-repeat", "no-repeat", "important"), _0x156cbc.style.display = "none", window.selectedPersonaAvatarData = editingPersona.avatarUrl) : (_0x156cbc.style.display = "block", _0x156cbc.textContent = editingPersona ? editingPersona.name.charAt(0) : "我", window.selectedPersonaAvatarData = null), initializePersonaAvatarUpload(), showApp("persona-form-screen");
+  _0x1de4cf.classList.remove("has-image"), _0x1de4cf.style.removeProperty("background"), _0x1de4cf.style.removeProperty("background-size"), _0x1de4cf.style.removeProperty("background-position"), _0x1de4cf.style.removeProperty("background-repeat"), editingPersona && editingPersona.avatarUrl ? (_0x1de4cf.classList.add("has-image"), _0x1de4cf.style.setProperty("background", "url(" + editingPersona.avatarUrl + ")", "important"), _0x1de4cf.style.setProperty("background-size", "cover", "important"), _0x1de4cf.style.setProperty("background-position", "center", "important"), _0x1de4cf.style.setProperty("background-repeat", "no-repeat", "important"), _0x156cbc.style.display = "none", window.selectedPersonaAvatarData = editingPersona.avatarUrl) : (_0x156cbc.style.display = "block", _0x156cbc.textContent = editingPersona ? editingPersona.name.charAt(0) : "我", window.selectedPersonaAvatarData = null), window.selectedPersonaDesignImages = cloneDesignImages(editingPersona?.designImages), renderDesignImagesGrid("persona"), initializePersonaAvatarUpload(), initializeDesignImageUploads(), showApp("persona-form-screen");
 }
 function hidePersonaForm() {
   window.selectedPersonaAvatarData = null;
+  window.selectedPersonaDesignImages = [];
   editingPersona = null;
   if (window.resumeGroupBuilder?.()) return;
   showApp("chat-screen");
@@ -13902,6 +13907,7 @@ async function savePersona() {
         "name": _0x29ce2b,
         "description": _0x1f33da,
         "avatarUrl": _0xd0c341 || personas[_0x39b46b].avatarUrl || "",
+        "designImages": cloneDesignImages(window.selectedPersonaDesignImages),
         "voiceId": _0x477657 || null,
         "voiceSpeed": _0x3c2551 || 1,
         "voiceSetting": _0xc4e2e2 || null,
@@ -13914,6 +13920,7 @@ async function savePersona() {
       "name": _0x29ce2b,
       "description": _0x1f33da,
       "avatarUrl": _0xd0c341 || "",
+      "designImages": cloneDesignImages(window.selectedPersonaDesignImages),
       "voiceId": _0x477657 || null,
       "voiceSpeed": _0x3c2551 || 1,
       "voiceSetting": _0xc4e2e2 || null,
@@ -34819,7 +34826,7 @@ function displayInnerThoughtsError(_0x44d788) {
 async function restorePhoneBackup(data, characterId) {
   const scoped = characterId != null;
   if (scoped && data?.exportInfo?.characterId !== characterId) throw new Error("此备份属于其他角色，未修改任何记录。");
-  if (!scoped && data?.version !== "MirageAI-1") throw new Error("请选择小手机导出的备份文件。");
+  if (!scoped && data?.version !== "MirageAI-1") throw new Error("请选择幻境空间导出的备份文件。");
   const scopedNames = new Set(["chatMessages", "smsMessages", "chatSettings", "coreMemories", "episodicMemories", "memorySummaries",
     "crossAppTimeline", "companionSettings", "companionDailyStats", "companionRecords"]);
   const tables = db.tables.filter(table => Object.hasOwn(data, table.name) && (!scoped || scopedNames.has(table.name)));
@@ -34853,7 +34860,7 @@ function importDataFromFile() {
     if (!file) return;
     try {
       const backup = JSON.parse(await file.text());
-      if (backup?.version !== "MirageAI-1" || !Array.isArray(backup.chatMessages)) throw new Error("请选择小手机导出的备份文件。");
+      if (backup?.version !== "MirageAI-1" || !Array.isArray(backup.chatMessages)) throw new Error("请选择幻境空间导出的备份文件。");
       const count = backup.chatMessages.length;
       if (!confirm(`备份包含 ${count} 条聊天记录。导入将替换备份涉及的整类数据，并同步到你的其他设备。确定继续吗？`)) return;
       await restorePhoneBackup(backup);
@@ -34903,7 +34910,7 @@ function exitOfflineMode() {
 }
 function showOfflineExitModal() {
   const _0x16860d = document.createElement("div");
-  _0x16860d.className = "modal offline-exit-modal", _0x16860d.style.display = "flex", _0x16860d.style.zIndex = "10001", _0x16860d.innerHTML = "\n                <div class=\"modal-content\" style=\"max-width: 400px;\">\n                    <div class=\"modal-header\">\n                        <h3>退出线下模式</h3>\n                        <button class=\"modal-close\" onclick=\"this.closest('.modal').remove()\">\n                            <i class=\"fas fa-times\"></i>\n                        </button>\n                    </div>\n                    <div class=\"modal-body\">\n                        <p>请选择退出方式：</p>\n                        <div style=\"margin-top: 15px;\">\n                            <button class=\"btn btn-primary\" onclick=\"exitWithoutSummary()\">\n                                <i class=\"fas fa-check\"></i> 结束且不总结（推荐）\n                            </button>\n                            <button class=\"btn\" onclick=\"exitWithSummary()\" id=\"summary-btn\" style=\"background: #f8f9fa !important; color: #000000 !important; border: 1px solid #000000 !important; font-weight: bold !important;\">\n                                <i class=\"fas fa-book\"></i> 结束并总结\n                            </button>\n                        </div>\n                        <p style=\"font-size: 12px; color: #666; margin-top: 10px;\">\n                            • <strong>结束且不总结</strong>：结束剧情，对话记录保存到线下模式聊天记录中<br>\n                            • <strong>结束并总结</strong>：生成AI剧情摘要并保存到记忆系统和聊天记录中\n                        </p>\n                    </div>\n                </div>\n            ", document.body.appendChild(_0x16860d);
+  _0x16860d.className = "modal offline-exit-modal", _0x16860d.style.display = "flex", _0x16860d.style.zIndex = "10001", _0x16860d.innerHTML = "\n                <div class=\"modal-content\" style=\"max-width: 400px;\">\n                    <div class=\"modal-header\">\n                        <h3>退出线下模式</h3>\n                        <button class=\"modal-close\" onclick=\"this.closest('.modal').remove()\">\n                            <i class=\"fas fa-times\"></i>\n                        </button>\n                    </div>\n                    <div class=\"modal-body\">\n                        <p>请选择退出方式：</p>\n                        <div style=\"margin-top: 15px; display: flex; flex-direction: column; gap: 10px;\">\n                            <button class=\"btn btn-primary\" onclick=\"exitWithoutSummary()\">\n                                <i class=\"fas fa-check\"></i> 结束且不总结（推荐）\n                            </button>\n                            <button class=\"btn\" onclick=\"exitWithSummary()\" id=\"summary-btn\" style=\"background: #f8f9fa !important; color: #000000 !important; border: 1px solid #000000 !important; font-weight: bold !important;\">\n                                <i class=\"fas fa-book\"></i> 结束并总结\n                            </button>\n                            <button class=\"btn\" onclick=\"openOfflineVideoModalFromExit()\" id=\"offline-exit-video-btn\" style=\"background: #edf5fe !important; color: #1668cc !important; border: 1px solid #9dc5f6 !important; font-weight: bold !important;\">\n                                <i class=\"fas fa-film\"></i> 将这段剧情生成视频\n                            </button>\n                        </div>\n                        <p style=\"font-size: 12px; color: #666; margin-top: 10px;\">\n                            • <strong>结束且不总结</strong>：结束剧情，对话记录保存到线下模式聊天记录中<br>\n                            • <strong>结束并总结</strong>：生成AI剧情摘要并保存到记忆系统和聊天记录中<br>\n                            • <strong>生成视频</strong>：先由对话AI生成分镜提示词并将这段剧情生成视频\n                        </p>\n                    </div>\n                </div>\n            ", document.body.appendChild(_0x16860d);
 }
 async function exitWithSummary() {
   try {
@@ -37754,3 +37761,526 @@ window.favoriteMessage = favoriteMessage, window.openMyFavorites = openMyFavorit
 // 页面加载时调用
 
 window.phoneReady = () => dataLoadedPromise;
+
+// === Character & Persona Design Reference Images + Offline Story Video Generation ===
+const MIRAGE_DESIGN_IMAGE_URI = /^data:image\/(?:png|jpeg|webp);base64,/;
+const MIRAGE_DESIGN_LIMITS = { character: 6, persona: 4 };
+const MIRAGE_COUPLE_HINT = /(?:合影|合照|一起|两人|两个人|双人|我们|牵手|拥抱|同框|你和我|和我|陪我|面对面|互动|with me|together|couple)/i;
+
+window.selectedCharacterDesignImages = [];
+window.selectedPersonaDesignImages = [];
+let pendingDesignUploadLabel = "三视图";
+let offlineVideoPollToken = 0;
+let offlineVideoBlobUrl = null;
+
+function cloneDesignImages(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(item => item && typeof item.dataUrl === "string" && MIRAGE_DESIGN_IMAGE_URI.test(item.dataUrl))
+    .map(item => ({
+      id: typeof item.id === "string" && item.id ? item.id : phoneRandomUUID(),
+      label: item.label === "细节图" ? "细节图" : "三视图",
+      dataUrl: item.dataUrl,
+    }));
+}
+
+function designImagesState(target) {
+  return target === "persona" ? window.selectedPersonaDesignImages : window.selectedCharacterDesignImages;
+}
+
+function setDesignImagesState(target, next) {
+  if (target === "persona") window.selectedPersonaDesignImages = next;
+  else window.selectedCharacterDesignImages = next;
+}
+
+function triggerCharacterDesignUpload(label = "三视图") {
+  pendingDesignUploadLabel = label === "细节图" ? "细节图" : "三视图";
+  initializeDesignImageUploads();
+  const input = document.getElementById("character-design-upload");
+  if (input) input.click();
+}
+
+function triggerPersonaDesignUpload(label = "三视图") {
+  pendingDesignUploadLabel = label === "细节图" ? "细节图" : "三视图";
+  initializeDesignImageUploads();
+  const input = document.getElementById("persona-design-upload");
+  if (input) input.click();
+}
+
+function initializeDesignImageUploads() {
+  const charInput = document.getElementById("character-design-upload");
+  if (charInput && !charInput.dataset.bound) {
+    charInput.dataset.bound = "1";
+    charInput.addEventListener("change", event => {
+      void handleDesignImageFiles(event.target.files, "character", pendingDesignUploadLabel);
+      event.target.value = "";
+    });
+  }
+  const personaInput = document.getElementById("persona-design-upload");
+  if (personaInput && !personaInput.dataset.bound) {
+    personaInput.dataset.bound = "1";
+    personaInput.addEventListener("change", event => {
+      void handleDesignImageFiles(event.target.files, "persona", pendingDesignUploadLabel);
+      event.target.value = "";
+    });
+  }
+}
+
+async function handleDesignImageFiles(fileList, target, label) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const maxCount = MIRAGE_DESIGN_LIMITS[target] || 4;
+  const current = cloneDesignImages(designImagesState(target));
+  for (const file of files) {
+    if (current.length >= maxCount) {
+      showToast(`最多只能上传 ${maxCount} 张设计图`, "warning");
+      break;
+    }
+    if (!file.type || !file.type.startsWith("image/")) {
+      showToast("请选择有效的图片文件", "warning");
+      continue;
+    }
+    try {
+      const dataUrl = await compressImage(file, 1024, 0.85);
+      if (!MIRAGE_DESIGN_IMAGE_URI.test(dataUrl)) throw new Error("图片格式不支持");
+      current.push({
+        id: phoneRandomUUID(),
+        label: label === "细节图" ? "细节图" : "三视图",
+        dataUrl,
+      });
+    } catch (err) {
+      showToast(err?.message || "设计图处理失败，请重试", "error");
+    }
+  }
+  setDesignImagesState(target, current);
+  renderDesignImagesGrid(target);
+}
+
+function renderDesignImagesGrid(target) {
+  const container = document.getElementById(target === "persona" ? "persona-design-images-list" : "character-design-images-list");
+  if (!container) return;
+  const items = designImagesState(target);
+  container.replaceChildren();
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "mirage-design-card";
+    const img = document.createElement("img");
+    img.src = item.dataUrl;
+    img.alt = item.label;
+    const tag = document.createElement("button");
+    tag.type = "button";
+    tag.className = "mirage-design-tag";
+    tag.title = "点击切换标签";
+    tag.textContent = item.label;
+    tag.onclick = () => toggleDesignImageLabel(target, item.id);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "mirage-design-remove";
+    remove.setAttribute("aria-label", "删除设计图");
+    remove.textContent = "×";
+    remove.onclick = () => removeDesignImage(target, item.id);
+    card.append(img, tag, remove);
+    container.append(card);
+  }
+}
+
+function toggleDesignImageLabel(target, id) {
+  const next = designImagesState(target).map(item =>
+    item.id === id ? { ...item, label: item.label === "三视图" ? "细节图" : "三视图" } : item
+  );
+  setDesignImagesState(target, next);
+  renderDesignImagesGrid(target);
+}
+
+function removeDesignImage(target, id) {
+  const next = designImagesState(target).filter(item => item.id !== id);
+  setDesignImagesState(target, next);
+  renderDesignImagesGrid(target);
+}
+
+function sortDesignImagesForRef(list) {
+  return cloneDesignImages(list)
+    .sort((a, b) => (a.label === "三视图" ? 0 : 1) - (b.label === "三视图" ? 0 : 1))
+    .map(item => item.dataUrl);
+}
+
+function getActivePersonaForChat() {
+  const settings = typeof getCurrentChatSettings === "function" ? getCurrentChatSettings() : null;
+  const personaId = settings?.currentPersonaId || settings?.selectedIdentityId;
+  if (personaId && Array.isArray(personas)) {
+    const found = personas.find(p => p.id === personaId);
+    if (found) return found;
+  }
+  if (Array.isArray(personas)) {
+    return personas.find(p => p.isDefault) || personas[0] || null;
+  }
+  return null;
+}
+
+function getMirageReferenceImages(chatID, prompt = "") {
+  const character = Array.isArray(characters) ? characters.find(c => c.id === chatID) : null;
+  const charRefs = sortDesignImagesForRef(character?.designImages);
+  const persona = getActivePersonaForChat();
+  const personaRefs = sortDesignImagesForRef(persona?.designImages);
+  if (!charRefs.length && !personaRefs.length) return [];
+  if (!personaRefs.length) return charRefs.slice(0, 3);
+  if (!charRefs.length) return personaRefs.slice(0, 3);
+  if (MIRAGE_COUPLE_HINT.test(String(prompt || "")) || charRefs.length < 3) {
+    const picked = charRefs.slice(0, 2);
+    for (const url of personaRefs) {
+      if (picked.length >= 3) break;
+      picked.push(url);
+    }
+    return picked;
+  }
+  return charRefs.slice(0, 3);
+}
+
+function buildOfflineVideoTimelineTemplate(durationSeconds) {
+  const total = Math.max(4, Math.min(60, Math.round(Number(durationSeconds) || 8)));
+  const s1 = Math.max(1, Math.round(total * 0.35));
+  const s2 = Math.max(s1 + 1, Math.round(total * 0.72));
+  if (s2 >= total) {
+    return `0-${s1}秒：画面场景与人物初始状态，${s1}-${total}秒：镜头推进与动作收尾`;
+  }
+  return `0-${s1}秒：画面景别、场景氛围与人物初始状态，${s1}-${s2}秒：镜头推进、关键互动动作与情绪变化，${s2}-${total}秒：特写定格与氛围余韵`;
+}
+
+function collectOfflineMessagesForVideo() {
+  const scope = document.getElementById("offline-video-scope")?.value || "all";
+  const base = Array.isArray(offlineCurrentMessages) && offlineCurrentMessages.length > 0
+    ? offlineCurrentMessages
+    : Array.isArray(offlineMessages) ? offlineMessages : [];
+  if (scope === "6") return base.slice(-6);
+  if (scope === "12") return base.slice(-12);
+  return base.slice(-24);
+}
+
+function buildOfflineVideoStoryboardPrompt(messages, character, persona, durationSeconds, hasReferenceImages) {
+  const charName = character?.name || "角色";
+  const userName = persona?.name || "用户";
+  const lines = messages.map(msg => {
+    const speaker = msg.sender === "user" || msg.sender === "sent" ? userName : charName;
+    const text = safeExtractMessageContent(msg);
+    return `${speaker}：${text}`;
+  }).filter(Boolean).join("\n");
+  const template = buildOfflineVideoTimelineTemplate(durationSeconds);
+  const systemPrompt = [
+    "你是一名专业影视分镜导演，擅长把一段角色扮演线下剧情改写成适合 AI 视频生成模型的高质量时间轴视觉提示词。",
+    `请严格按照 ${durationSeconds} 秒总时长，输出一段连续的分镜描述，格式必须遵循类似“${template}”的时间分段模版（用“xx-xx秒：...”串联）。`,
+    "要求：",
+    "1. 只输出可直接喂给视频生成模型的纯画面提示词，不要输出思考标签、Markdown 代码块、解释文字或多余前后缀。",
+    "2. 明确描写人物外貌特征、衣着、表情神态、动作变化、环境光影、景别与运镜（如推镜、环绕、特写）。",
+    "3. 忠实还原线下剧情的核心情节和氛围，语言精炼具象，适合直接生视频。",
+    hasReferenceImages ? "4. 本次已附带角色/用户设计参考图，请保持人物外貌与服装设定一致。" : "",
+  ].filter(Boolean).join("\n");
+  const userPrompt = [
+    `角色：${charName}`,
+    character?.bio ? `角色设定：${String(character.bio).slice(0, 600)}` : "",
+    persona?.description ? `${userName}设定：${String(persona.description).slice(0, 400)}` : "",
+    `目标视频时长：${durationSeconds}秒`,
+    "",
+    "以下是这段线下剧情对话记录：",
+    lines.slice(-6000),
+    "",
+    `请输出 ${durationSeconds} 秒的分镜视频提示词（按“xx秒：xxx，xx秒：xxx”格式）：`,
+  ].filter(Boolean).join("\n");
+  return [
+    { role: "system", content: systemPrompt },
+    { role: "user", content: userPrompt },
+  ];
+}
+
+function setOfflineVideoStatus(message, tone = "info") {
+  const el = document.getElementById("offline-video-status");
+  if (!el) return;
+  if (!message) {
+    el.style.display = "none";
+    el.textContent = "";
+    el.className = "mirage-video-status";
+    return;
+  }
+  el.style.display = "flex";
+  el.className = `mirage-video-status${tone === "error" ? " error" : tone === "success" ? " success" : ""}`;
+  el.replaceChildren();
+  if (tone === "loading") {
+    const icon = document.createElement("i");
+    icon.className = "fas fa-spinner fa-spin";
+    el.append(icon);
+  }
+  const span = document.createElement("span");
+  span.textContent = message;
+  el.append(span);
+}
+
+function renderOfflineVideoRefsPreview() {
+  const wrap = document.getElementById("offline-video-refs-wrap");
+  const strip = document.getElementById("offline-video-refs-preview");
+  if (!wrap || !strip) return;
+  const refs = currentChatCharacter ? getMirageReferenceImages(currentChatCharacter.id, "两人一起互动") : [];
+  if (!refs.length) {
+    wrap.style.display = "none";
+    strip.replaceChildren();
+    return;
+  }
+  wrap.style.display = "flex";
+  strip.replaceChildren();
+  for (const src of refs) {
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "参考设计图";
+    strip.append(img);
+  }
+}
+
+async function refreshOfflineVideoModels(showFeedback = false) {
+  const select = document.getElementById("offline-video-model");
+  const btn = document.getElementById("offline-video-refresh-models-btn");
+  if (!select) return;
+  const cfg = phoneConfiguration();
+  if (!cfg.videoGroupId) {
+    select.replaceChildren();
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "请先点击右侧“配置分组”选择视频分组";
+    select.append(opt);
+    if (showFeedback) showToast("请先在 API 设置的“剧情视频”中选择视频分组", "warning");
+    return;
+  }
+  if (btn) btn.disabled = true;
+  const previous = select.value || cfg.videoModel || "";
+  try {
+    const list = await window.fetchMirageVideoModels();
+    select.replaceChildren();
+    if (!list.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "当前视频分组暂无可用视频模型";
+      select.append(opt);
+      if (showFeedback) showToast("当前视频分组暂无可用视频模型", "warning");
+      return;
+    }
+    for (const id of list) {
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = id;
+      select.append(opt);
+    }
+    select.value = list.includes(previous) ? previous : list[0];
+    if (showFeedback) showToast(`已拉取 ${list.length} 个视频模型`, "success");
+  } catch (err) {
+    if (showFeedback) showToast(err?.message || "拉取视频模型失败", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshOfflineVideoModelsIfOpen() {
+  const modal = document.getElementById("offline-video-modal");
+  if (modal && modal.style.display === "flex") {
+    await refreshOfflineVideoModels(false);
+  }
+}
+
+function openOfflineVideoModal() {
+  if (!currentChatCharacter) {
+    showToast("请先选择一个角色", "warning");
+    return;
+  }
+  const messages = collectOfflineMessagesForVideo();
+  if (!messages.length) {
+    showToast("当前还没有线下剧情对话，先聊几句再生成视频吧", "warning");
+    return;
+  }
+  const modal = document.getElementById("offline-video-modal");
+  if (!modal) return;
+  modal.style.display = "flex";
+  setOfflineVideoStatus("");
+  const resultBox = document.getElementById("offline-video-result");
+  if (resultBox) resultBox.style.display = "none";
+  renderOfflineVideoRefsPreview();
+  void refreshOfflineVideoModels(false);
+  const promptInput = document.getElementById("offline-video-prompt");
+  if (promptInput && !promptInput.value.trim() && phoneConfiguration().configured) {
+    void generateOfflineVideoPrompt();
+  }
+}
+
+function openOfflineVideoModalFromExit() {
+  const exitModal = document.querySelector(".offline-exit-modal");
+  if (exitModal) exitModal.remove();
+  openOfflineVideoModal();
+}
+
+function closeOfflineVideoModal() {
+  offlineVideoPollToken++;
+  const modal = document.getElementById("offline-video-modal");
+  if (modal) modal.style.display = "none";
+  const genBtn = document.getElementById("offline-video-generate-btn");
+  if (genBtn) genBtn.disabled = false;
+}
+
+async function generateOfflineVideoPrompt() {
+  const messages = collectOfflineMessagesForVideo();
+  if (!messages.length) {
+    showToast("当前没有可用于生成分镜的剧情记录", "warning");
+    return;
+  }
+  const cfg = phoneConfiguration();
+  if (!cfg.configured) {
+    showToast("请先在 API 设置中选择聊天分组和模型", "warning");
+    openMirageSettings("chat");
+    return;
+  }
+  const duration = Number(document.getElementById("offline-video-duration")?.value) || 8;
+  const useRefs = Boolean(document.getElementById("offline-video-use-refs")?.checked);
+  const refs = useRefs && currentChatCharacter ? getMirageReferenceImages(currentChatCharacter.id, "两人一起互动") : [];
+  const btn = document.getElementById("offline-video-prompt-btn");
+  const textarea = document.getElementById("offline-video-prompt");
+  if (btn) btn.disabled = true;
+  setOfflineVideoStatus("对话 AI 正在根据线下剧情编写时间轴分镜提示词…", "loading");
+  try {
+    const persona = getActivePersonaForChat();
+    const chatMessagesPayload = buildOfflineVideoStoryboardPrompt(messages, currentChatCharacter, persona, duration, refs.length > 0);
+    const resp = await requestPhoneCompletion(JSON.stringify({ messages: chatMessagesPayload }));
+    const data = await resp.json();
+    const raw = data?.choices?.[0]?.message?.content || "";
+    const cleaned = stripMirageThinking(String(raw)).replace(/^```(?:text|markdown)?\s*|\s*```$/gi, "").trim();
+    if (!cleaned) throw new Error("对话 AI 未返回有效分镜提示词，请重试");
+    if (textarea) textarea.value = cleaned;
+    setOfflineVideoStatus("分镜提示词已生成，你可以按需微调后点击“开始生成视频”。", "success");
+  } catch (err) {
+    setOfflineVideoStatus(err?.message || "分镜提示词生成失败，请重试", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function appendOfflineVideoCard(blobUrl, filename, metaText, promptText) {
+  const container = document.getElementById("offline-chat-messages");
+  if (!container) return;
+  const card = document.createElement("div");
+  card.className = "offline-video-card";
+  const head = document.createElement("div");
+  head.className = "offline-video-card-head";
+  const title = document.createElement("span");
+  title.textContent = `剧情视频 · ${metaText}`;
+  const dl = document.createElement("a");
+  dl.className = "mirage-video-download-btn";
+  dl.href = blobUrl;
+  dl.download = filename;
+  dl.textContent = "下载 MP4";
+  head.append(title, dl);
+  const video = document.createElement("video");
+  video.controls = true;
+  video.playsInline = true;
+  video.src = blobUrl;
+  const promptEl = document.createElement("div");
+  promptEl.className = "offline-video-card-prompt";
+  promptEl.textContent = promptText;
+  card.append(head, video, promptEl);
+  container.append(card);
+  if (typeof scrollOfflineMessagesToBottom === "function") scrollOfflineMessagesToBottom();
+}
+
+async function startOfflineVideoGeneration() {
+  const cfg = phoneConfiguration();
+  const model = document.getElementById("offline-video-model")?.value?.trim() || "";
+  const resolution = document.getElementById("offline-video-resolution")?.value || "720p";
+  const duration = Number(document.getElementById("offline-video-duration")?.value) || 8;
+  const aspectRatio = document.getElementById("offline-video-ratio")?.value || "16:9";
+  const prompt = document.getElementById("offline-video-prompt")?.value?.trim() || "";
+  const useRefs = Boolean(document.getElementById("offline-video-use-refs")?.checked);
+
+  if (!cfg.videoGroupId) {
+    showToast("请先在 API 设置的“剧情视频”中选择视频分组", "warning");
+    openMirageSettings("video");
+    return;
+  }
+  if (!model) {
+    showToast("请先选择或拉取可用的视频模型", "warning");
+    return;
+  }
+  if (!prompt) {
+    showToast("请先生成或填写视频分镜提示词", "warning");
+    return;
+  }
+
+  const refs = useRefs && currentChatCharacter ? getMirageReferenceImages(currentChatCharacter.id, prompt) : [];
+  const genBtn = document.getElementById("offline-video-generate-btn");
+  const resultBox = document.getElementById("offline-video-result");
+  const player = document.getElementById("offline-video-player");
+  const downloadLink = document.getElementById("offline-video-download");
+  const token = ++offlineVideoPollToken;
+  if (genBtn) genBtn.disabled = true;
+  if (resultBox) resultBox.style.display = "none";
+  setOfflineVideoStatus("正在提交视频生成任务…", "loading");
+
+  try {
+    const created = await window.createMirageVideoTask({
+      group_id: cfg.videoGroupId,
+      model,
+      prompt,
+      resolution,
+      duration,
+      aspect_ratio: aspectRatio,
+      ...(refs.length ? { reference_images: refs } : {}),
+    });
+    const taskID = created?.task_id;
+    if (!taskID) throw new Error("未获取到有效的视频任务编号");
+
+    const startedAt = Date.now();
+    const maxWaitMs = 10 * 60 * 1000;
+    while (token === offlineVideoPollToken) {
+      const elapsedSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+      setOfflineVideoStatus(`视频生成中（${model} · ${resolution} · ${duration}秒，已等待 ${elapsedSec} 秒）…`, "loading");
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      if (token !== offlineVideoPollToken) return;
+      const polled = await window.pollMirageVideoTask(taskID);
+      if (token !== offlineVideoPollToken) return;
+      if (polled?.status === "succeeded") {
+        setOfflineVideoStatus("视频生成完成，正在加载视频文件…", "loading");
+        const blob = await window.downloadMirageVideoBlob(taskID);
+        if (token !== offlineVideoPollToken) return;
+        const blobUrl = URL.createObjectURL(blob);
+        offlineVideoBlobUrl = blobUrl;
+        const filename = `${(currentChatCharacter?.name || "mirage").replace(/[\\/:*?"<>|]/g, "_")}_${resolution}_${duration}s.mp4`;
+        if (player) player.src = blobUrl;
+        if (downloadLink) {
+          downloadLink.href = blobUrl;
+          downloadLink.download = filename;
+        }
+        if (resultBox) resultBox.style.display = "flex";
+        setOfflineVideoStatus(`视频生成成功（${resolution} · ${duration}秒）！`, "success");
+        appendOfflineVideoCard(blobUrl, filename, `${resolution} · ${duration}秒`, prompt);
+        showToast("剧情视频生成成功！", "success");
+        return;
+      }
+      if (polled?.status === "failed") {
+        throw new Error(polled?.error || "视频生成未能完成，请调整提示词或重试");
+      }
+      if (Date.now() - startedAt > maxWaitMs) {
+        throw new Error("视频生成等待超时，请稍后重试");
+      }
+    }
+  } catch (err) {
+    if (token === offlineVideoPollToken) {
+      setOfflineVideoStatus(err?.message || "视频生成失败，请检查视频模型和账户余额", "error");
+    }
+  } finally {
+    if (token === offlineVideoPollToken && genBtn) genBtn.disabled = false;
+  }
+}
+
+Object.assign(window, {
+  triggerCharacterDesignUpload,
+  triggerPersonaDesignUpload,
+  getMirageReferenceImages,
+  openOfflineVideoModal,
+  openOfflineVideoModalFromExit,
+  closeOfflineVideoModal,
+  refreshOfflineVideoModels,
+  generateOfflineVideoPrompt,
+  startOfflineVideoGeneration,
+});
+
