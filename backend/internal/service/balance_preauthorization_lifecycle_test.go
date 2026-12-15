@@ -925,3 +925,101 @@ func TestBalancePreauthorizationLifecycleFixedAndDirectRequireWalletDebit(t *tes
 		require.Equal(t, []string{"repo_prepare"}, fixture.recorder.snapshot())
 	}
 }
+
+// TestObserveStreamingOutputLargeReservedWindowDoesNotDoubleHoldOnFirstByte
+// guards against the regression where NewBillingOutputHoldTracker received the
+// full initial outputWindow (e.g. 4096 or 393216) as its top-up step, causing
+// the very first emitted byte to demand a second full-window hold and abort
+// funded users with ErrBalanceWithholdingFailed.
+func TestObserveStreamingOutputLargeReservedWindowDoesNotDoubleHoldOnFirstByte(t *testing.T) {
+	fixture := newPreauthorizationFixture()
+	fixture.calculator.outputUnitPrice = 0.0000016 // $1.60/1M output tokens
+	existing := LiveBalanceResult{Outcome: LiveBalanceOutcomeApplied, State: LiveBalanceAttemptAuthorized}
+	fixture.wallet.existing = &existing
+	fixture.wallet.topUp = []LiveBalanceResult{{Outcome: LiveBalanceOutcomeApplied, State: LiveBalanceAttemptAuthorized}}
+
+	req := balancePreauthorizationTestRequest()
+	req.InitialOutputWindowTokens = 4096
+	guard, err := fixture.service.Preauthorize(context.Background(), req)
+	require.NoError(t, err)
+	require.NotNil(t, guard)
+	initialHold := guard.HoldAmount()
+	require.Equal(t, 4096, guard.ReservedOutputTokens())
+
+	// First byte and all bytes up to (4096 - 256 = 3840) are already covered by
+	// the initial hold with a full 256-token lookahead: zero wallet top-ups.
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 1))
+	require.Zero(t, fixture.wallet.topUpCalls, "first output byte must not trigger a top-up when 4096 tokens are already reserved")
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 3839))
+	require.Zero(t, fixture.wallet.topUpCalls, "observed 3840 + lead 256 == reserved 4096 must not trigger a top-up")
+	require.InDelta(t, initialHold, guard.HoldAmount(), 1e-9)
+
+	// One more byte (observed 3841 -> target 4097 > 4096) triggers a single
+	// 256-token top-up (NOT another 4096-token hold).
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 1))
+	require.Equal(t, 1, fixture.wallet.topUpCalls)
+	expectedStep := float64(DefaultBalancePreauthorizationOutputWindow) * fixture.calculator.outputUnitPrice
+	require.InDelta(t, initialHold+expectedStep, fixture.wallet.lastTopUpTarget, 1e-6)
+}
+
+func TestBalancePreauthorizationStreamHintCapsOversizedInitialOutputWindow(t *testing.T) {
+	streamFixture := newPreauthorizationFixture()
+	streamFixture.calculator.outputUnitPrice = 0.0000016
+	streamReq := balancePreauthorizationTestRequest()
+	streamReq.InitialOutputWindowTokens = 393216
+	streamGuard, err := streamFixture.service.Preauthorize(
+		WithBalancePreauthorizationStreamHint(context.Background(), true),
+		streamReq,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, streamGuard)
+	require.Equal(t, MaxStreamingBalancePreauthorizationOutputWindow, streamGuard.ReservedOutputTokens())
+
+	nonStreamFixture := newPreauthorizationFixture()
+	nonStreamFixture.calculator.outputUnitPrice = 0.0000016
+	nonStreamReq := balancePreauthorizationTestRequest()
+	nonStreamReq.InitialOutputWindowTokens = 393216
+	nonStreamGuard, err := nonStreamFixture.service.Preauthorize(
+		WithBalancePreauthorizationStreamHint(context.Background(), false),
+		nonStreamReq,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, nonStreamGuard)
+	require.Equal(t, 393216, nonStreamGuard.ReservedOutputTokens())
+}
+
+func TestRepriceForRouteLargeOutputWindowUsesBoundedTopUpStep(t *testing.T) {
+	fixture := newPreauthorizationFixture()
+	fixture.calculator.outputUnitPrice = 0.0000016
+	existing := LiveBalanceResult{Outcome: LiveBalanceOutcomeApplied, State: LiveBalanceAttemptAuthorized}
+	fixture.wallet.existing = &existing
+	fixture.wallet.topUp = []LiveBalanceResult{
+		{Outcome: LiveBalanceOutcomeApplied, State: LiveBalanceAttemptAuthorized},
+		{Outcome: LiveBalanceOutcomeApplied, State: LiveBalanceAttemptAuthorized},
+	}
+
+	req := balancePreauthorizationTestRequest()
+	req.InitialOutputWindowTokens = 256
+	guard, err := fixture.service.Preauthorize(context.Background(), req)
+	require.NoError(t, err)
+
+	repriceReq := balancePreauthorizationTestRequest()
+	repriceReq.AuthorizationFingerprint = ""
+	repriceReq.InitialOutputWindowTokens = 4096
+	require.NoError(t, guard.RepriceForRoute(context.Background(), repriceReq))
+	require.Equal(t, 1, fixture.wallet.topUpCalls)
+	heldAfterReprice := guard.HoldAmount()
+
+	// Emitting the first byte after repricing to a 4096-token window must NOT
+	// trigger an immediate double-hold top-up.
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 1))
+	require.Equal(t, 1, fixture.wallet.topUpCalls)
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 3839))
+	require.Equal(t, 1, fixture.wallet.topUpCalls)
+
+	// Crossing 3840 -> 3841 adds only one 256-token window.
+	require.NoError(t, guard.ObserveStreamingOutput(context.Background(), 1))
+	require.Equal(t, 2, fixture.wallet.topUpCalls)
+	expectedStep := float64(DefaultBalancePreauthorizationOutputWindow) * fixture.calculator.outputUnitPrice
+	require.InDelta(t, heldAfterReprice+expectedStep, fixture.wallet.lastTopUpTarget, 1e-6)
+}

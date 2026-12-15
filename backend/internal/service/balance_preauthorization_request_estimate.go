@@ -8,7 +8,17 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-const DefaultBalancePreauthorizationInputTokens = 500
+const (
+	DefaultBalancePreauthorizationInputTokens = 500
+	// MaxStreamingBalancePreauthorizationOutputWindow caps the initial output
+	// token reserve for streaming requests when a client supplies an oversized
+	// max_tokens (e.g. 64K-384K). Streaming paths incrementally top up the hold
+	// mid-stream via ObserveStreamingOutput and abort on exhaustion, so holding
+	// hundreds of thousands of output tokens upfront blocks funded users without
+	// adding billing protection. Non-streaming requests cannot abort mid-response
+	// and continue to honor their explicit output limit.
+	MaxStreamingBalancePreauthorizationOutputWindow = DefaultBalancePreauthorizationNonStreamOutputWindow
+)
 
 // BalancePreauthorizationTokenEstimate is derived entirely from the current
 // request. It deliberately carries no historical usage dependency: reserve
@@ -61,6 +71,9 @@ func EstimateBalancePreauthorizationTokensForStream(body []byte, isStream bool) 
 	outputTokens := requestedBalancePreauthorizationOutputTokens(body, defaultWindow)
 	if outputTokens <= 0 {
 		outputTokens = defaultWindow
+	}
+	if isStream && outputTokens > MaxStreamingBalancePreauthorizationOutputWindow {
+		outputTokens = MaxStreamingBalancePreauthorizationOutputWindow
 	}
 
 	return BalancePreauthorizationTokenEstimate{

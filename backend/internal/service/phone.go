@@ -107,6 +107,7 @@ type PhoneRepository interface {
 	ImageSettings(ctx context.Context, uid int64, settings PhoneImageSettings) error
 	VideoSettings(ctx context.Context, uid int64, settings PhoneVideoSettings) error
 	SubmitImage(ctx context.Context, uid int64, request PhoneImageRequest) error
+	ReleaseImage(ctx context.Context, uid int64, requestID string) error
 }
 
 type PhoneService struct {
