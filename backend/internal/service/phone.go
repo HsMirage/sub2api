@@ -104,6 +104,7 @@ type PhoneRepository interface {
 	Model(ctx context.Context, userID, groupID int64, model string, temperature float64) error
 	ImageSettings(ctx context.Context, uid int64, settings PhoneImageSettings) error
 	SubmitImage(ctx context.Context, uid int64, request PhoneImageRequest) error
+	ReleaseImage(ctx context.Context, uid int64, requestID string) error
 }
 
 type PhoneService struct {

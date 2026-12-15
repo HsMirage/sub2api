@@ -2,14 +2,18 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -45,6 +49,123 @@ func phoneGatewayJSON(engine http.Handler, req *http.Request, limit int, out any
 		return service.ErrPhoneImageGateway
 	}
 	return nil
+}
+
+func phoneGatewayImageJSON(engine http.Handler, req *http.Request, limit int, out any) error {
+	result := &phoneGatewayResult{ResponseRecorder: httptest.NewRecorder(), limit: limit}
+	engine.ServeHTTP(result, req)
+	if result.limit < 0 {
+		return service.ErrPhoneImageGateway
+	}
+	if result.Code != http.StatusOK {
+		if isPhoneImageModerationBlock(result.Code, result.Body.Bytes()) {
+			return service.ErrPhoneImageBlocked
+		}
+		return service.ErrPhoneImageGateway
+	}
+	if json.Unmarshal(result.Body.Bytes(), out) != nil {
+		return service.ErrPhoneImageGateway
+	}
+	return nil
+}
+
+var (
+	phoneImageNonModerationCodes = []string{
+		"insufficient_quota",
+		"insufficient_balance",
+		"billing_hard_limit_reached",
+		"model_not_found",
+		"invalid_api_key",
+	}
+	phoneImageModerationCodes = []string{
+		"moderation_blocked",
+		"content_policy_violation",
+		"content_filter",
+		"safety_blocked",
+		"safety_filter",
+		"prohibited_content",
+		"content_moderation_blocked",
+	}
+	phoneImageModerationPhrases = []string{
+		"safety system",
+		"content policy",
+		"content_policy",
+		"moderation",
+		"guardrails",
+		"nudity",
+		"erotic",
+		"sexually explicit",
+		"nsfw",
+		"prohibited content",
+		"sensitive content",
+		"inappropriate content",
+		"harmful content",
+		"blocked by safety",
+		"violate our",
+		"violates our",
+		"safety filter",
+		"安全限制",
+		"防护限制",
+		"内容安全",
+		"内容审核",
+		"内容政策",
+		"违规内容",
+		"敏感内容",
+		"裸露",
+		"色情",
+		"情色",
+		"安全策略",
+		"安全过滤",
+		"未能通过审核",
+		"审核未通过",
+	}
+)
+
+// Distinguish upstream safety/moderation rejections from gateway, model or
+// balance failures without ever forwarding raw upstream error bodies.
+func isPhoneImageModerationBlock(status int, body []byte) bool {
+	if status != http.StatusBadRequest && status != http.StatusUnprocessableEntity && status != http.StatusUnavailableForLegalReasons {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	var errType, errCode, errMsg string
+	if json.Unmarshal(body, &payload) == nil {
+		errType = strings.ToLower(strings.TrimSpace(payload.Error.Type))
+		if errType == "" {
+			errType = strings.ToLower(strings.TrimSpace(payload.Type))
+		}
+		errCode = strings.ToLower(strings.TrimSpace(payload.Error.Code))
+		if errCode == "" {
+			errCode = strings.ToLower(strings.TrimSpace(payload.Code))
+		}
+		errMsg = strings.ToLower(strings.TrimSpace(payload.Error.Message))
+		if errMsg == "" {
+			errMsg = strings.ToLower(strings.TrimSpace(payload.Message))
+		}
+	} else {
+		errMsg = strings.ToLower(strings.TrimSpace(string(body)))
+	}
+	if slices.Contains(phoneImageNonModerationCodes, errCode) || slices.Contains(phoneImageNonModerationCodes, errType) {
+		return false
+	}
+	if slices.Contains(phoneImageModerationCodes, errCode) || slices.Contains(phoneImageModerationCodes, errType) {
+		return true
+	}
+	for _, phrase := range phoneImageModerationPhrases {
+		if strings.Contains(errMsg, phrase) {
+			return true
+		}
+	}
+	return false
 }
 
 // Always query the authenticated group catalog, both on selection and again
@@ -133,7 +254,14 @@ func (h *PhoneHandler) Image(engine http.Handler) gin.HandlerFunc {
 				Base64 string `json:"b64_json"`
 			} `json:"data"`
 		}
-		err = phoneGatewayJSON(engine, req, 32<<20, &result)
+		err = phoneGatewayImageJSON(engine, req, 32<<20, &result)
+		if errors.Is(err, service.ErrPhoneImageBlocked) {
+			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = h.phone.ReleaseImage(releaseCtx, uid, input.RequestID)
+			response.ErrorFrom(c, service.ErrPhoneImageBlocked)
+			return
+		}
 		if err != nil || len(result.Data) != 1 {
 			response.ErrorFrom(c, service.ErrPhoneImageGateway)
 			return
