@@ -301,6 +301,12 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 	}
 
+	// 将 messages[*].content 裸字符串归一化为单元素文本块数组（跳过空串 ""，
+	// 不触碰已有数组与 cache_control），避免多轮滑动断点退化为字符串后触发上游前缀失配。
+	if err := replaceBody(normalizeMessageContentBlocks(body)); err != nil {
+		return nil, err
+	}
+
 	// 强制执行 cache_control 块数量限制（最多 4 个）
 	if err := replaceBody(enforceCacheControlLimit(body)); err != nil {
 		return nil, err
@@ -469,6 +475,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
 		lastWireBody = wireBody
 
+		// 发送请求前清理已过期的 BodyTop 缓存槽，避免等待上游 TTFB 期间钉住重写前的旧请求体。
+		EvictStaleBodyTopSlots(c, body)
 		// 发送请求
 		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
 		upstreamStart := time.Now()
@@ -886,6 +894,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err := replaceBody(lastWireBody); err != nil {
 			return nil, err
 		}
+		EvictStaleBodyTopSlots(c, body)
 	}
 	lastWireBody = nil
 
@@ -1167,23 +1176,10 @@ func (s *GatewayService) checkChannelPricingRestriction(ctx context.Context, gro
 	return s.channelService.IsModelRestricted(ctx, *groupID, billingModel)
 }
 
-// billingModelForRestriction 根据计费基准确定限制检查使用的模型。
+// billingModelForRestriction 根据计费基准确定限制检查使用的模型（委托统一解析器）。
 // upstream 返回空（需逐账号检查）。
 func billingModelForRestriction(source, requestedModel, channelMappedModel string) string {
-	switch source {
-	case BillingModelSourceRequested:
-		return requestedModel
-	case BillingModelSourceUpstream:
-		return ""
-	case BillingModelSourceResponse:
-		// The response is not available during dispatch; use mapped pricing
-		// for restriction prechecks and decide billing after the response.
-		return channelMappedModel
-	case BillingModelSourceChannelMapped:
-		return channelMappedModel
-	default:
-		return channelMappedModel
-	}
+	return ResolveBillingModelForRestriction(source, requestedModel, channelMappedModel)
 }
 
 // isUpstreamModelRestrictedByChannel 检查账号映射后的上游模型是否受渠道定价限制。

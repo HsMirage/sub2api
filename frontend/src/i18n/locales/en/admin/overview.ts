@@ -89,14 +89,10 @@ export default {
     },
 
     backup: {
-      title: 'Database Backup',
-      description: 'Full database backup to S3-compatible storage with scheduled backup and restore',
       s3: {
         title: 'S3 Storage Configuration',
-        description: 'Configure S3-compatible storage (supports Cloudflare R2)',
         descriptionPrefix: 'Configure S3-compatible storage (supports',
         descriptionSuffix: ')',
-        enabled: 'Enable S3 Storage',
         endpoint: 'Endpoint',
         region: 'Region',
         bucket: 'Bucket',
@@ -271,7 +267,6 @@ export default {
         },
         step4: {
           title: 'Fill in the Configuration',
-          checkEnabled: 'Checked',
           bucketValue: 'Your bucket name',
           fromStep2: 'Value from Step 2',
           unchecked: 'Unchecked'
@@ -304,178 +299,13 @@ export default {
     },
 
     dataManagement: {
-      title: 'Data Management',
-      description: 'Manage data management agent status, object storage settings, and backup jobs in one place',
       agent: {
-        title: 'Data Management Agent Status',
-        description: 'The system probes a fixed Unix socket and enables data management only when reachable.',
-        enabled: 'Data management agent is ready. Data management operations are available.',
-        disabled: 'Data management agent is unavailable. Only diagnostic information is available now.',
-        socketPath: 'Socket Path',
-        version: 'Version',
-        status: 'Status',
-        uptime: 'Uptime',
-        reasonLabel: 'Unavailable Reason',
         reason: {
           DATA_MANAGEMENT_AGENT_SOCKET_MISSING: 'Data management socket file is missing',
           DATA_MANAGEMENT_AGENT_UNAVAILABLE: 'Data management agent is unreachable',
-          BACKUP_AGENT_SOCKET_MISSING: 'Backup socket file is missing',
-          BACKUP_AGENT_UNAVAILABLE: 'Backup agent is unreachable',
           UNKNOWN: 'Unknown reason'
         }
       },
-      sections: {
-        config: {
-          title: 'Backup Configuration',
-          description: 'Configure backup source, retention policy, and S3 settings.'
-        },
-        s3: {
-          title: 'S3 Object Storage',
-          description: 'Configure and test uploads of backup artifacts to a standard S3-compatible storage.'
-        },
-        backup: {
-          title: 'Backup Operations',
-          description: 'Trigger PostgreSQL, Redis, and full backup jobs.'
-        },
-        history: {
-          title: 'Backup History',
-          description: 'Review backup job status, errors, and artifact metadata.'
-        }
-      },
-      form: {
-        sourceMode: 'Source Mode',
-        backupRoot: 'Backup Root',
-        activePostgresProfile: 'Active PostgreSQL Profile',
-        activeRedisProfile: 'Active Redis Profile',
-        activeS3Profile: 'Active S3 Profile',
-        retentionDays: 'Retention Days',
-        keepLast: 'Keep Last Jobs',
-        uploadToS3: 'Upload to S3',
-        useActivePostgresProfile: 'Use Active PostgreSQL Profile',
-        useActiveRedisProfile: 'Use Active Redis Profile',
-        useActiveS3Profile: 'Use Active Profile',
-        idempotencyKey: 'Idempotency Key (Optional)',
-        secretConfigured: 'Configured already, leave empty to keep unchanged',
-        source: {
-          profileID: 'Profile ID (Unique)',
-          profileName: 'Profile Name',
-          setActive: 'Set as active after creation'
-        },
-        postgres: {
-          title: 'PostgreSQL',
-          host: 'Host',
-          port: 'Port',
-          user: 'User',
-          password: 'Password',
-          database: 'Database',
-          sslMode: 'SSL Mode',
-          containerName: 'Container Name (docker_exec mode)'
-        },
-        redis: {
-          title: 'Redis',
-          addr: 'Address (host:port)',
-          username: 'Username',
-          password: 'Password',
-          db: 'Database Index',
-          containerName: 'Container Name (docker_exec mode)'
-        },
-        s3: {
-          enabled: 'Enable S3 Upload',
-          profileID: 'Profile ID (Unique)',
-          profileName: 'Profile Name',
-          endpoint: 'Endpoint (Optional)',
-          region: 'Region',
-          bucket: 'Bucket',
-          accessKeyID: 'Access Key ID',
-          secretAccessKey: 'Secret Access Key',
-          prefix: 'Object Prefix',
-          forcePathStyle: 'Force Path Style',
-          useSSL: 'Use SSL',
-          setActive: 'Set as active after creation'
-        }
-      },
-      sourceProfiles: {
-        createTitle: 'Create Source Profile',
-        editTitle: 'Edit Source Profile',
-        empty: 'No source profiles yet, create one first',
-        deleteConfirm: 'Delete source profile {profileID}?',
-        columns: {
-          profile: 'Profile',
-          active: 'Active',
-          connection: 'Connection',
-          database: 'Database',
-          updatedAt: 'Updated At',
-          actions: 'Actions'
-        }
-      },
-      s3Profiles: {
-        createTitle: 'Create S3 Profile',
-        editTitle: 'Edit S3 Profile',
-        empty: 'No S3 profiles yet, create one first',
-        editHint: 'Click "Edit" to modify profile details in the right drawer.',
-        deleteConfirm: 'Delete S3 profile {profileID}?',
-        columns: {
-          profile: 'Profile',
-          active: 'Active',
-          storage: 'Storage',
-          updatedAt: 'Updated At',
-          actions: 'Actions'
-        }
-      },
-      history: {
-        total: '{count} jobs',
-        empty: 'No backup jobs yet',
-        columns: {
-          jobID: 'Job ID',
-          type: 'Type',
-          status: 'Status',
-          triggeredBy: 'Triggered By',
-          pgProfile: 'PostgreSQL Profile',
-          redisProfile: 'Redis Profile',
-          s3Profile: 'S3 Profile',
-          finishedAt: 'Finished At',
-          artifact: 'Artifact',
-          error: 'Error'
-        },
-        status: {
-          queued: 'Queued',
-          running: 'Running',
-          succeeded: 'Succeeded',
-          failed: 'Failed',
-          partial_succeeded: 'Partial Succeeded'
-        }
-      },
-      actions: {
-        refresh: 'Refresh Status',
-        disabledHint: 'Start datamanagementd first and ensure the socket is reachable.',
-        reloadConfig: 'Reload Config',
-        reloadSourceProfiles: 'Reload Source Profiles',
-        reloadProfiles: 'Reload Profiles',
-        newSourceProfile: 'New Source Profile',
-        saveConfig: 'Save Config',
-        configSaved: 'Configuration saved',
-        testS3: 'Test S3 Connection',
-        s3TestOK: 'S3 connection test succeeded',
-        s3TestFailed: 'S3 connection test failed',
-        newProfile: 'New Profile',
-        saveProfile: 'Save Profile',
-        activateProfile: 'Activate',
-        profileIDRequired: 'Profile ID is required',
-        profileNameRequired: 'Profile name is required',
-        profileSelectRequired: 'Select a profile to edit first',
-        profileCreated: 'S3 profile created',
-        profileSaved: 'S3 profile saved',
-        profileActivated: 'S3 profile activated',
-        profileDeleted: 'S3 profile deleted',
-        sourceProfileCreated: 'Source profile created',
-        sourceProfileSaved: 'Source profile saved',
-        sourceProfileActivated: 'Source profile activated',
-        sourceProfileDeleted: 'Source profile deleted',
-        createBackup: 'Create Backup Job',
-        jobCreated: 'Backup job created: {jobID} ({status})',
-        refreshJobs: 'Refresh Jobs',
-        loadMore: 'Load More'
-      }
     },
 
     affiliates: {
@@ -487,7 +317,6 @@ export default {
         loadFailed: 'Failed to load affiliate records'
       },
       records: {
-        search: 'Search',
         searchPlaceholder: 'Email, username, user ID, or order number',
         startAt: 'Start date',
         endAt: 'End date',
@@ -604,6 +433,7 @@ export default {
       roleFilter: 'Role Filter',
       allRoles: 'All Roles',
       allStatus: 'All Status',
+      hideDisabled: 'Hide Disabled',
       allGroups: 'All Groups',
       searchGroups: 'Search groups...',
       fuzzySearch: 'Fuzzy search',
@@ -999,6 +829,7 @@ export default {
       accountsRateLimited: 'Limited:',
       accountsTotal: 'Total:',
       accountsUnit: 'accounts',
+      viewUpstreamCacheRate: 'View Upstream Cache Rate',
       rateAndAccounts: '{rate}x rate · {count} accounts',
       accountsCount: '{count} accounts',
       rateLabel: 'rate',
@@ -1060,7 +891,8 @@ export default {
         maxReasoningEffortOverLimitDeny: 'Deny access',
         maxReasoningEffortOverLimitHint: 'Applies after a ceiling is set. Downgrade rewrites values above the ceiling to the ceiling. Deny rejects the request.',
         reasoningEffortMappings: 'Reasoning effort mappings',
-        reasoningEffortMappingsHint: 'Type and model can both be left empty to match every model. One type and model can hold multiple request mappings, for example prefix gpt mapping both high and xhigh to medium. Choose Deny as the forwarded value to reject that request value. Exact matches beat affixes, and longer affixes beat shorter ones.',
+        reasoningEffortMappingsHint: 'Type and model can both be left empty to match every model. Request value supports presets, custom strings (such as ultra, disabled, off), or "Other unknown values (*)" fallback (applies only when unrecognized and no explicit mapping matches). Forwarded value can remove the parameter or deny the request. Exact matches beat affixes, longer affixes beat shorter ones, and explicit mappings beat unknown fallback.',
+        reasoningEffortOffToOnHint: 'Note: Mapping disabled reasoning (such as none, disabled, or off) to an active effort level may increase latency and token consumption.',
         addReasoningEffortMapping: 'Add mapping',
         addReasoningEffortPair: 'Add request value',
         removeReasoningEffortMapping: 'Remove mapping',
@@ -1073,13 +905,17 @@ export default {
         reasoningEffortMatchTypePlaceholder: 'All models',
         reasoningEffortModelPlaceholder: 'Empty = all / gpt / gpt-5.4',
         reasoningEffortFrom: 'Request value',
+        reasoningEffortFromUnknown: 'Other unknown values (*)',
         reasoningEffortTo: 'Forwarded value',
+        reasoningEffortToRemove: 'Remove parameter',
         reasoningEffortToDeny: 'Deny',
-        reasoningEffortFromPlaceholder: 'Select A',
+        reasoningEffortFromPlaceholder: 'Select or enter value',
+        reasoningEffortFromSearchPlaceholder: 'Search presets or type custom value (e.g. ultra)',
+        reasoningEffortFromCustomPrefix: 'Use custom value',
         reasoningEffortToPlaceholder: 'Select B',
-        fromRequired: 'Select request value A',
+        fromRequired: 'Select or enter a request value',
         toRequired: 'Select forwarded value B',
-        unsupportedFrom: 'Request value is not supported by this platform',
+        unsupportedFrom: 'Request value must only contain letters, digits, ., _, - (max 64 chars) or *',
         unsupportedTo: 'Forwarded value is not supported by this platform',
         unsupportedMatchType: 'Match type must be exact, prefix, or suffix',
         duplicateFrom: 'Request value A must be unique within the same model scope',

@@ -1,6 +1,10 @@
 package service
 
-import "time"
+import (
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+)
 
 // APIKeyAuthCacheSchemaVersion namespaces L2 entries as well as validating
 // payloads. Different rolling-release writers must not replace each other.
@@ -21,15 +25,18 @@ type APIKeyAuthSnapshot struct {
 	userLocalAuthGen   int64   `json:"-"`
 	RouteGroupIDs      []int64 `json:"route_group_ids,omitempty"`
 	// Nil means unknown. An empty map confirms that default prices apply.
-	RouteRates  map[int64]float64             `json:"route_rates"`
-	Name        string                        `json:"name"`
-	Status      string                        `json:"status"`
-	IPWhitelist []string                      `json:"ip_whitelist,omitempty"`
-	IPBlacklist []string                      `json:"ip_blacklist,omitempty"`
-	User        APIKeyAuthUserSnapshot        `json:"user"`
-	Group       *APIKeyAuthGroupSnapshot      `json:"group,omitempty"`
-	Team        *APIKeyAuthTeamSnapshot       `json:"team,omitempty"`
-	TeamMember  *APIKeyAuthTeamMemberSnapshot `json:"team_member,omitempty"`
+	RouteRates          map[int64]float64             `json:"route_rates"`
+	Name                string                        `json:"name"`
+	Status              string                        `json:"status"`
+	IPWhitelist         []string                      `json:"ip_whitelist,omitempty"`
+	IPBlacklist         []string                      `json:"ip_blacklist,omitempty"`
+	compiledIPWhitelist *ip.CompiledIPRules           `json:"-"`
+	compiledIPBlacklist *ip.CompiledIPRules           `json:"-"`
+	ipRulesCompiled     bool                          `json:"-"`
+	User                APIKeyAuthUserSnapshot        `json:"user"`
+	Group               *APIKeyAuthGroupSnapshot      `json:"group,omitempty"`
+	Team                *APIKeyAuthTeamSnapshot       `json:"team,omitempty"`
+	TeamMember          *APIKeyAuthTeamMemberSnapshot `json:"team_member,omitempty"`
 
 	// Quota fields for API Key independent quota feature
 	Quota     float64 `json:"quota"`      // Quota limit in USD (0 = unlimited)

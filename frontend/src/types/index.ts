@@ -445,6 +445,10 @@ export interface Announcement {
   content: string
   status: AnnouncementStatus
   notify_mode: AnnouncementNotifyMode
+  show_on_subsites?: boolean
+  subsite_id?: number | null
+  subsite_name?: string
+  subsite_domain?: string
   targeting: AnnouncementTargeting
   starts_at?: string
   ends_at?: string
@@ -1877,6 +1881,50 @@ export interface WindowStats {
   user_cost?: number
 }
 
+export type AccountCacheWindowMinutes = 5 | 15 | 60
+
+export interface AccountCacheStats {
+  requests: number
+  cache_hit_requests: number
+  input_tokens: number
+  cache_read_tokens: number
+  cache_creation_tokens: number
+  /** Canonical token-weighted ratio in [0, 1], null when input denominator is 0. */
+  cache_rate: number | null
+  /** Fraction of requests with cache_read_tokens > 0 in [0, 1], null when requests is 0. */
+  request_hit_rate: number | null
+}
+
+export interface GroupCacheSummaryAccount extends AccountCacheStats {
+  account_id: number
+  name: string
+  platform: string
+  type: string
+  status: string
+  schedulable: boolean
+  priority: number
+  low_cache: boolean
+}
+
+export interface GroupCacheSummaryAggregate extends AccountCacheStats {
+  total_accounts: number
+  active_accounts: number
+  low_cache_accounts: number
+  idle_accounts: number
+}
+
+export interface GroupCacheSummaryResponse {
+  window_minutes: AccountCacheWindowMinutes
+  group: {
+    id: number
+    name: string
+    platform: string
+  }
+  summary: GroupCacheSummaryAggregate
+  accounts: GroupCacheSummaryAccount[]
+  computed_at: string
+}
+
 export interface UsageProgress {
   utilization: number // Percentage (0-100+, 100 = 100%)
   utilization_unknown?: boolean
@@ -2015,8 +2063,21 @@ export interface CodexUsageSnapshot {
 }
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
+export type OpenAIMultimodalMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions'
 export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance'
+
+export interface OpenAIMultimodalProbeResult {
+  account_id: number
+  supported?: boolean
+  status: 'supported' | 'unsupported' | 'inconclusive'
+  http_status?: number
+  checked_at?: string
+  next_probe_at?: string
+  last_error?: string
+  mode: OpenAIMultimodalMode
+  auto_probe_enabled: boolean
+}
 
 export interface OpenAICompactState {
   openai_compact_mode?: OpenAICompactMode
@@ -3062,6 +3123,7 @@ export interface ChanshuiStopCondition {
 export interface ScheduledTestPlan {
   id: number
   account_id: number
+  group_id?: number | null
   model_id: string
   prompt_text: string
   cron_expression: string
@@ -3092,6 +3154,7 @@ export interface ScheduledTestResult {
 
 export interface CreateScheduledTestPlanRequest {
   account_id: number
+  group_id?: number | null
   model_id: string
   prompt_text?: string
   cron_expression: string
@@ -3104,6 +3167,7 @@ export interface CreateScheduledTestPlanRequest {
 }
 
 export interface UpdateScheduledTestPlanRequest {
+  group_id?: number | null
   model_id?: string
   prompt_text?: string
   cron_expression?: string

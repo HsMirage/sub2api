@@ -103,6 +103,20 @@ const channelsSubsiteNameUniqueIndex = "idx_channels_subsite_name_unique"
 const channelsSubsiteIDIndex = "idx_channels_subsite_id"
 const usageLogsAccountCreatedIndexMigration = "433_usage_logs_account_created_index_notx.sql"
 const usageLogsAccountCreatedIndex = "idx_usage_logs_account_created_at"
+const cmv2HistRollupUserBucketSlimIndexMigration = "471_cmv2_hist_rollup_user_bucket_slim_index_notx.sql"
+const cmv2HistRollupUserBucketSlimIndex = "idx_cmv2_hist_rollup_user_bucket_slim"
+const cmv2HistRollupGlobalBucketCoveringIndexMigration = "473_cmv2_hist_rollup_global_bucket_covering_index_notx.sql"
+const billingSettlementsUserUnsettledV2IndexMigration = "475_billing_settlements_user_unsettled_v2_index_notx.sql"
+const billingSettlementsUserUnsettledV2Index = "idx_billing_balance_settlements_user_unsettled_v2"
+const mediaBillingJobsRecoveryIndexMigration = "477_media_billing_jobs_recovery_index_notx.sql"
+const mediaBillingJobsRecoveryIndex = "idx_media_billing_jobs_recovery_available_at"
+const opsErrorLogsUserSubsiteTimeIndexMigration = "479_ops_error_logs_user_subsite_time_index_notx.sql"
+const opsErrorLogsUserSubsiteTimeIndex = "idx_ops_error_logs_user_subsite_time"
+const scheduledTestPlansSubsiteIndexesMigration = "481_scheduled_test_plans_subsite_indexes_notx.sql"
+const scheduledTestPlansSubsiteEnabledNextRunIndex = "idx_stp_subsite_enabled_next_run"
+const scheduledTestPlansSubsiteAccountQualityUniqueIndex = "uq_stp_subsite_account_quality"
+const proxiesSubsiteIDIndexMigration = "483_proxies_subsite_id_index_notx.sql"
+const proxiesSubsiteActiveIndex = "idx_proxies_subsite_active"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -168,6 +182,14 @@ var renamedMigrations = map[string]renamedMigration{
 		previousName: "337_ops_error_5xx_split.sql",
 		checksum:     "41921cc53bf2184206a6aaedf20e2d8a7ae64b3eafcef75d1ff1a609d1bfa090",
 		fileChecksum: "1391ceeae4f3a7a26754b1ae6d7ea037e65fba7484e83c89c57c8b793727a7cb",
+	},
+	// 473_mirage_phone.sql 已随 HsMirage v2.4.65 在现网执行过。
+	// 同步上游 v2.5.2 引入了 473_cmv2_hist_rollup_global_bucket_covering_index_notx.sql，
+	// 因此将小手机迁移迁至独立高号段 900_mirage_phone.sql（内容不变），老库按历史文件名跳过。
+	"900_mirage_phone.sql": {
+		previousName: "473_mirage_phone.sql",
+		checksum:     "a1ed962a9203df6ed1f0bb7a56b5c6de08903f3e51f39d23042fd71368acf983",
+		fileChecksum: "c245ace29e24f8d940a7f971eb9055d0be58091c61058ce5b90d2ef85d325e19",
 	},
 }
 
@@ -555,7 +577,7 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 		return nil
 	case billingSettlementsUserUnsettledIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsUserUnsettledIndex)
-	case cmv2HistRollupGlobalBucketIndexMigration:
+	case cmv2HistRollupGlobalBucketIndexMigration, cmv2HistRollupGlobalBucketCoveringIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, cmv2HistRollupGlobalBucketIndex)
 	case apiKeysTeamIDIndexMigration:
 		return dropInvalidIndexIfPresent(ctx, db, apiKeysTeamIDIndex)
@@ -593,6 +615,26 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 			return nil
 		}
 		return dropInvalidIndexIfPresent(ctx, db, usageLogsAccountCreatedIndex)
+	case cmv2HistRollupUserBucketSlimIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, cmv2HistRollupUserBucketSlimIndex)
+	case billingSettlementsUserUnsettledV2IndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, billingSettlementsUserUnsettledV2Index)
+	case mediaBillingJobsRecoveryIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, mediaBillingJobsRecoveryIndex)
+	case opsErrorLogsUserSubsiteTimeIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, opsErrorLogsUserSubsiteTimeIndex)
+	case scheduledTestPlansSubsiteIndexesMigration:
+		for _, indexName := range []string{
+			scheduledTestPlansSubsiteEnabledNextRunIndex,
+			scheduledTestPlansSubsiteAccountQualityUniqueIndex,
+		} {
+			if err := dropInvalidIndexIfPresent(ctx, db, indexName); err != nil {
+				return err
+			}
+		}
+		return nil
+	case proxiesSubsiteIDIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, proxiesSubsiteActiveIndex)
 	default:
 		return nil
 	}

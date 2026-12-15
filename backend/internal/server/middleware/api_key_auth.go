@@ -226,7 +226,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				AbortWithError(c, http.StatusForbidden, "TEAM_GROUP_NOT_SUPPORTED", "Team API keys are not supported on this group")
 				return
 			}
-			selfOperatedSnap = service.ResolveSubsiteSelfOperatedSnapshot(apiKey.Group, nil)
+			selfOperatedSnap = apiKeyService.ResolveSelfOperatedSnapshot(c.Request.Context(), apiKey)
 		}
 		ctx := context.WithValue(c.Request.Context(), ctxkey.UserID, apiKey.User.ID)
 		// 请求头覆写变量（{{user_id}} 等）的取值来源：只在此处由已认证的 Key 建立。
@@ -361,8 +361,8 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 				// 自营 bonus_only 仅校验子站点赠送余额，忽略 users.balance。
 				var bonusBalance float64
 				if subSvc := apiKeyService.SubsiteService(); subSvc != nil {
-					if bonusRepo := subSvc.BonusRepository(); bonusRepo != nil {
-						balDec, balErr := bonusRepo.GetBalance(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
+					if subSvc.BonusRepository() != nil {
+						balDec, balErr := subSvc.GetBonusBalanceCached(c.Request.Context(), selfOperatedSnap.SubsiteID, apiKey.User.ID)
 						if balErr != nil {
 							AbortWithError(c, http.StatusServiceUnavailable, "BILLING_SERVICE_ERROR", "Billing service temporarily unavailable. Please retry later.")
 							return

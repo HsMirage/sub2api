@@ -111,31 +111,7 @@ func TestDeriveCompatPromptCacheKey_UsesResolvedSparkFamily(t *testing.T) {
 	require.Equal(t, k1, k2, "resolved spark family should derive a stable compat cache key")
 }
 
-func TestDeriveAnthropicCompatPromptCacheKey_StableAcrossLaterTurns(t *testing.T) {
-	base := &apicompat.AnthropicRequest{
-		Model:  "claude-sonnet-4-5",
-		System: mustRawJSON(t, `"You are helpful."`),
-		Messages: []apicompat.AnthropicMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Open repo"`)},
-		},
-	}
-	extended := &apicompat.AnthropicRequest{
-		Model:  "claude-sonnet-4-5",
-		System: mustRawJSON(t, `"You are helpful."`),
-		Messages: []apicompat.AnthropicMessage{
-			{Role: "user", Content: mustRawJSON(t, `"Open repo"`)},
-			{Role: "assistant", Content: mustRawJSON(t, `"Opened."`)},
-			{Role: "user", Content: mustRawJSON(t, `"Run tests"`)},
-		},
-	}
-
-	k1 := deriveAnthropicCompatPromptCacheKey(base, "gpt-5.3-codex")
-	k2 := deriveAnthropicCompatPromptCacheKey(extended, "gpt-5.3-codex")
-	require.NotEmpty(t, k1)
-	require.Equal(t, k1, k2, "cache key should stay stable as later Claude Code turns append history")
-}
-
-func TestDeriveAnthropicCompatPromptCacheKey_UsesCacheControlAnchors(t *testing.T) {
+func TestDeriveAnthropicCacheControlPromptCacheKey_UsesCacheControlAnchors(t *testing.T) {
 	base := &apicompat.AnthropicRequest{
 		Model: "claude-sonnet-4-5",
 		System: mustRawJSON(t, `[
@@ -157,8 +133,8 @@ func TestDeriveAnthropicCompatPromptCacheKey_UsesCacheControlAnchors(t *testing.
 		},
 	}
 
-	k1 := deriveAnthropicCompatPromptCacheKey(base, "gpt-5.4")
-	k2 := deriveAnthropicCompatPromptCacheKey(extended, "gpt-5.4")
+	k1 := deriveAnthropicCacheControlPromptCacheKey(base)
+	k2 := deriveAnthropicCacheControlPromptCacheKey(extended)
 	require.NotEmpty(t, k1)
 	require.Equal(t, k1, k2)
 	require.True(t, strings.HasPrefix(k1, "anthropic-cache-"))
@@ -172,4 +148,44 @@ func TestGPT6SolLunaCompatCacheIdentity(t *testing.T) {
 	for _, model := range []string{"gpt-6.1-sol-preview", "gpt-6.1-solitude", "gpt-6-sol-preview", "gpt-6-solitude", "gpt-6-luna-preview"} {
 		require.False(t, shouldAutoInjectPromptCacheKeyForCompat(model), model)
 	}
+}
+
+func TestDeriveCompatPromptCacheKey_IgnoresMidConversationSystemAndToolChoice(t *testing.T) {
+	turn1 := &apicompat.ChatCompletionsRequest{
+		Model:      "gpt-5.4",
+		ToolChoice: mustRawJSON(t, `"auto"`),
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Follow repository rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+		},
+	}
+	turn2 := &apicompat.ChatCompletionsRequest{
+		Model:      "gpt-5.4",
+		ToolChoice: mustRawJSON(t, `{"type":"function","function":{"name":"run_tool"}}`),
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Follow repository rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+			{Role: "assistant", Content: mustRawJSON(t, `"Hi!"`)},
+			{Role: "system", Content: mustRawJSON(t, `"Mid-turn injected tool reminder"`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Another mid-turn reminder"`)},
+			{Role: "user", Content: mustRawJSON(t, `"Next turn"`)},
+		},
+	}
+	differentLeadingDev := &apicompat.ChatCompletionsRequest{
+		Model: "gpt-5.4",
+		Messages: []apicompat.ChatMessage{
+			{Role: "system", Content: mustRawJSON(t, `"You are helpful."`)},
+			{Role: "developer", Content: mustRawJSON(t, `"Different rules."`)},
+			{Role: "user", Content: mustRawJSON(t, `"Hello"`)},
+		},
+	}
+
+	k1 := deriveCompatPromptCacheKey(turn1, "gpt-5.4")
+	k2 := deriveCompatPromptCacheKey(turn2, "gpt-5.4")
+	kDiff := deriveCompatPromptCacheKey(differentLeadingDev, "gpt-5.4")
+	require.NotEmpty(t, k1)
+	require.Equal(t, k1, k2, "mid-conversation system/developer messages and volatile tool_choice must not churn prompt_cache_key")
+	require.NotEqual(t, k1, kDiff, "leading system/developer prefix must still differentiate sessions")
 }

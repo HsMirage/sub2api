@@ -497,6 +497,28 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_DefaultDisabledUsesLega
 	require.NoError(t, store.BindResponseAccount(ctx, groupID, "resp_disabled_001", 36001, time.Hour))
 	require.False(t, svc.isOpenAIAdvancedSchedulerEnabled(ctx))
 
+	// Without previous_response_id, default-disabled still falls through to legacy load awareness.
+	selectionLegacy, decisionLegacy, err := svc.SelectAccountWithScheduler(
+		ctx,
+		&groupID,
+		"",
+		"",
+		"gpt-5.1",
+		nil,
+		OpenAIUpstreamTransportAny,
+		false,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, selectionLegacy)
+	require.NotNil(t, selectionLegacy.Account)
+	require.Equal(t, int64(36002), selectionLegacy.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decisionLegacy.Layer)
+	require.False(t, decisionLegacy.StickyPreviousHit)
+	if selectionLegacy.ReleaseFunc != nil {
+		selectionLegacy.ReleaseFunc()
+	}
+
+	// With a bound previous_response_id, the legacy path honors previous_response_id affinity.
 	selection, decision, err := svc.SelectAccountWithScheduler(
 		ctx,
 		&groupID,
@@ -510,9 +532,12 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_DefaultDisabledUsesLega
 	require.NoError(t, err)
 	require.NotNil(t, selection)
 	require.NotNil(t, selection.Account)
-	require.Equal(t, int64(36002), selection.Account.ID)
-	require.Equal(t, openAIAccountScheduleLayerLoadBalance, decision.Layer)
-	require.False(t, decision.StickyPreviousHit)
+	require.Equal(t, int64(36001), selection.Account.ID)
+	require.Equal(t, openAIAccountScheduleLayerPreviousResponse, decision.Layer)
+	require.True(t, decision.StickyPreviousHit)
+	if selection.ReleaseFunc != nil {
+		selection.ReleaseFunc()
+	}
 }
 
 // Regression: the legacy load-batch path had two bare ErrNoAvailableAccounts
@@ -3933,21 +3958,29 @@ func TestOpenAISelectionRNG_SeedZeroStillWorks(t *testing.T) {
 	require.Less(t, rng.nextFloat64(), 1.0)
 }
 
-func TestOpenAIAccountCandidateHeap_PushPopAndInvalidType(t *testing.T) {
-	h := openAIAccountCandidateHeap{}
-	h.Push(openAIAccountCandidateScore{
-		account:  &Account{ID: 7001},
-		loadInfo: &AccountLoadInfo{LoadRate: 0, WaitingCount: 0},
-		score:    1.0,
-	})
-	require.Equal(t, 1, h.Len())
-	popped, ok := h.Pop().(openAIAccountCandidateScore)
-	require.True(t, ok)
-	require.Equal(t, int64(7001), popped.account.ID)
-	require.Equal(t, 0, h.Len())
+func TestSelectTopKOpenAICandidates_InlineMinHeapAndTieBreak(t *testing.T) {
+	candidates := []openAIAccountCandidateScore{
+		{account: &Account{ID: 7004, Priority: 2}, loadInfo: &AccountLoadInfo{LoadRate: 50, WaitingCount: 1}, score: 0.50},
+		{account: &Account{ID: 7002, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 10, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7001, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 10, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7005, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 20, WaitingCount: 0}, score: 0.90},
+		{account: &Account{ID: 7003, Priority: 1}, loadInfo: &AccountLoadInfo{LoadRate: 5, WaitingCount: 0}, score: 0.95},
+		{account: &Account{ID: 7006, Priority: 3}, loadInfo: &AccountLoadInfo{LoadRate: 0, WaitingCount: 0}, score: 0.70},
+	}
 
-	require.Panics(t, func() {
-		h.Push("bad_element_type")
+	top1 := selectTopKOpenAICandidates(candidates, 1)
+	require.Len(t, top1, 1)
+	require.Equal(t, int64(7003), top1[0].account.ID)
+
+	top3 := selectTopKOpenAICandidates(candidates, 3)
+	require.Len(t, top3, 3)
+	require.Equal(t, []int64{7003, 7001, 7002}, []int64{top3[0].account.ID, top3[1].account.ID, top3[2].account.ID})
+
+	all := selectTopKOpenAICandidates(candidates, 10)
+	require.Len(t, all, len(candidates))
+	require.Equal(t, []int64{7003, 7001, 7002, 7005, 7006, 7004}, []int64{
+		all[0].account.ID, all[1].account.ID, all[2].account.ID,
+		all[3].account.ID, all[4].account.ID, all[5].account.ID,
 	})
 }
 
