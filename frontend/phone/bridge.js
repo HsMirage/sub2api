@@ -51,7 +51,7 @@ function request(type, payload, timeoutMs) {
 const pendingPhotos = new Map()
 function updatePhotoStatus(chatID) {
   const status = document.getElementById('photo-progress')
-  status.hidden = ![...pendingPhotos.values()].includes(chatID)
+  if (status) status.hidden = ![...pendingPhotos.values()].includes(chatID)
 }
 async function sendPhoto(chatID, payload) {
   if (account.image_model !== payload.model || account.image_group_id !== payload.group_id ||

@@ -21733,9 +21733,17 @@ async function processAIReply(lastUserMessage) {
     renderMessageList();
     if (photoTurn && sameTurn()) {
       if (typeof photoTurn.needsPromptFallback === "function" && photoTurn.needsPromptFallback()) {
+        const progressEl = document.getElementById("photo-progress");
+        if (progressEl) progressEl.hidden = false;
         try {
           const ctx = photoTurn.fallbackContext();
           const bio = (recipient?.bio || recipient?.persona || "").slice(0, 400);
+          const quotedRaw = lastUserMessage?.replyTo?.content;
+          const quotedText = typeof quotedRaw === "string"
+            ? quotedRaw.slice(0, 300)
+            : Array.isArray(quotedRaw)
+              ? quotedRaw.filter(part => part.type === "text").map(part => part.text).join(" ").slice(0, 300)
+              : "";
           const fallbackRes = await requestPhoneCompletion(JSON.stringify({
             messages: [
               {
@@ -21744,7 +21752,7 @@ async function processAIReply(lastUserMessage) {
               },
               {
                 role: "user",
-                content: `角色：${recipient?.name || "角色"}\n设定：${bio || "自然日常形象"}\n用户刚才说：${ctx.userMessage}\n角色刚才回复：${ctx.assistantReply || "同意发送照片"}\n请输出这张照片的 [[MIRAGE_PHOTO:画面描述]]：`
+                content: `角色：${recipient?.name || "角色"}\n设定：${bio || "自然日常形象"}${quotedText ? `\n用户引用的消息：${quotedText}` : ""}\n用户刚才说：${ctx.userMessage}\n角色刚才回复：${ctx.assistantReply || "同意发送照片"}\n请输出这张照片的 [[MIRAGE_PHOTO:画面描述]]：`
               }
             ]
           }));
@@ -21754,6 +21762,10 @@ async function processAIReply(lastUserMessage) {
             if (typeof fallbackContent === "string") photoTurn.acceptFallback(fallbackContent);
           }
         } catch (_fallbackErr) { /* Fall back to standard warning if prompt recovery fails. */ }
+        finally {
+          if (typeof window.refreshPhotoStatus === "function") window.refreshPhotoStatus();
+          else if (progressEl) progressEl.hidden = true;
+        }
       }
       if (sameTurn()) void photoTurn.send();
     }

@@ -13,7 +13,8 @@ function photoReceipt(chatID, messageID) {
 
 // The chat model proposes a visual description. Only a fresh, eligible turn
 // can submit it, and the console and server both recheck the user's settings.
-const command = /\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\]\]/gi
+const command = /\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]|\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([^\]\r\n]+?)\s*\](?!\])/gi
+const quotedExamplePrefix = /(?:示例|例子|例如|比如|格式|模板|写法|如下|example|format)\s*[:：]?\s*$/i
 const decline = /(?:不需要|不要|不用|别|停止|取消|不想|暂时不|禁止|不许|无需|不必|不准|没让|没有让|没叫|不再|不发|不画|不拍|不收|不看|拒绝)[\s\S]{0,40}(?:发|传|看|画|拍|图|照)|(?:图|照片|自拍).{0,10}(?:不要|不用|别发|不发|算了|取消)|(?:只用|仅用|只要|只发|纯)文字|\b(?:don['’]t|do not|no|stop|without|never)\b.{0,40}\b(?:send|draw|images?|pics?|photos?|pictures?|selfies?)\b|\btext only\b/i
 const modelPhotoRefusal = /(?:不太?方便|不想发|不能发|没法发|没办法发|发不了|拍不了|拒绝|现在不行|下次再拍|改天再拍)/
 // In request mode, talking about a picture or offering to send one ourselves
@@ -28,11 +29,11 @@ const unclosedThinkingBeforeJson = /<(?:thinking|think|thought|reasoning)\b[^>]*
 const orphanThinkingTags = /<\/?(?:thinking|think|thought|reasoning)\b[^>]*>/gi
 
 // Matches legacy photo JSON directives even when a chat model outputs Chinese smart quotes,
-// full-width commas/colons, or drops the closing brace, e.g.:
+// full-width commas/colons, multiline objects, or drops the closing brace, e.g.:
 // {“type":"photo"，"description":"浴室暖光下，一件黑色吊带滑落肩头...”“
-const legacyPhotoTypeFirst = /[{｛]\s*["“”'‘’]?type["“”'‘’]?\s*[:：]\s*["“”'‘’](?:photo|ai_photo|ai_image)["“”'‘’]\s*[,，]\s*["“”'‘’]?(?:description|prompt)["“”'‘’]?\s*[:：]\s*["“”'‘’]([^"“”}｝\r\n]+?)["“”'‘’]{1,3}\s*[}｝]?/gi
-const legacyPhotoDescFirst = /[{｛]\s*["“”'‘’]?(?:description|prompt)["“”'‘’]?\s*[:：]\s*["“”'‘’]([^"“”}｝\r\n]+?)["“”'‘’]\s*[,，]\s*["“”'‘’]?type["“”'‘’]?\s*[:：]\s*["“”'‘’](?:photo|ai_photo|ai_image)["“”'‘’]{1,3}\s*[}｝]?/gi
-const legacyPhotoTypes = new Set(['photo', 'ai_photo', 'ai_image'])
+const legacyPhotoTypeFirst = /[{｛]\s*["“”'‘’]?type["“”'‘’]?\s*[:：]\s*["“”'‘’](?:photo|ai_photo|ai_image|image)["“”'‘’]\s*[,，]\s*["“”'‘’]?(?:description|prompt|content|caption|desc)["“”'‘’]?\s*[:：]\s*["“”'‘’]([^"“”}｝\r\n]+?)["“”'‘’]{1,3}\s*[}｝]?/gi
+const legacyPhotoDescFirst = /[{｛]\s*["“”'‘’]?(?:description|prompt|content|caption|desc)["“”'‘’]?\s*[:：]\s*["“”'‘’]([^"“”}｝\r\n]+?)["“”'‘’]\s*[,，]\s*["“”'‘’]?type["“”'‘’]?\s*[:：]\s*["“”'‘’](?:photo|ai_photo|ai_image|image)["“”'‘’]{1,3}\s*[}｝]?/gi
+const legacyPhotoTypes = new Set(['photo', 'ai_photo', 'ai_image', 'image'])
 const placeholderScenes = new Set(['画面描述', '照片描述', '图片描述', '具体的画面描述', 'NONE', 'none'])
 
 export function stripThinkingTags(raw) {
@@ -50,6 +51,11 @@ function normalizeScene(raw) {
   if (!scene || placeholderScenes.has(scene)) return ''
   if (/(?:https?:\/\/|data:|MIRAGE_PHOTO)/i.test(scene)) return ''
   return Array.from(scene).slice(0, 1000).join('')
+}
+
+function legacyObjectScene(obj) {
+  if (!obj || typeof obj !== 'object' || !legacyPhotoTypes.has(obj.type)) return null
+  return obj.description || obj.prompt || obj.caption || obj.desc || obj.content || ''
 }
 
 function stripLegacyPhotoMarkup(text, onDescription) {
@@ -136,16 +142,17 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
   ].join('\n') : ''
   let prompt = ''
   let sent = false
-  let sawInvalidMarker = false
+  let sawForbiddenMarker = false
   let replySummary = ''
   let fallbackRefused = false
 
-  const capturePrompt = (candidate, { rejectAsInvalid = false } = {}) => {
-    const scene = normalizeScene(candidate)
-    if (!scene) {
-      if (rejectAsInvalid) sawInvalidMarker = true
+  const capturePrompt = (candidate, { markForbiddenOnUrl = false } = {}) => {
+    if (typeof candidate === 'string' && /(?:https?:\/\/|data:|MIRAGE_PHOTO)/i.test(candidate)) {
+      if (markForbiddenOnUrl) sawForbiddenMarker = true
       return false
     }
+    const scene = normalizeScene(candidate)
+    if (!scene) return false
     if (permitted && !prompt) {
       prompt = scene
       return true
@@ -157,42 +164,64 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
     instruction,
     read(raw) {
       if (typeof raw !== 'string') return raw
-      let stripped = stripThinkingTags(raw)
+      const stripped = stripThinkingTags(raw)
       if (!stripped) return ''
       const hasPhotoSyntax = /MIRAGE_PHOTO/i.test(stripped) ||
-        /[{｛]\s*["“”'‘’]?(?:type|description|prompt)["“”'‘’]?\s*[:：]/i.test(stripped)
+        /[{｛]\s*["“”'‘’]?(?:type|description|prompt|content|caption|desc)["“”'‘’]?\s*[:：]/i.test(stripped)
       if (!hasPhotoSyntax) {
         replySummary = stripped.slice(0, 500)
         return stripped
       }
-      const cleanMarker = (value, standalone = false) => value.replace(command, (match, description) => {
-        if (standalone && match === value.trim()) {
-          capturePrompt(description, { rejectAsInvalid: true })
-        } else {
-          sawInvalidMarker = true
-        }
-        return ''
-      }).trim()
+      const cleanMarker = (value, allowExtract = false) => {
+        let hadMarker = false
+        const replaced = value.replace(command, (match, descDouble, descSingle, offset, whole) => {
+          hadMarker = true
+          const description = descDouble ?? descSingle ?? ''
+          const before = whole.slice(0, offset)
+          const after = whole.slice(offset + match.length)
+          const isQuotedExample = quotedExamplePrefix.test(before.trim()) ||
+            (/`\s*$/.test(before) && /^\s*`/.test(after))
+          if (allowExtract && !isQuotedExample) {
+            capturePrompt(description, { markForbiddenOnUrl: true })
+          } else {
+            sawForbiddenMarker = true
+          }
+          return ''
+        }).trim()
+        // Drop lone stray punctuation left behind when a marker stood alone (e.g. "[[MIRAGE_PHOTO:...]]。").
+        if (hadMarker && /^[。！？.!?~～,，；;、'"“”`]+$/.test(replaced)) return ''
+        return replaced
+      }
 
       const content = stripped.replace(/^```(?:json)?\s*|\s*```$/gi, '').trim()
       let json
       try {
         json = JSON.parse(content)
       } catch {
-        // Handle malformed/Chinese-punctuation legacy photo JSON and inline markers cleanly.
+        // Handle malformed/Chinese-punctuation legacy photo JSON and markers placed outside JSON arrays
+        // (e.g. '["好呀"]\n[[MIRAGE_PHOTO:海边晚霞]]').
         let cleaned = stripLegacyPhotoMarkup(content, desc => { capturePrompt(desc) })
         cleaned = cleanMarker(cleaned, true)
         if (/^\[\s*\]$/.test(cleaned)) {
           replySummary = ''
           return ''
         }
-        // Re-check whether stripping the malformed legacy photo object restored a valid JSON array.
         const repaired = tryParseJsonArray(cleaned)
         if (repaired) {
-          const items = repaired
-            .filter(item => !(item && typeof item === 'object' && legacyPhotoTypes.has(item.type)))
-            .map(item => typeof item === 'string' ? cleanMarker(item, true) : item)
-            .filter(item => item !== '')
+          const items = []
+          for (const item of repaired) {
+            const legacy = legacyObjectScene(item)
+            if (legacy !== null) {
+              capturePrompt(legacy)
+              continue
+            }
+            if (typeof item === 'string') {
+              const next = cleanMarker(item, true)
+              if (next !== '') items.push(next)
+            } else {
+              items.push(item)
+            }
+          }
           replySummary = items.filter(item => typeof item === 'string').join(' ').slice(0, 500)
           return items.length ? JSON.stringify(items) : ''
         }
@@ -213,8 +242,9 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
         return stripLegacyPhotoMarkup(next)
       }
       if (!Array.isArray(json)) {
-        if (json && typeof json === 'object' && legacyPhotoTypes.has(json.type)) {
-          capturePrompt(json.description || json.prompt)
+        const legacy = legacyObjectScene(json)
+        if (legacy !== null) {
+          capturePrompt(legacy)
           replySummary = ''
           return ''
         }
@@ -224,8 +254,9 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
       }
       const items = []
       for (const item of json) {
-        if (item && typeof item === 'object' && legacyPhotoTypes.has(item.type)) {
-          capturePrompt(item.description || item.prompt)
+        const legacy = legacyObjectScene(item)
+        if (legacy !== null) {
+          capturePrompt(legacy)
           continue
         }
         if (typeof item === 'string') {
@@ -240,7 +271,7 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
       return items.length ? JSON.stringify(items, scrub) : ''
     },
     needsPromptFallback() {
-      return Boolean(requested && permitted && !prompt && !sawInvalidMarker && !modelPhotoRefusal.test(replySummary))
+      return Boolean(requested && permitted && !prompt && !sawForbiddenMarker && !modelPhotoRefusal.test(replySummary))
     },
     fallbackContext() {
       return { userMessage: message, assistantReply: replySummary }
@@ -252,7 +283,8 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
         fallbackRefused = true
         return false
       }
-      const markerMatch = cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\]\]/i)
+      const markerMatch = cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]?$/i) ||
+        cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]/i)
       if (markerMatch) return capturePrompt(markerMatch[1])
       let extracted = false
       stripLegacyPhotoMarkup(cleaned, desc => {
