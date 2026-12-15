@@ -154,7 +154,7 @@
     <header
       class="sticky top-0 z-30 border-b px-4 py-3.5 transition-[background-color,border-color] duration-200 sm:px-6"
       :class="headerScrolled
-        ? 'border-default bg-default/80 backdrop-blur-md backdrop-saturate-150'
+        ? 'border-default bg-default/95'
         : 'border-transparent bg-transparent'"
     >
       <nav class="mx-auto flex max-w-6xl items-center justify-between gap-3">

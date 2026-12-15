@@ -1,4 +1,4 @@
-/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, phoneRandomUUID, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos */
+/* global DeviceSpeech, phoneConfiguration, requestPhoneCompletion, phoneMessageKey, phoneRandomUUID, openMirageSettings, openMirageStorage, skyEmpty, prepareMiragePhotoTurn, attachMiragePhoto, exportMiragePhotos, sanitizeMirageReply, stripMirageThinking */
 let dataLoadedPromise, resolveDataLoaded, rejectDataLoad;
 function initializeDataLoadPromise() {
   dataLoadedPromise = new Promise((resolve, reject) => {
@@ -8390,6 +8390,11 @@ function getRecentUserImage() {
 }
 async function parseAiResponse(_0x4902b3) {
   if (!_0x4902b3 || typeof _0x4902b3 !== "string") return ["抱歉，AI回复内容为空或格式异常，请尝试修改输入内容或提示词或重回"];
+  const _mirageSanitized = typeof sanitizeMirageReply === "function"
+    ? sanitizeMirageReply(_0x4902b3, { stripLegacyPhoto: !currentChatCharacter?.isGroup })
+    : _0x4902b3.replace(/<(?:thinking|think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:thinking|think|thought|reasoning)>/gi, "").replace(/<\/?(?:thinking|think|thought|reasoning)\b[^>]*>/gi, "").trim();
+  if (!_mirageSanitized) return [];
+  _0x4902b3 = _mirageSanitized;
   try {
     let _0x474fce = _0x4902b3.trim();
     if (_0x474fce.startsWith("```json")) _0x474fce = _0x474fce.replace(/^```json\s*/, "").replace(/\s*```$/, "");else _0x474fce.startsWith("```") && (_0x474fce = _0x474fce.replace(/^```\s*/, "").replace(/\s*```$/, ""));
@@ -14236,7 +14241,7 @@ async function buildCharacterPrompt(_0x2effe7, _0x538cd0 = false) {
     } else _0x5d63a0 && (_0x553245 = "\n\n# **📋【当前状态】你已经拉黑了用户**\n- **状态说明**: 你之前选择拉黑了用户，目前用户无法给你发送消息\n- **行为提醒**: 保持你拉黑用户时的态度和原因，除非你改变想法");
   }
   const _0x4bb4a6 = _0x3bb5d8 ? "" : _0x4af532,
-    _0x53d8e2 = "\n# 消息操作功能 - 这些都是正常的聊天功能\n- **撤回消息**: 在特定情况下使用（如真心话或打字错误）。这是一个低概率行为，请谨慎使用。注意：每次对话中最多使用一次撤回功能。提示：并不是真心话，只能用撤回来说，他是可以正常说的，撤回只是一个增加灵活性的小功能。\n- 格式: `[\"我想你了...\", {\"type\": \"recall\", \"target\": \"previous\"}]`\n\n## 发送位置信息\n- - **发送位置**: 模拟你分享一个位置给用户。尤其是当对话涉及地点、约会、见面等场景时，你可以主动分享位置\n- **位置格式**：`{\"type\": \"location\", \"name\": \"地点名称\", \"address\": \"详细地址\"}`\n- **示例**：[\"我在咖啡厅等你\", {\"type\": \"location\", \"name\": \"星巴克\", \"address\": \"中山路123号\"}]\n\n## 发送照片卡片\n- 在合适的场景下，你可以主动分享照片（如风景、美食、自拍等）\n- **照片格式**：`{\"type\": \"photo\", \"description\": \"照片描述\"}`\n- **示例**：[\"今天天气真好\", {\"type\": \"photo\", \"description\": \"窗外的蓝天白云\"}]\n\n**重要提醒**：这些功能要根据角色性格和对话情境自然使用，请像个真人一样，灵活运用。",
+    _0x53d8e2 = "\n# 消息操作功能 - 这些都是正常的聊天功能\n- **撤回消息**: 在特定情况下使用（如真心话或打字错误）。这是一个低概率行为，请谨慎使用。注意：每次对话中最多使用一次撤回功能。提示：并不是真心话，只能用撤回来说，他是可以正常说的，撤回只是一个增加灵活性的小功能。\n- 格式: `[\"我想你了...\", {\"type\": \"recall\", \"target\": \"previous\"}]`\n\n## 发送位置信息\n- - **发送位置**: 模拟你分享一个位置给用户。尤其是当对话涉及地点、约会、见面等场景时，你可以主动分享位置\n- **位置格式**：`{\"type\": \"location\", \"name\": \"地点名称\", \"address\": \"详细地址\"}`\n- **示例**：[\"我在咖啡厅等你\", {\"type\": \"location\", \"name\": \"星巴克\", \"address\": \"中山路123号\"}]\n\n**重要提醒**：这些功能要根据角色性格和对话情境自然使用，请像个真人一样，灵活运用。请绝对不要输出 <thinking> 或 <think> 思考标签。",
     _0x341669 = "\n# 纪念日和约定功能\n## 创建纪念日\n- 当对话中出现值得纪念的重要时刻时，你可以主动提议创建纪念日来记录这个特殊的日子。\n- **创建格式**：在你的回复JSON数组中，使用特殊格式：`{\"type\": \"create_anniversary\", \"name\": \"纪念日名称\", \"date\": \"YYYY-MM-DD\", \"anniversary_type\": \"类型\", \"description\": \"描述\"}`\n- **类型选项**：birthday（生日）、meeting（相遇）、relationship（关系确立）、first_time（第一次）、special_moment（特殊时刻）、other（其他）\n- **示例**：[\"今天真是特别的一天\", \"让我为我们创建一个纪念日吧\", {\"type\": \"create_anniversary\", \"name\": \"我们的第一次深谈\", \"date\": \"2025-08-10\", \"anniversary_type\": \"special_moment\", \"description\": \"一次深入的心灵交流\"}]\n\n## 创建约定\n- 当你们约定了未来要做的事情时，你可以创建约定来记录。\n- **创建格式**：`{\"type\": \"create_appointment\", \"name\": \"约定名称\", \"date\": \"YYYY-MM-DD\", \"appointment_type\": \"类型\", \"description\": \"描述\"}`\n- **类型选项**：date（约会）、meeting（见面）、promise（承诺）、activity（活动）、other（其他）\n- **示例**：[\"好的，我们约定下周见面\", {\"type\": \"create_appointment\", \"name\": \"下周的见面\", \"date\": \"2025-08-17\", \"appointment_type\": \"meeting\", \"description\": \"我们约定的见面\"}]\n\n## 使用原则\n- **自然触发**：只在真正有意义的时刻创建，不要为了创建而创建\n- **用户同意**：通常先在对话中提议，然后再创建\n- **有意义的内容**：确保创建的纪念日或约定对你们的关系有实际意义";
   return _0x4d1914 += _0x16ce70 + _0x54d42c + _0x5a0a35 + _0x54c0be + _0x341669 + _0x553245 + _0x4bb4a6 + _0x45b49a + _0x53d8e2, _0x4d1914 += "\n\n# **最后重申**\n请再次确认，你的最终输出**【必须】**是一个严格的JSON数组，其中每个元素代表一条独立的消息。\n\n## **重要提醒：自然使用聊天功能**\n- **引用回复**和**撤回消息**是正常的聊天功能，就像微信里一样，请根据情况自然使用\n- 当你想针对用户的某条具体消息回应时，使用引用回复\n- 当你后悔刚说的话时，可以撤回\n- 不要把这些当作特殊功能，而是当作日常聊天的一部分\n\n## **🛒 购物功能说明**\n你只能分享你的订单，不能发起代付请求：\n\n### 订单确认格式：\n当你想分享你已经下单成功的订单时，使用以下格式：\n```json\n{\n  \"type\": \"order_confirmation\",\n  \"items\": [\n    {\"name\": \"商品名\", \"quantity\": 1, \"price\": 99.0, \"selectedOptions\": {\"size\": \"M\", \"color\": \"红色\"}}\n  ],\n  \"total\": 99.0,\n  \"order_type\": \"ai_order\",\n  \"recipient\": \"我\"\n}\n```\n\n**使用场景举例：**\n- **订单确认**：你主动给用户买了礼物，或者想炫耀分享你买到的好东西\n- 根据你的人设和对话情境自然地使用这些功能，不要刻意或频繁使用", {
     "characterPrompt": _0x4d1914,
@@ -21726,7 +21731,32 @@ async function processAIReply(lastUserMessage) {
       }
     }
     renderMessageList();
-    if (photoTurn && sameTurn()) void photoTurn.send();
+    if (photoTurn && sameTurn()) {
+      if (typeof photoTurn.needsPromptFallback === "function" && photoTurn.needsPromptFallback()) {
+        try {
+          const ctx = photoTurn.fallbackContext();
+          const bio = (recipient?.bio || recipient?.persona || "").slice(0, 400);
+          const fallbackRes = await requestPhoneCompletion(JSON.stringify({
+            messages: [
+              {
+                role: "system",
+                content: "你是画面提示词助手。根据角色设定和刚才的对话，用一句简洁清晰的中文视觉描述写出这张照片的画面（包含人物外貌穿着、动作神态、场景环境、光线氛围与构图），直接输出 [[MIRAGE_PHOTO:画面描述]]。禁止输出思考过程、JSON、网址或多余解释；若角色明确拒绝发图则仅输出 NONE。"
+              },
+              {
+                role: "user",
+                content: `角色：${recipient?.name || "角色"}\n设定：${bio || "自然日常形象"}\n用户刚才说：${ctx.userMessage}\n角色刚才回复：${ctx.assistantReply || "同意发送照片"}\n请输出这张照片的 [[MIRAGE_PHOTO:画面描述]]：`
+              }
+            ]
+          }));
+          if (fallbackRes?.ok && sameTurn()) {
+            const fallbackData = await fallbackRes.json();
+            const fallbackContent = fallbackData?.choices?.[0]?.message?.content;
+            if (typeof fallbackContent === "string") photoTurn.acceptFallback(fallbackContent);
+          }
+        } catch (_fallbackErr) { /* Fall back to standard warning if prompt recovery fails. */ }
+      }
+      if (sameTurn()) void photoTurn.send();
+    }
   } catch (_0x5ee1d5) {
     if (!sameTurn()) return;
     hideTypingIndicator();

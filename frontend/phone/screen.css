@@ -9,7 +9,7 @@
   --m-pink: #f48680;
   --m-action: #1668cc;
   --m-action-top: #257be8;
-  --m-header-bg: rgba(244, 249, 254, .88);
+  --m-header-bg: #f4f9fe;
   --m-shadow: 0 2px 0 #c5dcf159, 0 10px 26px #1a4b820d;
   --m-shadow-lg: 0 18px 54px rgba(10, 35, 72, .26);
   --m-body: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -27,7 +27,7 @@ body[data-theme="cute"] {
   --m-line: #f5d4e2;
   --m-action: #b64073;
   --m-action-top: #cf5689;
-  --m-header-bg: rgba(255, 248, 251, .9);
+  --m-header-bg: #fff8fb;
   --m-shadow: 0 2px 0 #eccbda78, 0 10px 26px #a445750f;
 }
 body[data-theme="dark"] {
@@ -40,7 +40,7 @@ body[data-theme="dark"] {
   --m-line: #2d4762;
   --m-action: #2b7ee0;
   --m-action-top: #3e8fec;
-  --m-header-bg: rgba(17, 33, 50, .88);
+  --m-header-bg: #112132;
   --m-shadow: 0 2px 0 #0b1b2b, 0 12px 28px #06101a38;
   color-scheme: dark;
 }
@@ -90,8 +90,8 @@ body, body[data-theme] {
   order: -2;
   flex: none;
   background: var(--m-header-bg) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-bottom: 1px solid var(--m-line);
   box-shadow: none !important;
   z-index: 20;
@@ -131,8 +131,8 @@ body, body[data-theme] {
 }
 #phone-screen .app-screen > .app-header {
   background: var(--m-header-bg) !important;
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-bottom: 1px solid var(--m-line) !important;
   z-index: 20;
 }
@@ -322,9 +322,9 @@ body, body[data-theme] {
 
 /* Unified Modals & Dialogs */
 body :is(.modal-overlay, .modal, .sms-manage-modal, #transfer-modal) {
-  background-color: rgba(10, 26, 52, .48) !important;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background-color: rgba(10, 26, 52, .54) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 body :is(.modal-content, .sms-manage-modal-content, .chat-options-content, .dialog-content, .custom-modal-content, .transfer-content) {
   box-sizing: border-box;

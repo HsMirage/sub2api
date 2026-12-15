@@ -38,4 +38,8 @@ describe('小手机独立页面', () => {
     expect(css.includes('../src/assets/phone/')).toBe(false)
     expect(gunzipSync(compressed).toString() === html).toBe(true)
   })
+
+  it('构建产物移除 backdrop-filter 模糊层以避免沙箱 iframe 渲染崩溃', () => {
+    expect(/backdrop-filter\s*:\s*blur\(/i.test(css)).toBe(false)
+  })
 })

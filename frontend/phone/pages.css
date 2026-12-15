@@ -275,8 +275,7 @@
   border-radius: 999px;
   font: 620 12.5px/1.4 var(--m-title);
   color: #194b75;
-  background: rgba(255, 255, 255, .82);
-  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, .94);
 }
 #phone-screen .moments-avatar {
   inset: auto auto 13px 18px;

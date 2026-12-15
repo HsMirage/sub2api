@@ -2,7 +2,7 @@
 import 'fake-indexeddb/auto'
 import Dexie from 'dexie'
 import schema from './schema.json'
-import { preparePhotoTurn } from './photo'
+import { preparePhotoTurn, sanitizeAiReply, stripThinkingTags } from './photo'
 import { attachPhoto, exportPhotos } from './history'
 
 // Opaque-origin sandboxed iframes are not secure contexts, so crypto.randomUUID
@@ -252,6 +252,8 @@ const DeviceSpeech = {
 const readPhoto = name => request('read-photo', { name }, 135000)
 Object.assign(window, {
   db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus, phoneRandomUUID,
+  sanitizeMirageReply: sanitizeAiReply,
+  stripMirageThinking: stripThinkingTags,
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
   exportMiragePhotos: rows => exportPhotos(rows, readPhoto),
   prepareMiragePhotoTurn: (chatID, text, messageID) => preparePhotoTurn(chatID, messageID, text, account, sendPhoto,
@@ -274,9 +276,12 @@ async function receive({ type, payload }) {
     await db.open()
     watchWrites()
     live = true
+    const appNode = document.getElementById('application')
     const script = document.createElement('script')
-    script.textContent = document.getElementById('application').textContent
+    script.textContent = appNode.textContent
+    appNode.remove()
     document.body.append(script)
+    script.remove()
     document.dispatchEvent(new Event('mirage-ready'))
     if (!window.phoneReady) throw new Error('无法初始化小手机')
     await window.phoneReady()
