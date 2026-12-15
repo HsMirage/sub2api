@@ -563,6 +563,17 @@
             />
           </div>
 
+          <!-- 1-Click Neutral Wildcard Subdomain Provisioning Card (when enabled by platform admin) -->
+          <SubsiteWildcardDomainCard
+            v-if="wildcardBaseDomains.length > 0"
+            ref="wildcardCardRef"
+            :base-domains="wildcardBaseDomains"
+            :max-per-subsite="wildcardMaxPerSubsite"
+            :used-count="wildcardUsedCount"
+            :claiming="claimingWildcardDomain"
+            @claim="handleClaimWildcardDomain"
+          />
+
           <!-- Inline Step-by-Step Domain Binding & Troubleshooting Wizard -->
           <div
             ref="domainWizardCardRef"
@@ -1295,6 +1306,15 @@
                       {{ t('subsiteAdmin.domains.primaryBadge') }}
                     </UBadge>
                     <UBadge
+                      v-if="row.domain_type === 'wildcard'"
+                      color="info"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`domain-wildcard-badge-${row.id}`"
+                    >
+                      {{ t('subsiteAdmin.domains.wildcard.badge') }}
+                    </UBadge>
+                    <UBadge
                       v-if="activeWizardDomainId === row.id && domainNeedsOnboardingWizard(row)"
                       color="primary"
                       variant="outline"
@@ -1308,6 +1328,15 @@
 
                 <template #cell-dnsRecord="{ row }">
                   <div
+                    v-if="row.domain_type === 'wildcard'"
+                    class="flex items-center gap-1.5 text-xs text-muted"
+                    :data-testid="`domain-wildcard-dns-${row.id}`"
+                  >
+                    <UIcon name="i-lucide-sparkles" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                    <span>{{ t('subsiteAdmin.domains.wildcard.managedNoDns') }}</span>
+                  </div>
+                  <div
+                    v-else
                     :class="[
                       'space-y-2 whitespace-normal break-words text-xs',
                       isDomainDnsExpanded(row.id) ? 'w-full min-w-[290px] sm:min-w-[340px] max-w-[420px]' : 'max-w-48',
@@ -1473,6 +1502,16 @@
                       />
                     </template>
                     <UButton
+                      v-if="row.status === 'active' && !row.is_primary"
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      :loading="settingPrimaryDomainId === row.id"
+                      :label="t('subsiteAdmin.domains.wildcard.setPrimary')"
+                      :data-testid="`set-primary-domain-${row.id}`"
+                      @click="handleSetPrimaryDomain(row)"
+                    />
+                    <UButton
                       v-if="domainNeedsOnboardingWizard(row)"
                       size="xs"
                       color="neutral"
@@ -1549,6 +1588,15 @@
                     <div class="flex flex-wrap items-center gap-1.5">
                       <UBadge v-if="row.is_primary" color="primary" variant="subtle" size="xs">
                         {{ t('subsiteAdmin.domains.primaryBadge') }}
+                      </UBadge>
+                      <UBadge
+                        v-if="row.domain_type === 'wildcard'"
+                        color="info"
+                        variant="subtle"
+                        size="xs"
+                        :data-testid="`domain-wildcard-badge-${row.id}`"
+                      >
+                        {{ t('subsiteAdmin.domains.wildcard.badge') }}
                       </UBadge>
                       <UBadge
                         v-if="activeWizardDomainId === row.id && domainNeedsOnboardingWizard(row)"
@@ -1630,7 +1678,10 @@
                 </div>
 
                 <!-- Row 4: Full-Width Expandable DNS Record Panel (No Overflow) -->
-                <div class="space-y-2">
+                <div v-if="row.domain_type === 'wildcard'" class="rounded-xl border border-default bg-elevated/35 px-3 py-2 text-xs text-muted">
+                  {{ t('subsiteAdmin.domains.wildcard.managedNoDns') }}
+                </div>
+                <div v-else class="space-y-2">
                   <button
                     type="button"
                     class="flex w-full cursor-pointer items-center justify-between rounded-xl border border-default bg-elevated/35 px-3 py-2 text-xs font-medium text-default transition-colors hover:bg-elevated"
@@ -1818,6 +1869,17 @@
                       @click="copyValue(safeDomainHttpsHref(row.domain))"
                     />
                   </template>
+                  <UButton
+                    v-if="row.status === 'active' && !row.is_primary"
+                    size="sm"
+                    color="neutral"
+                    variant="outline"
+                    class="col-span-2 justify-center"
+                    :loading="settingPrimaryDomainId === row.id"
+                    :label="t('subsiteAdmin.domains.wildcard.setPrimary')"
+                    :data-testid="`set-primary-domain-${row.id}`"
+                    @click="handleSetPrimaryDomain(row)"
+                  />
                 </div>
               </div>
             </div>
@@ -2007,13 +2069,7 @@
                 </div>
               </div>
 
-              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-                <UFormField
-                  :label="t('subsiteAdmin.brand.showMainAnnouncements')"
-                  class="flex items-center justify-between gap-2.5 sm:justify-start"
-                >
-                  <USwitch v-model="brandForm.show_main_announcements" />
-                </UFormField>
+              <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-end">
                 <UButton
                   type="submit"
                   color="primary"
@@ -2178,6 +2234,19 @@
                     data-testid="owner-pricing-sort"
                   />
                 </div>
+
+                <UButton
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-arrow-up-down"
+                  class="w-full justify-center sm:w-auto"
+                  :disabled="isSubsiteReadOnly"
+                  :label="t('subsiteAdmin.pricing.sortOrder.button')"
+                  data-testid="open-subsite-group-sort-btn"
+                  @click="openGroupSortModal"
+                />
 
                 <UButton
                   v-if="hasActiveOwnerPricingFilter"
@@ -2720,10 +2789,10 @@
         <!-- ==================== TAB 5: DOWNSTREAM USERS ==================== -->
         <section v-show="activeTab === 'users'" class="space-y-4" data-testid="subsite-panel-users">
           <div class="surface-card overflow-hidden">
-            <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:items-center">
+            <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
               <SearchInput
                 v-model="usersQuery.search"
-                class="min-w-0 flex-1"
+                class="min-w-0 flex-1 sm:min-w-52"
                 :placeholder="t('subsiteAdmin.users.searchPlaceholder')"
                 @search="handleUsersSearch"
               />
@@ -2735,7 +2804,7 @@
                     :options="userStatusFilterOptions"
                     :searchable="false"
                     data-testid="users-status-filter"
-                    @update:model-value="handleUsersSearch"
+                    @update:model-value="handleUsersStatusFilterChange"
                   />
                 </div>
                 <div class="min-w-0 sm:w-40">
@@ -2748,12 +2817,39 @@
                     @update:model-value="handleUsersSearch"
                   />
                 </div>
+                <label
+                  class="col-span-2 inline-flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 rounded-lg border px-3 text-xs font-medium transition-colors sm:col-span-1 sm:shrink-0"
+                  :class="
+                    usersQuery.hide_disabled
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-default bg-default text-default hover:bg-elevated/60'
+                  "
+                  data-testid="users-hide-disabled-toggle"
+                >
+                  <span>{{ t('subsiteAdmin.users.hideDisabled') }}</span>
+                  <USwitch
+                    :model-value="usersQuery.hide_disabled"
+                    size="sm"
+                    :aria-label="t('subsiteAdmin.users.hideDisabled')"
+                    @update:model-value="handleUsersHideDisabledChange"
+                  />
+                </label>
                 <UButton
                   color="neutral"
                   variant="outline"
                   class="col-span-2 min-h-9 shrink-0 justify-center sm:col-span-1"
                   :label="t('common.search')"
                   @click="handleUsersSearch"
+                />
+                <UButton
+                  v-if="!isSubsiteReadOnly"
+                  color="primary"
+                  icon="i-lucide-user-plus"
+                  class="col-span-2 min-h-9 shrink-0 justify-center sm:col-span-1"
+                  :label="t('subsiteAdmin.users.createButton')"
+                  data-testid="open-create-user-btn"
+                  v-on="subsiteCreateUserModal.prefetchHandlers"
+                  @click="openCreateUserModal"
                 />
               </div>
             </div>
@@ -3632,6 +3728,21 @@
           </p>
         </UFormField>
 
+        <UFormField
+          :label="t('subsiteAdmin.pricing.sortOrder.fieldLabel')"
+          :description="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
+        >
+          <UInput
+            v-model.number="groupForm.sort_order"
+            type="number"
+            min="0"
+            max="1000000"
+            step="1"
+            class="w-full"
+            data-testid="edit-group-sort-order-input"
+          />
+        </UFormField>
+
         <div
           v-if="showGroupImageConfigSection"
           class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5"
@@ -3921,6 +4032,13 @@
         </div>
       </template>
     </BaseDialog>
+
+    <SubsiteGroupSortModal
+      :show="groupSortModalOpen"
+      :initial-platform="ownerPricingPlatformFilter"
+      @close="groupSortModalOpen = false"
+      @saved="handleGroupSortSaved"
+    />
 
     <!-- Manage Downstream User Dialog (Status, Groups, Per-User Discounts, 2FA Password Reset & API Keys) -->
     <BaseDialog
@@ -4474,6 +4592,14 @@
       @close="closeBalanceFreezeDialog"
       @completed="handleBalanceFreezeCompleted"
     />
+
+    <SubsiteCreateUserModal
+      v-if="createUserModalOpen"
+      :show="createUserModalOpen"
+      :read-only="isSubsiteReadOnly"
+      @close="closeCreateUserModal"
+      @created="handleCreateUserCompleted"
+    />
   </AppLayout>
 </template>
 
@@ -4488,6 +4614,7 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
 import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
 import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
 import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
@@ -4551,13 +4678,20 @@ const subsiteBalanceFreezeDialog = defineAsyncModal(
   { name: 'SubsiteBalanceFreezeDialog', width: 'normal' },
 )
 const SubsiteBalanceFreezeDialog = subsiteBalanceFreezeDialog.component
+const subsiteCreateUserModal = defineAsyncModal(
+  () => import('@/components/user/subsite/SubsiteCreateUserModal.vue'),
+  { name: 'SubsiteCreateUserModal', width: 'normal' },
+)
+const SubsiteCreateUserModal = subsiteCreateUserModal.component
 const idleSubsiteUserModalsPrewarm = useIdleModalPrewarm([
   subsiteClawbackDialog,
   subsiteDisableUserDialog,
   subsiteBalanceFreezeDialog,
+  subsiteCreateUserModal,
 ])
 import SubsiteDomainGuidePanel from '@/components/user/subsite/SubsiteDomainGuidePanel.vue'
 import SubsiteDomainTroubleshootCard from '@/components/user/subsite/SubsiteDomainTroubleshootCard.vue'
+import SubsiteWildcardDomainCard from '@/components/user/subsite/SubsiteWildcardDomainCard.vue'
 import SubsiteUserFundingBreakdownCell from '@/components/user/subsite/SubsiteUserFundingBreakdownCell.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -4997,6 +5131,12 @@ const domains = ref<SubsiteDomain[]>([])
 const domainsLoading = ref(false)
 const domainsLoaded = ref(false)
 const domainCnameTarget = ref('')
+const wildcardBaseDomains = ref<string[]>([])
+const wildcardMaxPerSubsite = ref(1)
+const wildcardUsedCount = ref(0)
+const claimingWildcardDomain = ref(false)
+const settingPrimaryDomainId = ref<number | null>(null)
+const wildcardCardRef = ref<{ resetPrefix: () => void } | null>(null)
 const newDomainInput = ref('')
 const newDomainPrimary = ref(false)
 const wizardStep = ref<1 | 2 | 3>(1)
@@ -5480,6 +5620,15 @@ function loadDomains(): Promise<void> {
       const res = await subsiteAdminAPI.listDomains()
       domains.value = res.items
       domainCnameTarget.value = res.cname_target || ''
+      wildcardBaseDomains.value = Array.isArray(res.wildcard_base_domains) ? res.wildcard_base_domains : []
+      wildcardMaxPerSubsite.value =
+        typeof res.wildcard_max_per_subsite === 'number' && res.wildcard_max_per_subsite > 0
+          ? res.wildcard_max_per_subsite
+          : 1
+      wildcardUsedCount.value =
+        typeof res.wildcard_used_count === 'number'
+          ? res.wildcard_used_count
+          : res.items.filter((d) => d.domain_type === 'wildcard').length
       domainsLoaded.value = true
       erroredCountSource.value = 'domains'
       syncWizardStateWithServerDomains()
@@ -5541,6 +5690,37 @@ async function handleAddDomain() {
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
     addingDomain.value = false
+  }
+}
+
+async function handleClaimWildcardDomain(payload: { prefix: string; base_domain: string; is_primary: boolean }) {
+  claimingWildcardDomain.value = true
+  try {
+    const created = await subsiteAdminAPI.claimWildcardDomain(payload)
+    wildcardCardRef.value?.resetPrefix()
+    appStore.showSuccess(t('subsiteAdmin.domains.wildcard.claimSuccess', { domain: created.domain }))
+    await loadDomains()
+    await loadOverview()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    claimingWildcardDomain.value = false
+  }
+}
+
+async function handleSetPrimaryDomain(dom: SubsiteDomain) {
+  settingPrimaryDomainId.value = dom.id
+  try {
+    await subsiteAdminAPI.setPrimaryDomain(dom.id)
+    appStore.showSuccess(t('subsiteAdmin.domains.wildcard.setPrimarySuccess', { domain: dom.domain }))
+    await loadDomains()
+    await loadOverview()
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    settingPrimaryDomainId.value = null
   }
 }
 
@@ -5851,6 +6031,7 @@ const groups = ref<SubsiteGroupConfig[]>([])
 const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
+const groupSortModalOpen = ref(false)
 const savingGroup = ref(false)
 const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)
@@ -6074,7 +6255,13 @@ const filteredGroups = computed(() => {
     return true
   })
 
-  if (ownerPricingSort.value === 'default') return list
+  if (ownerPricingSort.value === 'default') {
+    return [...list].sort((a, b) => {
+      const sortDiff = (a.sort_order ?? 0) - (b.sort_order ?? 0)
+      if (sortDiff !== 0) return sortDiff
+      return a.group_id - b.group_id
+    })
+  }
 
   const sorted = [...list]
   sorted.sort((a, b) => {
@@ -6384,6 +6571,7 @@ const effectiveAssignableGroups = computed<SubsiteAssignableGroup[]>(() => {
     rate_multiplier: g.rate_multiplier,
     enabled: g.enabled,
     is_self_operated: false,
+    sort_order: g.sort_order ?? 0,
   }))
 })
 
@@ -6805,6 +6993,16 @@ async function confirmQuickApplyGroups() {
   }
 }
 
+function openGroupSortModal() {
+  if (isSubsiteReadOnly.value) return
+  groupSortModalOpen.value = true
+}
+
+async function handleGroupSortSaved() {
+  await loadGroups()
+  selfOperatedPanelRef.value?.refresh?.()
+}
+
 async function handleSaveGroup() {
   const g = editingGroup.value
   if (!g || groupRateError.value || groupImageRateError.value || batchSavingGroups.value) return
@@ -6815,13 +7013,18 @@ async function handleSaveGroup() {
   }
   const parsedRate = parsedGroupRateMultiplier.value
   if (parsedRate === null) return
+  const rawSortOrder = Number(groupForm.sort_order)
+  if (!Number.isInteger(rawSortOrder) || rawSortOrder < 0 || rawSortOrder > 1000000) {
+    appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
+    return
+  }
   const payload: UpdateSubsiteGroupRequest = {
     enabled: groupForm.enabled,
     display_name: displayName,
     description: groupForm.description.trim(),
     hide_description: groupForm.hide_description,
     rate_multiplier: parsedRate,
-    sort_order: groupForm.sort_order,
+    sort_order: rawSortOrder,
   }
   if (g.group_allow_image_generation) {
     if (groupForm.allow_image_generation !== initialGroupAllowImageGeneration.value) {
@@ -6851,11 +7054,65 @@ async function handleSaveGroup() {
 }
 
 // ==================== Downstream Users ====================
+const SUBSITE_USERS_HIDE_DISABLED_KEY = 'subsite-admin-users-hide-disabled'
+function loadSubsiteUsersHideDisabled(): boolean {
+  try {
+    return localStorage.getItem(SUBSITE_USERS_HIDE_DISABLED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+function saveSubsiteUsersHideDisabled(value: boolean) {
+  try {
+    localStorage.setItem(SUBSITE_USERS_HIDE_DISABLED_KEY, value ? 'true' : 'false')
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+
 const users = ref<SubsiteDownstreamUser[]>([])
 const usersTotal = ref(0)
 const usersLoading = ref(false)
 const usersLoaded = ref(false)
-const usersQuery = reactive({ page: 1, page_size: 20, search: '', status: '', balance_disabled: '' })
+const usersQuery = reactive({
+  page: 1,
+  page_size: 20,
+  search: '',
+  status: '',
+  hide_disabled: loadSubsiteUsersHideDisabled(),
+  balance_disabled: '',
+})
+const createUserModalOpen = ref(false)
+
+function openCreateUserModal() {
+  createUserModalOpen.value = true
+}
+
+function closeCreateUserModal() {
+  createUserModalOpen.value = false
+}
+
+async function handleCreateUserCompleted() {
+  usersQuery.page = 1
+  await Promise.all([loadUsers(), loadOverview()])
+}
+
+function handleUsersHideDisabledChange(value: boolean) {
+  usersQuery.hide_disabled = Boolean(value)
+  if (usersQuery.hide_disabled && usersQuery.status === 'disabled') {
+    usersQuery.status = ''
+  }
+  saveSubsiteUsersHideDisabled(usersQuery.hide_disabled)
+  handleUsersSearch()
+}
+
+function handleUsersStatusFilterChange() {
+  if (usersQuery.status === 'disabled' && usersQuery.hide_disabled) {
+    usersQuery.hide_disabled = false
+    saveSubsiteUsersHideDisabled(false)
+  }
+  handleUsersSearch()
+}
 
 const userStatusFilterOptions = computed(() => [
   { value: '', label: t('subsiteAdmin.users.statusFilterAll') },
@@ -6969,6 +7226,7 @@ async function loadUsers() {
       page_size: usersQuery.page_size,
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
+      ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),
       ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
     users.value = res.items || []

@@ -788,6 +788,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled":                                  "true",
 					service.SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled:       "false",
 					service.SettingKeyOpenAIAdvancedSchedulerSubscriptionPriorityEnabled: "false",
+					service.SettingKeyOpenAICapabilityAutoDetectEnabled:                  "true",
 				})
 			},
 			method:     http.MethodGet,
@@ -976,6 +977,7 @@ func TestAPIContracts(t *testing.T) {
 						"identity_patch_prompt": "",
 						"invitation_code_enabled": false,
 						"home_content": "",
+						"release_changelog": "",
 					"hide_ccs_import_button": false,
 					"grok_default_text_model": "grok-4.6",
 					"grok_default_base_url_mode": "cli",
@@ -1021,6 +1023,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled": true,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
 					"openai_advanced_scheduler_subscription_priority_enabled": false,
+					"openai_capability_auto_detect_enabled": true,
 					"openai_advanced_scheduler_lb_top_k": "",
 					"openai_advanced_scheduler_weight_priority": "",
 					"openai_advanced_scheduler_weight_load": "",
@@ -1134,7 +1137,15 @@ func TestAPIContracts(t *testing.T) {
 					"zero_output_client_cancel_default_policy": "bill_after_accepted",
 					"zero_output_cancel_guard_enabled": true,
 					"zero_output_cancel_guard_hourly_threshold": 100,
-					"zero_output_cancel_guard_ratio_threshold": 0.6
+					"zero_output_cancel_guard_ratio_threshold": 0.6,
+					"max_output_tokens_cap_enabled": true,
+					"max_output_tokens_global_cap": 1100000,
+					"billing_pricing_guard_settings": {
+						"mode": "legacy",
+						"fallback_policy": "default",
+						"free_models": [],
+						"group_overrides": {}
+					}
 				}
 			}`,
 		},
@@ -1294,6 +1305,7 @@ func TestAPIContracts(t *testing.T) {
 					"contact_info": "",
 					"doc_url": "",
 					"home_content": "",
+					"release_changelog": "",
 					"hide_ccs_import_button": false,
 					"grok_default_text_model": "grok-4.6",
 					"grok_default_base_url_mode": "cli",
@@ -1369,6 +1381,7 @@ func TestAPIContracts(t *testing.T) {
 					"openai_advanced_scheduler_enabled": false,
 					"openai_advanced_scheduler_sticky_weighted_enabled": false,
 					"openai_advanced_scheduler_subscription_priority_enabled": false,
+					"openai_capability_auto_detect_enabled": true,
 					"openai_advanced_scheduler_lb_top_k": "",
 					"openai_advanced_scheduler_weight_priority": "",
 					"openai_advanced_scheduler_weight_load": "",
@@ -1516,7 +1529,15 @@ func TestAPIContracts(t *testing.T) {
 					"zero_output_client_cancel_default_policy": "bill_after_accepted",
 					"zero_output_cancel_guard_enabled": true,
 					"zero_output_cancel_guard_hourly_threshold": 100,
-					"zero_output_cancel_guard_ratio_threshold": 0.6
+					"zero_output_cancel_guard_ratio_threshold": 0.6,
+					"max_output_tokens_cap_enabled": true,
+					"max_output_tokens_global_cap": 1100000,
+					"billing_pricing_guard_settings": {
+						"mode": "legacy",
+						"fallback_policy": "default",
+						"free_models": [],
+						"group_overrides": {}
+					}
 				}
 			}`,
 		},

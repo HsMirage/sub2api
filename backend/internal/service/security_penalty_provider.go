@@ -3,6 +3,9 @@ package service
 import (
 	"database/sql"
 	"log/slog"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 )
 
 func ProvideSecurityPenaltyService(db *sql.DB, settings SettingRepository) *SecurityPenaltyService {
@@ -14,6 +17,7 @@ func ProvideSecurityPenaltyService(db *sql.DB, settings SettingRepository) *Secu
 }
 
 func ProvideContentModerationWithPenalties(
+	cfg *config.Config,
 	settings SettingRepository,
 	repo ContentModerationRepository,
 	hashCache ContentModerationHashCache,
@@ -22,12 +26,15 @@ func ProvideContentModerationWithPenalties(
 	apiKeys APIKeyRepository,
 	proxies ProxyRepository,
 	invalidator APIKeyAuthCacheInvalidator,
-	email *EmailService,
+	email *subemail.EmailService,
 	penalties *SecurityPenaltyService,
 	opsService *OpsService,
 	auditLog *AuditLogService,
 ) *ContentModerationService {
 	svc := NewContentModerationService(settings, repo, hashCache, groups, users, proxies, invalidator, email)
+	if cfg != nil {
+		svc.SetAllowPrivateHosts(cfg.Security.URLAllowlist.AllowPrivateHosts)
+	}
 	svc.SetAPIKeyRepository(apiKeys)
 	svc.SetAuditLogService(auditLog)
 	svc.SetSecurityPenalties(penalties)

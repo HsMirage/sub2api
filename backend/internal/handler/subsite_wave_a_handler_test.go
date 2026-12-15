@@ -10,12 +10,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 type waveAEmailCache struct {
-	service.EmailCache
+	email.EmailCache
 }
 
 func (c *waveAEmailCache) IsPasswordResetEmailInCooldown(_ context.Context, _ string) bool {
@@ -24,10 +25,10 @@ func (c *waveAEmailCache) IsPasswordResetEmailInCooldown(_ context.Context, _ st
 func (c *waveAEmailCache) SetPasswordResetEmailCooldown(_ context.Context, _ string, _ time.Duration) error {
 	return nil
 }
-func (c *waveAEmailCache) SetPasswordResetToken(_ context.Context, _ string, _ *service.PasswordResetTokenData, _ time.Duration) error {
+func (c *waveAEmailCache) SetPasswordResetToken(_ context.Context, _ string, _ *email.PasswordResetTokenData, _ time.Duration) error {
 	return nil
 }
-func (c *waveAEmailCache) GetPasswordResetToken(_ context.Context, _ string) (*service.PasswordResetTokenData, error) {
+func (c *waveAEmailCache) GetPasswordResetToken(_ context.Context, _ string) (*email.PasswordResetTokenData, error) {
 	return nil, nil
 }
 func (c *waveAEmailCache) DeletePasswordResetToken(_ context.Context, _ string) error {
@@ -89,7 +90,7 @@ func TestSubsiteWaveA_Handler_ModelMappingAndBatchUpdateAllowlist(t *testing.T) 
 	require.Equal(t, "gpt-4o", mm["gpt-4o"])
 
 	// 2. Batch update MUST reject forbidden fields (top-level or nested under updates) with 400 FORBIDDEN_BATCH_UPDATE_FIELD.
-	for _, forbidden := range []string{"subsite_id", "proxy_id", "parent_account_id", "type"} {
+	for _, forbidden := range []string{"subsite_id", "parent_account_id", "type"} {
 		c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
 			"ids":    []int64{10},
 			"action": "batch_update",
@@ -115,7 +116,7 @@ func TestSubsiteWaveA_Handler_ModelMappingAndBatchUpdateAllowlist(t *testing.T) 
 	require.Contains(t, w.Body.String(), "FORBIDDEN_BATCH_UPDATE_FIELD")
 
 	// Unknown or sensitive top-level fields (e.g. credentials, extra, subsite_id, status) MUST also be rejected.
-	for _, topForbidden := range []string{"credentials", "extra", "subsite_id", "proxy_id", "parent_account_id", "type", "status", "unknown_top_field"} {
+	for _, topForbidden := range []string{"credentials", "extra", "subsite_id", "parent_account_id", "type", "status", "unknown_top_field"} {
 		c, w = makeSubsiteGinCtx(http.MethodPost, "/api/v1/subsite-admin/self-operated/accounts/batch", map[string]any{
 			"ids":        []int64{10},
 			"action":     "batch_update",

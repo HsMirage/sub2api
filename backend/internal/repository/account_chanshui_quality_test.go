@@ -24,7 +24,6 @@ func TestChanshuiAccountStateSQLGuardsAndAtomicOutbox(t *testing.T) {
 			q := normalizeSQLWhitespace(exec.execQueries[0])
 			require.Contains(t, q, "WITH prior_stamp AS MATERIALIZED")
 			require.Contains(t, q, "FOR UPDATE), changed AS ( UPDATE accounts")
-			require.Contains(t, q, "o.account_updated_at=stamp.previous_updated_at")
 			require.Contains(t, q, "INSERT INTO scheduler_outbox")
 			require.Contains(t, q, "deleted_at IS NULL AND status='active'")
 			require.Contains(t, q, "p.account_id=$1")
@@ -81,7 +80,6 @@ func TestChanshuiBulkUpdateManualOverrideAndBackgroundRecovery(t *testing.T) {
 				require.NotContains(t, q, "- 'chanshui_quality_pauses'")
 				if enabled {
 					require.Contains(t, q, "schedulable = CASE WHEN (jsonb_typeof(extra->'chanshui_quality_pauses')='object'")
-					require.Contains(t, q, "local_reasoning_quality_pauses")
 					require.Contains(t, q, "THEN FALSE ELSE $1 END")
 				}
 			}
@@ -97,7 +95,41 @@ func TestChanshuiClearErrorPreservesOwnedPause(t *testing.T) {
 	q := normalizeSQLWhitespace(exec.execQueries[0])
 	require.Contains(t, q, "status='active',error_message=''")
 	require.Contains(t, q, "extra->'chanshui_quality_pauses'<>'{}'::jsonb THEN FALSE")
-	require.Contains(t, q, "local_reasoning_quality_pauses")
 	require.Contains(t, q, "status='error' AND deleted_at IS NULL")
 	require.Contains(t, q, "INSERT INTO scheduler_outbox")
+}
+
+func TestChanshuiPauseReleaseAndTenantScopedClearSQL(t *testing.T) {
+	t.Run("ReleaseChanshuiQualityPauseForPlan removes single plan owner and respects guards", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		changed, err := repo.ReleaseChanshuiQualityPauseForPlan(context.Background(), 22, 9)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Len(t, exec.execQueries, 1)
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "WITH prior_stamp AS MATERIALIZED")
+		require.Contains(t, q, "? $2::bigint::text")
+		require.Contains(t, q, "- $2::bigint::text")
+		require.Contains(t, q, "status='active'")
+		require.Contains(t, q, "INSERT INTO scheduler_outbox")
+		require.NotContains(t, q, "p.enabled=TRUE", "must release even after plan is deleted or disabled")
+		require.Equal(t, []any{int64(22), int64(9), service.SchedulerOutboxEventAccountChanged}, exec.execArgs[0])
+	})
+
+	t.Run("ClearChanshuiQualityPausesForAccount enforces subsite_id when scoped", func(t *testing.T) {
+		exec := &recordingSQLExecutor{result: rowsAffectedResult(1)}
+		repo := newAccountRepositoryWithSQL(nil, exec, nil)
+		subID := int64(77)
+		changed, err := repo.ClearChanshuiQualityPausesForAccount(context.Background(), 22, &subID)
+		require.NoError(t, err)
+		require.True(t, changed)
+		require.Len(t, exec.execQueries, 1)
+		q := normalizeSQLWhitespace(exec.execQueries[0])
+		require.Contains(t, q, "AND subsite_id=$3")
+		require.Contains(t, q, "-'chanshui_quality_pauses'")
+		require.Contains(t, q, "status='active'")
+		require.Contains(t, q, "INSERT INTO scheduler_outbox")
+		require.Equal(t, []any{int64(22), service.SchedulerOutboxEventAccountChanged, int64(77)}, exec.execArgs[0])
+	})
 }

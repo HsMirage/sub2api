@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/urljoin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
 )
 
 const (
@@ -299,6 +300,11 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	// so they do not mask successful agent-model capability sync.
 	capabilityIDs := capabilitySyncModelIDs(enrichIDs)
 
+	directMetadataByID := make(map[string]UpstreamModelMetadata, len(catalog.Metadata))
+	for modelID, entry := range catalog.Metadata {
+		directMetadataByID[modelID] = entry
+	}
+
 	source := "upstream"
 	if upstreamCatalogNeedsRegistry(capabilityIDs, catalog.Metadata) {
 		if registryMetadata, registryErr := s.fetchModelsDevMetadata(ctx, account, enrichIDs); registryErr == nil {
@@ -321,7 +327,7 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	if builtin := builtinDeepSeekModelMetadataForIDs(enrichIDs); len(builtin) > 0 {
 		for modelID, fallback := range builtin {
 			current := catalog.Metadata[modelID]
-			merged, changed := mergeUpstreamModelMetadata(current, fallback)
+			merged, changed := mergeUpstreamModelMetadataWithBuiltin(current, fallback, directMetadataByID[modelID])
 			catalog.Metadata[modelID] = merged
 			if changed && source == "upstream" {
 				source = "builtin"
@@ -331,7 +337,7 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 	if builtin := builtinCatalogModelMetadataForIDs(enrichIDs); len(builtin) > 0 {
 		for modelID, fallback := range builtin {
 			current := catalog.Metadata[modelID]
-			merged, changed := mergeUpstreamModelMetadata(current, fallback)
+			merged, changed := mergeUpstreamModelMetadataWithBuiltin(current, fallback, directMetadataByID[modelID])
 			catalog.Metadata[modelID] = merged
 			if changed && source == "upstream" {
 				source = "builtin"
@@ -633,6 +639,74 @@ func mergeUpstreamModelMetadata(primary, fallback UpstreamModelMetadata) (Upstre
 	return merged, changed
 }
 
+// mergeUpstreamModelMetadataWithBuiltin merges built-in catalog metadata into
+// primary. When fallback.Authoritative is true, vendor-verified fields replace
+// values injected by third-party registries (such as models.dev reseller copies)
+// while preserving any field explicitly reported by the live upstream /models
+// response (direct).
+func mergeUpstreamModelMetadataWithBuiltin(
+	primary, fallback, direct UpstreamModelMetadata,
+) (UpstreamModelMetadata, bool) {
+	merged, changed := mergeUpstreamModelMetadata(primary, fallback)
+	if !fallback.Authoritative {
+		return merged, changed
+	}
+	if strings.TrimSpace(direct.DisplayName) == "" {
+		if name := strings.TrimSpace(fallback.DisplayName); name != "" && merged.DisplayName != name {
+			merged.DisplayName = name
+			changed = true
+		}
+	}
+	if direct.ContextWindow <= 0 && fallback.ContextWindow > 0 && merged.ContextWindow != fallback.ContextWindow {
+		merged.ContextWindow = fallback.ContextWindow
+		if direct.MaxContextWindow <= 0 {
+			if fallback.MaxContextWindow > 0 {
+				merged.MaxContextWindow = fallback.MaxContextWindow
+			} else if merged.MaxContextWindow > 0 && merged.MaxContextWindow < fallback.ContextWindow {
+				merged.MaxContextWindow = 0
+			}
+		}
+		changed = true
+	}
+	if direct.MaxOutputTokens <= 0 && fallback.MaxOutputTokens > 0 && merged.MaxOutputTokens != fallback.MaxOutputTokens {
+		merged.MaxOutputTokens = fallback.MaxOutputTokens
+		changed = true
+	}
+	if len(direct.InputModalities) == 0 && len(fallback.InputModalities) > 0 && !slices.Equal(merged.InputModalities, fallback.InputModalities) {
+		merged.InputModalities = append([]string(nil), fallback.InputModalities...)
+		changed = true
+	}
+	if len(direct.OutputModalities) == 0 && len(fallback.OutputModalities) > 0 && !slices.Equal(merged.OutputModalities, fallback.OutputModalities) {
+		merged.OutputModalities = append([]string(nil), fallback.OutputModalities...)
+		changed = true
+	}
+	if direct.Reasoning == nil && fallback.Reasoning != nil && (merged.Reasoning == nil || *merged.Reasoning != *fallback.Reasoning) {
+		merged.Reasoning = copyBoolPointer(fallback.Reasoning)
+		changed = true
+	}
+	if direct.ToolCall == nil && fallback.ToolCall != nil && (merged.ToolCall == nil || *merged.ToolCall != *fallback.ToolCall) {
+		merged.ToolCall = copyBoolPointer(fallback.ToolCall)
+		changed = true
+	}
+	if strings.TrimSpace(direct.Family) == "" {
+		if family := strings.TrimSpace(fallback.Family); family != "" && merged.Family != family {
+			merged.Family = family
+			changed = true
+		}
+	}
+	if strings.TrimSpace(direct.ReleaseDate) == "" {
+		if rel := strings.TrimSpace(fallback.ReleaseDate); rel != "" && merged.ReleaseDate != rel {
+			merged.ReleaseDate = rel
+			changed = true
+		}
+	}
+	if direct.ReferencePricing == nil && fallback.ReferencePricing != nil {
+		merged.ReferencePricing = cloneModelCatalogPricing(fallback.ReferencePricing)
+		changed = true
+	}
+	return merged, changed
+}
+
 func (s *AccountTestService) fetchModelsDevMetadata(
 	ctx context.Context,
 	account *Account,
@@ -897,8 +971,14 @@ func resolveUpstreamModelMetadataOverlay(
 			metadata[modelID] = merged
 		}
 	}
+	directFromPrevious := func(modelID string) UpstreamModelMetadata {
+		if previous != nil && previous.Source == "upstream" {
+			return previous.Models[modelID]
+		}
+		return UpstreamModelMetadata{}
+	}
 	for modelID, fallback := range builtinDeepSeekModelMetadataForIDs(requested) {
-		merged, changed := mergeUpstreamModelMetadata(metadata[modelID], fallback)
+		merged, changed := mergeUpstreamModelMetadataWithBuiltin(metadata[modelID], fallback, directFromPrevious(modelID))
 		if strings.TrimSpace(merged.ID) == "" {
 			merged.ID = modelID
 		}
@@ -908,7 +988,7 @@ func resolveUpstreamModelMetadataOverlay(
 		}
 	}
 	for modelID, fallback := range builtinCatalogModelMetadataForIDs(requested) {
-		merged, changed := mergeUpstreamModelMetadata(metadata[modelID], fallback)
+		merged, changed := mergeUpstreamModelMetadataWithBuiltin(metadata[modelID], fallback, directFromPrevious(modelID))
 		if strings.TrimSpace(merged.ID) == "" {
 			merged.ID = modelID
 		}
@@ -1162,7 +1242,7 @@ const (
 	// first-party values, so the built-in entry is authoritative.
 	deepSeekV4MaxOutput int64 = 393_216
 	// Flash-family aliases (including the old deepseek-v4-flash* IDs) are served
-	// by DeepSeek-V4.1-Flash-1017; Pro keeps its own family for client grouping.
+	// by DeepSeek-V4.1-Flash-1214; Pro keeps its own family for client grouping.
 	deepSeekV4FlashFamily = "deepseek-v4.1"
 	deepSeekV4ProFamily   = "deepseek-v4-pro"
 )
@@ -1207,6 +1287,8 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 		display = "DeepSeek V4.1 Flash 0910"
 	case id == "deepseek-v4.1-flash-1017":
 		display = "DeepSeek V4.1 Flash 1017"
+	case id == "deepseek-v4.1-flash-1214":
+		display = "DeepSeek V4.1 Flash 1214"
 	case id == "deepseek-v4.1-flash-expires-on-0910":
 		// Alias with a registry expiry marker: the readable name stays the model name.
 		display = "DeepSeek V4.1 Flash"
@@ -1236,6 +1318,32 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 	if !vision {
 		family = deepSeekV4ProFamily
 	}
+
+	var releaseDate string
+	var refPricing *ModelCatalogPricing
+	switch id {
+	case "deepseek-v4.1-flash-1214", "deepseek-flash":
+		releaseDate = "2026-12-14"
+		inP, outP, cacheP := 0.15, 0.6, 0.003
+		refPricing = &ModelCatalogPricing{
+			Input:     &inP,
+			Output:    &outP,
+			CacheRead: &cacheP,
+			Unit:      modelCatalogPricingUnit,
+		}
+	case "deepseek-v4.1-flash-1017":
+		releaseDate = "2026-10-17"
+	case "deepseek-v4-pro", "deepseek-v4-pro-0813":
+		releaseDate = "2026-08-13"
+		inP, outP, cacheP := 0.66, 1.98, 0.022
+		refPricing = &ModelCatalogPricing{
+			Input:     &inP,
+			Output:    &outP,
+			CacheRead: &cacheP,
+			Unit:      modelCatalogPricingUnit,
+		}
+	}
+
 	return UpstreamModelMetadata{
 		ID:                       strings.TrimSpace(modelID),
 		DisplayName:              display,
@@ -1249,6 +1357,8 @@ func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) 
 		MaxOutputTokens:          deepSeekV4MaxOutput,
 		ToolCall:                 &toolCall,
 		Family:                   family,
+		ReleaseDate:              releaseDate,
+		ReferencePricing:         refPricing,
 		// First-party values verified against api-docs.deepseek.com; a models.dev
 		// reseller copy (1050K context / output) must not shadow them.
 		Authoritative: true,
@@ -2739,19 +2849,5 @@ func grokUpstreamModelEntryID(entry upstreamModelEntry) string {
 }
 
 func dedupeAndSortModelIDs(models []string) []string {
-	seen := make(map[string]struct{}, len(models))
-	result := make([]string, 0, len(models))
-	for _, model := range models {
-		model = strings.TrimSpace(model)
-		if model == "" {
-			continue
-		}
-		if _, exists := seen[model]; exists {
-			continue
-		}
-		seen[model] = struct{}{}
-		result = append(result, model)
-	}
-	sort.Strings(result)
-	return result
+	return sliceutil.SortedUniqueTrimmedStrings(models)
 }

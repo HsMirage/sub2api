@@ -8,6 +8,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
+	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,7 +33,7 @@ func (h *SettingHandler) auditSettingsUpdate(c *gin.Context, before *service.Sys
 	)
 }
 
-func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *service.InvoiceConfig, req UpdateSettingsRequest) {
+func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, after *invoice.InvoiceConfig, req UpdateSettingsRequest) {
 	if before == nil || after == nil {
 		return
 	}
@@ -588,6 +590,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.OpenAIAdvancedSchedulerSubscriptionPriorityEnabled != after.OpenAIAdvancedSchedulerSubscriptionPriorityEnabled {
 		changed = append(changed, "openai_advanced_scheduler_subscription_priority_enabled")
 	}
+	if before.OpenAICapabilityAutoDetectEnabled != after.OpenAICapabilityAutoDetectEnabled {
+		changed = append(changed, "openai_capability_auto_detect_enabled")
+	}
 	if before.OpenAIAdvancedSchedulerLBTopK != after.OpenAIAdvancedSchedulerLBTopK {
 		changed = append(changed, "openai_advanced_scheduler_lb_top_k")
 	}
@@ -693,6 +698,15 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.ZeroOutputCancelGuardRatioThreshold != after.ZeroOutputCancelGuardRatioThreshold {
 		changed = append(changed, service.SettingKeyZeroOutputCancelGuardRatioThreshold)
+	}
+	if before.MaxOutputTokensCapEnabled != after.MaxOutputTokensCapEnabled {
+		changed = append(changed, service.SettingKeyMaxOutputTokensCapEnabled)
+	}
+	if before.MaxOutputTokensGlobalCap != after.MaxOutputTokensGlobalCap {
+		changed = append(changed, service.SettingKeyMaxOutputTokensGlobalCap)
+	}
+	if before.ReleaseChangelog != after.ReleaseChangelog {
+		changed = append(changed, service.SettingKeyReleaseChangelog)
 	}
 	if before.RiskControlEnabled != after.RiskControlEnabled {
 		changed = append(changed, "risk_control_enabled")
@@ -859,14 +873,14 @@ func equalDefaultSubscriptions(a, b []service.DefaultSubscriptionSetting) bool {
 	return true
 }
 
-func equalSMTPRelays(a, b []service.SMTPRelayConfig) bool {
+func equalSMTPRelays(a, b []email.SMTPRelayConfig) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for i := range a {
 		if a[i].ID != b[i].ID ||
 			a[i].Name != b[i].Name ||
-			service.NormalizeEmailRelayProvider(a[i].Provider) != service.NormalizeEmailRelayProvider(b[i].Provider) ||
+			email.NormalizeEmailRelayProvider(a[i].Provider) != email.NormalizeEmailRelayProvider(b[i].Provider) ||
 			a[i].AccountID != b[i].AccountID ||
 			a[i].Enabled != b[i].Enabled ||
 			a[i].Priority != b[i].Priority ||

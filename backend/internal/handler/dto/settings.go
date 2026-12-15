@@ -281,18 +281,19 @@ type SystemSettings struct {
 	ClaudeOAuthSystemPromptBlocks          string `json:"claude_oauth_system_prompt_blocks"`
 	EnableAnthropicCacheTTL1hInjection     bool   `json:"enable_anthropic_cache_ttl_1h_injection"`
 	// 两套预扣费系统的运行时开关（默认都关）。
-	BalancePreauthorizationEnabled          bool   `json:"billing_balance_preauthorization_enabled"`
-	InflightReservationEnabled              bool   `json:"billing_inflight_reservation_enabled"`
-	RewriteMessageCacheControl              bool   `json:"rewrite_message_cache_control"`
-	EnableClientDatelineNormalization       bool   `json:"enable_client_dateline_normalization"`
-	AntigravityUserAgentVersion             string `json:"antigravity_user_agent_version"`
-	OpenAICodexUserAgent                    string `json:"openai_codex_user_agent"`
-	OpenAICodexClientVersion                string `json:"openai_codex_client_version"`
-	OpenAICodexClientVersionSynced          string `json:"openai_codex_client_version_synced"`
-	OpenAICodexVersionAutoSyncEnabled       bool   `json:"openai_codex_version_auto_sync_enabled"`
-	OpenAICodexTicketEnabled                bool   `json:"openai_codex_ticket_enabled"`
-	OpenAICodexTicketHarvestProxyURL        string `json:"openai_codex_ticket_harvest_proxy_url"`
-	OpenAICodexTicketHarvestProxyConfigured bool   `json:"openai_codex_ticket_harvest_proxy_configured"`
+	BalancePreauthorizationEnabled          bool                                `json:"billing_balance_preauthorization_enabled"`
+	InflightReservationEnabled              bool                                `json:"billing_inflight_reservation_enabled"`
+	BillingPricingGuardSettings             service.BillingPricingGuardSettings `json:"billing_pricing_guard_settings"`
+	RewriteMessageCacheControl              bool                                `json:"rewrite_message_cache_control"`
+	EnableClientDatelineNormalization       bool                                `json:"enable_client_dateline_normalization"`
+	AntigravityUserAgentVersion             string                              `json:"antigravity_user_agent_version"`
+	OpenAICodexUserAgent                    string                              `json:"openai_codex_user_agent"`
+	OpenAICodexClientVersion                string                              `json:"openai_codex_client_version"`
+	OpenAICodexClientVersionSynced          string                              `json:"openai_codex_client_version_synced"`
+	OpenAICodexVersionAutoSyncEnabled       bool                                `json:"openai_codex_version_auto_sync_enabled"`
+	OpenAICodexTicketEnabled                bool                                `json:"openai_codex_ticket_enabled"`
+	OpenAICodexTicketHarvestProxyURL        string                              `json:"openai_codex_ticket_harvest_proxy_url"`
+	OpenAICodexTicketHarvestProxyConfigured bool                                `json:"openai_codex_ticket_harvest_proxy_configured"`
 
 	// codex_cli_only 加固
 	MinCodexVersion                      string `json:"min_codex_version"`
@@ -319,6 +320,7 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEnabled                         bool    `json:"openai_advanced_scheduler_enabled"`
 	OpenAIAdvancedSchedulerStickyWeightedEnabled           bool    `json:"openai_advanced_scheduler_sticky_weighted_enabled"`
 	OpenAIAdvancedSchedulerSubscriptionPriorityEnabled     bool    `json:"openai_advanced_scheduler_subscription_priority_enabled"`
+	OpenAICapabilityAutoDetectEnabled                      bool    `json:"openai_capability_auto_detect_enabled"`
 	OpenAIAdvancedSchedulerLBTopK                          string  `json:"openai_advanced_scheduler_lb_top_k"`
 	OpenAIAdvancedSchedulerWeightPriority                  string  `json:"openai_advanced_scheduler_weight_priority"`
 	OpenAIAdvancedSchedulerWeightLoad                      string  `json:"openai_advanced_scheduler_weight_load"`
@@ -464,6 +466,13 @@ type SystemSettings struct {
 	ZeroOutputCancelGuardEnabled         bool    `json:"zero_output_cancel_guard_enabled"`
 	ZeroOutputCancelGuardHourlyThreshold int     `json:"zero_output_cancel_guard_hourly_threshold"`
 	ZeroOutputCancelGuardRatioThreshold  float64 `json:"zero_output_cancel_guard_ratio_threshold"`
+
+	// 出站 max_output_tokens 自动钳制保护
+	MaxOutputTokensCapEnabled bool `json:"max_output_tokens_cap_enabled"`
+	MaxOutputTokensGlobalCap  int  `json:"max_output_tokens_global_cap"`
+
+	// 脱敏版应用内版本更新日志 JSON（可选管理员覆写，空则回退内置摘要）
+	ReleaseChangelog string `json:"release_changelog"`
 }
 
 type DefaultSubscriptionSetting struct {

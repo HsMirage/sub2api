@@ -77,13 +77,36 @@ type Account struct {
 	// 解析 map，避免每次模型判定重新分配/复制。
 	modelMappingCache unsafe.Pointer // *modelMappingCacheState
 
-	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）
-	headerOverrideCache               map[string]string
-	headerOverrideCacheReady          bool
-	headerOverrideCacheCredentialsPtr uintptr
-	headerOverrideCacheRawPtr         uintptr
-	headerOverrideCacheRawLen         int
-	headerOverrideCacheRawSig         uint64
+	// header_overrides 热路径缓存（非持久化字段，同 model_mapping 缓存先例）。
+	// 字段本身只保存指向含 atomic.Pointer 状态结构的指针，保证 Account 值复制安全
+	// 且共享只读 *Account 在多 goroutine 并发读时零数据竞争。
+	headerOverrideCache unsafe.Pointer // *headerOverrideCacheState
+}
+
+type headerOverrideMemo struct {
+	credentialsPtr uintptr
+	rawPtr         uintptr
+	rawLen         int
+	rawSig         uint64
+	overrides      map[string]string
+}
+
+type headerOverrideCacheState struct {
+	value atomic.Pointer[headerOverrideMemo]
+}
+
+func (a *Account) headerOverrideState() *headerOverrideCacheState {
+	if a == nil {
+		return nil
+	}
+	if p := atomic.LoadPointer(&a.headerOverrideCache); p != nil {
+		return (*headerOverrideCacheState)(p)
+	}
+	state := &headerOverrideCacheState{}
+	if atomic.CompareAndSwapPointer(&a.headerOverrideCache, nil, unsafe.Pointer(state)) {
+		return state
+	}
+	return (*headerOverrideCacheState)(atomic.LoadPointer(&a.headerOverrideCache))
 }
 
 // modelMappingMemo 是 model_mapping 热路径缓存的不可变快照。指纹字段用于
@@ -222,9 +245,6 @@ func (a *Account) EffectiveLoadFactor() int {
 
 func (a *Account) IsSchedulable() bool {
 	if HasOAuthAdmissionPause(a) {
-		return false
-	}
-	if HasLocalReasoningPause(a) {
 		return false
 	}
 	if !a.IsActive() || !a.Schedulable {
@@ -672,6 +692,22 @@ const (
 	OpenAICompactModeForceOn = "force_on"
 	// OpenAICompactModeForceOff always treats the account as compact-unsupported.
 	OpenAICompactModeForceOff = "force_off"
+
+	// OpenAIMultimodalModeAuto follows passive detection and active multimodal probe results.
+	OpenAIMultimodalModeAuto = "auto"
+	// OpenAIMultimodalModeForceOn always treats the account as multimodal-supported.
+	OpenAIMultimodalModeForceOn = "force_on"
+	// OpenAIMultimodalModeForceOff always treats the account as multimodal-unsupported.
+	OpenAIMultimodalModeForceOff = "force_off"
+
+	OpenAIMultimodalModeExtraKey          = "openai_multimodal_mode"
+	OpenAIMultimodalAutoProbeExtraKey     = "openai_multimodal_auto_probe"
+	OpenAIMultimodalSupportedExtraKey     = "openai_multimodal_supported"
+	OpenAIMultimodalCheckedAtExtraKey     = "openai_multimodal_checked_at"
+	OpenAIMultimodalLastStatusExtraKey    = "openai_multimodal_last_status"
+	OpenAIMultimodalLastErrorExtraKey     = "openai_multimodal_last_error"
+	OpenAIMultimodalNextProbeAtExtraKey   = "openai_multimodal_next_probe_at"
+	OpenAIMultimodalProbeFailuresExtraKey = "openai_multimodal_probe_failures"
 )
 
 func normalizeOpenAICompactMode(mode string) string {
@@ -682,6 +718,17 @@ func normalizeOpenAICompactMode(mode string) string {
 		return OpenAICompactModeForceOff
 	default:
 		return OpenAICompactModeAuto
+	}
+}
+
+func normalizeOpenAIMultimodalMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case OpenAIMultimodalModeForceOn:
+		return OpenAIMultimodalModeForceOn
+	case OpenAIMultimodalModeForceOff:
+		return OpenAIMultimodalModeForceOff
+	default:
+		return OpenAIMultimodalModeAuto
 	}
 }
 
@@ -1006,17 +1053,12 @@ func resolveRequestedModelInMapping(mapping map[string]string, requestedModel st
 //
 // 未知/自定义别名在 OpenAI OAuth 路径仍保持允许，见 isOpenAIOAuthServableModel。
 func (a *Account) IsModelSupported(requestedModel string) bool {
-	if HasLocalReasoningModelPause(a, nil, requestedModel) {
-		return false
-	}
 	return a.isModelConfigured(requestedModel)
 }
 
 // isModelConfigured reports whether the account's persistent configuration
 // (passthrough mode, platform family rules, and model_mapping) admits the
-// requested model, deliberately ignoring transient runtime model pauses such
-// as local_reasoning_model_pauses. Used by model-availability diagnosis so a
-// temporary quality-guard pause yields 503 instead of 404 model_not_found.
+// requested model.
 func (a *Account) isModelConfigured(requestedModel string) bool {
 	// 透传模式仅替换认证、模型语义完全交由上游决定，因此放行所有模型。
 	// 该短路必须在 model_mapping 判定之前：账号从"白名单模式"切换到透传后，
@@ -1131,6 +1173,71 @@ func (a *Account) AllowsOpenAICompact() bool {
 		return false
 	}
 	supported, known := a.OpenAICompactSupportKnown()
+	if !known {
+		return true
+	}
+	return supported
+}
+
+// GetOpenAIMultimodalMode returns the multimodal routing mode for an OpenAI account.
+// Missing or invalid values fall back to "auto".
+func (a *Account) GetOpenAIMultimodalMode() string {
+	if a == nil || !a.IsOpenAI() || a.Extra == nil {
+		return OpenAIMultimodalModeAuto
+	}
+	mode, _ := a.Extra[OpenAIMultimodalModeExtraKey].(string)
+	return normalizeOpenAIMultimodalMode(mode)
+}
+
+// IsOpenAIMultimodalAutoProbeEnabled reports whether periodic background
+// recovery probing is enabled for this OpenAI account (defaults to true in auto mode).
+func (a *Account) IsOpenAIMultimodalAutoProbeEnabled() bool {
+	if a == nil || !a.IsOpenAI() {
+		return false
+	}
+	if a.GetOpenAIMultimodalMode() != OpenAIMultimodalModeAuto {
+		return false
+	}
+	if a.Extra == nil {
+		return true
+	}
+	if raw, ok := a.Extra[OpenAIMultimodalAutoProbeExtraKey]; ok {
+		if enabled, isBool := raw.(bool); isBool {
+			return enabled
+		}
+	}
+	return true
+}
+
+// OpenAIMultimodalSupportKnown reports whether multimodal (image/file) support
+// is known for this account and, when known, whether it is supported.
+func (a *Account) OpenAIMultimodalSupportKnown() (supported bool, known bool) {
+	if a == nil || !a.IsOpenAI() {
+		return false, false
+	}
+	switch a.GetOpenAIMultimodalMode() {
+	case OpenAIMultimodalModeForceOn:
+		return true, true
+	case OpenAIMultimodalModeForceOff:
+		return false, true
+	}
+	if a.Extra == nil {
+		return false, false
+	}
+	supported, ok := a.Extra[OpenAIMultimodalSupportedExtraKey].(bool)
+	if !ok {
+		return false, false
+	}
+	return supported, true
+}
+
+// AllowsOpenAIMultimodal reports whether the account may serve multimodal
+// requests. Unknown capability remains optimistically allowed until proven unsupported.
+func (a *Account) AllowsOpenAIMultimodal() bool {
+	if a == nil || !a.IsOpenAI() {
+		return false
+	}
+	supported, known := a.OpenAIMultimodalSupportKnown()
 	if !known {
 		return true
 	}

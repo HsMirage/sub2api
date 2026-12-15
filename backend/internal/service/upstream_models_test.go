@@ -1674,3 +1674,100 @@ func TestSyncUpstreamModelCatalogGrokFlexiblePayloadsAndModelsDevMatching(t *tes
 		require.Empty(t, upstream.requests)
 	})
 }
+
+func TestBuiltinDeepSeekV41Flash1214Metadata(t *testing.T) {
+	t.Parallel()
+
+	m1214, ok := builtinModelCatalogMetadata("deepseek-v4.1-flash-1214")
+	require.True(t, ok)
+	require.Equal(t, "DeepSeek V4.1 Flash 1214", m1214.DisplayName)
+	require.Equal(t, int64(1_048_576), m1214.ContextWindow)
+	require.Equal(t, int64(393_216), m1214.MaxOutputTokens)
+	require.Equal(t, "2026-12-14", m1214.ReleaseDate)
+	require.True(t, m1214.Authoritative)
+	require.NotNil(t, m1214.ReferencePricing)
+	require.InDelta(t, 0.15, *m1214.ReferencePricing.Input, 1e-9)
+	require.InDelta(t, 0.60, *m1214.ReferencePricing.Output, 1e-9)
+	require.InDelta(t, 0.003, *m1214.ReferencePricing.CacheRead, 1e-9)
+
+	alias, ok := builtinModelCatalogMetadata("deepseek-flash")
+	require.True(t, ok)
+	require.Equal(t, "2026-12-14", alias.ReleaseDate)
+	require.Equal(t, int64(393_216), alias.MaxOutputTokens)
+	require.NotNil(t, alias.ReferencePricing)
+	require.InDelta(t, 0.15, *alias.ReferencePricing.Input, 1e-9)
+
+	m1017, ok := builtinModelCatalogMetadata("deepseek-v4.1-flash-1017")
+	require.True(t, ok)
+	require.Equal(t, "2026-10-17", m1017.ReleaseDate)
+	require.Equal(t, int64(393_216), m1017.MaxOutputTokens)
+
+	pro, ok := builtinModelCatalogMetadata("deepseek-v4-pro-0813")
+	require.True(t, ok)
+	require.Equal(t, "2026-08-13", pro.ReleaseDate)
+	require.Equal(t, int64(393_216), pro.MaxOutputTokens)
+	require.NotNil(t, pro.ReferencePricing)
+	require.InDelta(t, 0.66, *pro.ReferencePricing.Input, 1e-9)
+	require.InDelta(t, 1.98, *pro.ReferencePricing.Output, 1e-9)
+	require.InDelta(t, 0.022, *pro.ReferencePricing.CacheRead, 1e-9)
+}
+
+func TestSyncUpstreamModelCatalog_AuthoritativeDeepSeekOverridesModelsDevReseller(t *testing.T) {
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"data":[
+			{"id":"deepseek-v4.1-flash-1017"},
+			{"id":"deepseek-v4.1-flash","limit":{"context":1048576,"output":131072}}
+		]}`))},
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{
+			"reseller": {
+				"id": "reseller",
+				"models": {
+					"deepseek-v4.1-flash-1017": {
+						"id": "deepseek-v4.1-flash-1017",
+						"name": "Reseller DeepSeek 1017",
+						"reasoning": true,
+						"tool_call": true,
+						"modalities": {"input": ["text"], "output": ["text"]},
+						"limit": {"context": 1050000, "output": 65536},
+						"knowledge": "2026-06"
+					}
+				}
+			}
+		}`))},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), &Account{
+		ID: 502, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-ds-key-value", "base_url": "https://api.deepseek.com"},
+	})
+	require.NoError(t, err)
+
+	// models.dev reseller 65536 / 1050000 must be overridden by authoritative DeepSeek 393216 / 1048576,
+	// while registry-only fields like knowledge are preserved.
+	m1017 := catalog.Metadata["deepseek-v4.1-flash-1017"]
+	require.Equal(t, int64(1_048_576), m1017.ContextWindow)
+	require.Equal(t, int64(393_216), m1017.MaxOutputTokens)
+	require.Equal(t, []string{"text", "image"}, m1017.InputModalities)
+	require.Equal(t, "2026-06", m1017.Knowledge)
+
+	// Direct upstream /models explicit limit is preserved untouched.
+	mDirect := catalog.Metadata["deepseek-v4.1-flash"]
+	require.Equal(t, int64(131_072), mDirect.MaxOutputTokens)
+
+	// Overlay path also heals stale models.dev snapshots with authoritative 393,216.
+	stalePrev := &UpstreamModelMetadataSnapshot{
+		Source: "models.dev",
+		Models: map[string]UpstreamModelMetadata{
+			"deepseek-v4.1-flash-1017": {
+				ID:              "deepseek-v4.1-flash-1017",
+				ContextWindow:   1_050_000,
+				MaxOutputTokens: 65_536,
+			},
+		},
+	}
+	overlay, _, _ := resolveUpstreamModelMetadataOverlay(nil, []string{"deepseek-v4.1-flash-1017"}, nil, stalePrev)
+	require.Equal(t, int64(1_048_576), overlay["deepseek-v4.1-flash-1017"].ContextWindow)
+	require.Equal(t, int64(393_216), overlay["deepseek-v4.1-flash-1017"].MaxOutputTokens)
+}

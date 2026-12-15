@@ -31,7 +31,6 @@ export default {
       unconfigured: '未配置',
       placeholder: '例如：edge.example.com（留空则清除数据库配置）',
       unsetWarning: '未配置接入 CNAME 目标，分站长将无法完成域名解析。',
-      currentHint: '当前生效：{target}',
       envFallbackHint: '环境默认：{target}',
       save: '保存',
       saveSuccess: 'CNAME 目标已更新',
@@ -49,13 +48,28 @@ export default {
       clearConfirmTitle: '确认清除 CNAME 目标配置？',
       clearConfirmMessage: '当前数据库已配置「{target}」。清空后若无环境变量兜底，所有分站长将无法获取 CNAME 解析目标，确认清除吗？'
     },
+    wildcardConfig: {
+      title: '独立中性泛解析基础域名（免自购域名开箱即用）',
+      description: '配置独立中性泛解析基础域名后，分站长可一键认领「自定义前缀.基础域名」立即上线，后续仍可随时平滑绑定自有 CNAME 域名。',
+      securityWarningTitle: '严禁配置主站域名或其同根子域名',
+      securityWarningDesc: '为防止单个分站触发风控连坐主站及同 eTLD+1 Cookie 越权风险，系统会强制拒绝与主站前端域名、API 域名或保留域名同根的域名。请务必使用完全独立的第三方中性域名，并提前在 DNS 中将 *.基础域名 指向分站边缘网关。',
+      configuredBadge: '已启用 {count} 个',
+      unconfiguredBadge: '未启用',
+      baseDomainsLabel: '中性泛解析基础域名（每行或逗号分隔，不含 *.）',
+      baseDomainsPlaceholder: '例如：sites.neutral-example.net',
+      baseDomainsHint: '留空保存将关闭新分站泛解析前缀认领；已认领域名需由管理员单独停用或由分站长删除。',
+      maxPerSubsiteLabel: '单分站最多可认领数量',
+      save: '保存泛解析配置',
+      saveSuccess: '泛解析基础域名配置已更新',
+      invalidDomain: '存在不合法的基础域名「{domain}」（禁止 IP、协议、通配符 *. 或路径）',
+      invalidMaxPerSubsite: '单分站认领配额须为 1 至 10 之间的整数'
+    },
     kpi: {
       totalSubsites: '分站总数',
       activeSubsites: '本页运行中',
       pendingSubsites: '本页待审核',
       activeDomains: '本页已生效域名',
       awaitingDomains: '待启用域名',
-      pageScopeHint: '当前页统计'
     },
     actions: {
       create: '新建分站',
@@ -127,6 +141,7 @@ export default {
       validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–90 整数'
     },
     domainsDialog: {
+      wildcardBadge: '平台泛解析子域',
       title: '域名管理：{name}',
       empty: '暂无自定义域名',
       verifyToken: '兼容 TXT 令牌',
@@ -237,7 +252,6 @@ export default {
         subsite: '分站',
         ref: '单号',
         user: '用户',
-        group: '分组',
         billed: '标价',
         platformCost: '底价',
         spread: '分润',
@@ -581,11 +595,7 @@ export default {
         subsiteRate: '分站 L1 倍率',
         floorRate: '分站底价',
         affectedKeys: '影响 Key / 用户',
-        batch: '批次',
-        counts: '迁移统计',
-        actor: '操作人 / 备注',
         snapshot: '迁前快照',
-        appliedRates: '沿用倍率'
       },
       badges: {
         eligible: '可迁入',
@@ -593,7 +603,6 @@ export default {
         softSkipped: '已跳过',
         enabled: '已启用',
         disabled: '未启用',
-        idempotentReplay: '幂等重放'
       },
       execute: {
         button: '确认执行迁移（最多 {count} 人）',

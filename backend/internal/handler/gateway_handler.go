@@ -103,6 +103,13 @@ func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
 			h.gatewayService.DrainAsyncSessionWrites(ctx)
 		}()
 	}
+	if h.geminiCompatService != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.geminiCompatService.DrainAsyncSessionWrites(ctx)
+		}()
+	}
 	if h.userService != nil {
 		wg.Add(1)
 		go func() {
@@ -122,17 +129,6 @@ func (h *GatewayHandler) DrainAsyncWorkers(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
-}
-
-// streamKeepaliveInterval returns the configured interval for compatibility
-// streaming requests. A nil config or an explicit zero keeps the feature
-// disabled, matching the native OpenAI handlers and preserving test/lightweight
-// handler construction semantics.
-func (h *GatewayHandler) streamKeepaliveInterval() time.Duration {
-	if h == nil || h.cfg == nil || h.cfg.Gateway.StreamKeepaliveInterval <= 0 {
-		return 0
-	}
-	return time.Duration(h.cfg.Gateway.StreamKeepaliveInterval) * time.Second
 }
 
 // NewGatewayHandler creates a new GatewayHandler
@@ -210,43 +206,19 @@ func (h *GatewayHandler) UpstreamPlatformForModel(ctx context.Context, apiKey *s
 // Messages handles Claude API compatible messages endpoint
 // POST /v1/messages
 func (h *GatewayHandler) Messages(c *gin.Context) {
-	requestStart := time.Now()
-	c.Request = c.Request.WithContext(h.gatewayService.PrepareSchedulerRequestContext(c.Request.Context()))
-
-	// 从context获取apiKey和user（ApiKeyAuth中间件已设置）
-	apiKey, ok := middleware2.GetAPIKeyFromContext(c)
+	ingress, ok := prepareGatewayAuthIngress(c, h.gatewayService.PrepareSchedulerRequestContext, "handler.gateway.messages", h.errorResponse)
 	if !ok {
-		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
-
-	subject, ok := middleware2.GetAuthSubjectFromContext(c)
-	if !ok {
-		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")
-		return
-	}
-	reqLog := requestLogger(
-		c,
-		"handler.gateway.messages",
-		zap.Int64("user_id", subject.UserID),
-		zap.Int64("api_key_id", apiKey.ID),
-		zap.Any("group_id", apiKey.GroupID),
-	)
+	requestStart := ingress.requestStart
+	apiKey := ingress.apiKey
+	subject := ingress.subject
+	reqLog := ingress.reqLog
 	defer h.maybeLogCompatibilityFallbackMetrics(reqLog)
 
 	// 读取请求体
-	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
-	if err != nil {
-		if handleRequestBodyReadError(c, reqLog, err) {
-			return
-		}
-		status, message := requestBodyReadFailure(reqLog, c.Request, err)
-		h.errorResponse(c, status, "invalid_request_error", message)
-		return
-	}
-
-	if len(body) == 0 {
-		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
+	body, ok := readGatewayRequestBody(c, reqLog, true, h.cfg, h.errorResponse)
+	if !ok {
 		return
 	}
 
@@ -345,10 +317,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			h.errorResponse(c, http.StatusForbidden, "permission_error", service.ImageGenerationPermissionMessage())
 			return
 		}
-		imgCtx := service.WithOpenAIImageGenerationIntent(c.Request.Context())
-		permissions := service.APIKeyQueueRequestPermissionsFromContext(imgCtx)
-		permissions.Capabilities |= service.APIKeyQueueCapabilityImageGeneration
-		c.Request = c.Request.WithContext(service.WithAPIKeyQueueRequestPermissions(imgCtx, permissions))
+		attachImageGenerationIntentContext(c)
 	}
 
 	// Track if we've started streaming (for error handling)
@@ -390,6 +359,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.handleStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
+	pricingGuardKind := service.BillingRequestKindToken
+	if service.IsChatCompletionsImageGenerationRequest(reqModel, channelMapping.MappedModel, nil) {
+		pricingGuardKind = service.BillingRequestKindImage
+	}
+	pricingGuardDecision := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, pricingGuardKind, service.PlatformAnthropic,
+	)
+	if pricingGuardDecision.Reject {
+		writeAnthropicPricingUnavailableError(h, c, streamStarted)
+		return
+	}
+	deferPricingGuard := pricingGuardDecision.DeferToPostSelection
 	balanceGuard, err := func() (*service.BalancePreauthorizationGuard, error) {
 		preauthorizationBody := body
 		if channelMapping.Mapped {
@@ -420,9 +401,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// validation/billing so pre-stream errors retain their normal HTTP status.
 	stopStreamHeaderKeepalive := func() {}
 	if reqStream {
-		stopStreamHeaderKeepalive = service.StartOpenAIStreamSSEKeepalive(c, h.streamKeepaliveInterval())
-		// Anthropic 直通：上游响应头到达前不写 200，保证上游 4xx/5xx 原样透传。
-		service.GateOpenAIStreamSSEKeepaliveUntilUpstream(c)
+		stopStreamHeaderKeepalive = service.StartStreamSSEKeepalive(
+			c,
+			service.ResolveStreamSSEKeepaliveOptions(h.cfg, service.StreamSSEKeepaliveProtocolAnthropic),
+		)
 	}
 	defer stopStreamHeaderKeepalive()
 
@@ -444,9 +426,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// 计算粘性会话hash
 	parsedReq.SessionContext = &service.SessionContext{
-		ClientIP:  ip.GetClientIP(c),
-		UserAgent: c.GetHeader("User-Agent"),
-		APIKeyID:  apiKey.ID,
+		ClientIP:        ip.GetClientIP(c),
+		UserAgent:       c.GetHeader("User-Agent"),
+		APIKeyID:        apiKey.ID,
+		HeaderSessionID: service.ExtractAnthropicSessionHeaderID(c),
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
@@ -542,7 +525,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		for {
 			routingStart := time.Now()
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), apiKey, sessionKey, reqModel, fs.FailedAccountIDs, "", int64(0), service.PlatformGemini) // Gemini 不使用会话限制
+			geminiRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				geminiRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -606,6 +591,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard || geminiRouteGroupChanged {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, pricingGuardKind, service.PlatformGemini,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
@@ -977,7 +972,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
 			selection, routedKey, err := h.gatewayService.SelectAccountAlongKeyRoutes(c.Request.Context(), currentAPIKey, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID, platform)
+			mainRouteGroupChanged := false
 			if err == nil && routedKey != nil {
+				mainRouteGroupChanged = keyRouteGroupChanged(currentAPIKey, routedKey)
 				if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 					Previous: currentAPIKey, Selected: routedKey, Subscription: &currentSubscription,
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -1041,6 +1038,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if deferPricingGuard || mainRouteGroupChanged || fallbackUsed {
+				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,
+				)
+				if postGuard.Reject {
+					releaseRejectedKeyRouteSelection(selection)
+					writeAnthropicPricingUnavailableError(h, c, streamStarted)
+					return
+				}
+			}
 			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
 
 			// [DEBUG-STICKY] 打印账号选择结果
@@ -1633,26 +1640,35 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		return
 	}
 
-	// Fallback to default models
-	if responsePlatform == service.PlatformOpenAI {
+	// Fallback to platform default models only for platforms that define a static catalog.
+	// CN providers (kimi/deepseek/zhipu/minimax), composite, and unknown platforms have no
+	// static Claude catalog and must return an empty list when no account models are available.
+	switch responsePlatform {
+	case service.PlatformOpenAI:
 		h.writeModelsListResponse(c, responsePlatform, openai.DefaultModels)
-		return
-	}
-
-	if responsePlatform == service.PlatformGemini {
+	case service.PlatformGemini:
 		h.writeModelsListResponse(c, responsePlatform, geminicli.DefaultModels)
-		return
-	}
-	if responsePlatform == service.PlatformGrok {
+	case service.PlatformGrok:
 		h.writeGrokModelsList(c, responsePlatform, xai.DefaultModelIDs())
-		return
-	}
-	if responsePlatform == service.PlatformTypeSafe {
+	case service.PlatformAntigravity:
+		h.writeModelsListResponse(c, responsePlatform, antigravity.DefaultModels())
+	case service.PlatformCline:
+		h.writeModelsList(c, responsePlatform, []string{service.DefaultClineTestModel})
+	case service.PlatformCommandCode:
+		h.writeModelsList(c, responsePlatform, []string{service.DefaultCommandCodeTestModel})
+	case service.PlatformTypeSafe:
 		h.writeModelsList(c, responsePlatform, []string{typesafe.JevLatestModel})
-		return
+	case service.PlatformAnthropic:
+		h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
+	case "":
+		if apiKey == nil || apiKey.Group == nil {
+			h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
+			return
+		}
+		h.writeModelsList(c, responsePlatform, []string{})
+	default:
+		h.writeModelsList(c, responsePlatform, []string{})
 	}
-
-	h.writeModelsListResponse(c, responsePlatform, claude.DefaultModels)
 }
 
 func apiKeyModelsListGroupIDs(apiKey *service.APIKey) []int64 {
@@ -2088,12 +2104,10 @@ func defaultModelIDsForPlatform(platform string) []string {
 			}
 		}
 		return ids
+	case service.PlatformDeepseek, service.PlatformZhipu, service.PlatformKimi, service.PlatformMiniMax:
+		return nil
 	default:
-		ids := make([]string, 0, len(claude.DefaultModels))
-		for _, model := range claude.DefaultModels {
-			ids = append(ids, model.ID)
-		}
-		return ids
+		return nil
 	}
 }
 
@@ -3108,9 +3122,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 
 	// 计算粘性会话 hash
 	parsedReq.SessionContext = &service.SessionContext{
-		ClientIP:  ip.GetClientIP(c),
-		UserAgent: c.GetHeader("User-Agent"),
-		APIKeyID:  apiKey.ID,
+		ClientIP:        ip.GetClientIP(c),
+		UserAgent:       c.GetHeader("User-Agent"),
+		APIKeyID:        apiKey.ID,
+		HeaderSessionID: service.ExtractAnthropicSessionHeaderID(c),
 	}
 	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
 
@@ -3514,36 +3529,7 @@ func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task serv
 
 // submitMandatoryUsageRecordTask never silently drops billing work on pool overflow.
 func (h *GatewayHandler) submitMandatoryUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
-	if task == nil {
-		return
-	}
-	var transferred bool
-	task, transferred = transferBalancePreauthorizationUsageTask(parent, task)
-	if !transferred {
-		logger.L().With(
-			zap.String("component", "handler.gateway.usage"),
-		).Error("gateway.balance_preauthorization_duplicate_usage_task", zap.Error(errDuplicateBalancePreauthorizationUsageTask))
-	}
-	task, _ = wrapUsageRecordTaskContext(parent, task)
-	if h.usageRecordWorkerPool != nil {
-		if mode := h.usageRecordWorkerPool.Submit(task); !mode.Dropped() {
-			return
-		}
-		logger.L().With(
-			zap.String("component", "handler.gateway.usage"),
-		).Warn("gateway.usage_record_task_mandatory_sync_fallback")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			logger.L().With(
-				zap.String("component", "handler.gateway.usage"),
-				zap.Any("panic", recovered),
-			).Error("gateway.usage_record_task_panic_recovered")
-		}
-	}()
-	task(ctx)
+	submitMandatoryUsageRecordTaskCommon(parent, h.usageRecordWorkerPool, "handler.gateway.usage", "gateway", task)
 }
 
 // getUserMsgQueueMode 获取当前请求的 UMQ 模式
