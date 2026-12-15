@@ -9,6 +9,7 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -51,22 +52,65 @@ func phoneGatewayJSON(engine http.Handler, req *http.Request, limit int, out any
 	return nil
 }
 
-func phoneGatewayImageJSON(engine http.Handler, req *http.Request, limit int, out any) error {
+type phoneInternalImageContextKey struct{}
+
+func isPhoneInternalImageRequest(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(phoneInternalImageContextKey{}).(bool)
+	return v
+}
+
+type phoneImageGatewayPayload struct {
+	Data []struct {
+		Base64 string `json:"b64_json"`
+	} `json:"data"`
+	Error json.RawMessage `json:"error"`
+}
+
+func phoneGatewayImageJSON(engine http.Handler, req *http.Request, limit int, out *phoneImageGatewayPayload) error {
 	result := &phoneGatewayResult{ResponseRecorder: httptest.NewRecorder(), limit: limit}
 	engine.ServeHTTP(result, req)
 	if result.limit < 0 {
 		return service.ErrPhoneImageGateway
 	}
+	body := bytes.TrimSpace(result.Body.Bytes())
 	if result.Code != http.StatusOK {
-		if isPhoneImageModerationBlock(result.Code, result.Body.Bytes()) {
+		if isPhoneImageModerationBlock(result.Code, body) {
 			return service.ErrPhoneImageBlocked
 		}
 		return service.ErrPhoneImageGateway
 	}
-	if json.Unmarshal(result.Body.Bytes(), out) != nil {
+	if json.Unmarshal(body, out) != nil {
 		return service.ErrPhoneImageGateway
 	}
+	// Defense in depth: if any upstream relay or keepalive wrapper flushed HTTP 200
+	// before appending a JSON error envelope, still classify moderation rejections.
+	if len(out.Data) == 0 && len(bytes.TrimSpace(out.Error)) > 0 && isPhoneImageModerationBlock(http.StatusBadRequest, body) {
+		return service.ErrPhoneImageBlocked
+	}
 	return nil
+}
+
+func (h *PhoneHandler) releasePhoneImageQuota(ctx context.Context, uid int64, requestID string) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err = h.phone.ReleaseImage(releaseCtx, uid, requestID); err == nil {
+			return
+		}
+		if attempt < 2 {
+			select {
+			case <-releaseCtx.Done():
+				log.Printf("[WARN] failed to release phone image quota user_id=%d request_id=%s: %v", uid, requestID, err)
+				return
+			case <-time.After(time.Duration(attempt+1) * 50 * time.Millisecond):
+			}
+		}
+	}
+	log.Printf("[WARN] failed to release phone image quota user_id=%d request_id=%s: %v", uid, requestID, err)
 }
 
 var (
@@ -244,21 +288,16 @@ func (h *PhoneHandler) Image(engine http.Handler) gin.HandlerFunc {
 			return
 		}
 		req := phoneGatewayRequest(c, "/v1/images/generations", key, body)
+		req = req.WithContext(context.WithValue(req.Context(), phoneInternalImageContextKey{}, true))
 		// Commit the single-use receipt immediately before submission. An
 		// ambiguous gateway outcome must never cause a second paid request.
 		if response.ErrorFrom(c, h.phone.SubmitImage(ctx, uid, input, models)) {
 			return
 		}
-		var result struct {
-			Data []struct {
-				Base64 string `json:"b64_json"`
-			} `json:"data"`
-		}
+		var result phoneImageGatewayPayload
 		err = phoneGatewayImageJSON(engine, req, 32<<20, &result)
 		if errors.Is(err, service.ErrPhoneImageBlocked) {
-			releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = h.phone.ReleaseImage(releaseCtx, uid, input.RequestID)
+			h.releasePhoneImageQuota(ctx, uid, input.RequestID)
 			response.ErrorFrom(c, service.ErrPhoneImageBlocked)
 			return
 		}
