@@ -21,6 +21,8 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/server"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/service/backup"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/redis/go-redis/v9"
 	"log"
 	"net/http"
@@ -30,7 +32,6 @@ import (
 
 import (
 	_ "embed"
-	_ "github.com/Wei-Shaw/sub2api/ent/runtime"
 )
 
 // Injectors from wire.go:
@@ -195,7 +196,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	antigravityTokenProvider := service.ProvideAntigravityTokenProvider(accountRepository, geminiTokenCache, antigravityOAuthService, oAuthRefreshAPI, tempUnschedCache)
 	internal500CounterCache := repository.NewInternal500CounterCache(redisClient)
 	antigravityGatewayService := service.NewAntigravityGatewayService(accountRepository, gatewayCache, schedulerSnapshotService, antigravityTokenProvider, rateLimitService, httpUpstream, settingService, internal500CounterCache)
-	geminiMessagesCompatService := service.NewGeminiMessagesCompatService(accountRepository, groupRepository, gatewayCache, schedulerSnapshotService, geminiTokenProvider, rateLimitService, httpUpstream, antigravityGatewayService, configConfig)
+	geminiMessagesCompatService := service.ProvideGeminiMessagesCompatService(accountRepository, groupRepository, gatewayCache, schedulerSnapshotService, geminiTokenProvider, rateLimitService, httpUpstream, antigravityGatewayService, configConfig)
 	opsSystemLogSink := service.ProvideOpsSystemLogSink(opsRepository)
 	authCacheInvalidationOutboxRepository := repository.NewAuthCacheInvalidationOutboxRepository(db)
 	authCacheInvalidationWorker := service.ProvideAuthCacheInvalidationWorker(authCacheInvalidationOutboxRepository, apiKeyCache, apiKeyService)
@@ -253,13 +254,10 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	grokQuotaService := service.ProvideGrokQuotaService(accountRepository, proxyRepository, grokTokenProvider, httpUpstream, configConfig, usageLogRepository, settingService)
 	openAIQuotaService := service.ProvideOpenAIQuotaService(accountRepository, proxyRepository, openAITokenProvider, privacyClientFactory, openAIGatewayService)
 	accountUsageService := service.ProvideAccountUsageService(accountRepository, usageLogRepository, claudeUsageFetcher, geminiQuotaService, antigravityQuotaFetcher, grokQuotaFetcher, grokQuotaService, openAIQuotaService, usageCache, identityCache, tlsFingerprintProfileService, openAIGatewayService)
-	accountTestService := service.ProvideAccountTestService(accountRepository, geminiTokenProvider, claudeTokenProvider, grokTokenProvider, antigravityGatewayService, httpUpstream, configConfig, tlsFingerprintProfileService, openAIGatewayService, settingService)
+	accountTestService := service.ProvideAccountTestService(accountRepository, groupRepository, geminiTokenProvider, claudeTokenProvider, grokTokenProvider, antigravityGatewayService, httpUpstream, configConfig, tlsFingerprintProfileService, openAIGatewayService, settingService)
 	crsSyncService := service.NewCRSSyncService(accountRepository, proxyRepository, oAuthService, openAIOAuthService, geminiOAuthService, configConfig)
 	modelWhitelistAutoSyncService := service.ProvideModelWhitelistAutoSyncService(accountRepository, accountTestService, settingService, leaderLockCache, db, channelService)
 	accountHandler := admin.ProvideAccountHandler(configConfig, adminService, oAuthService, openAIOAuthService, geminiOAuthService, antigravityOAuthService, grokOAuthService, rateLimitService, accountUsageService, accountTestService, concurrencyService, crsSyncService, sessionLimitCache, rpmCache, compositeTokenCacheInvalidator, grokQuotaService, modelWhitelistAutoSyncService)
-	adminAnnouncementHandler := handler.ProvideAdminAnnouncementHandler(announcementService, totpService, userService, settingService)
-	dataManagementService := service.NewDataManagementService()
-	dataManagementHandler := admin.NewDataManagementHandler(dataManagementService)
 	backupObjectStoreFactory := repository.NewS3BackupStoreFactory()
 	dbDumper := repository.NewPgDumper(configConfig, db)
 	backupService := service.ProvideBackupService(settingRepository, configConfig, secretEncryptor, backupObjectStoreFactory, dbDumper, leaderLockCache, db, settingCacheInvalidationBus)
@@ -304,7 +302,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	adminAPIKeyHandler := admin.NewAdminAPIKeyHandler(adminService)
 	scheduledTestPlanRepository := repository.NewScheduledTestPlanRepository(db)
 	scheduledTestResultRepository := repository.NewScheduledTestResultRepository(db)
-	scheduledTestService := service.ProvideScheduledTestService(scheduledTestPlanRepository, scheduledTestResultRepository)
+	scheduledTestService := service.ProvideScheduledTestService(scheduledTestPlanRepository, scheduledTestResultRepository, accountRepository)
 	scheduledTestHandler := admin.NewScheduledTestHandler(scheduledTestService, adminService)
 	channelHandler := admin.NewChannelHandler(channelService, billingService, pricingService)
 	contentModerationRepository := repository.NewContentModerationRepository(db)
@@ -312,7 +310,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	securityPenaltyService := service.ProvideSecurityPenaltyService(db, settingRepository)
 	auditLogRepository := repository.NewAuditLogRepository(db)
 	auditLogService := service.ProvideAuditLogService(auditLogRepository, settingService)
-	contentModerationService := service.ProvideContentModerationWithPenalties(settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, apiKeyRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService, securityPenaltyService, opsService, auditLogService)
+	contentModerationService := service.ProvideContentModerationWithPenalties(configConfig, settingRepository, contentModerationRepository, contentModerationHashCache, groupRepository, userRepository, apiKeyRepository, proxyRepository, apiKeyAuthCacheInvalidator, emailService, securityPenaltyService, opsService, auditLogService)
 	contentModerationHandler := admin.NewContentModerationHandler(contentModerationService)
 	configManager := securityaudit.NewConfigManager(db, settingRepository, redisClient, secretEncryptor, configConfig)
 	postgreSQLRepository := securityaudit.NewPostgreSQLRepository(db)
@@ -330,7 +328,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	subsiteSecurityVersionStore := repository.NewSubsiteSecurityVersionStore(redisClient)
 	subsiteSecurityService := service.ProvideSubsiteSecurityService(subsiteSecurityRepository, subsiteService, settingService, emailService, turnstileService, aliyunCaptchaService, subsiteSecurityVersionStore)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, groupRepository, accountTestService, settingService, leaderLockCache, db, accountOpsService, emailService, subsiteService, userRepository)
-	subsiteConsoleService := service.ProvideSubsiteConsoleService(subsiteService, userRepository, apiKeyRepository, announcementService, authService, emailService, totpService, billingCacheService, apiKeyAuthCacheInvalidator, settingService, subsiteSecurityService, groupWatchService, accountRepository, groupRepository, schedulerSnapshotService, accountTestService, upstreamBillingProbeService, rateLimitService, paymentService, concurrencyService)
+	subsiteConsoleService := service.ProvideSubsiteConsoleService(subsiteService, userRepository, apiKeyRepository, announcementService, authService, emailService, totpService, billingCacheService, apiKeyAuthCacheInvalidator, settingService, subsiteSecurityService, groupWatchService, accountRepository, groupRepository, schedulerSnapshotService, accountTestService, upstreamBillingProbeService, rateLimitService, paymentService, concurrencyService, proxyRepository, proxyExitInfoProber)
+	adminAnnouncementHandler := handler.ProvideAdminAnnouncementHandler(announcementService, totpService, userService, settingService, subsiteConsoleService)
 	subsiteHandler := admin.NewSubsiteHandler(subsiteConsoleService)
 	teamHandler := admin.NewTeamHandler(teamService, usageService)
 	ollamaCloudUsageService := service.ProvideOllamaCloudUsageService(accountRepository, httpUpstream, settingService, secretEncryptor, configConfig, leaderLockCache, db)
@@ -341,7 +340,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	credentialGuardService := service.ProvideCredentialGuardService(credentialGuardRepository, accountRepository, openAIGatewayService, secretEncryptor, compositeTokenCacheInvalidator)
 	credentialGuardHandler := handler.ProvideCredentialGuardHandler(credentialGuardService, totpService, userService)
 	opsAutomationRepository := repository.NewOpsAutomationRepository(db, accountRepository)
-	opsAutomationService := service.ProvideOpsAutomationService(settingRepository, groupRepository, opsAutomationRepository, accountTestService, openAIGatewayService, accountRepository, concurrencyService, contentModerationService)
+	opsAutomationService := service.ProvideOpsAutomationService(settingRepository, groupRepository, opsAutomationRepository, accountTestService, openAIGatewayService)
 	opsAutomationHandler := admin.NewOpsAutomationHandler(opsAutomationService)
 	excelGrantRepository := repository.NewExcelGrantRepository(db)
 	excelGrantService := service.NewExcelGrantService(excelGrantRepository, accountRepository, openAIOAuthClient, secretEncryptor)
@@ -349,7 +348,8 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	excelBPSChannel := service.NewExcelBPSChannel(excelGrantService, stateStore)
 	excelGrantHandler := handler.ProvideExcelGrantHandler(excelGrantService, excelBPSChannel, openAIGatewayService, totpService, userService)
 	admin2FAResetService := service.ProvideAdmin2FAResetService(userRepository, totpService, refreshTokenCache, notificationEmailService, auditLogService)
-	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, dataManagementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, groupQualityCheckHandler, subsiteHandler, teamHandler, upstreamBillingProbeService, ollamaCloudUsageService, settingService, claudeResetCreditService, accountOpsHandler, credentialGuardHandler, opsAutomationHandler, excelGrantHandler, totpService, userService, admin2FAResetService, usageExportService)
+	pricingIntegrityService := service.NewPricingIntegrityService(channelService, groupRepository, accountRepository, billingService, modelPricingResolver, settingService)
+	adminHandlers := handler.ProvideAdminHandlers(dashboardHandler, adminUserHandler, groupHandler, accountHandler, adminAnnouncementHandler, backupHandler, oAuthHandler, openAIOAuthHandler, geminiOAuthHandler, antigravityOAuthHandler, grokOAuthHandler, cnProviderHandler, proxyHandler, adminRedeemHandler, promoHandler, settingHandler, opsHandler, systemHandler, adminSubscriptionHandler, adminUsageHandler, userAttributeHandler, errorPassthroughHandler, tlsFingerprintProfileHandler, adminAPIKeyHandler, scheduledTestHandler, channelHandler, contentModerationHandler, promptAdminHandler, paymentHandler, affiliateHandler, complianceHandler, auditLogHandler, groupQualityCheckHandler, subsiteHandler, teamHandler, upstreamBillingProbeService, ollamaCloudUsageService, settingService, claudeResetCreditService, accountOpsHandler, credentialGuardHandler, opsAutomationHandler, excelGrantHandler, totpService, userService, admin2FAResetService, usageExportService, pricingIntegrityService)
 	usageRecordWorkerPool := service.NewUsageRecordWorkerPool(configConfig)
 	userMsgQueueCache := repository.NewUserMsgQueueCache(redisClient)
 	userMessageQueueService := service.ProvideUserMessageQueueService(userMsgQueueCache, rpmCache, configConfig)
@@ -394,7 +394,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	ipWhitelistAssistService := service.NewIPWhitelistAssistService(ipWhitelistAssistRepository)
 	ipWhitelistAssistHandler := handler.NewIPWhitelistAssistHandler(ipWhitelistAssistService)
 	handlerSubsiteHandler := handler.ProvideSubsiteHandler(subsiteService, configConfig, subsiteConsoleService)
-	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, channelService, billingService, pricingService, channelMonitorV2Service, settingService)
+	subsiteAdminHandler := handler.ProvideSubsiteAdminHandlerWithDeps(subsiteConsoleService, usageService, opsService, channelService, billingService, pricingService, channelMonitorV2Service, settingService, scheduledTestService, groupQualityCheckService)
 	handlerTeamHandler := handler.ProvideTeamHandler(teamService, usageService, subsiteService, apiKeyVerificationService, totpService, userService)
 	teamAPIKeyHandler := handler.ProvideTeamAPIKeyHandler(apiKeyService, apiKeySecretService, apiKeyVerificationService)
 	idempotencyCleanupService := service.ProvideIdempotencyCleanupService(idempotencyRepository, configConfig)
@@ -423,7 +423,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	subscriptionExpiryService := service.ProvideSubscriptionExpiryService(userSubscriptionRepository, settingRepository, notificationEmailService, leaderLockCache, db)
 	batchImageWorkerRuntime := service.ProvideBatchImageWorkerRuntime(batchImageRepository, accountRepository, apiKeyRepository, teamRepository, batchImageQueue, usageBillingRepository, usageLogRepository, batchImageModelPricingResolver, apiKeyAuthCacheInvalidator, subsiteService, configConfig)
 	balancePreauthorizationRecoveryWorker := service.NewBalancePreauthorizationRecoveryWorker(usageBillingRepository, balancePreauthorizationService)
-	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, configConfig, leaderLockCache, db)
+	scheduledTestRunnerService := service.ProvideScheduledTestRunnerService(scheduledTestPlanRepository, scheduledTestService, accountTestService, rateLimitService, subsiteRepository, configConfig, leaderLockCache, db)
 	paymentOrderExpiryService := provideLocalPaymentOrderExpiry(configConfig, paymentService, leaderLockCache, db)
 	cryptopayService := mainLocalCryptoRuntime.CryptoService
 	channelMonitorV2Aggregator := service.ProvideChannelMonitorV2Aggregator(channelMonitorV2Repository, db, settingService, leaderLockCache, groupWatchService)
@@ -490,7 +490,7 @@ func provideCleanup(
 	batchImageCleanup *service.BatchImageCleanupService,
 	batchImageWorker *service.BatchImageWorkerRuntime,
 	pricing *service.PricingService,
-	emailQueue *service.EmailQueueService,
+	emailQueue *email.EmailQueueService,
 	billingCache *service.BillingCacheService,
 	usageRecordWorkerPool *service.UsageRecordWorkerPool,
 	balancePreauthorizationRecoveryWorker *service.BalancePreauthorizationRecoveryWorker,
@@ -504,7 +504,7 @@ func provideCleanup(
 	grokOAuth *service.GrokOAuthService,
 	openAIGateway *service.OpenAIGatewayService,
 	scheduledTestRunner *service.ScheduledTestRunnerService,
-	backupSvc *service.BackupService,
+	backupSvc *backup.BackupService,
 	paymentOrderExpiry *service.PaymentOrderExpiryService,
 	cryptoService *cryptopay.Service,
 	channelMonitorV2Aggregator *service.ChannelMonitorV2Aggregator,

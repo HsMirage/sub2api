@@ -25,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
@@ -549,13 +550,14 @@ type ContentModerationService struct {
 	proxyRepo            ProxyRepository
 	authCacheInvalidator APIKeyAuthCacheInvalidator
 	auditLog             *AuditLogService
-	emailService         *EmailService
+	emailService         *email.EmailService
 	opsService           *OpsService
 	// adminNotifier 自动封禁时的管理员通知出口；nil 表示用默认实现
 	// （ops 告警收件人 → 工单管理员邮箱 → 首个管理员账号），测试可替换。
 	adminNotifier            adminBanNotifierFunc
 	adminBanNotifyLimit      *slidingWindowLimiter
 	httpClient               *http.Client
+	allowPrivateHosts        bool
 	moderationProxyCache     atomic.Pointer[moderationProxyURLCacheEntry]
 	asyncQueueMu             sync.RWMutex
 	asyncQueue               chan contentModerationTask
@@ -637,7 +639,7 @@ func NewContentModerationService(
 	userRepo UserRepository,
 	proxyRepo ProxyRepository,
 	authCacheInvalidator APIKeyAuthCacheInvalidator,
-	emailService *EmailService,
+	emailService *email.EmailService,
 ) *ContentModerationService {
 	svc := &ContentModerationService{
 		settingRepo:          settingRepo,
@@ -667,6 +669,15 @@ func NewContentModerationService(
 		}()
 	}
 	return svc
+}
+
+// SetAllowPrivateHosts configures whether main-site moderation proxy clients
+// may dial private/loopback proxy hosts per cfg.Security.URLAllowlist.AllowPrivateHosts.
+func (s *ContentModerationService) SetAllowPrivateHosts(allow bool) {
+	if s == nil {
+		return
+	}
+	s.allowPrivateHosts = allow
 }
 
 // Stop stops all background goroutines started by this service and waits for
@@ -2337,18 +2348,19 @@ func (s *ContentModerationService) moderationHTTPClient(ctx context.Context, cfg
 	if err != nil {
 		return nil, err
 	}
-	allowPrivate := adminOutboundAllowPrivateForTest.Load()
+	allowPrivateTarget := adminOutboundAllowPrivateForTest.Load()
 	client, err := httpclient.GetClient(httpclient.Options{
 		ProxyURL:           proxyURL,
 		ValidateResolvedIP: true,
-		AllowPrivateHosts:  allowPrivate,
+		AllowPrivateHosts:  allowPrivateTarget,
+		AllowPrivateProxy:  s.allowPrivateHosts,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build moderation proxy client: %w", err)
 	}
 	// Shallow-copy the pooled proxy client so we attach a redirect guard without mutating shared state.
 	safeProxyClient := *client
-	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(allowPrivate)
+	safeProxyClient.CheckRedirect = contentModerationRedirectGuard(allowPrivateTarget)
 	return &safeProxyClient, nil
 }
 
@@ -2730,7 +2742,7 @@ func (s *ContentModerationService) adminBanRecipients(ctx context.Context) ([]st
 		if addr == "" {
 			return
 		}
-		if _, err := parseSMTPAddress(addr, "recipient"); err != nil {
+		if _, err := email.ParseSMTPAddress(addr, "recipient"); err != nil {
 			slog.Warn("content_moderation.autoban_admin_recipient_invalid")
 			return
 		}
@@ -2841,16 +2853,16 @@ func (s *ContentModerationService) sendViolationEmail(ctx context.Context, cfg *
 	userID := contentModerationEmailUserID(log)
 	siteName := s.siteNameForUser(ctx, userID)
 	emailLog := s.emailLogForUser(ctx, userID, log)
-	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, nil, NotificationEmailSendInput{
 		Event:            NotificationEmailEventContentModerationViolation,
 		RecipientEmail:   emailLog.UserEmail,
-		RecipientName:    emailRecipientName(emailLog.UserEmail),
+		RecipientName:    email.EmailRecipientName(emailLog.UserEmail),
 		UserID:           userID,
 		SourceType:       "content_moderation",
 		SourceID:         contentModerationEmailSourceID(emailLog),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
 		Variables:        contentModerationEmailVariables(emailLog, cfg),
-	}, templatedEmailFallback{
+	}, email.TemplatedEmailFallback{
 		LogMsg:  "template content moderation violation email failed; falling back to built-in body",
 		LogArgs: []any{"log_id", emailLog.ID},
 		Build: func() (string, string) {
@@ -2864,15 +2876,15 @@ func (s *ContentModerationService) sendAccountDisabledEmail(ctx context.Context,
 	userID := contentModerationEmailUserID(log)
 	siteName := s.siteNameForUser(ctx, userID)
 	emailLog := s.emailLogForUser(ctx, userID, log)
-	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, nil, NotificationEmailSendInput{
 		Event:          NotificationEmailEventContentModerationDisabled,
 		RecipientEmail: emailLog.UserEmail,
-		RecipientName:  emailRecipientName(emailLog.UserEmail),
+		RecipientName:  email.EmailRecipientName(emailLog.UserEmail),
 		UserID:         userID,
 		SourceType:     "content_moderation",
 		SourceID:       contentModerationEmailSourceID(emailLog),
 		Variables:      contentModerationEmailVariables(emailLog, cfg),
-	}, templatedEmailFallback{
+	}, email.TemplatedEmailFallback{
 		LogMsg:  "template content moderation disabled email failed; falling back to built-in body",
 		LogArgs: []any{"log_id", emailLog.ID},
 		Build: func() (string, string) {
@@ -2886,7 +2898,7 @@ func (s *ContentModerationService) emailLogForUser(ctx context.Context, userID i
 	if log == nil || log.GroupID == nil || *log.GroupID <= 0 || userID <= 0 || s == nil || s.emailService == nil {
 		return log
 	}
-	subSvc := s.emailService.resolveSubsiteService()
+	subSvc := resolveSubsiteServiceFromEmail(s.emailService)
 	if subSvc == nil {
 		return log
 	}
@@ -2959,7 +2971,7 @@ func (s *ContentModerationService) siteNameForUser(ctx context.Context, userID i
 	if s == nil {
 		return defaultSiteName
 	}
-	return s.emailService.resolveSiteNameForUser(ctx, userID, s.settingRepo)
+	return s.emailService.ResolveSiteNameForUser(ctx, userID, s.settingRepo)
 }
 
 func defaultContentModerationConfig() *ContentModerationConfig {
@@ -4088,16 +4100,16 @@ func (s *ContentModerationService) sendCyberPolicyEmail(ctx context.Context, cfg
 		"group_name":       defaultContentModerationString(emailLog.GroupName, "-"),
 		"upstream_message": defaultContentModerationString(emailLog.Error, "-"),
 	}
-	return sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+	return sendTemplatedOrFallbackEmail(ctx, s.emailService, nil, NotificationEmailSendInput{
 		Event:            NotificationEmailEventCyberPolicyNotice,
 		RecipientEmail:   emailLog.UserEmail,
-		RecipientName:    emailRecipientName(emailLog.UserEmail),
+		RecipientName:    email.EmailRecipientName(emailLog.UserEmail),
 		UserID:           userID,
 		SourceType:       "content_moderation",
 		SourceID:         contentModerationEmailSourceID(emailLog),
 		CooldownOverride: contentModerationEmailCooldownOverride(cfg),
 		Variables:        variables,
-	}, templatedEmailFallback{
+	}, email.TemplatedEmailFallback{
 		LogMsg: "template cyber policy email failed; falling back",
 		Build: func() (string, string) {
 			subject := fmt.Sprintf("[%s] 网络安全策略拦截 / Cyber Policy Notice", sanitizeEmailHeader(siteName))

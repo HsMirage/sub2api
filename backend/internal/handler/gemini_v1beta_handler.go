@@ -552,6 +552,18 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		googleError(c, status, message)
 		return
 	}
+	geminiPricingKind := service.BillingRequestKindToken
+	if isGeminiImageReq(reqModel, modelName) {
+		geminiPricingKind = service.BillingRequestKindImage
+	}
+	geminiPricingGuard := h.gatewayService.CheckPreRequestPricingGuard(
+		c.Request.Context(), apiKey, subscription, channelMapping, nil, reqModel, geminiPricingKind, service.PlatformGemini,
+	)
+	if geminiPricingGuard.Reject {
+		writeGeminiPricingUnavailableError(c)
+		return
+	}
+	deferGeminiPricingGuard := geminiPricingGuard.DeferToPostSelection
 
 	// Reserve the user's live balance before selecting an account or forwarding
 	// to Gemini. This native entrypoint shares the same request-local hold guard
@@ -586,6 +598,15 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		c.Request = c.Request.WithContext(service.ContextWithBalancePreauthorizationGuard(c.Request.Context(), balanceGuard))
 	}
 
+	stopStreamHeaderKeepalive := func() {}
+	if stream {
+		stopStreamHeaderKeepalive = service.StartStreamSSEKeepalive(
+			c,
+			service.ResolveStreamSSEKeepaliveOptions(h.cfg, service.StreamSSEKeepaliveProtocolGeminiNative),
+		)
+	}
+	defer stopStreamHeaderKeepalive()
+
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, modelName, body))
 	if err != nil {
@@ -607,9 +628,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		parsedReq, _ := service.ParseGatewayRequest(service.NewRequestBodyRef(body), domain.PlatformGemini)
 		if parsedReq != nil {
 			parsedReq.SessionContext = &service.SessionContext{
-				ClientIP:  ip.GetClientIP(c),
-				UserAgent: c.GetHeader("User-Agent"),
-				APIKeyID:  apiKey.ID,
+				ClientIP:        ip.GetClientIP(c),
+				UserAgent:       c.GetHeader("User-Agent"),
+				APIKeyID:        apiKey.ID,
+				HeaderSessionID: service.ExtractAnthropicSessionHeaderID(c),
 			}
 		}
 		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
@@ -741,7 +763,9 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
 			return
 		}
+		geminiV1BetaRouteGroupChanged := false
 		if err == nil && routedKey != nil {
+			geminiV1BetaRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
@@ -793,6 +817,16 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if (deferGeminiPricingGuard || geminiV1BetaRouteGroupChanged) && account != nil {
+			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
+				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, geminiPricingKind, service.PlatformGemini,
+			)
+			if postGuard.Reject {
+				releaseRejectedKeyRouteSelection(selection)
+				writeGeminiPricingUnavailableError(c)
+				return
+			}
+		}
 		if boundCache != nil && (account == nil || account.ID != boundCache.AccountID || !service.IsGeminiExplicitCacheAccount(account) || account.GetMappedModel(modelName) != boundCache.UpstreamModelID()) {
 			releaseRejectedKeyRouteSelection(selection)
 			googleError(c, http.StatusServiceUnavailable, geminiCachedContentUnavailableMessage)
@@ -930,6 +964,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		// 5) forward (根据平台分流)
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		var result *service.ForwardResult
 		requestCtx := c.Request.Context()
 		if fs.SwitchCount > 0 {
@@ -996,7 +1031,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		}
 		if err != nil {
 			if service.IsBalanceHoldTopUpError(err) {
-				if !service.IsResponseCommitted(c) && !c.Writer.Written() && !failoverClientGone(c) {
+				if !service.IsResponseCommitted(c) && !failoverClientGone(c) && (service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0 || !c.Writer.Written()) {
 					status, _, message, retryAfter := billingErrorDetails(err)
 					if retryAfter > 0 {
 						c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -1012,6 +1047,11 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, sessionKey, account, err)
 			var failoverErr *service.UpstreamFailoverError
 			if result == nil && errors.As(err, &failoverErr) {
+				if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward ||
+					service.IsOpenAIStreamSSEKeepaliveArmed(c) {
+					h.handleGeminiFailoverExhausted(c, failoverErr)
+					return
+				}
 				if boundCache != nil {
 					h.handleGeminiCachedContentFailoverExhausted(c, failoverErr)
 					return
@@ -1020,6 +1060,10 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 				failoverAction := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch failoverAction {
 				case FailoverContinue:
+					if !service.TryDisarmOpenAIStreamSSEKeepalive(c) {
+						h.handleGeminiFailoverExhausted(c, failoverErr)
+						return
+					}
 					continue
 				case FailoverExhausted:
 					h.handleGeminiFailoverExhausted(c, fs.LastFailoverErr)
@@ -1159,6 +1203,9 @@ type pathParseError struct{ msg string }
 func (e *pathParseError) Error() string { return e.msg }
 
 func googleError(c *gin.Context, status int, message string) {
+	if service.WriteGoogleSSEErrorIfCommitted(c, status, message) {
+		return
+	}
 	setGatewayRetryAfter(c, status, "", "", message)
 	c.JSON(status, gin.H{
 		"error": gin.H{

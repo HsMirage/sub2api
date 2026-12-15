@@ -31,7 +31,6 @@ export default {
       unconfigured: 'Unconfigured',
       placeholder: 'e.g. edge.example.com (empty clears DB override)',
       unsetWarning: 'CNAME target is unset. Subsite owners cannot complete CNAME setup until configured.',
-      currentHint: 'Active: {target}',
       envFallbackHint: 'Env default: {target}',
       save: 'Save',
       saveSuccess: 'CNAME target updated',
@@ -49,13 +48,28 @@ export default {
       clearConfirmTitle: 'Clear CNAME Target?',
       clearConfirmMessage: 'Database target "{target}" is currently active. Clearing it without an env fallback prevents subsite owners from completing CNAME setup. Continue?'
     },
+    wildcardConfig: {
+      title: 'Isolated Neutral Wildcard Base Domains',
+      description: 'Allow subsite owners to claim an instant <prefix>.<base_domain> subdomain with zero DNS setup, while keeping full support for binding custom CNAME domains later.',
+      securityWarningTitle: 'Never use the main-site domain or any subdomain sharing its root',
+      securityWarningDesc: 'To prevent root-domain cookie leakage and cross-site reputation blast radius, the server strictly rejects any domain sharing the same registrable root (eTLD+1) as the main site, API host, or reserved domains. Point *.base-domain to your subsite edge node first.',
+      configuredBadge: '{count} Active',
+      unconfiguredBadge: 'Disabled',
+      baseDomainsLabel: 'Neutral Wildcard Base Domains (comma or newline separated, no *.)',
+      baseDomainsPlaceholder: 'e.g. sites.neutral-example.net',
+      baseDomainsHint: 'Saving an empty list disables new wildcard subdomain claims.',
+      maxPerSubsiteLabel: 'Max Wildcard Subdomains per Subsite',
+      save: 'Save Wildcard Config',
+      saveSuccess: 'Wildcard base domain configuration updated',
+      invalidDomain: 'Invalid base domain "{domain}" (no IP, scheme, *. wildcard, or path)',
+      invalidMaxPerSubsite: 'Per-subsite quota must be an integer between 1 and 10'
+    },
     kpi: {
       totalSubsites: 'Total',
       activeSubsites: 'Active (Page)',
       pendingSubsites: 'Pending (Page)',
       activeDomains: 'Active Domains (Page)',
       awaitingDomains: 'Awaiting Activation',
-      pageScopeHint: 'Current page'
     },
     actions: {
       create: 'Create Subsite',
@@ -127,6 +141,7 @@ export default {
       validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–90'
     },
     domainsDialog: {
+      wildcardBadge: 'Wildcard Subdomain',
       title: 'Domains: {name}',
       empty: 'No custom domains submitted.',
       verifyToken: 'Legacy TXT Token',
@@ -237,7 +252,6 @@ export default {
         subsite: 'Subsite',
         ref: 'Ref',
         user: 'User',
-        group: 'Group',
         billed: 'Billed',
         platformCost: 'Floor',
         spread: 'Spread',
@@ -581,11 +595,7 @@ export default {
         subsiteRate: 'Subsite L1',
         floorRate: 'Floor Rate',
         affectedKeys: 'Affected Keys / Users',
-        batch: 'Batch',
-        counts: 'Counts',
-        actor: 'Actor / Note',
         snapshot: 'Pre-Migration Snapshot',
-        appliedRates: 'Applied Rates'
       },
       badges: {
         eligible: 'Eligible',
@@ -593,7 +603,6 @@ export default {
         softSkipped: 'Skipped',
         enabled: 'Enabled',
         disabled: 'Disabled',
-        idempotentReplay: 'Idempotent Replay'
       },
       execute: {
         button: 'Execute Migration (Up to {count})',

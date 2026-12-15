@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/clientprivacy"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -116,6 +117,105 @@ func (s *OpenAIGatewayService) shouldBridgeOpenAIWSHTTP(account *Account, payloa
 	}
 	threshold := s.openAIWSHTTPBridgeThresholdBytes()
 	return threshold > 0 && int64(payloadBytes) >= threshold
+}
+
+// UsesOpenAIWSHTTPBridge reports whether Responses WebSocket ingress for this
+// account bridges each turn over stateless upstream HTTP rather than holding a
+// stateful upstream WebSocket session.
+func (s *OpenAIGatewayService) UsesOpenAIWSHTTPBridge(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	if account.Platform == PlatformGrok {
+		return true
+	}
+	if s == nil || s.cfg == nil || !s.cfg.Gateway.OpenAIWS.ModeRouterV2Enabled {
+		return false
+	}
+	return account.ResolveOpenAIResponsesWebSocketV2Mode(s.cfg.Gateway.OpenAIWS.IngressModeDefault) == OpenAIWSIngressModeHTTPBridge
+}
+
+// CheckOpenAIWSHTTPBridgeStickyRebind verifies on turn > 1 of an HTTP-bridge
+// WebSocket connection whether the canonical Redis sticky binding for
+// (groupID, sessionHash) has moved to a different healthy account in the same
+// group. Stateful upstream WebSocket modes (ctx_pool / passthrough / dedicated)
+// are never disturbed.
+//
+// When the binding still points to currentAccount, its TTL is refreshed so
+// long-lived active connections do not expire out of sticky routing. When the
+// binding has expired, it is re-anchored via CAS only if unbound.
+func (s *OpenAIGatewayService) CheckOpenAIWSHTTPBridgeStickyRebind(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	sessionHash string,
+	currentAccount *Account,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+	requiredTransport OpenAIUpstreamTransport,
+	requiredCapability OpenAIEndpointCapability,
+) (int64, bool) {
+	if s == nil || s.cache == nil || currentAccount == nil || strings.TrimSpace(sessionHash) == "" {
+		return 0, false
+	}
+	if !s.UsesOpenAIWSHTTPBridge(currentAccount) {
+		return 0, false
+	}
+
+	canonicalAccountID, err := s.getLiveStickySessionAccountID(ctx, groupID, sessionHash)
+	if err != nil {
+		if errors.Is(err, ErrStickySessionNotFound) && !gatewayProfitControlGateActive(ctx) && !preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+			_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, currentAccount.ID, nil, s.openAIStickySessionTTL())
+		}
+		return 0, false
+	}
+	if canonicalAccountID <= 0 {
+		if !gatewayProfitControlGateActive(ctx) && !preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+			_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, currentAccount.ID, nil, s.openAIStickySessionTTL())
+		}
+		return 0, false
+	}
+	if canonicalAccountID == currentAccount.ID {
+		_ = s.refreshStickySessionTTL(ctx, groupID, sessionHash, s.openAIStickySessionTTL())
+		return 0, false
+	}
+	if excludedIDs != nil {
+		if _, excluded := excludedIDs[canonicalAccountID]; excluded {
+			return 0, false
+		}
+	}
+
+	platform = NormalizeOpenAICompatiblePlatform(platform)
+	target, err := s.getSchedulableAccount(ctx, canonicalAccountID)
+	if err != nil || target == nil {
+		return 0, false
+	}
+	if shouldClearStickySession(target, requestedModel) {
+		return 0, false
+	}
+	if !s.openAIAccountMatchesSchedulingGroup(target, groupID) {
+		return 0, false
+	}
+	if !isOpenAICompatibleAccountEligibleForRequest(ctx, target, platform, requestedModel, false, requiredCapability) {
+		return 0, false
+	}
+	if s.isOpenAIAccountRequestRuntimeBlocked(ctx, target, requestedModel, false) {
+		return 0, false
+	}
+	if s.needsUpstreamChannelRestrictionCheck(ctx, groupID) &&
+		s.isUpstreamModelRestrictedByChannel(ctx, *groupID, target, requestedModel, false) {
+		return 0, false
+	}
+	if !parentHealthyForShadow(target, s.parentAccountLookup(ctx)) {
+		return 0, false
+	}
+	if !s.isOpenAIAccountTransportCompatible(target, requiredTransport) {
+		return 0, false
+	}
+	if _, vetoed, _ := s.ProfitControlVetoLatest(ctx, target); vetoed {
+		return 0, false
+	}
+	return canonicalAccountID, true
 }
 
 func (s *OpenAIGatewayService) shouldBridgeOpenAIWSPassthroughFirstMessage(account *Account, payload []byte) bool {
@@ -673,7 +773,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if IsUpstreamFinancialError(resp.StatusCode, respBody) || upstreamFinancialMessage(rawUpstreamMsg) {
 			clientStatus = http.StatusBadGateway
 			clientMsg = UpstreamUnavailableMessage
-		} else if ContextShouldRedactUpstreamErrors(c) {
+		} else if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromo(rawUpstreamMsg) {
 			clientMsg = ClientUpstreamErrorMessage(upstreamMsg)
 		} else if clientMsg == "" {
 			clientMsg = http.StatusText(resp.StatusCode)
@@ -776,17 +876,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	}
 
 	maxLineSize := defaultMaxLineSize
-	if s.cfg != nil && s.cfg.Gateway.MaxLineSize > 0 {
-		maxLineSize = s.cfg.Gateway.MaxLineSize
+	if s.cfg != nil {
+		maxLineSize = streamengine.ResolveMaxLineSize(s.cfg.Gateway.MaxLineSize, defaultMaxLineSize)
 	}
 	if hasResponsesClientToolMapping(clientToolMapping) {
 		resp.Body = newResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize)
 	}
 	scanner := bufio.NewScanner(resp.Body)
-	scanBuf := getSSEScannerBuf64K()
-	attachSSEScannerBuffer(scanner, scanBuf[:], maxLineSize)
+	scanBuf := streamengine.GetScannerBuf64K()
+	streamengine.AttachScannerBuffer(scanner, scanBuf[:], maxLineSize)
 	observeOpenAIStreamSilence(scanner, resp.Body, nil)
-	defer putSSEScannerBuf64K(scanBuf)
+	defer streamengine.PutScannerBuf64K(scanBuf)
 
 	pendingSSEEventType := ""
 	finalizeBareError := func() error {
@@ -810,7 +910,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
 			clientMessage = stripped
 		}
-		if ContextShouldRedactUpstreamErrors(c) {
+		if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientMessage) {
 			clientMessage = clientprivacy.JSON(clientMessage)
 		}
 		messages := append(pendingClientMessages, clientMessage)
@@ -1009,7 +1109,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			if stripped, changed := stripOpenAISafetyReviewMisalignmentDetails(clientMessage); changed {
 				clientMessage = stripped
 			}
-			if ContextShouldRedactUpstreamErrors(c) {
+			if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(clientMessage) {
 				clientMessage = clientprivacy.JSON(clientMessage)
 			}
 		}

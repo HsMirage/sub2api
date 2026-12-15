@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 )
@@ -45,7 +46,7 @@ return 0
 type OpsAlertEvaluatorService struct {
 	opsService   *OpsService
 	opsRepo      OpsRepository
-	emailService *EmailService
+	emailService *email.EmailService
 	proxyRepo    ProxyRepository
 
 	redisClient *redis.Client
@@ -176,7 +177,7 @@ type opsAlertRuleState struct {
 func NewOpsAlertEvaluatorService(
 	opsService *OpsService,
 	opsRepo OpsRepository,
-	emailService *EmailService,
+	emailService *email.EmailService,
 	redisClient *redis.Client,
 	cfg *config.Config,
 	proxyRepo ProxyRepository,
@@ -380,6 +381,12 @@ func (s *OpsAlertEvaluatorService) evaluateOnce(interval time.Duration) {
 				if now.Sub(latestEvent.FiredAt) < cooldown {
 					continue
 				}
+			}
+
+			// Firing-only enrichment: bounded top-3 unpriced (model, group) summary.
+			// Never executed on healthy ticks, active alerts, silenced rules, or cooldowns.
+			if isBillingZeroCostMetricType(rule.MetricType) {
+				s.enrichZeroCostFiringMetricDetail(ctx, rule.ID, windowStart, windowEnd, scopeGroupID)
 			}
 
 			firedEvent := &OpsAlertEvent{
@@ -1126,6 +1133,47 @@ func (s *OpsAlertEvaluatorService) computeBillingAnomalyMetricWithCache(
 	return 0, false
 }
 
+func isBillingZeroCostMetricType(metricType string) bool {
+	switch strings.TrimSpace(metricType) {
+	case OpsMetricBillingZeroCostRequests,
+		OpsMetricBillingZeroCostRatio,
+		OpsMetricBillingZeroCostRequestsDelta:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *OpsAlertEvaluatorService) enrichZeroCostFiringMetricDetail(ctx context.Context, ruleID int64, start, end time.Time, groupID *int64) {
+	if s == nil || s.opsRepo == nil || ruleID <= 0 {
+		return
+	}
+	reader, ok := s.opsRepo.(OpsBillingZeroCostSummaryReader)
+	if !ok || reader == nil {
+		return
+	}
+	if end.Sub(start) > opsBillingMetricMaxWindow {
+		start = end.Add(-opsBillingMetricMaxWindow)
+	}
+	items, err := reader.GetTopZeroCostModels(ctx, start, end, groupID, 3)
+	if err != nil {
+		logger.LegacyPrintf("service.ops_alert_evaluator", "[OpsAlertEvaluator] top zero-cost summary failed (rule=%d): %v", ruleID, err)
+		return
+	}
+	if len(items) == 0 {
+		return
+	}
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		model := strings.TrimSpace(it.Model)
+		if model == "" {
+			model = "(unknown)"
+		}
+		parts = append(parts, fmt.Sprintf("%s(group=%d):%d", model, it.GroupID, it.Count))
+	}
+	s.setMetricDetail(ruleID, "top_unpriced="+strings.Join(parts, ", "))
+}
+
 func (s *OpsAlertEvaluatorService) getBillingAnomalySnapshot(
 	ctx context.Context,
 	start, end time.Time,
@@ -1485,15 +1533,15 @@ func (s *OpsAlertEvaluatorService) maybeSendAlertEmail(ctx context.Context, runt
 		if !s.emailLimiter.Allow(time.Now().UTC()) {
 			continue
 		}
-		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, s.emailService.notificationEmailService, NotificationEmailSendInput{
+		sent, err := sendTemplatedOrFallbackEmail(ctx, s.emailService, nil, NotificationEmailSendInput{
 			Event:          NotificationEmailEventOpsAlert,
 			RecipientEmail: addr,
-			RecipientName:  emailRecipientName(addr),
+			RecipientName:  email.EmailRecipientName(addr),
 			SourceType:     "ops_alert",
 			SourceID:       fmt.Sprintf("%d", event.ID),
 			CooldownScope:  cooldownScope,
 			Variables:      opsAlertEmailVariables(rule, event),
-		}, templatedEmailFallback{
+		}, email.TemplatedEmailFallback{
 			LogMsg: "template ops alert email failed; falling back to built-in body",
 			Build: func() (string, string) {
 				return subject, body

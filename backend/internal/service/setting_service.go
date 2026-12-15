@@ -13,6 +13,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -231,9 +232,12 @@ type SettingService struct {
 	cfg                   *config.Config
 	// billingPreauthRuntimeCache 缓存「预扣费系统运行时开关」的 SettingsService 视图，
 	// 短 TTL，避免计费热路径每请求打 settings 表。
-	billingPreauthRuntimeCache         atomic.Value // *cachedBillingPreauthorizationRuntime
-	onUpdate                           func()       // Callback when settings are updated (for cache invalidation)
-	version                            string       // Application version
+	billingPreauthRuntimeCache atomic.Value // *cachedBillingPreauthorizationRuntime
+	// billingPricingGuardCache 缓存「缺失定价守卫与计费回退策略」（5s TTL，无锁读取）。
+	billingPricingGuardCache           atomic.Pointer[cachedBillingPricingGuardSettings]
+	billingPricingGuardSF              singleflight.Group
+	onUpdate                           func() // Callback when settings are updated (for cache invalidation)
+	version                            string // Application version
 	webSearchManagerBuilder            WebSearchManagerBuilder
 	antigravityUAVersionCache          atomic.Value // *cachedAntigravityUserAgentVersion
 	antigravityUAVersionSF             singleflight.Group
@@ -337,6 +341,9 @@ type SettingService struct {
 	zeroOutputBillingSF       singleflight.Group
 	zeroOutputCancelGuardOnce sync.Once
 	zeroOutputCancelGuard     *ZeroOutputCancelGuard
+
+	maxOutputTokensCapCache atomic.Value // *cachedMaxOutputTokensCapSettings
+	maxOutputTokensCapSF    singleflight.Group
 
 	// Cross-instance settings invalidation. settingsVersion is bumped on every
 	// settings change this process observes (local write or peer broadcast) and
@@ -675,7 +682,7 @@ func (s *SettingService) GetAllSettings(ctx context.Context) (*SystemSettings, e
 	if err != nil {
 		return nil, fmt.Errorf("get all settings: %w", err)
 	}
-	relays := ParseSMTPRelaysForAdmin(settings[SettingKeySMTPRelays])
+	relays := email.ParseSMTPRelaysForAdmin(settings[SettingKeySMTPRelays])
 
 	return s.parseSettingsWithRelays(settings, relays), nil
 }

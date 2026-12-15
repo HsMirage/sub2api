@@ -39,6 +39,15 @@
           data-testid="self-operated-subtab-monitor"
           @click="switchSubtab('monitor')"
         />
+        <UButton
+          size="sm"
+          :color="activeSubtab === 'proxies' ? 'primary' : 'neutral'"
+          :variant="activeSubtab === 'proxies' ? 'solid' : 'outline'"
+          icon="i-lucide-globe"
+          :label="t('subsiteAdmin.selfOperated.subtabs.proxies')"
+          data-testid="self-operated-subtab-proxies"
+          @click="switchSubtab('proxies')"
+        />
       </div>
     </div>
 
@@ -54,7 +63,7 @@
               {{ t('subsiteAdmin.selfOperated.groups.description') }}
             </p>
           </div>
-          <div class="flex shrink-0 items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
             <UButton
               color="neutral"
               variant="outline"
@@ -68,9 +77,19 @@
               @click="() => loadGroups()"
             />
             <UButton
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-arrow-up-down"
+              class="shrink-0 justify-center"
+              :disabled="readOnly"
+              :label="t('subsiteAdmin.pricing.sortOrder.button')"
+              data-testid="open-self-operated-group-sort-btn"
+              @click="openSortModal"
+            />
+            <UButton
               color="primary"
               icon="i-lucide-plus"
-              class="w-full shrink-0 justify-center sm:w-auto"
+              class="flex-1 justify-center sm:flex-none sm:shrink-0"
               :disabled="readOnly"
               :label="t('subsiteAdmin.selfOperated.groups.createButton')"
               data-testid="open-create-self-operated-group-btn"
@@ -296,6 +315,34 @@
             </div>
           </template>
 
+          <template #cell-quality_check="{ row }">
+            <div
+              v-if="row.quality_check_enabled === undefined"
+              class="flex items-center gap-2"
+              :title="t('subsiteAdmin.selfOperated.groups.qualityCheckHint')"
+            >
+              <USwitch
+                :model-value="false"
+                size="sm"
+                disabled
+                :data-testid="`toggle-self-operated-group-quality-${row.id}`"
+              />
+              <span class="text-xs text-dimmed">--</span>
+            </div>
+            <div v-else class="flex items-center gap-2" :title="t('subsiteAdmin.selfOperated.groups.qualityCheckHint')">
+              <USwitch
+                :model-value="row.quality_check_enabled"
+                size="sm"
+                :disabled="readOnly || togglingQualityGroupIds.has(row.id)"
+                :data-testid="`toggle-self-operated-group-quality-${row.id}`"
+                @update:model-value="(val: boolean) => handleToggleGroupQualityCheck(row, val)"
+              />
+              <span class="text-xs text-muted">
+                {{ row.quality_check_enabled ? t('subsiteAdmin.selfOperated.groups.qualityCheckOn') : t('subsiteAdmin.selfOperated.groups.qualityCheckOff') }}
+              </span>
+            </div>
+          </template>
+
           <template #cell-status="{ row }">
             <div class="flex items-center gap-2">
               <USwitch
@@ -453,6 +500,14 @@
       />
     </div>
 
+    <!-- ==================== SUBTAB E: SELF-OPERATED STATIC PROXIES ==================== -->
+    <SubsiteSelfOperatedProxiesTab
+      v-else-if="activeSubtab === 'proxies'"
+      ref="proxiesTabRef"
+      :read-only="readOnly"
+      @proxies-mutated="handleProxiesMutated"
+    />
+
     <!-- ==================== DIALOG: CREATE / EDIT SELF-OPERATED GROUP ==================== -->
     <BaseDialog
       :show="groupDialogOpen"
@@ -495,21 +550,38 @@
           </UFormField>
         </div>
 
-        <UFormField :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')" required>
-          <Select
-            v-model="groupForm.self_operated_funding_mode"
-            :options="fundingModeSelectOptions"
-            :searchable="false"
-            data-testid="self-operated-group-mode-select"
-          />
-          <p class="mt-1.5 text-xs text-muted">
-            {{
-              groupForm.self_operated_funding_mode === 'bonus_only'
-                ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
-                : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
-            }}
-          </p>
-        </UFormField>
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <UFormField :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')" required>
+            <Select
+              v-model="groupForm.self_operated_funding_mode"
+              :options="fundingModeSelectOptions"
+              :searchable="false"
+              data-testid="self-operated-group-mode-select"
+            />
+            <p class="mt-1.5 text-xs text-muted">
+              {{
+                groupForm.self_operated_funding_mode === 'bonus_only'
+                  ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
+                  : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
+              }}
+            </p>
+          </UFormField>
+          <UFormField
+            :label="t('subsiteAdmin.pricing.sortOrder.fieldLabel')"
+            :description="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
+          >
+            <UInput
+              v-model="groupForm.sort_order_input"
+              type="number"
+              min="0"
+              max="1000000"
+              step="1"
+              class="w-full"
+              placeholder="0"
+              data-testid="self-operated-group-sort-order-input"
+            />
+          </UFormField>
+        </div>
 
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.descriptionLabel')">
           <UTextarea
@@ -798,6 +870,12 @@
       @cancel="pendingBatchConfirm = null"
       @confirm="confirmBatchOperation"
     />
+    <SubsiteGroupSortModal
+      :show="sortModalOpen"
+      :initial-platform="groupsQuery.platform"
+      @close="sortModalOpen = false"
+      @saved="() => loadGroups()"
+    />
   </div>
 </template>
 
@@ -824,7 +902,9 @@ import SubsiteBatchBar from './SubsiteBatchBar.vue'
 import SubsiteGroupMediaPricingSection, {
   type SubsiteGroupMediaPricingForm,
 } from './SubsiteGroupMediaPricingSection.vue'
+import SubsiteGroupSortModal from './SubsiteGroupSortModal.vue'
 import SubsiteSelfOperatedAccountsTab from './SubsiteSelfOperatedAccountsTab.vue'
+import SubsiteSelfOperatedProxiesTab from './SubsiteSelfOperatedProxiesTab.vue'
 import type { Column } from '@/components/common/types'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import { useClipboard } from '@/composables/useClipboard'
@@ -852,7 +932,7 @@ const { t } = useI18n()
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 
-type SelfOperatedSubtab = 'groups' | 'accounts' | 'channels' | 'monitor'
+type SelfOperatedSubtab = 'groups' | 'accounts' | 'channels' | 'monitor' | 'proxies'
 const activeSubtab = ref<SelfOperatedSubtab>('groups')
 const groupsLoaded = ref(false)
 const groupsLoading = ref(false)
@@ -863,6 +943,7 @@ const savingBindings = ref(false)
 const accountsTabRef = ref<InstanceType<typeof SubsiteSelfOperatedAccountsTab> | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
+const proxiesTabRef = ref<InstanceType<typeof SubsiteSelfOperatedProxiesTab> | null>(null)
 const showSelfOperatedMonitorToCustomers = ref(true)
 const monitorCustomerVisibilityLoaded = ref(false)
 const savingMonitorCustomerVisibility = ref(false)
@@ -1010,12 +1091,14 @@ function serializeGroupVideoModelPrices(
 }
 
 const groupDialogOpen = ref(false)
+const sortModalOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const groupForm = reactive({
   name: '',
   description: '',
   platform: 'anthropic',
   rate_multiplier_input: '1',
+  sort_order_input: '0',
   is_exclusive: false,
   self_operated_funding_mode: 'bonus_only' as SubsiteSelfOperatedFundingMode,
   daily_limit_usd: '',
@@ -1104,6 +1187,7 @@ const groupSelection = useTableSelection({
 })
 const batchRunning = ref(false)
 const duplicatingGroupIds = reactive(new Set<number>())
+const togglingQualityGroupIds = reactive(new Set<number>())
 
 interface PendingSelfOperatedGroupBatchConfirm {
   groupAction: SubsiteSelfOperatedGroupBatchAction
@@ -1139,6 +1223,7 @@ const groupColumns = computed<Column[]>(() => [
   { key: 'rate_multiplier', label: t('subsiteAdmin.selfOperated.groups.columns.rate') },
   { key: 'accounts', label: t('subsiteAdmin.selfOperated.groups.columns.accounts') },
   { key: 'concurrency', label: t('subsiteAdmin.selfOperated.groups.columns.concurrency') },
+  { key: 'quality_check', label: t('subsiteAdmin.selfOperated.groups.columns.qualityCheck') },
   { key: 'status', label: t('subsiteAdmin.selfOperated.groups.columns.status') },
   { key: 'actions', label: t('subsiteAdmin.selfOperated.groups.columns.actions'), class: 'text-right' },
 ])
@@ -1230,6 +1315,10 @@ function handleAccountsMutated() {
   }
 }
 
+function handleProxiesMutated() {
+  void accountsTabRef.value?.refreshProxies?.()
+}
+
 async function loadMonitorCustomerVisibility(force = false) {
   if (savingMonitorCustomerVisibility.value || typeof subsiteAdminAPI.getBrand !== 'function') return
   if (!force && monitorCustomerVisibilityLoaded.value) return
@@ -1284,11 +1373,13 @@ async function switchSubtab(next: SelfOperatedSubtab) {
   activeSubtab.value = next
   if (next === 'groups' && !groupsLoaded.value) await loadGroups()
   else if (next === 'monitor') void loadMonitorCustomerVisibility()
+  else if (next === 'proxies') await proxiesTabRef.value?.ensureLoaded?.()
 }
 
 async function ensureLoaded() {
   if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
   else if (activeSubtab.value === 'accounts') await accountsTabRef.value?.ensureLoaded?.()
+  else if (activeSubtab.value === 'proxies') await proxiesTabRef.value?.ensureLoaded?.()
 }
 
 async function refresh() {
@@ -1296,6 +1387,7 @@ async function refresh() {
   else if (activeSubtab.value === 'accounts') await accountsTabRef.value?.refresh?.()
   else if (activeSubtab.value === 'channels') await channelsPanelRef.value?.refresh?.()
   else if (activeSubtab.value === 'monitor') await monitorPanelRef.value?.reload?.(false)
+  else if (activeSubtab.value === 'proxies') await proxiesTabRef.value?.refresh?.()
 }
 
 function handleGroupsFilter() {
@@ -1343,12 +1435,18 @@ function goToChannelsFromGroupModal() {
   void switchSubtab('channels')
 }
 
+function openSortModal() {
+  if (props.readOnly) return
+  sortModalOpen.value = true
+}
+
 function openCreateGroupDialog() {
   editingGroup.value = null
   groupForm.name = ''
   groupForm.description = ''
   groupForm.platform = 'anthropic'
   groupForm.rate_multiplier_input = '1'
+  groupForm.sort_order_input = '0'
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = 'bonus_only'
   groupForm.daily_limit_usd = ''
@@ -1365,6 +1463,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
   groupForm.rate_multiplier_input = String(group.rate_multiplier)
+  groupForm.sort_order_input = String(group.sort_order ?? 0)
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
@@ -1422,6 +1521,13 @@ async function handleSaveGroup() {
     video_model_prices: vidModels.value,
   }
 
+  const rawSortStr = String(groupForm.sort_order_input ?? '').trim()
+  const parsedSortOrder = rawSortStr === '' ? 0 : Number(rawSortStr)
+  if (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000) {
+    appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
+    return
+  }
+
   savingGroup.value = true
   try {
     if (editingGroup.value) {
@@ -1429,6 +1535,7 @@ async function handleSaveGroup() {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
         rate_multiplier: rateMultiplier,
+        sort_order: parsedSortOrder,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
@@ -1444,6 +1551,7 @@ async function handleSaveGroup() {
         description: groupForm.description.trim(),
         platform: groupForm.platform,
         rate_multiplier: rateMultiplier,
+        sort_order: parsedSortOrder,
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
@@ -1474,6 +1582,37 @@ async function handleToggleGroupStatus(group: SubsiteSelfOperatedGroup, nextActi
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  }
+}
+
+async function handleToggleGroupQualityCheck(group: SubsiteSelfOperatedGroup, nextEnabled: boolean) {
+  if (props.readOnly || group.quality_check_enabled === undefined || togglingQualityGroupIds.has(group.id)) return
+  const prev = group.quality_check_enabled
+  const applyQualityState = (value: boolean) => {
+    const current = groups.value.find((item) => item.id === group.id)
+    if (current) {
+      current.quality_check_enabled = value
+    } else {
+      group.quality_check_enabled = value
+    }
+  }
+  applyQualityState(nextEnabled)
+  togglingQualityGroupIds.add(group.id)
+  try {
+    const saved = await subsiteAdminAPI.setSelfOperatedGroupQualityCheck(group.id, nextEnabled)
+    const resolvedEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : nextEnabled
+    applyQualityState(resolvedEnabled)
+    appStore.showSuccess(
+      resolvedEnabled
+        ? t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOn')
+        : t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOff'),
+    )
+  } catch (error) {
+    applyQualityState(prev)
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    togglingQualityGroupIds.delete(group.id)
   }
 }
 
