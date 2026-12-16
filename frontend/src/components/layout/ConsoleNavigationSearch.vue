@@ -219,6 +219,7 @@ const destinations = computed((): Destination[] => {
       ] : []),
     ] : []),
     { path: '/admin/usage', label: t('admin.usage.title'), icon: 'i-lucide-chart-column', group: 'admin', keywords: ['usage', '使用统计', '使用记录'] },
+    { path: '/admin/phone', label: t('admin.phoneAnalytics.title'), icon: 'i-lucide-smartphone', group: 'admin', keywords: ['phone', 'mirage', 'fantasy', '幻境空间', '幻境空间数据', '小手机'] },
     ...(!auth.isSimpleMode ? [{ path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-lucide-scroll-text', group: 'admin' as const, keywords: ['audit', 'logs', '操作日志', '审计日志'] }] : []),
     { path: '/admin/settings', label: t('admin.settings.title'), icon: 'i-lucide-settings', group: 'admin', keywords: ['settings', '系统设置', '设置'] },
     ...adminSettings.customMenuItems

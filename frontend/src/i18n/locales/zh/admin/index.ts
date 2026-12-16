@@ -10,6 +10,7 @@ import crypto from './crypto'
 import subsites from './subsites'
 import teams from './teams'
 import upstreamMonitor from './upstreamMonitor'
+import phoneAnalytics from './phoneAnalytics'
 
 const messages = {
   ...overview,
@@ -24,6 +25,7 @@ const messages = {
   ...subsites,
   ...teams,
   ...upstreamMonitor,
+  ...phoneAnalytics,
 }
 
 import groupCacheTest from './groupCacheTest'

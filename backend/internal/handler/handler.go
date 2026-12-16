@@ -52,6 +52,7 @@ type AdminHandlers struct {
 	GroupQualityCheck     *admin.GroupQualityCheckHandler
 	Subsite               *admin.SubsiteHandler
 	Team                  *admin.TeamHandler
+	Phone                 *admin.PhoneHandler
 }
 
 // Handlers contains all HTTP handlers

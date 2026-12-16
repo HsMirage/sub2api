@@ -168,6 +168,7 @@ export default {
     announcements: '公告',
     apiKeys: 'API 密钥',
     phone: '幻境空间',
+    phoneAnalytics: '幻境空间数据',
     infiniteCanvas: '无限画布',
     batchImage: '批量生图',
     usage: '使用记录',

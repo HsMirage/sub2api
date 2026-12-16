@@ -998,6 +998,18 @@ export const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/admin/phone',
+    name: 'AdminPhoneAnalytics',
+    component: () => import('@/views/admin/PhoneAnalyticsView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: true,
+      title: 'Mirage Space Analytics',
+      titleKey: 'admin.phoneAnalytics.title',
+      descriptionKey: 'admin.phoneAnalytics.description'
+    }
+  },
+  {
     path: '/admin/affiliates',
     redirect: '/admin/affiliates/invites'
   },

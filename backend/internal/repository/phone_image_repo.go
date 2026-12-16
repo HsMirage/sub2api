@@ -19,8 +19,8 @@ func (r *phoneRepository) ImageSettings(ctx context.Context, uid int64, settings
 	if state.ImageGroupID != settings.GroupID {
 		return service.ErrPhoneConflict
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE phone_accounts SET image_model=$2,image_mode=$3,image_daily_limit=$4
-		WHERE user_id=$1`, uid, settings.Model, settings.Mode, settings.DailyLimit); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE phone_accounts SET image_model=$2,image_mode=$3,image_daily_limit=$4,last_seen_at=COALESCE($5::timestamptz,NOW())
+		WHERE user_id=$1`, uid, settings.Model, settings.Mode, settings.DailyLimit, r.timeOverride()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -73,6 +73,9 @@ func (r *phoneRepository) SubmitImage(ctx context.Context, uid int64, request se
 	_, err = tx.ExecContext(ctx, `INSERT INTO phone_image_requests(user_id,request_id,used_on) VALUES($1,$2,$3)`,
 		uid, request.RequestID, day)
 	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE phone_accounts SET last_seen_at=COALESCE($2::timestamptz,NOW()) WHERE user_id=$1`, uid, r.timeOverride()); err != nil {
 		return err
 	}
 	return tx.Commit()

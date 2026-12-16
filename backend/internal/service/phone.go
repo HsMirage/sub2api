@@ -108,6 +108,8 @@ type PhoneRepository interface {
 	VideoSettings(ctx context.Context, uid int64, settings PhoneVideoSettings) error
 	SubmitImage(ctx context.Context, uid int64, request PhoneImageRequest) error
 	ReleaseImage(ctx context.Context, uid int64, requestID string) error
+	AdminOverview(ctx context.Context, query PhoneAnalyticsQuery) (PhoneAdminOverview, error)
+	AdminUsers(ctx context.Context, query PhoneAdminUsersQuery) (PhoneAdminUsersResult, error)
 }
 
 type PhoneService struct {

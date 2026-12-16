@@ -587,6 +587,7 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/debug-dumps", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonDebugDumps, ResourceNone, "free:debug-dumps"}},
 	{prefix: "/api/v1/admin/subsites", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSubsiteAdminRead, ResourceNone, "free:subsites"}},
 	{prefix: "/api/v1/admin/teams", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTeamAdministration, ResourceNone, "free:teams"}},
+	{prefix: "/api/v1/admin/phone", methods: map[string]struct{}{"GET": {}}, res: Resolved{ClassSecretFree, ReasonUsageAnalytics, ResourceNone, "free:phone"}},
 }
 
 // stepUpReadRuleJustifications records, per registry rule, why a read-only GET

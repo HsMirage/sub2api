@@ -29,9 +29,17 @@ func phoneState(row *sql.Row) (service.PhoneState, error) {
 	return s, err
 }
 func (r *phoneRepository) State(ctx context.Context, uid int64) (service.PhoneState, error) {
-	state, err := phoneState(r.db.QueryRowContext(ctx, phoneStateSQL, uid, r.timeOverride()))
+	now := r.timeOverride()
+	state, err := phoneState(r.db.QueryRowContext(ctx, phoneStateSQL, uid, now))
 	if errors.Is(err, sql.ErrNoRows) {
 		return service.PhoneState{PlanGB: 1, Temperature: 0.7, PhoneImageState: service.PhoneImageState{ImageMode: "off", ImageDailyLimit: 3}}, nil
+	}
+	if err == nil {
+		// Throttled visit touch so passive opens reflect in admin analytics
+		// without causing write amplification on every poll.
+		_, _ = r.db.ExecContext(ctx, `UPDATE phone_accounts
+			SET last_seen_at = COALESCE($2::timestamptz, NOW())
+			WHERE user_id = $1 AND last_seen_at < COALESCE($2::timestamptz, NOW()) - INTERVAL '10 minutes'`, uid, now)
 	}
 	return state, err
 }
@@ -165,7 +173,7 @@ func (r *phoneRepository) Save(ctx context.Context, uid int64, changes []service
 			return empty, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE phone_accounts SET revision=$2,used_bytes=$3 WHERE user_id=$1`, uid, state.Revision, state.UsedBytes); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE phone_accounts SET revision=$2,used_bytes=$3,last_seen_at=COALESCE($4::timestamptz,NOW()) WHERE user_id=$1`, uid, state.Revision, state.UsedBytes, r.timeOverride()); err != nil {
 		return empty, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -205,19 +213,20 @@ func (r *phoneRepository) Bind(ctx context.Context, uid, gid int64, b service.Ph
 	if n != 1 {
 		return service.ErrPhoneConflict
 	}
-	update := `UPDATE phone_accounts SET group_id=$2,model=CASE WHEN group_id=$2 THEN model ELSE '' END WHERE user_id=$1`
+	update := `UPDATE phone_accounts SET group_id=$2,model=CASE WHEN group_id=$2 THEN model ELSE '' END,last_seen_at=COALESCE($3::timestamptz,NOW()) WHERE user_id=$1`
 	if image {
 		update = `UPDATE phone_accounts SET image_group_id=$2,
 			image_model=CASE WHEN image_group_id=$2 THEN image_model ELSE '' END,
-			image_mode=CASE WHEN image_group_id=$2 THEN image_mode ELSE 'off' END WHERE user_id=$1`
+			image_mode=CASE WHEN image_group_id=$2 THEN image_mode ELSE 'off' END,
+			last_seen_at=COALESCE($3::timestamptz,NOW()) WHERE user_id=$1`
 	}
-	if _, err = tx.ExecContext(ctx, update, uid, gid); err != nil {
+	if _, err = tx.ExecContext(ctx, update, uid, gid, r.timeOverride()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 func (r *phoneRepository) Model(ctx context.Context, uid, gid int64, model string, temp float64) error {
-	res, err := r.db.ExecContext(ctx, `UPDATE phone_accounts SET model=$3,temperature=$4 WHERE user_id=$1 AND group_id=$2`, uid, gid, model, temp)
+	res, err := r.db.ExecContext(ctx, `UPDATE phone_accounts SET model=$3,temperature=$4,last_seen_at=COALESCE($5::timestamptz,NOW()) WHERE user_id=$1 AND group_id=$2`, uid, gid, model, temp, r.timeOverride())
 	if err != nil {
 		return err
 	}
@@ -300,7 +309,8 @@ func (r *phoneRepository) Purchase(ctx context.Context, uid int64, order service
 	var expiry time.Time
 	err = tx.QueryRowContext(ctx, `UPDATE phone_accounts SET plan_gb=$2, plan_version=plan_version+1,
         paid_until=CASE WHEN paid_until IS NULL OR paid_until<=$3 THEN $3::timestamptz+interval '1 month'
-                        ELSE paid_until END
+                        ELSE paid_until END,
+        last_seen_at=$3
         WHERE user_id=$1 RETURNING paid_until`, uid, order.GB, now).Scan(&expiry)
 	if err != nil {
 		return nil, err
