@@ -51,6 +51,7 @@ func ProvideAdminHandlers(
 	groupQualityCheckHandler *admin.GroupQualityCheckHandler,
 	subsiteHandler *admin.SubsiteHandler,
 	teamHandler *admin.TeamHandler,
+	phoneHandler *admin.PhoneHandler,
 	upstreamBillingProbe *service.UpstreamBillingProbeService,
 	ollamaCloudUsage *service.OllamaCloudUsageService,
 	settingService *service.SettingService,
@@ -116,6 +117,7 @@ func ProvideAdminHandlers(
 		GroupQualityCheck:     groupQualityCheckHandler,
 		Subsite:               subsiteHandler,
 		Team:                  teamHandler,
+		Phone:                 phoneHandler,
 	}
 }
 
@@ -631,6 +633,7 @@ var ProviderSet = wire.NewSet(
 	admin.NewGroupQualityCheckHandler,
 	admin.NewSubsiteHandler,
 	admin.NewTeamHandler,
+	admin.NewPhoneHandler,
 
 	// AdminHandlers and Handlers constructors
 	ProvideAdminHandlers,

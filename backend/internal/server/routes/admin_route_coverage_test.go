@@ -46,6 +46,7 @@ func buildFullAdminRouteTree(t *testing.T, stepUp middleware.StepUpAuthMiddlewar
 			PromptAudit:     &securityaudit.PromptAdminHandler{},
 			Subsite:         &adminhandler.SubsiteHandler{},
 			Team:            &adminhandler.TeamHandler{},
+			Phone:           &adminhandler.PhoneHandler{},
 		},
 	}
 	RegisterAdminRoutes(

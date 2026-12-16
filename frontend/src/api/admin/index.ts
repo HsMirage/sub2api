@@ -35,6 +35,7 @@ import auditAPI from './audit'
 import qualityCheckAPI from './qualityCheck'
 import subsitesAPI from './subsites'
 import teamsAPI from './teams'
+import phoneAPI from './phone'
 
 /**
  * Unified admin API object for convenient access
@@ -71,7 +72,8 @@ export const adminAPI = {
   audit: auditAPI,
   qualityCheck: qualityCheckAPI,
   subsites: subsitesAPI,
-  teams: teamsAPI
+  teams: teamsAPI,
+  phone: phoneAPI
 }
 
 export {
@@ -106,7 +108,8 @@ export {
   auditAPI,
   qualityCheckAPI,
   subsitesAPI,
-  teamsAPI
+  teamsAPI,
+  phoneAPI
 }
 
 export default adminAPI

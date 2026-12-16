@@ -168,6 +168,7 @@ export default {
     announcements: 'Announcements',
     apiKeys: 'API Keys',
     phone: 'Mirage Space',
+    phoneAnalytics: 'Mirage Space Data',
     infiniteCanvas: 'Infinite Canvas',
     batchImage: 'Batch Images',
     usage: 'Usage',

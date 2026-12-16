@@ -17,6 +17,7 @@ import adminTeams from './admin/teams'
 import upstreamMonitor from './admin/upstreamMonitor'
 import groupCacheTest from './admin/groupCacheTest'
 import requestCapture from './admin/requestCapture'
+import phoneAnalytics from './admin/phoneAnalytics'
 import timer from '@/components/account/schedulableTimer.zh'
 import ipRisk from '@/features/ip-risk/locale.zh'
 import ipAudit from '@/features/ip-audit/locale.zh'
@@ -56,6 +57,7 @@ export default {
     ...upstreamMonitor,
     ...groupCacheTest,
     ...requestCapture,
+    ...phoneAnalytics,
     accounts: {
       ...accounts.accounts,
       timer,

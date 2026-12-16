@@ -30,8 +30,9 @@ func (r *phoneRepository) BindVideo(ctx context.Context, uid, gid int64, b servi
 		return service.ErrPhoneConflict
 	}
 	update := `UPDATE phone_accounts SET video_group_id=$2,
-		video_model=CASE WHEN video_group_id=$2 THEN video_model ELSE '' END WHERE user_id=$1`
-	if _, err = tx.ExecContext(ctx, update, uid, gid); err != nil {
+		video_model=CASE WHEN video_group_id=$2 THEN video_model ELSE '' END,
+		last_seen_at=COALESCE($3::timestamptz,NOW()) WHERE user_id=$1`
+	if _, err = tx.ExecContext(ctx, update, uid, gid, r.timeOverride()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -50,7 +51,7 @@ func (r *phoneRepository) VideoSettings(ctx context.Context, uid int64, settings
 	if state.VideoGroupID != settings.GroupID {
 		return service.ErrPhoneConflict
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE phone_accounts SET video_model=$2 WHERE user_id=$1`, uid, settings.Model); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE phone_accounts SET video_model=$2,last_seen_at=COALESCE($3::timestamptz,NOW()) WHERE user_id=$1`, uid, settings.Model, r.timeOverride()); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -198,6 +198,9 @@ func RegisterAdminRoutes(
 		// 使用记录管理
 		registerUsageRoutes(admin, h)
 
+		// 幻境空间运营统计（仅管理员可读）
+		registerAdminPhoneRoutes(admin, h)
+
 		// 用户属性管理
 		registerUserAttributeRoutes(admin, h)
 
@@ -1129,6 +1132,17 @@ func registerChannelMonitorV2Routes(admin *gin.RouterGroup, h *handler.Handlers,
 			reads.GET("/errors", h.ChannelMonitorV2.Errors)
 			reads.GET("/users", h.ChannelMonitorV2.AdminUsers)
 		}
+	}
+}
+
+func registerAdminPhoneRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	if h == nil || h.Admin == nil || h.Admin.Phone == nil {
+		return
+	}
+	phone := admin.Group("/phone")
+	{
+		phone.GET("/overview", h.Admin.Phone.GetOverview)
+		phone.GET("/users", h.Admin.Phone.ListUsers)
 	}
 }
 
