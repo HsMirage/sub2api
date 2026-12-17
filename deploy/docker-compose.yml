@@ -16,7 +16,7 @@ services:
   # Sub2API Application
   # ===========================================================================
   sub2api:
-    image: ghcr.io/hsmirage/sub2api:${SUB2API_VERSION:-2.5.9}
+    image: ghcr.io/hsmirage/sub2api:${SUB2API_VERSION:-2.5.11}
     container_name: sub2api
     restart: unless-stopped
     logging:
