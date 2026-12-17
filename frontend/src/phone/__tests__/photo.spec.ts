@@ -228,4 +228,97 @@ describe('角色发图的计费触发条件', () => {
     expect(submit.mock.calls[0][1].prompt).toBe('浴室暖光下，一件黑色吊带滑落肩头')
     expect(alertUser).not.toHaveBeenCalled()
   })
+
+  it.each([
+    '重新给我拍一张，发给我',
+    '很好，我要你把骚逼用手指把阴蒂掰开拍照发给我',
+    '把你的奶子拍照发给我',
+    '必须拍照发给我，我要看看你的大白奶子',
+    '为什么只是文字描述给我呢？我要的照片呢',
+    '还是没有发给我呢，是不是没拍',
+    '你没发给我，你只是描述了照片',
+    '只拍奶子给我看吧，隔着水雾若隐若现的，还有大白腿',
+    '重新拍，刚刚没收到',
+  ])('真实用户要图追问仍识别为用户请求“%s”', text => {
+    const { turn } = setup(text, { image_mode: 'auto' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+    expect(turn.instruction).toContain('必须在回复的 JSON 数组最后追加一个独立字符串')
+  })
+
+  it('追问句里提到的\'照片\'不是自我陈述时仍可触发用户请求', async () => {
+    const { turn, submit } = setup('为什么只是文字描述给我呢？我要的照片呢', { image_mode: 'auto' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+    turn.read('["哎哟，我这不是发了吗"]')
+    await turn.send()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('真实模型把标记字符串包进外层数组时仍能剥离并提交生图', async () => {
+    const scene = '浴室暖黄灯光下，少女坐在白色浴缸中，水面漂着薄薄一层泡沫'
+    for (const raw of [
+      '不过水还是有点热，泡得我脸都红了[[' + JSON.stringify('MIRAGE_PHOTO: ' + scene) + ']]',
+      '[[' + JSON.stringify('MIRAGE_PHOTO: ' + scene) + ']]',
+    ]) {
+      const { turn, submit, alertUser } = setup('重新给我拍一张，发给我', { image_mode: 'auto' })
+      expect(turn.read(raw)).not.toContain('MIRAGE_PHOTO')
+      await turn.send()
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit.mock.calls[0][1].prompt).toBe(scene)
+      expect(alertUser).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each([
+    '你没收到我的消息吗',
+    '你没发给我地址',
+    '刚才没收到快递通知',
+    '怎么还没收到验证码',
+    '没有收到验证码',
+  ])('非图片语境的普通追问“%s”不会误判为用户要图', text => {
+    const { turn } = setup(text, { image_mode: 'request' })
+    expect(turn.instruction).toBe('')
+  })
+
+  it.each([
+    '那发张照片吧',
+    '拍照发给我',
+    '自拍发给我吧',
+  ])('request 模式下支持语气前缀与裸句“%s”', text => {
+    const { turn } = setup(text, { image_mode: 'request' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+  })
+
+  it('群聊 sanitizeAiReply 清理数组内包裹标记时保留合法 JSON 结构', () => {
+    const raw = JSON.stringify(['好呀', [['MIRAGE_PHOTO: 海边晚霞']]])
+    expect(sanitizeAiReply(raw)).toBe(JSON.stringify(['好呀']))
+    expect(sanitizeAiReply(JSON.stringify([['MIRAGE_PHOTO: 海边晚霞']]))).toBe('')
+  })
+
+  it('合法 JSON 非图片对象字段里的包裹标记不会越权触发生图或破坏结构', async () => {
+    const raw = JSON.stringify([{ type: 'reply_to', content: [['MIRAGE_PHOTO: 海边晚霞']] }, '普通回复'])
+    const { turn, submit } = setup('给我发张照片', { image_mode: 'request' })
+    const out = turn.read(raw)
+    await turn.send()
+    expect(submit).not.toHaveBeenCalled()
+    expect(() => JSON.parse(out)).not.toThrow()
+    expect(JSON.parse(out)).toContain('普通回复')
+  })
+
+  it('标准标记内含引号时不会被外层数组归一化破坏', async () => {
+    const scene = '暖黄灯光下，镜面雾气上写着"早安"，台灯微亮'
+    const { turn, submit, alertUser } = setup('给我发张照片', { image_mode: 'request' })
+    expect(turn.read(`["拍好了", "[[MIRAGE_PHOTO: ${scene}]]"]`)).not.toContain('MIRAGE_PHOTO')
+    await turn.send()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1].prompt).toBe(scene)
+    expect(alertUser).not.toHaveBeenCalled()
+  })
+
+  it('未闭合的长空白输入在线性时间内完成处理且不触发回溯卡顿', () => {
+    const adversarial = '[["MIRAGE_PHOTO: x"' + ' '.repeat(3000) + 'y'
+    const start = performance.now()
+    const { turn } = setup('给我发张照片', { image_mode: 'request' })
+    turn.read(adversarial)
+    expect(performance.now() - start).toBeLessThan(100)
+  })
 })
