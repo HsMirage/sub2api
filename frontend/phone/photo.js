@@ -14,6 +14,9 @@ function photoReceipt(chatID, messageID) {
 // The chat model proposes a visual description. Only a fresh, eligible turn
 // can submit it, and the console and server both recheck the user's settings.
 const command = /\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]|\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([^\]\r\n]+?)\s*\](?!\])/gi
+// Adapters sometimes wrap the marker string in an outer JSON array, e.g. [["MIRAGE_PHOTO: ..."]]. Unwrap the quotes so the marker extractor sees the normal form.
+const nestedPhotoWrapper = /\[\[\s*["“”'‘’]?\s*(MIRAGE_PHOTO\s*[:：]\s*[\s\S]*?)\s*["“”'‘’]?\s*\]\]/gi
+const normalizePhotoMarkers = text => text.replace(nestedPhotoWrapper, (_, body) => "[[" + body.trim() + "]]")
 const quotedExamplePrefix = /(?:示例|例子|例如|比如|格式|模板|写法|如下|example|format)\s*[:：]?\s*$/i
 const decline = /(?:不需要|不要|不用|别|停止|取消|不想|暂时不|禁止|不许|无需|不必|不准|没让|没有让|没叫|不再|不发|不画|不拍|不收|不看|拒绝)[\s\S]{0,40}(?:发|传|看|画|拍|图|照)|(?:图|照片|自拍).{0,10}(?:不要|不用|别发|不发|算了|取消)|(?:只用|仅用|只要|只发|纯)文字|\b(?:don['’]t|do not|no|stop|without|never)\b.{0,40}\b(?:send|draw|images?|pics?|photos?|pictures?|selfies?)\b|\btext only\b/i
 const modelPhotoRefusal = /(?:不太?方便|不想发|不能发|没法发|没办法发|发不了|拍不了|拒绝|现在不行|下次再拍|改天再拍)/
@@ -21,8 +24,16 @@ const modelPhotoRefusal = /(?:不太?方便|不想发|不能发|没法发|没办
 // is not permission to generate one. Limit each match to a single clause.
 const selfPhotoStatement = /^(?:我(?:刚|刚才|刚刚|今天|昨天|已经|也|给你|向你|发了|拍了|传了|画了|晒了|看)|发现|看了|收到|这是我)/
 const askChinese = /^(?:麻烦|请|能不能|能否|可以|帮我|给我|想让你|你能|你可以|你来|我想)*(?:你)?(?:再)?(?:发(?!现)|拍|传|画|来|给我看|想看|看看|生成|给我|晒|分享|求|做|看)(?!了|过|到|的).{0,32}(?:图片|图像|图画|照片|照相|自拍|合影|相片|写真|插画|画像|壁纸|浴照|生活照|美照|近照|全身照|半身照|[图照](?=$|[吧啊呀呢嘛吗哦~～\s]))/
-const askDirect = /^(?:请|帮我|给我|你能|能不能|可以)?(?:画一?张|画一个|拍一?张)|(?:发(?!现)|拍|画|来)(?!了|过|到|的)(?:一?[张个份组])?.{0,16}(?:照片|照相|自拍|图片|合影|相片|写真|插画|画像|浴照|生活照|美照|近照|全身照|半身照)|(?:照片|自拍|图片|合影|相片).{0,12}(?:发给我|发来|给我看)/
+const askDirect = /^(?:(?:请|帮我|给我|你能|能不能|可以)?(?:画一?张|画一个|拍一?张)|(?:发(?!现)|拍|画|来)(?!了|过|到|的)(?:一?[张个份组])?.{0,16}(?:照片|照相|自拍|图片|合影|相片|写真|插画|画像|浴照|生活照|美照|近照|全身照|半身照)|(?:照片|自拍|图片|合影|相片).{0,12}(?:发给我|发来|给我看))/
 const askEnglish = /^(?:(?:please|can you|could you|would you|let me|i want to)\s+)*(?:send|show|make|draw|take|generate|share|see)\b.{0,48}\b(?:images?|pics?|photos?|pictures?|selfies?|illustrations?)\b/i
+// Follow-ups like "是不是没拍" / "拍照发给我" / "我要的照片呢" still request a photo.
+const askFollowUp = /^(?:你|刚刚|刚才)?(?:(?:还|还是|怎么|为什么|是不是)?(?:没|没有)(?:有)?)(?:拍|发给我|发来|发我|收到)/
+const askObjectFirst = /^(?:(?:我要|我想要|我让|想让你?)你?|你必须|必须|把|将|只|光|重新|再|快|赶紧|先|马上|立刻|请|麻烦|帮我|给我)[\s\S]{0,36}(?:拍照|拍下来|拍个|拍一?张|拍|自拍|画)[\s\S]{0,24}(?:发给我|发来|发我|传给我|给我看|给我)[吧啊呀哦嘛]?$/
+const askPhotoToMe = /^(?:把|将|那|这)?(?:你?的?)?(?:照片|图片|自拍|图|照)[\s\S]{0,8}(?:发给我|发来|发我|传给我|给我看|给我)$/
+const askReminder = /^(?:我要的?|我的|那|这张|刚才那张)?(?:照片|图片|自拍|图|照).{0,8}(?:呢|在哪|去哪了|发来|拿来|给我看|发给我)$/
+const askRetake = /^(?:重新|再|快|赶紧|先|马上|立刻)(?:给我|帮我)?(?:拍|拍照|自拍|画)(?:一?[张个份])?$/
+// Leading vocative such as "宝贝"/"宝宝" does not change who is asking or what is asked for.
+const leadingVocative = /^(?:宝贝|宝宝|亲爱的|老公|老婆|哥哥|姐姐|妹妹|主人|老师|医生|总裁|dear|baby|honey|sweetie)[\s,，!！~～]*/i
 
 const thinkingBlocks = /<(?:thinking|think|thought|reasoning)\b[^>]*>[\s\S]*?<\/(?:thinking|think|thought|reasoning)>/gi
 const unclosedThinkingBeforeJson = /<(?:thinking|think|thought|reasoning)\b[^>]*>[\s\S]*?(?=\s*[\[{])/gi
@@ -95,7 +106,7 @@ function tryParseJsonArray(text) {
 
 export function sanitizeAiReply(raw, { stripLegacyPhoto = true } = {}) {
   if (typeof raw !== 'string') return ''
-  let text = stripThinkingTags(raw)
+  let text = normalizePhotoMarkers(stripThinkingTags(raw))
   text = text.replace(command, '').trim()
   if (stripLegacyPhoto) {
     text = stripLegacyPhotoMarkup(text)
@@ -123,7 +134,10 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
   const requested = message.split(/[，。！？、,!?；;\n]/).some(part => {
     const clause = part.trim()
     if (!clause || selfPhotoStatement.test(clause)) return false
-    return askChinese.test(clause) || askDirect.test(clause) || askEnglish.test(clause)
+    const body = clause.replace(leadingVocative, '')
+    return askChinese.test(body) || askDirect.test(body) || askEnglish.test(body) ||
+      askFollowUp.test(body) || askObjectFirst.test(body) || askPhotoToMe.test(body) ||
+      askReminder.test(body) || askRetake.test(body)
   })
   const trigger = requested ? 'request' : 'auto'
   const enabled = messageID != null && messageID !== '' && message && config.image_model && config.image_group_id > 0 &&
@@ -165,7 +179,7 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
     instruction,
     read(raw) {
       if (typeof raw !== 'string') return raw
-      const stripped = stripThinkingTags(raw)
+      const stripped = normalizePhotoMarkers(stripThinkingTags(raw))
       if (!stripped) return ''
       const hasPhotoSyntax = /MIRAGE_PHOTO/i.test(stripped) ||
         /[{｛]\s*["“”'‘’]?(?:type|description|prompt|content|caption|desc)["“”'‘’]?\s*[:：]/i.test(stripped)
@@ -279,7 +293,7 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
     },
     acceptFallback(raw) {
       if (!permitted || prompt || typeof raw !== 'string') return false
-      const cleaned = stripThinkingTags(raw).replace(/^```(?:json|text)?\s*|\s*```$/gi, '').trim()
+      const cleaned = normalizePhotoMarkers(stripThinkingTags(raw)).replace(/^```(?:json|text)?\s*|\s*```$/gi, '').trim()
       if (!cleaned || /^NONE$/i.test(cleaned) || modelPhotoRefusal.test(cleaned)) {
         fallbackRefused = true
         return false

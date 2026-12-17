@@ -228,4 +228,43 @@ describe('角色发图的计费触发条件', () => {
     expect(submit.mock.calls[0][1].prompt).toBe('浴室暖光下，一件黑色吊带滑落肩头')
     expect(alertUser).not.toHaveBeenCalled()
   })
+
+  it.each([
+    '重新给我拍一张，发给我',
+    '很好，我要你把骚逼用手指把阴蒂掰开拍照发给我',
+    '把你的奶子拍照发给我',
+    '必须拍照发给我，我要看看你的大白奶子',
+    '为什么只是文字描述给我呢？我要的照片呢',
+    '还是没有发给我呢，是不是没拍',
+    '你没发给我，你只是描述了照片',
+    '只拍奶子给我看吧，隔着水雾若隐若现的，还有大白腿',
+    '重新拍，刚刚没收到',
+  ])('真实用户要图追问仍识别为用户请求“%s”', text => {
+    const { turn } = setup(text, { image_mode: 'auto' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+    expect(turn.instruction).toContain('必须在回复的 JSON 数组最后追加一个独立字符串')
+  })
+
+  it('追问句里提到的\'照片\'不是自我陈述时仍可触发用户请求', async () => {
+    const { turn, submit } = setup('为什么只是文字描述给我呢？我要的照片呢', { image_mode: 'auto' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+    turn.read('["哎哟，我这不是发了吗"]')
+    await turn.send()
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('真实模型把标记字符串包进外层数组时仍能剥离并提交生图', async () => {
+    const scene = '浴室暖黄灯光下，少女坐在白色浴缸中，水面漂着薄薄一层泡沫'
+    for (const raw of [
+      '不过水还是有点热，泡得我脸都红了[[' + JSON.stringify('MIRAGE_PHOTO: ' + scene) + ']]',
+      '[[' + JSON.stringify('MIRAGE_PHOTO: ' + scene) + ']]',
+    ]) {
+      const { turn, submit, alertUser } = setup('重新给我拍一张，发给我', { image_mode: 'auto' })
+      expect(turn.read(raw)).not.toContain('MIRAGE_PHOTO')
+      await turn.send()
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit.mock.calls[0][1].prompt).toBe(scene)
+      expect(alertUser).not.toHaveBeenCalled()
+    }
+  })
 })
