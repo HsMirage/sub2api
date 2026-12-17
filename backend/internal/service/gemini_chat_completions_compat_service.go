@@ -1008,7 +1008,6 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							if u := extractGeminiUsage(rawBytes); u != nil {
 								usage = *u
 							}
-							break
 						case geminiSignalPromptBlocked:
 							policyRefusalBilled = true
 							sawPolicyRefusal = true
@@ -1235,51 +1234,57 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			errMsg = "Upstream stream returned an error"
 		}
 		if !headersCommitted {
-			return &geminiStreamResult{
-					usage:            &usage,
-					firstTokenMs:     firstTokenMs,
-					incompleteStream: true,
-				}, &geminiChatStreamUpstreamError{
-					status:  errStatus,
-					message: errMsg,
-					rawBody: streamErrRaw,
-					signal:  streamErrSignal,
-				}
+			res := &geminiStreamResult{
+				usage:            &usage,
+				firstTokenMs:     firstTokenMs,
+				incompleteStream: true,
+			}
+			upErr := &geminiChatStreamUpstreamError{
+				status:  errStatus,
+				message: errMsg,
+				rawBody: streamErrRaw,
+				signal:  streamErrSignal,
+			}
+			return res, upErr
 		}
 		_ = closeOpenBlock()
 		_ = closeOpenTool()
 		writeSSEErrorFrame("upstream_error", errMsg)
-		return &geminiStreamResult{
+		res := &geminiStreamResult{
 			usage:            &usage,
 			firstTokenMs:     firstTokenMs,
 			outputTokens:     meter.tokens(),
 			incompleteStream: true,
-		}, errors.New(strings.ToLower(errMsg[:1]) + errMsg[1:])
+		}
+		return res, errors.New(strings.ToLower(errMsg[:1]) + errMsg[1:])
 	}
 
 	if !sawContent && !sawPolicyRefusal {
 		const emptyClientMsg = "Upstream stream ended without content"
 		const emptyErrMsg = "upstream stream ended without content"
 		if !headersCommitted {
-			return &geminiStreamResult{
-					usage:            &usage,
-					firstTokenMs:     firstTokenMs,
-					incompleteStream: true,
-				}, &geminiChatStreamUpstreamError{
-					status:  http.StatusBadGateway,
-					message: emptyClientMsg,
-					rawBody: []byte(`{"error":{"message":"Upstream stream ended without content"}}`),
-				}
+			res := &geminiStreamResult{
+				usage:            &usage,
+				firstTokenMs:     firstTokenMs,
+				incompleteStream: true,
+			}
+			upErr := &geminiChatStreamUpstreamError{
+				status:  http.StatusBadGateway,
+				message: emptyClientMsg,
+				rawBody: []byte(`{"error":{"message":"Upstream stream ended without content"}}`),
+			}
+			return res, upErr
 		}
 		_ = closeOpenBlock()
 		_ = closeOpenTool()
 		writeSSEErrorFrame("upstream_error", emptyClientMsg)
-		return &geminiStreamResult{
+		res := &geminiStreamResult{
 			usage:            &usage,
 			firstTokenMs:     firstTokenMs,
 			outputTokens:     meter.tokens(),
 			incompleteStream: true,
-		}, errors.New(emptyErrMsg)
+		}
+		return res, errors.New(emptyErrMsg)
 	}
 
 	if ensureStreamStarted() {
