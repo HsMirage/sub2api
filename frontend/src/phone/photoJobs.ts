@@ -14,6 +14,7 @@ export interface PhonePhotoWorkspaceSink {
   onPendingChange: (chatIds: string[]) => void
   onDetachedResult: (job: PhonePhotoJobPayload, image: string) => void
   onSettled?: () => void
+  onSaveFailed?: (message: string) => void
 }
 
 export interface PhonePhotoJobResult {
@@ -21,6 +22,12 @@ export interface PhonePhotoJobResult {
   prompt: string
   skipped?: boolean
   handledByDetachedSink: boolean
+}
+
+export interface FailedPhotoSave {
+  job: PhonePhotoJobPayload
+  image: string
+  error: string
 }
 
 interface ActivePhotoJob {
@@ -33,6 +40,7 @@ interface ActivePhotoJob {
 const activeJobs = new Map<string, ActivePhotoJob>()
 const activeSinks = new Map<number, PhonePhotoWorkspaceSink>()
 const pendingSaves = new Map<number, Set<Promise<void>>>()
+const failedSaves = new Map<number, Map<string, FailedPhotoSave>>()
 
 const jobKey = (userId: number, requestId: string) => `${userId}:${requestId}`
 
@@ -46,17 +54,43 @@ export function getPendingPhotoChatIds(userId: number): string[] {
   return [...chats]
 }
 
+export function getFailedPhotoSaves(userId: number): FailedPhotoSave[] {
+  const map = failedSaves.get(userId)
+  return map ? [...map.values()] : []
+}
+
+function recordFailedSave(userId: number, payload: PhonePhotoJobPayload, image: string, err: unknown) {
+  let map = failedSaves.get(userId)
+  if (!map) {
+    map = new Map()
+    failedSaves.set(userId, map)
+  }
+  const error = err instanceof Error && err.message ? err.message : '后台生成的图片本地保存失败，请检查存储空间后重试。'
+  map.set(payload.request_id, { job: payload, image, error })
+  activeSinks.get(userId)?.onSaveFailed?.(error)
+}
+
+function clearFailedSave(userId: number, requestId: string) {
+  const map = failedSaves.get(userId)
+  if (!map) return
+  map.delete(requestId)
+  if (map.size === 0) failedSaves.delete(userId)
+}
+
 function notifyPending(userId: number) {
   const sink = activeSinks.get(userId)
   if (sink) sink.onPendingChange(getPendingPhotoChatIds(userId))
 }
 
 export function attachPhonePhotoWorkspace(userId: number, sink: PhonePhotoWorkspaceSink) {
-  // Cross-account hygiene: abort any active jobs that belong to a previously signed-in user.
+  // Cross-account hygiene: abort any active jobs and discard failed saves for another user.
   for (const [key, job] of activeJobs.entries()) {
     if (job.userId === userId) continue
     job.controller.abort()
     activeJobs.delete(key)
+  }
+  for (const uid of [...failedSaves.keys()]) {
+    if (uid !== userId) failedSaves.delete(uid)
   }
   activeSinks.set(userId, sink)
   sink.onPendingChange(getPendingPhotoChatIds(userId))
@@ -74,6 +108,7 @@ export function abortUserPhotoJobs(userId: number) {
     job.controller.abort()
     activeJobs.delete(key)
   }
+  failedSaves.delete(userId)
   notifyPending(userId)
 }
 
@@ -136,6 +171,11 @@ async function persistDetachedPhoto(
   const cloud = createCloud(userId, api)
   try {
     await cloud.persistRowIfAbsent(buildDetachedPhotoRow(payload, image))
+    clearFailedSave(userId, payload.request_id)
+  } catch (err) {
+    // Network upload failures are caught inside PhoneCloud.upload() and kept locally;
+    // throwing here means the initial local IndexedDB write failed, so keep the item for retry.
+    recordFailedSave(userId, payload, image, err)
   } finally {
     await cloud.close()
   }
@@ -151,6 +191,22 @@ export function persistQueuedPhotoResults(
     const task = persistDetachedPhoto(userId, item.job, item.image, createAPI, createCloud)
     trackPendingSave(userId, task)
   }
+}
+
+export async function retryFailedPhotoSaves(
+  userId: number,
+  createAPI: (uid: number, signal: AbortSignal) => ReturnType<typeof phoneAPI> = phoneAPI,
+  createCloud: (uid: number, api: ReturnType<typeof phoneAPI>) => Pick<PhoneCloud, 'persistRowIfAbsent' | 'close'> = (uid, api) => new PhoneCloud(uid, api, () => {}, () => {}),
+): Promise<FailedPhotoSave[]> {
+  const pending = getFailedPhotoSaves(userId)
+  if (!pending.length) return []
+  const tasks = pending.map(item => {
+    const task = persistDetachedPhoto(userId, item.job, item.image, createAPI, createCloud)
+    trackPendingSave(userId, task)
+    return task
+  })
+  await Promise.allSettled(tasks)
+  return getFailedPhotoSaves(userId)
 }
 
 export interface SubmitPhotoJobOptions {
@@ -236,4 +292,5 @@ export function resetPhonePhotoJobsForTests() {
   activeJobs.clear()
   activeSinks.clear()
   pendingSaves.clear()
+  failedSaves.clear()
 }

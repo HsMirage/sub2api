@@ -435,8 +435,10 @@ import {
   abortUserPhotoJobs,
   attachPhonePhotoWorkspace,
   detachPhonePhotoWorkspace,
+  getFailedPhotoSaves,
   getPendingPhotoChatIds,
   persistQueuedPhotoResults,
+  retryFailedPhotoSaves,
   submitPhonePhotoJob,
   waitForPendingPhotoSaves,
   type PhonePhotoJobPayload,
@@ -593,26 +595,32 @@ const statusMessage = computed(() => {
 
 const controller = new AbortController()
 const api = phoneAPI(props.userId, controller.signal)
-const queuedPhotoResults: Array<{ job: PhonePhotoJobPayload; image: string }> = []
+const photoDeliveryKey = (chatId: string, requestId: string) => JSON.stringify([chatId, `photo-${requestId}`])
+const pendingPhotoDeliveries = new Map<string, { job: PhonePhotoJobPayload; image: string; sent: boolean }>()
 const photoWorkspaceSink: PhonePhotoWorkspaceSink = {
   onPendingChange(chatIds) {
     if (ready.value && !controller.signal.aborted) post('pending-photos', chatIds)
   },
   onDetachedResult(job, image) {
     if (controller.signal.aborted) return
-    if (ready.value) {
+    const key = photoDeliveryKey(job.chat_id, job.request_id)
+    const sent = ready.value
+    // Retain a host-side copy until PhoneCloud confirms local IndexedDB persistence.
+    pendingPhotoDeliveries.set(key, { job, image, sent })
+    if (sent) {
       post('photo-result', {
         chat_id: job.chat_id,
         request_id: job.request_id,
         prompt: job.prompt,
         image,
       })
-    } else {
-      queuedPhotoResults.push({ job, image })
     }
   },
   onSettled() {
     if (ready.value && !controller.signal.aborted) void checkUpdates(true)
+  },
+  onSaveFailed(message) {
+    if (!controller.signal.aborted) failure.value = message
   },
 }
 let port: MessagePort | undefined
@@ -668,7 +676,11 @@ async function connect() {
     if (type === 'connected') {
       try {
         await waitForPendingPhotoSaves(props.userId)
+        const remainingFailed = await retryFailedPhotoSaves(props.userId)
         if (controller.signal.aborted || props.userId !== auth.user?.id) return
+        if (remainingFailed.length > 0) {
+          failure.value = `有 ${remainingFailed.length} 张后台生成的图片尚未保存到本机，请清理存储空间后重试。`
+        }
         attachPhonePhotoWorkspace(props.userId, photoWorkspaceSink)
         const initial = await api.state()
         latest = initial.revision
@@ -681,20 +693,33 @@ async function connect() {
     else if (type === 'flushed' && waiting && payload?.id === waiting.id) waiting.finish(payload.error)
     else if (type === 'ready') {
       ready.value = true
-      failure.value = ''
+      if (!getFailedPhotoSaves(props.userId).length) failure.value = ''
       clearTimeout(startup)
       post('pending-photos', getPendingPhotoChatIds(props.userId))
-      for (const item of queuedPhotoResults.splice(0)) {
+      for (const entry of pendingPhotoDeliveries.values()) {
+        if (entry.sent) continue
+        entry.sent = true
         post('photo-result', {
-          chat_id: item.job.chat_id,
-          request_id: item.job.request_id,
-          prompt: item.job.prompt,
-          image: item.image,
+          chat_id: entry.job.chat_id,
+          request_id: entry.job.request_id,
+          prompt: entry.job.prompt,
+          image: entry.image,
         })
       }
     }
     else if (type === 'error') failure.value = String(payload)
-    else if (type === 'changes' && Array.isArray(payload)) cloud.enqueue(payload)
+    else if (type === 'changes' && Array.isArray(payload)) {
+      const confirmedKeys = payload
+        .filter((row: Row) => row[0] === 'chatMessages' && typeof row[1] === 'string' && row[2] != null && pendingPhotoDeliveries.has(row[1]))
+        .map((row: Row) => row[1] as string)
+      const persisted = cloud.enqueue(payload)
+      if (confirmedKeys.length > 0) {
+        void persisted.then(ok => {
+          if (!ok) return
+          for (const key of confirmedKeys) pendingPhotoDeliveries.delete(key)
+        })
+      }
+    }
     else if (type === 'settings') openSettings(payload?.tab === 'image' || payload?.tab === 'video' ? payload.tab : 'chat')
     else if (type === 'storage') panel.value = 'storage'
     else if (type === 'reload') void reload()
@@ -738,6 +763,13 @@ async function connect() {
           isSameAccount: () => props.userId === auth.user?.id,
         })
         if (!result.handledByDetachedSink && !controller.signal.aborted) {
+          if (!result.skipped && result.image && payload.chat_id && payload.request_id) {
+            pendingPhotoDeliveries.set(photoDeliveryKey(payload.chat_id, payload.request_id), {
+              job: { ...payload, prompt: result.prompt || payload.prompt },
+              image: result.image,
+              sent: true,
+            })
+          }
           post('answer', {
             id: payload.id,
             data: { image: result.image, prompt: result.prompt, skipped: result.skipped },
@@ -910,9 +942,11 @@ onBeforeUnmount(() => {
   detachPhonePhotoWorkspace(props.userId, photoWorkspaceSink)
   if (props.userId !== auth.user?.id) {
     abortUserPhotoJobs(props.userId)
-    queuedPhotoResults.length = 0
-  } else if (queuedPhotoResults.length > 0) {
-    persistQueuedPhotoResults(props.userId, queuedPhotoResults.splice(0))
+    pendingPhotoDeliveries.clear()
+  } else if (pendingPhotoDeliveries.size > 0) {
+    const unconfirmed = [...pendingPhotoDeliveries.values()].map(({ job, image }) => ({ job, image }))
+    pendingPhotoDeliveries.clear()
+    persistQueuedPhotoResults(props.userId, unconfirmed)
   }
   controller.abort()
   waiting?.finish('已退出幻境空间')

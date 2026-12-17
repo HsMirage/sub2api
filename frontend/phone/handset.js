@@ -2542,7 +2542,8 @@ async function processPaymentRequestResponse(_0x13cf6f, _0x55cc03, _0x351a77) {
     _0xeda9d4 = ["不付", "不买", "不帮你付", "不帮你买", "不给你买", "不请客", "不支付", "不付款", "不出钱", "不给钱", "不买单", "不结账", "不下单", "不购买", "拒绝付", "拒绝买", "拒绝支付", "拒绝付款", "拒绝出钱", "拒绝给钱", "拒绝买单", "拒绝结账", "拒绝下单", "拒绝购买", "不愿意付", "不愿意买", "不愿意支付", "不愿意付款", "不愿意出钱", "不愿意给钱", "不愿意买单", "不愿意结账", "不愿意下单", "不愿意购买", "不想付", "不想买", "不想支付", "不想付款", "不想出钱", "不想给钱", "不想买单", "不想结账", "不想下单", "不想购买", "没钱", "没有钱", "钱不够", "余额不足", "买不起", "付不起", "太贵", "太贵了", "承担不起", "负担不起"],
     _0x286aa3 = _0x17a515.some(_0x3ef711 => _0x53239d.includes(_0x3ef711)),
     _0x239f60 = _0xeda9d4.some(_0x1c5c87 => _0x53239d.includes(_0x1c5c87));
-  if (_0x286aa3) _0x13cf6f.paymentStatus = "paid", _0x13cf6f.paidBy = currentChatCharacter?.["name"] || "角色", updatePaymentRequestDisplay(_0x13cf6f.orderDetails.orderNumber, "paid");else _0x239f60 && (_0x13cf6f.paymentStatus = "rejected", _0x13cf6f.rejectedBy = currentChatCharacter?.["name"] || "角色", updatePaymentRequestDisplay(_0x13cf6f.orderDetails.orderNumber, "rejected"));
+  const _targetPayEntity = (typeof resolveChatEntityById === "function" ? resolveChatEntityById(_0x351a77) : null) || currentChatCharacter;
+  if (_0x286aa3) _0x13cf6f.paymentStatus = "paid", _0x13cf6f.paidBy = _targetPayEntity?.["name"] || "角色", currentChatCharacter?.id === _0x351a77 && updatePaymentRequestDisplay(_0x13cf6f.orderDetails.orderNumber, "paid");else _0x239f60 && (_0x13cf6f.paymentStatus = "rejected", _0x13cf6f.rejectedBy = _targetPayEntity?.["name"] || "角色", currentChatCharacter?.id === _0x351a77 && updatePaymentRequestDisplay(_0x13cf6f.orderDetails.orderNumber, "rejected"));
   if (_0x286aa3 || _0x239f60) try {
     const _0x4edc7e = chatMessages[_0x351a77].findIndex(_0x9922a7 => _0x9922a7.orderDetails && _0x9922a7.orderDetails.orderNumber === _0x13cf6f.orderDetails.orderNumber);
     if (_0x4edc7e !== -1) {
@@ -8302,15 +8303,25 @@ function showTypingIndicator(chatID) {
   if (!_0x230071) {
     return;
   }
-  !_0x230071.dataset.originalTitle && (_0x230071.dataset.originalTitle = _0x230071.textContent), _0x230071.textContent = "对方正在输入...", _0x230071.classList.add("typing-status"), void 0;
+  if (!_0x230071.classList.contains("typing-status")) {
+    _0x230071.dataset.originalTitleHtml = _0x230071.innerHTML;
+    if (!_0x230071.dataset.originalTitle) _0x230071.dataset.originalTitle = _0x230071.textContent;
+  }
+  _0x230071.textContent = "对方正在输入...", _0x230071.classList.add("typing-status"), void 0;
 }
 function hideTypingIndicator(chatID) {
   if (chatID && currentChatCharacter?.id !== chatID) return;
   const _0xce53f0 = document.getElementById("api-chat-title");
-  if (!_0xce53f0) {
+  if (!_0xce53f0 || !_0xce53f0.classList.contains("typing-status")) {
     return;
   }
-  _0xce53f0.dataset.originalTitle ? (_0xce53f0.textContent = _0xce53f0.dataset.originalTitle, _0xce53f0.classList.remove("typing-status"), void 0) : void 0;
+  if (_0xce53f0.dataset.originalTitleHtml !== undefined) {
+    _0xce53f0.innerHTML = _0xce53f0.dataset.originalTitleHtml;
+    delete _0xce53f0.dataset.originalTitleHtml;
+  } else if (_0xce53f0.dataset.originalTitle) {
+    _0xce53f0.textContent = _0xce53f0.dataset.originalTitle;
+  }
+  _0xce53f0.classList.remove("typing-status");
 }
 function addSystemMessageToChat(_0x518974) {
   const _0x17ec6a = document.getElementById("api-chat-messages");
@@ -8892,6 +8903,8 @@ async function appendMiragePhoto(chatID, dataUrl, requestID, caption) {
 
 async function sendImageMessage(_0x47173a) {
   if (!currentChatCharacter) return;
+  const _targetChat = currentChatCharacter;
+  const _targetID = _targetChat.id;
   const _0x1960d9 = document.getElementById("api-chat-input"),
     _0x16dd21 = _0x1960d9 ? _0x1960d9.value.trim() : "";
   let _0x4ebc92;
@@ -8917,35 +8930,40 @@ async function sendImageMessage(_0x47173a) {
       "timestamp": currentReplyTo.timestamp
     } : null
   };
-  !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-  chatMessages[currentChatCharacter.id].push(_0x29bec6);
+  !chatMessages[_targetID] && (chatMessages[_targetID] = []);
+  chatMessages[_targetID].push(_0x29bec6);
   try {
-    const _0x30ed74 = phoneMessageKey(currentChatCharacter.id, _0x29bec6);
+    const _0x30ed74 = phoneMessageKey(_targetID, _0x29bec6);
     await db.chatMessages.add({
       "id": _0x30ed74,
-      "characterId": currentChatCharacter.id,
+      "characterId": _targetID,
       "timestamp": _0x29bec6.timestamp,
-      "messageOrder": chatMessages[currentChatCharacter.id].length - 1,
+      "messageOrder": chatMessages[_targetID].length - 1,
       "originalMessageId": _0x29bec6.id,
       "messageData": _0x29bec6
     }), void 0;
   } catch (_0x4a77bc) {
     await saveChatMessagesImmediate();
   }
-  await recordMemoryEvent([currentChatCharacter.id, "user"], {
-    "type": currentChatCharacter.isGroup ? "group_chat" : "private_chat",
-    "id": currentChatCharacter.id
+  await recordMemoryEvent([_targetID, "user"], {
+    "type": _targetChat.isGroup ? "group_chat" : "private_chat",
+    "id": _targetID
   }, "message", {
     "sender": "user",
     "content": _0x16dd21,
     "hasImage": !!_0x47173a
   }, 0.6);
-  _0x1960d9 && (_0x1960d9.value = "");
-  cancelReply();
-  currentChatCharacter && delete chatReplyStates[currentChatCharacter.id];
-  addMessageWithAnimation(_0x29bec6, currentChatCharacter.id), renderMessageList(), triggerStatusUpdateAfterMessage(currentChatCharacter.id), typeof setPendingUserMessage === "function" ? setPendingUserMessage(currentChatCharacter.id, _0x29bec6) : (pendingUserMessage = _0x29bec6);
-  const _0x91bd8e = document.getElementById("smart-reply-btn");
-  _0x91bd8e && (_0x91bd8e.style.animation = "pulse 1.5s infinite", _0x91bd8e.classList.add("waiting"), _0x91bd8e.title = "点击获取AI回复");
+  delete chatReplyStates[_targetID];
+  typeof setPendingUserMessage === "function" ? setPendingUserMessage(_targetID, _0x29bec6) : (pendingUserMessage = _0x29bec6);
+  triggerStatusUpdateAfterMessage(_targetID);
+  renderMessageList();
+  if (currentChatCharacter?.id === _targetID) {
+    _0x1960d9 && (_0x1960d9.value = "");
+    cancelReply();
+    addMessageWithAnimation(_0x29bec6, _targetID);
+    const _0x91bd8e = document.getElementById("smart-reply-btn");
+    _0x91bd8e && (_0x91bd8e.style.animation = "pulse 1.5s infinite", _0x91bd8e.classList.add("waiting"), _0x91bd8e.title = "点击获取AI回复");
+  }
 }
 function uploadImage() {
   document.getElementById("image-upload").click();
@@ -11123,6 +11141,12 @@ async function executeClearHistory() {
     _0x2eff66 = document.getElementById("clear-history-options-modal");
   if (_0x2eff66) _0x2eff66.remove();
   try {
+    if (typeof bumpChatHistoryEpoch === "function") bumpChatHistoryEpoch(_0x15e59a);
+    else {
+      const _epochs = window._chatHistoryEpochs || (window._chatHistoryEpochs = new Map());
+      _epochs.set(_0x15e59a, (_epochs.get(_0x15e59a) || 0) + 1);
+    }
+    if (typeof setPendingUserMessage === "function") setPendingUserMessage(_0x15e59a, null);
     chatMessages[_0x15e59a] = [];
     try {
       await saveChatMessagesImmediate([_0x15e59a]), void 0;
@@ -14293,7 +14317,7 @@ async function callChatAPIWithImage(_0x2db265, _0x368e37, _0x5f2eb4) {
     return _0x531a1c.choices?.[0]?.["message"]?.["content"] || "没有收到回复";
   }
 }
-async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history) {
+async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history, turnPendingMessage) {
   void 0;
   if (!apiSettings.configured) throw new Error("请先选择分组和模型");
   await cleanupCorruptedMessages(_0x57ceb3.id);
@@ -14427,9 +14451,11 @@ async function callChatAPI(_0x307541, _0x57ceb3, photoInstruction = "", history)
   const _0x773fb8 = countActualRounds(_0x57dc27);
   const _0x2b25d6 = await buildContinuousWorkingMemory(_0x57ceb3.id, _0x57dc27, _0x561a28);
   let _0x5df434 = _0x2b25d6.filter(_0x3654ae => _0x3654ae.type === "chat").map(_0x5929b3 => _0x5929b3.content);
-  const _activePending = typeof getPendingUserMessage === "function"
-    ? getPendingUserMessage(_0x57ceb3?.id)
-    : (window._pendingUserMessages?.get(_0x57ceb3?.id) ?? pendingUserMessage);
+  const _activePending = turnPendingMessage !== undefined
+    ? turnPendingMessage
+    : (typeof getPendingUserMessage === "function"
+      ? getPendingUserMessage(_0x57ceb3?.id)
+      : (window._pendingUserMessages?.get(_0x57ceb3?.id) ?? pendingUserMessage));
   if (_activePending && _activePending.isMerged && _activePending.originalMessages) {
     const _0x3c7e07 = _activePending.originalMessages.map(_0x1ebebd => _0x1ebebd.id);
     _0x5df434 = _0x5df434.filter(_0x4d2703 => {
@@ -16591,6 +16617,7 @@ async function renderEmojiGrid() {
 }
 async function sendEmojiMessage(_0x59c7db) {
   if (!currentChatCharacter) return;
+  const _targetID = currentChatCharacter.id;
   addToRecentEmojis(_0x59c7db);
   const _0x466ed1 = Date.now().toString(),
     _0xc7bc0e = {
@@ -16602,24 +16629,28 @@ async function sendEmojiMessage(_0x59c7db) {
       "emojiDescription": _0x59c7db.description || "自定义表情包",
       "timestamp": Date.now()
     };
-  !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-  chatMessages[currentChatCharacter.id].push(_0xc7bc0e);
+  !chatMessages[_targetID] && (chatMessages[_targetID] = []);
+  chatMessages[_targetID].push(_0xc7bc0e);
   try {
-    const _0x2bd2b9 = phoneMessageKey(currentChatCharacter.id, _0xc7bc0e);
+    const _0x2bd2b9 = phoneMessageKey(_targetID, _0xc7bc0e);
     await db.chatMessages.add({
       "id": _0x2bd2b9,
-      "characterId": currentChatCharacter.id,
+      "characterId": _targetID,
       "timestamp": _0xc7bc0e.timestamp,
-      "messageOrder": chatMessages[currentChatCharacter.id].length - 1,
+      "messageOrder": chatMessages[_targetID].length - 1,
       "originalMessageId": _0xc7bc0e.id,
       "messageData": _0xc7bc0e
     }), void 0;
   } catch (_0x460a96) {
     saveChatMessages();
   }
-  renderChatMessages(currentChatCharacter.id), triggerStatusUpdateAfterMessage(currentChatCharacter.id), hideCustomEmojiPanel(), typeof setPendingUserMessage === "function" ? setPendingUserMessage(currentChatCharacter.id, _0xc7bc0e) : (pendingUserMessage = _0xc7bc0e);
-  const _0x19c57c = document.getElementById("smart-reply-btn");
-  _0x19c57c && (_0x19c57c.style.animation = "pulse 1.5s infinite", _0x19c57c.classList.add("waiting"), _0x19c57c.title = "点击获取AI回复");
+  typeof setPendingUserMessage === "function" ? setPendingUserMessage(_targetID, _0xc7bc0e) : (pendingUserMessage = _0xc7bc0e);
+  triggerStatusUpdateAfterMessage(_targetID);
+  if (currentChatCharacter?.id === _targetID) {
+    renderChatMessages(_targetID), hideCustomEmojiPanel();
+    const _0x19c57c = document.getElementById("smart-reply-btn");
+    _0x19c57c && (_0x19c57c.style.animation = "pulse 1.5s infinite", _0x19c57c.classList.add("waiting"), _0x19c57c.title = "点击获取AI回复");
+  }
 }
 async function saveRecentEmojis() {
   try {
@@ -19914,6 +19945,23 @@ function getActiveReplyChats() {
 function getPendingUserMessagesMap() {
   return window._pendingUserMessages || (window._pendingUserMessages = new Map());
 }
+function getChatHistoryEpochsMap() {
+  return window._chatHistoryEpochs || (window._chatHistoryEpochs = new Map());
+}
+function getChatHistoryEpoch(chatID) {
+  return chatID ? (getChatHistoryEpochsMap().get(chatID) || 0) : 0;
+}
+function bumpChatHistoryEpoch(chatID) {
+  if (!chatID) return;
+  const map = getChatHistoryEpochsMap();
+  map.set(chatID, (map.get(chatID) || 0) + 1);
+}
+function resolveChatEntityById(chatID) {
+  if (!chatID) return null;
+  const foundChar = Array.isArray(characters) ? characters.find(c => c.id === chatID) : null;
+  if (foundChar) return foundChar;
+  return Array.isArray(groupChats) ? groupChats.find(g => g.id === chatID) || null : null;
+}
 function isChatWaitingForReply(chatID) {
   if (!chatID) return isWaitingForReply;
   return getActiveReplyChats().has(chatID);
@@ -19941,7 +19989,16 @@ function syncReplyControlsForCurrentChat() {
     if (waiting) {
       btn.disabled = true;
       btn.style.opacity = "0.65";
+      btn.style.animation = "none";
+      btn.classList.remove("waiting");
       btn.innerHTML = "<i class=\"fas fa-spinner fa-spin\"></i>";
+    } else if (pendingUserMessage) {
+      btn.disabled = false;
+      btn.style.opacity = "";
+      btn.style.animation = "pulse 1.5s infinite";
+      btn.classList.add("waiting");
+      btn.innerHTML = "<i class=\"fas fa-comment-dots\"></i>";
+      btn.title = "点击获取AI回复";
     } else {
       btn.disabled = false;
       btn.style.opacity = "";
@@ -20794,9 +20851,11 @@ async function processAIContinuation() {
     _0x1ed077.disabled = true, _0x1ed077.style.opacity = "0.65", _0x1ed077.innerHTML = "<i class=\"fas fa-spinner fa-spin\"></i>";
   }
   showTypingIndicator(_0x1f6e4d);
+  const _epochMap = window._chatHistoryEpochs || (window._chatHistoryEpochs = new Map());
+  const _turnEpoch = _epochMap.get(_0x1f6e4d) || 0;
   const _0xdfc064 = Math.random() * 2000 + 1000;
   await new Promise(_0x2a4cd => setTimeout(_0x2a4cd, _0xdfc064));
-  const chatAlive = () => Array.isArray(chatMessages[_0x1f6e4d]) && (characters.some(c => c.id === _0x1f6e4d) || groupChats.some(c => c.id === _0x1f6e4d));
+  const chatAlive = () => (_epochMap.get(_0x1f6e4d) || 0) === _turnEpoch && Array.isArray(chatMessages[_0x1f6e4d]) && (characters.some(c => c.id === _0x1f6e4d) || groupChats.some(c => c.id === _0x1f6e4d));
   try {
     if (!chatAlive()) return;
     const _0x4689e4 = chatMessages[_0x1f6e4d] || [];
@@ -20809,7 +20868,7 @@ async function processAIContinuation() {
     }
     let _0x56e25e = "你刚才说了：\"" + _0x231cc7 + "\"\n\n";
     _0x56e25e += "现在请基于你刚才说的话，主动继续这个话题或者自然地转到相关话题。就像真实聊天中，你想要继续表达更多想法，或者询问对方的看法，或者分享相关的内容。请自然地继续对话，不要重复之前说过的话。", _0x56e25e += "\n\n🚨 重要提醒：请严格遵守JSON格式，每条消息必须分开发送，绝对不能将多条消息合并在一个元素中！正确格式：[\"消息1\", \"消息2\"]，错误格式：[\"消息1\\n消息2\"]";
-    const _0x49ad22 = await callChatAPI(_0x56e25e, recipient),
+    const _0x49ad22 = await callChatAPI(_0x56e25e, recipient, "", undefined, null),
       _0x95240a = await parseAiResponse(_0x49ad22),
       _0x1f5179 = chatMessages[_0x1f6e4d] || [],
       _0x2a4d8a = _0x1f5179.slice().reverse().find(_0x3efbd2 => _0x3efbd2.sender === "sent" && _0x3efbd2.type === "transfer" && !_0x3efbd2.status);
@@ -20817,6 +20876,7 @@ async function processAIContinuation() {
     _0x2a4d8a && (await processUserTransfer(_0x2a4d8a, _0x95240a, _0x1f6e4d));
     hideTypingIndicator(_0x1f6e4d);
     for (let _0x21dc2e = 0; _0x21dc2e < _0x95240a.length; _0x21dc2e++) {
+      if (!chatAlive()) return;
       const _0x292195 = _0x95240a[_0x21dc2e];
       let _0x4dd2ba;
       if (typeof _0x292195 === "object" && _0x292195.type === "recall_previous") {
@@ -21257,7 +21317,9 @@ async function processAIReply(lastUserMessage) {
   const turnMessage = _turnPending;
   _pendingMap.set(_0x3bff3c, turnMessage);
   if (currentChatCharacter?.id === _0x3bff3c) pendingUserMessage = turnMessage;
-  const chatAlive = () => Array.isArray(chatMessages[_0x3bff3c]) && (characters.some(c => c.id === _0x3bff3c) || groupChats.some(c => c.id === _0x3bff3c));
+  const _epochMap = window._chatHistoryEpochs || (window._chatHistoryEpochs = new Map());
+  const _turnEpoch = _epochMap.get(_0x3bff3c) || 0;
+  const chatAlive = () => (_epochMap.get(_0x3bff3c) || 0) === _turnEpoch && Array.isArray(chatMessages[_0x3bff3c]) && (characters.some(c => c.id === _0x3bff3c) || groupChats.some(c => c.id === _0x3bff3c));
   _replySet.add(_0x3bff3c);
   if (currentChatCharacter?.id === _0x3bff3c) isWaitingForReply = true;
   const _0x4c51ad = document.getElementById("smart-reply-btn");
@@ -21291,7 +21353,7 @@ async function processAIReply(lastUserMessage) {
         _0x34acb9.sender === "sent" ? _0x4dbb86 = _0x34acb9.userName || _0x5ad452 : _0x4dbb86 = _0x34acb9.name || _0x34acb9.characterName || "AI";
         const _0x3dd242 = safeExtractMessageContent(_0x34acb9);
         _0x315f04 += _0x4dbb86 + ": " + _0x3dd242 + "\n";
-      }) : _0x315f04 += "(转发内容为空)", _0x430acc = await callChatAPI(_0x315f04, recipient), void 0;
+      }) : _0x315f04 += "(转发内容为空)", _0x430acc = await callChatAPI(_0x315f04, recipient, "", undefined, turnMessage), void 0;
     } else {
       if (Array.isArray(turnMessage.content)) {
         const _0x2e8e43 = turnMessage.content.some(_0x40754b => _0x40754b.type === "image_url"),
@@ -21308,8 +21370,8 @@ async function processAIReply(lastUserMessage) {
             const _0x55fc6f = turnMessage.content[_0x4eb49f];
             if (_0x55fc6f.type === "text" && _0x55fc6f.text?.["trim"]()) _0x318f62 += _0x55fc6f.text.trim() + " ", _0x5a6a89 = true;else _0x55fc6f.type === "image_url" && (_0x318f62 += "[表情包：" + (_0x1cd674?.["emojiDescription"] || "自定义表情包") + "] ");
           }
-          _0x318f62 = _0x318f62.trim(), !_0x5a6a89 && (_0x318f62 = "[用户发送了表情包：" + (_0x1cd674?.["emojiDescription"] || "自定义表情包") + "]"), _0x430acc = await callChatAPI(_0x318f62, recipient, photoTurn?.instruction);
-        } else _0x430acc = await callChatAPI(turnMessage.content, recipient, photoTurn?.instruction);
+          _0x318f62 = _0x318f62.trim(), !_0x5a6a89 && (_0x318f62 = "[用户发送了表情包：" + (_0x1cd674?.["emojiDescription"] || "自定义表情包") + "]"), _0x430acc = await callChatAPI(_0x318f62, recipient, photoTurn?.instruction, undefined, turnMessage);
+        } else _0x430acc = await callChatAPI(turnMessage.content, recipient, photoTurn?.instruction, undefined, turnMessage);
       } else {
         if (turnMessage.image) {
           const _0x620c6f = turnMessage.isEmoji && (turnMessage.image?.["includes"]("data:image/gif") || turnMessage.image?.["toLowerCase"]()["includes"](".gif"));
@@ -21317,7 +21379,7 @@ async function processAIReply(lastUserMessage) {
           if (turnMessage.isEmoji && (apiSettings.emojiRecognitionEnabled === false || _0x620c6f || _0x5a56aa)) {
             const _0x50f241 = _0x620c6f ? "动图表情包" : _0x5a56aa ? "URL导入表情包" : "表情包识别已关闭";
             let _0x50152f;
-            turnMessage.content && turnMessage.content.trim() ? (_0x50152f = turnMessage.content.trim() + " [并发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0) : (_0x50152f = "[用户发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0), _0x430acc = await callChatAPI(_0x50152f, recipient);
+            turnMessage.content && turnMessage.content.trim() ? (_0x50152f = turnMessage.content.trim() + " [并发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0) : (_0x50152f = "[用户发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0), _0x430acc = await callChatAPI(_0x50152f, recipient, "", undefined, turnMessage);
           } else {
             const _0x398deb = [{
               "type": "text",
@@ -21328,12 +21390,12 @@ async function processAIReply(lastUserMessage) {
                 "url": turnMessage.image
               }
             }];
-            _0x430acc = await callChatAPI(_0x398deb, recipient);
+            _0x430acc = await callChatAPI(_0x398deb, recipient, "", undefined, turnMessage);
           }
         } else {
           if (turnMessage.type === "transfer") {
             let _0x1b5c83 = "[用户发起了转账：" + turnMessage.amount + "元，备注：" + (turnMessage.note || "无") + "]";
-            turnMessage.recipientName && (_0x1b5c83 = "[用户向" + turnMessage.recipientName + "发起了转账：" + turnMessage.amount + "元，备注：" + (turnMessage.note || "无") + "]"), _0x430acc = await callChatAPI(_0x1b5c83, recipient);
+            turnMessage.recipientName && (_0x1b5c83 = "[用户向" + turnMessage.recipientName + "发起了转账：" + turnMessage.amount + "元，备注：" + (turnMessage.note || "无") + "]"), _0x430acc = await callChatAPI(_0x1b5c83, recipient, "", undefined, turnMessage);
           } else {
             if (turnMessage.image && turnMessage.isEmoji) {
               void 0;
@@ -21342,7 +21404,7 @@ async function processAIReply(lastUserMessage) {
               if (apiSettings.emojiRecognitionEnabled === false || _0x3c7c3a || _0x3bc00c) {
                 const _0x1c7775 = _0x3c7c3a ? "动图表情包" : _0x3bc00c ? "URL导入表情包" : "表情包识别已关闭";
                 let _0x44770b;
-                turnMessage.content && turnMessage.content.trim() ? (_0x44770b = turnMessage.content.trim() + " [并发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0) : (_0x44770b = "[用户发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0), _0x430acc = await callChatAPI(_0x44770b, recipient);
+                turnMessage.content && turnMessage.content.trim() ? (_0x44770b = turnMessage.content.trim() + " [并发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0) : (_0x44770b = "[用户发送了表情包：" + (turnMessage.emojiDescription || "自定义表情包") + "]", void 0), _0x430acc = await callChatAPI(_0x44770b, recipient, "", undefined, turnMessage);
               } else {
                 const _0x2bf72e = [{
                   "type": "text",
@@ -21353,7 +21415,7 @@ async function processAIReply(lastUserMessage) {
                     "url": turnMessage.image
                   }
                 }];
-                _0x430acc = await callChatAPI(_0x2bf72e, recipient);
+                _0x430acc = await callChatAPI(_0x2bf72e, recipient, "", undefined, turnMessage);
               }
             } else {
               let _0x36356b = turnMessage.content;
@@ -21363,7 +21425,7 @@ async function processAIReply(lastUserMessage) {
                 });
                 _0x36356b = "[回复 " + turnMessage.replyTo.senderName + " 的消息: \"" + _0x33b3f3 + "\"] " + turnMessage.content, void 0;
               }
-              _0x430acc = await callChatAPI(_0x36356b, recipient, photoTurn?.instruction);
+              _0x430acc = await callChatAPI(_0x36356b, recipient, photoTurn?.instruction, undefined, turnMessage);
             }
           }
         }
@@ -21414,7 +21476,7 @@ async function processAIReply(lastUserMessage) {
         const _0x1029f7 = turnMessage.content.filter(_0x3da470 => _0x3da470.type === "text");
         _0x779d25 = _0x1029f7.map(_0x472c0d => _0x472c0d.text).join(" ");
       } else _0x779d25 = turnMessage.content || "";
-      checkForAICallTrigger(_0x779d25, _0x430acc);
+      checkForAICallTrigger(_0x779d25, _0x430acc, recipient);
     }
     void 0;
     let _0x3c3873 = characters.find(_0x4dbeb6 => _0x4dbeb6.id === _0x3bff3c);
@@ -22307,6 +22369,8 @@ function showVoiceInputDialog() {
   });
 }
 async function sendVoiceMessage(_0x321704) {
+  if (!currentChatCharacter) return;
+  const _targetID = currentChatCharacter.id;
   const _0x28fa61 = Date.now().toString(),
     _0x2803de = Math.max(1, Math.ceil(_0x321704.length / 8)),
     _0x226529 = {
@@ -22317,24 +22381,27 @@ async function sendVoiceMessage(_0x321704) {
       "duration": _0x2803de,
       "timestamp": Date.now()
     };
-  !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-  chatMessages[currentChatCharacter.id].push(_0x226529), void 0;
+  !chatMessages[_targetID] && (chatMessages[_targetID] = []);
+  chatMessages[_targetID].push(_0x226529), void 0;
   try {
-    const _0x545e2e = phoneMessageKey(currentChatCharacter.id, _0x226529);
+    const _0x545e2e = phoneMessageKey(_targetID, _0x226529);
     await db.chatMessages.add({
       "id": _0x545e2e,
-      "characterId": currentChatCharacter.id,
+      "characterId": _targetID,
       "timestamp": _0x226529.timestamp,
-      "messageOrder": chatMessages[currentChatCharacter.id].length - 1,
+      "messageOrder": chatMessages[_targetID].length - 1,
       "originalMessageId": _0x226529.id,
       "messageData": _0x226529
     }), void 0;
   } catch (_0x485362) {
     saveChatMessages();
   }
-  adjustHeartrateForMessage(_0x321704, true), onUserMessageSent(currentChatCharacter.id), addMessageWithAnimation(_0x226529, currentChatCharacter.id), checkAndCreateBlockedSystemMessage(_0x226529, currentChatCharacter.id), triggerStatusUpdateAfterMessage(currentChatCharacter.id), typeof setPendingUserMessage === "function" ? setPendingUserMessage(currentChatCharacter.id, _0x226529) : (pendingUserMessage = _0x226529);
-  const _0x1dd6a4 = document.getElementById("smart-reply-btn");
-  _0x1dd6a4 && (_0x1dd6a4.style.animation = "pulse 1.5s infinite", _0x1dd6a4.classList.add("waiting"), _0x1dd6a4.title = "点击获取AI回复"), void 0;
+  adjustHeartrateForMessage(_0x321704, true), onUserMessageSent(_targetID), checkAndCreateBlockedSystemMessage(_0x226529, _targetID), triggerStatusUpdateAfterMessage(_targetID), typeof setPendingUserMessage === "function" ? setPendingUserMessage(_targetID, _0x226529) : (pendingUserMessage = _0x226529);
+  if (currentChatCharacter?.id === _targetID) {
+    addMessageWithAnimation(_0x226529, _targetID);
+    const _0x1dd6a4 = document.getElementById("smart-reply-btn");
+    _0x1dd6a4 && (_0x1dd6a4.style.animation = "pulse 1.5s infinite", _0x1dd6a4.classList.add("waiting"), _0x1dd6a4.title = "点击获取AI回复"), void 0;
+  }
 }
 async function toggleVoiceText(_0x8c01e4) {
   const _0x5b3357 = _0x8c01e4.closest(".voice-message-container") || _0x8c01e4.closest(".message-container");
@@ -25108,9 +25175,9 @@ let isInCall = false,
 function generateMessageId() {
   return Date.now().toString() + Math.floor(Math.random() * 1000).toString();
 }
-async function addMessageToChat(_0x11ec41) {
-  if (!currentChatCharacter) return;
-  const _0x336df2 = currentChatCharacter.id;
+async function addMessageToChat(_0x11ec41, targetChatID) {
+  const _0x336df2 = targetChatID || currentChatCharacter?.id;
+  if (!_0x336df2) return;
   !chatMessages[_0x336df2] && (chatMessages[_0x336df2] = []);
   chatMessages[_0x336df2].push(_0x11ec41);
   try {
@@ -25126,7 +25193,8 @@ async function addMessageToChat(_0x11ec41) {
   } catch (_0x311767) {
     saveChatMessages();
   }
-  renderChatMessages(_0x336df2);
+  if (currentChatCharacter?.id === _0x336df2) renderChatMessages(_0x336df2);
+  renderMessageList();
 }
 function makeCall() {
   if (!currentChatCharacter) {
@@ -25165,7 +25233,7 @@ async function initiateAICall(_0x172e18, _0xb7e7d7) {
     "callType": "incoming",
     "callStatus": "ringing"
   };
-  addMessageToChat(_0x305a16), SoundManager.play(SoundManager.TYPES.INCOMING_CALL, _0x172e18?.["id"]);
+  addMessageToChat(_0x305a16, _0x172e18?.id), SoundManager.play(SoundManager.TYPES.INCOMING_CALL, _0x172e18?.["id"]);
   const _0x27a0c5 = document.querySelectorAll(".app-screen");
   let _0x55e506 = null;
   _0x27a0c5.forEach(_0x22a87f => {
@@ -25210,7 +25278,7 @@ async function initiateAIVideoCall(_0x39d27a, _0x46a696) {
     "callType": "incoming_video",
     "callStatus": "ringing"
   };
-  addMessageToChat(_0x29a7d7), SoundManager.play(SoundManager.TYPES.INCOMING_CALL, _0x39d27a?.["id"]);
+  addMessageToChat(_0x29a7d7, _0x39d27a?.id), SoundManager.play(SoundManager.TYPES.INCOMING_CALL, _0x39d27a?.["id"]);
   const _0x3d9e3e = document.querySelectorAll(".app-screen");
   let _0x3f31d9 = null;
   _0x3d9e3e.forEach(_0x38b454 => {
@@ -25465,17 +25533,18 @@ function getRandomCallGreeting(_0x54e0d2) {
   const _0xb60c47 = ["你好，我是" + _0x54e0d2 + "，很高兴能和你通话。", "嗨，终于能听到你的声音了！", "喂，你好啊，听得到我说话吗？", "你好，谢谢你接我电话。", "嗨，很高兴能和你通话。"];
   return _0xb60c47[Math.floor(Math.random() * _0xb60c47.length)];
 }
-function checkForAICallTrigger(_0xc5073b, _0x110848) {
-  const _0x3cd816 = getCurrentChatSettings();
+function checkForAICallTrigger(_0xc5073b, _0x110848, targetCharacter) {
+  const _target = targetCharacter || currentChatCharacter;
+  if (!_target || _target.isGroup) return false;
+  const _0x3cd816 = getCurrentChatSettings(_target.id);
   if (!_0x3cd816.aiCallEnabled) return false;
   if (isInCall || isInVideoCall) return false;
-  if (!currentChatCharacter || currentChatCharacter.isGroup) return false;
   const _0x32169c = ["通话", "电话", "视频通话", "语音通话", "打给你", "打电话给", "来电", "接电话", "视频聊天", "语音聊天"],
     _0x1f1f77 = _0x32169c.some(_0x71d07a => _0xc5073b.includes(_0x71d07a)),
     _0x39f245 = _0x32169c.some(_0x8fc4a4 => _0x110848.includes(_0x8fc4a4));
   let _0x6bf6b1 = 0;
   (_0x1f1f77 || _0x39f245) && (_0x6bf6b1 = 0.05, _0x1f1f77 && _0x39f245 && (_0x6bf6b1 = 0.15));
-  const _0x3dd097 = (currentChatCharacter.bio || "").toLowerCase();
+  const _0x3dd097 = (_target.bio || "").toLowerCase();
   (_0x3dd097.includes("主动") || _0x3dd097.includes("外向") || _0x3dd097.includes("热情") || _0x3dd097.includes("活泼") || _0x3dd097.includes("开朗") || _0x3dd097.includes("积极")) && (_0x6bf6b1 += 0.03);
   const _0x343aa5 = ["想你了", "想见你", "想和你通话", "想听你声音", "想看到你", "很想你"],
     _0x2c1492 = _0x343aa5.some(_0x2927e5 => _0xc5073b.includes(_0x2927e5) || _0x110848.includes(_0x2927e5));
@@ -25489,7 +25558,7 @@ function checkForAICallTrigger(_0xc5073b, _0x110848) {
     }
     const _0x150abc = 1000 + Math.random() * 3000;
     return setTimeout(() => {
-      initiateAICall(currentChatCharacter, _0x169d29);
+      initiateAICall(_target, _0x169d29);
     }, _0x150abc), true;
   } else void 0;
   return false;
@@ -26477,6 +26546,8 @@ function confirmDeleteLocation(_0x554ee9) {
   if (confirm("确定要删除位置\"" + _0x554ee9 + "\"吗？")) removeFromLocationHistory(_0x554ee9), showToast("位置已删除", "success");else touchedElement && touchedElement.classList.remove("deleting");
 }
 async function sendLocationMessage() {
+  if (!currentChatCharacter) return;
+  const _targetID = currentChatCharacter.id;
   const _0x20895e = document.getElementById("location-address").value.trim();
   if (!_0x20895e) {
     alert("请输入位置名称");
@@ -26496,24 +26567,28 @@ async function sendLocationMessage() {
     alert("位置信息不完整，请重试");
     return;
   }
-  !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-  chatMessages[currentChatCharacter.id].push(_0x59e585);
+  !chatMessages[_targetID] && (chatMessages[_targetID] = []);
+  chatMessages[_targetID].push(_0x59e585);
   try {
-    const _0x205a7f = phoneMessageKey(currentChatCharacter.id, _0x59e585);
+    const _0x205a7f = phoneMessageKey(_targetID, _0x59e585);
     await db.chatMessages.add({
       "id": _0x205a7f,
-      "characterId": currentChatCharacter.id,
+      "characterId": _targetID,
       "timestamp": _0x59e585.timestamp,
-      "messageOrder": chatMessages[currentChatCharacter.id].length - 1,
+      "messageOrder": chatMessages[_targetID].length - 1,
       "originalMessageId": _0x59e585.id,
       "messageData": _0x59e585
     }), void 0;
   } catch (_0xa95102) {
     saveChatMessages();
   }
-  addMessageWithAnimation(_0x59e585, currentChatCharacter.id), typeof setPendingUserMessage === "function" ? setPendingUserMessage(currentChatCharacter.id, _0x59e585) : (pendingUserMessage = _0x59e585);
-  const _0x2c03f0 = document.getElementById("smart-reply-btn");
-  _0x2c03f0 && (_0x2c03f0.style.animation = "pulse 1.5s infinite", _0x2c03f0.classList.add("waiting"), _0x2c03f0.title = "点击获取AI回复"), renderMessageList(), hideChatLocationModal(), showToast("位置已分享", "success");
+  typeof setPendingUserMessage === "function" ? setPendingUserMessage(_targetID, _0x59e585) : (pendingUserMessage = _0x59e585);
+  if (currentChatCharacter?.id === _targetID) {
+    addMessageWithAnimation(_0x59e585, _targetID);
+    const _0x2c03f0 = document.getElementById("smart-reply-btn");
+    _0x2c03f0 && (_0x2c03f0.style.animation = "pulse 1.5s infinite", _0x2c03f0.classList.add("waiting"), _0x2c03f0.title = "点击获取AI回复");
+  }
+  renderMessageList(), hideChatLocationModal(), showToast("位置已分享", "success");
 }
 function updateExistingLocationMaps() {
   const _0x40fa3b = document.querySelectorAll(".location-card-map");
@@ -27234,28 +27309,37 @@ async function processUserTransfer(_0x2650f9, _0xeeb479, _0x3705f6) {
       _0x5b4f21.includes(_0xb2706f) && (_0x45e4bf = true, _0x389649.push("拒绝:" + _0xb2706f));
     }
   }
+  const _targetTransferEntity = (typeof resolveChatEntityById === "function" ? resolveChatEntityById(_0x3705f6) : null) || currentChatCharacter;
   if (_0x3fd83d && !_0x45e4bf) {
     _0x2650f9.status = "accepted", void 0;
     const _0x3c5ad2 = chatMessages[_0x3705f6] || [],
       _0x17159a = _0x3c5ad2.findIndex(_0x256c12 => _0x256c12.timestamp === _0x2650f9.timestamp && _0x256c12.type === "transfer");
-    _0x17159a !== -1 && (_0x3c5ad2[_0x17159a].status = "accepted"), updateTransferDisplay(_0x2650f9.timestamp, "accepted");
+    _0x17159a !== -1 && (_0x3c5ad2[_0x17159a].status = "accepted"), currentChatCharacter?.id === _0x3705f6 && updateTransferDisplay(_0x2650f9.timestamp, "accepted");
   } else {
     if (_0x45e4bf) {
       _0x2650f9.status = "rejected", void 0;
       const _0x3a57d2 = chatMessages[_0x3705f6] || [],
         _0x23ce51 = _0x3a57d2.findIndex(_0x27a4f2 => _0x27a4f2.timestamp === _0x2650f9.timestamp && _0x27a4f2.type === "transfer");
       _0x23ce51 !== -1 && (_0x3a57d2[_0x23ce51].status = "rejected");
-      updateTransferDisplay(_0x2650f9.timestamp, "rejected");
+      currentChatCharacter?.id === _0x3705f6 && updateTransferDisplay(_0x2650f9.timestamp, "rejected");
       try {
         const _0x56c597 = Number(_0x2650f9.amount);
-        await db.walletTransactions.add({
-          "type": "income",
-          "amount": _0x56c597,
-          "description": "转账退回-" + (currentChatCharacter?.["name"] || "角色"),
-          "timestamp": Date.now()
+        await db.transaction("rw", db.walletTransactions, db.walletBalance, async () => {
+          await db.walletTransactions.add({
+            "type": "income",
+            "amount": _0x56c597,
+            "description": "转账退回-" + (_targetTransferEntity?.["name"] || "角色"),
+            "timestamp": Date.now()
+          });
+          const _balRecord = await db.walletBalance.get("main");
+          const _curBal = _balRecord ? Number(_balRecord.balance) || 0 : 0;
+          await db.walletBalance.put({
+            "id": "main",
+            "balance": _curBal + _0x56c597,
+            "timestamp": Date.now()
+          });
         });
-        const _0x5680a7 = await getWalletBalance();
-        await setWalletBalance(_0x5680a7 + _0x56c597), void 0;
+        await updateWalletDisplay();
       } catch (_0x5f563e) {}
     }
   }
@@ -27268,8 +27352,8 @@ async function processUserTransfer(_0x2650f9, _0xeeb479, _0x3705f6) {
       }
     } catch (_0x93025b) {}
     const _0x1f0000 = _0x3fd83d ? "已收款" : "已退回";
-    let _0x1339ab = currentChatCharacter?.["name"] || "角色";
-    currentChatCharacter?.["isGroup"] && _0x2650f9.recipientName && (_0x1339ab = _0x2650f9.recipientName);
+    let _0x1339ab = _targetTransferEntity?.["name"] || "角色";
+    _targetTransferEntity?.["isGroup"] && _0x2650f9.recipientName && (_0x1339ab = _0x2650f9.recipientName);
     const _0x46c65f = {
         "id": Date.now().toString(),
         "sender": "system",
@@ -27281,7 +27365,7 @@ async function processUserTransfer(_0x2650f9, _0xeeb479, _0x3705f6) {
     try {
       await db.chatMessages.put(chatRow(_0x3705f6, _0x46c65f, chatMessages[_0x3705f6].indexOf(_0x46c65f)));
     } catch (_0x214538) {}
-    addMessageWithAnimation(_0x46c65f, _0x3705f6), void 0;
+    if (currentChatCharacter?.id === _0x3705f6) addMessageWithAnimation(_0x46c65f, _0x3705f6);
   }
 }
 function updateTransferDisplay(_0x196775, _0x4d7132, _0x35955b = 0) {
@@ -27311,6 +27395,9 @@ function updateTransferDisplay(_0x196775, _0x4d7132, _0x35955b = 0) {
   _0x41f369.removeAttribute("onclick"), void 0;
 }
 async function sendTransfer() {
+  if (!currentChatCharacter) return;
+  const _targetChat = currentChatCharacter;
+  const _targetID = _targetChat.id;
   const _0x2d7ed1 = parseFloat(document.getElementById("transfer-amount").value),
     _0x30d2e6 = document.getElementById("transfer-note").value.trim();
   if (!_0x2d7ed1 || _0x2d7ed1 <= 0) {
@@ -27327,13 +27414,13 @@ async function sendTransfer() {
     return;
   }
   let _0x26efdd = null;
-  if (currentChatCharacter.isGroup) {
+  if (_targetChat.isGroup) {
     const _0x3fe565 = document.getElementById("transfer-recipient").value;
     if (!_0x3fe565) {
       showToast("请选择收款人", "warning");
       return;
     }
-    _0x26efdd = currentChatCharacter.members.find(_0x5722bd => _0x5722bd.id === _0x3fe565);
+    _0x26efdd = _targetChat.members.find(_0x5722bd => _0x5722bd.id === _0x3fe565);
     if (!_0x26efdd) {
       showToast("收款人信息错误", "error");
       return;
@@ -27352,24 +27439,28 @@ async function sendTransfer() {
     await db.walletTransactions.add({
       "type": "expense",
       "amount": _0x2d7ed1,
-      "description": "转账-" + (_0x26efdd ? _0x26efdd.name : currentChatCharacter.name),
+      "description": "转账-" + (_0x26efdd ? _0x26efdd.name : _targetChat.name),
       "timestamp": Date.now()
     }), await setWalletBalance(_0x4c76d5 - _0x2d7ed1), void 0;
   } catch (_0x5aac29) {
     showToast("转账失败，请重试", "error");
     return;
   }
-  !chatMessages[currentChatCharacter.id] && (chatMessages[currentChatCharacter.id] = []);
-  const _0x4267e9 = chatMessages[currentChatCharacter.id];
+  !chatMessages[_targetID] && (chatMessages[_targetID] = []);
+  const _0x4267e9 = chatMessages[_targetID];
   _0x4267e9.push(_0x45ae57);
   try {
-    await db.chatMessages.put(chatRow(currentChatCharacter.id, _0x45ae57, chatMessages[currentChatCharacter.id].indexOf(_0x45ae57)));
+    await db.chatMessages.put(chatRow(_targetID, _0x45ae57, chatMessages[_targetID].indexOf(_0x45ae57)));
   } catch (_0x459945) {
     await saveChatMessages();
   }
-  addMessageWithAnimation(_0x45ae57, currentChatCharacter.id), typeof setPendingUserMessage === "function" ? setPendingUserMessage(currentChatCharacter.id, _0x45ae57) : (pendingUserMessage = _0x45ae57);
-  const _0x5946fa = document.getElementById("smart-reply-btn");
-  _0x5946fa && (_0x5946fa.style.animation = "pulse 1.5s infinite", _0x5946fa.classList.add("waiting"), _0x5946fa.title = "点击获取AI回复"), renderMessageList(), document.getElementById("transfer-modal").classList.remove("visible"), document.getElementById("transfer-amount").value = "", document.getElementById("transfer-note").value = "", document.getElementById("transfer-recipient").value = "", showToast("转账已发送", "success");
+  typeof setPendingUserMessage === "function" ? setPendingUserMessage(_targetID, _0x45ae57) : (pendingUserMessage = _0x45ae57);
+  if (currentChatCharacter?.id === _targetID) {
+    addMessageWithAnimation(_0x45ae57, _targetID);
+    const _0x5946fa = document.getElementById("smart-reply-btn");
+    _0x5946fa && (_0x5946fa.style.animation = "pulse 1.5s infinite", _0x5946fa.classList.add("waiting"), _0x5946fa.title = "点击获取AI回复");
+  }
+  renderMessageList(), document.getElementById("transfer-modal").classList.remove("visible"), document.getElementById("transfer-amount").value = "", document.getElementById("transfer-note").value = "", document.getElementById("transfer-recipient").value = "", showToast("转账已发送", "success");
 }
 function showTransferConfirmDialog(_0x5eba43) {
   if (!_0x5eba43 || _0x5eba43.status) return;
@@ -38067,8 +38158,8 @@ function sortDesignImagesForRef(list) {
     .map(item => item.dataUrl);
 }
 
-function getActivePersonaForChat() {
-  const settings = typeof getCurrentChatSettings === "function" ? getCurrentChatSettings() : null;
+function getActivePersonaForChat(chatID) {
+  const settings = typeof getCurrentChatSettings === "function" ? getCurrentChatSettings(chatID) : null;
   const personaId = settings?.currentPersonaId || settings?.selectedIdentityId;
   if (personaId && Array.isArray(personas)) {
     const found = personas.find(p => p.id === personaId);
@@ -38083,7 +38174,7 @@ function getActivePersonaForChat() {
 function getMirageReferenceImages(chatID, prompt = "") {
   const character = Array.isArray(characters) ? characters.find(c => c.id === chatID) : null;
   const charRefs = sortDesignImagesForRef(character?.designImages);
-  const persona = getActivePersonaForChat();
+  const persona = getActivePersonaForChat(chatID);
   const personaRefs = sortDesignImagesForRef(persona?.designImages);
   if (!charRefs.length && !personaRefs.length) return [];
   if (!personaRefs.length) return charRefs.slice(0, 3);

@@ -83,11 +83,13 @@ async function sendPhoto(chatID, payload) {
     const messageOrder = Array.isArray(window.chatMessages?.[chatID])
       ? window.chatMessages[chatID].length
       : Date.now()
+    const hasFallback = Array.isArray(payload.fallback_messages) && payload.fallback_messages.length > 0
+    const timeoutMs = hasFallback ? 560000 : 375000
     const res = await request('image', {
       ...payload,
       chat_id: chatID,
       message_order: messageOrder,
-    }, 365000)
+    }, timeoutMs)
     if (res?.skipped || !res?.image) return
     await window.receiveMiragePhoto(chatID, res.image, payload.request_id, res.prompt || payload.prompt)
     window.publishMirageInbox?.()

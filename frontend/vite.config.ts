@@ -284,7 +284,7 @@ export default defineConfig(({ mode }) => {
     }
   },
     server: {
-      host: '0.0.0.0',
+      host: process.env.VITE_DEV_HOST || '127.0.0.1',
       port: devPort,
       fs: {
         allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '..')],

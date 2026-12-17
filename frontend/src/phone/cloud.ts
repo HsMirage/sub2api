@@ -314,10 +314,11 @@ export class PhoneCloud {
     return data
   }
 
-  enqueue(rows: Row[]) {
-    if (this.closed) return
+  enqueue(rows: Row[]): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false)
     this.queue.push(rows)
     this.receive()
+    return this.receiving.then(() => !this.closed && this.blocked !== 'failed')
   }
   private stop(status: CloudStatus) {
     this.blocked = status

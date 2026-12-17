@@ -5,9 +5,11 @@ import { PhoneCloud, type Row } from '../cloud'
 import {
   attachPhonePhotoWorkspace,
   detachPhonePhotoWorkspace,
+  getFailedPhotoSaves,
   getPendingPhotoChatIds,
   persistQueuedPhotoResults,
   resetPhonePhotoJobsForTests,
+  retryFailedPhotoSaves,
   submitPhonePhotoJob,
   waitForPendingPhotoSaves,
   type PhonePhotoJobPayload,
@@ -309,6 +311,53 @@ describe('photoJobs 后台生图宿主托管', () => {
     }
     expect(record.characterId).toBe('char-q')
     expect(record.messageData.photoCaption).toBe('咖啡馆窗边')
+    await cloud.close()
+  })
+
+  it('本地分块写入失败时保留照片与错误状态，重连后重试可完整恢复', async () => {
+    const userId = allocUserId()
+    const server = fakeServer()
+    const onSaveFailed = vi.fn()
+    attachPhonePhotoWorkspace(userId, { onPendingChange: vi.fn(), onDetachedResult: vi.fn(), onSaveFailed })
+
+    persistQueuedPhotoResults(
+      userId,
+      [{
+        job: {
+          chat_id: 'char-retry',
+          request_id: 'req-retry-1',
+          group_id: 2,
+          model: 'img-1',
+          prompt: '雨夜路灯',
+          trigger: 'request',
+        },
+        image: PNG,
+      }],
+      () => server as never,
+      () => ({
+        persistRowIfAbsent: vi.fn(async () => { throw new Error('QuotaExceededError') }),
+        close: vi.fn(async () => {}),
+      }),
+    )
+    await waitForPendingPhotoSaves(userId)
+
+    expect(onSaveFailed).toHaveBeenCalledWith('QuotaExceededError')
+    expect(getFailedPhotoSaves(userId)).toHaveLength(1)
+
+    const remaining = await retryFailedPhotoSaves(userId, () => server as never)
+    expect(remaining).toEqual([])
+    expect(getFailedPhotoSaves(userId)).toEqual([])
+
+    const restored: Row[] = []
+    const cloud = new PhoneCloud(userId, server as never, () => {}, () => {})
+    await cloud.open(async rows => { restored.push(...rows) })
+    const record = restored.find(row => row[0] === 'chatMessages')?.[2] as {
+      characterId: string
+      messageData: { photoCaption: string; photoRef: string }
+    }
+    expect(record.characterId).toBe('char-retry')
+    expect(record.messageData.photoCaption).toBe('雨夜路灯')
+    expect(await cloud.photo(record.messageData.photoRef)).toBe(PNG)
     await cloud.close()
   })
 })
