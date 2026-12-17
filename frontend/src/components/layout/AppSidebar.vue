@@ -398,6 +398,7 @@ const flagAffiliate = () => {
 const flagTeams = makeSidebarFlag(FeatureFlags.teams)
 const flagSubsite = makeSidebarFlag(FeatureFlags.subsite)
 const flagAITools = makeSidebarFlag(FeatureFlags.aiTools)
+const flagPhone = makeSidebarFlag(FeatureFlags.phone)
 const flagRiskControl = makeSidebarFlag(FeatureFlags.riskControl)
 const operationsNavigation = useOperationsNavigation()
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
@@ -524,7 +525,7 @@ function buildUserNavItems(): NavItem[] {
     },
   ]
   const toolItems: NavItem[] = [
-    { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagAITools },
+    { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagPhone },
     { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
     { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
     { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
@@ -606,7 +607,7 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-tools',
       label: t('nav.sectionTools'),
       items: [
-        { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagAITools },
+        { path: '/phone', label: t('nav.phone'), icon: 'i-lucide-smartphone', featureFlag: flagPhone },
         { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
         { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
         { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },

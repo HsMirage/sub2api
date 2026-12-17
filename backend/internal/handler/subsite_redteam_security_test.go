@@ -122,6 +122,9 @@ func (r *rtSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, input
 	if input.UsageRankingPublicEnabled != nil {
 		s.UsageRankingPublicEnabled = *input.UsageRankingPublicEnabled
 	}
+	if input.PhoneEnabled != nil {
+		s.PhoneEnabled = *input.PhoneEnabled
+	}
 	cp := *s
 	return &cp, nil
 }

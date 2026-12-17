@@ -107,7 +107,8 @@ router.beforeEach(async (to, _from, next) => {
       meta.requiresCrypto ||
       meta.requiresTeams ||
       meta.requiresSubsite ||
-      meta.requiresAITools
+      meta.requiresAITools ||
+      meta.requiresPhone
     )
   }
 
@@ -150,6 +151,13 @@ router.beforeEach(async (to, _from, next) => {
     if (target.meta.requiresTeams && settings.teams_enabled !== true) return false
     if (target.meta.requiresSubsite && settings.subsite_enabled !== true) return false
     if (target.meta.requiresAITools && settings.ai_tools_enabled !== true) return false
+    if (target.meta.requiresPhone) {
+      if (appStore.effectivePhoneEnabled !== undefined) {
+        if (appStore.effectivePhoneEnabled !== true) return false
+      } else if (settings.phone_enabled !== true) {
+        return false
+      }
+    }
     return true
   }
 
@@ -421,6 +429,17 @@ router.beforeEach(async (to, _from, next) => {
     to.meta.requiresAITools &&
     appStore.publicSettingsLoaded &&
     appStore.cachedPublicSettings?.ai_tools_enabled === false
+  ) {
+    next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+    return
+  }
+
+  if (
+    to.meta.requiresPhone &&
+    appStore.publicSettingsLoaded &&
+    (appStore.effectivePhoneEnabled !== undefined
+      ? appStore.effectivePhoneEnabled === false
+      : appStore.cachedPublicSettings?.phone_enabled === false)
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

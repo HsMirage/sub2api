@@ -148,6 +148,11 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'AI Tools',
   }),
+  phone: defineFlag({
+    key: 'phone_enabled',
+    mode: 'opt-out',
+    label: 'Mirage Space',
+  }),
   personalApiKey: defineFlag({
     key: 'personal_api_key_enabled',
     mode: 'opt-out',
@@ -197,6 +202,14 @@ export function isFeatureFlagEnabled(flag: FeatureFlagDefinition): boolean {
   }
   if (flag.key === 'available_channels_enabled' && typeof appStore.effectiveAvailableChannelsEnabled === 'boolean') {
     return appStore.effectiveAvailableChannelsEnabled
+  }
+  if (flag.key === 'phone_enabled') {
+    if (typeof appStore.effectivePhoneEnabled === 'boolean') {
+      return appStore.effectivePhoneEnabled
+    }
+    if (appStore.cachedPublicSettings?.ai_tools_enabled === false) {
+      return false
+    }
   }
   const raw = appStore.cachedPublicSettings?.[flag.key] as
     | boolean

@@ -21,6 +21,10 @@ func servePhoneFrame(c *gin.Context, path string) bool {
 		c.AbortWithStatus(http.StatusNotFound)
 		return true
 	}
+	if tenant, ok := activeSubsiteTenant(c.Request.Context()); ok && !tenant.ShouldEnablePhone() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return true
+	}
 	name := "dist/phone.html"
 	compressed := acceptsGzipEncoding(c.GetHeader("Accept-Encoding"))
 	if compressed {

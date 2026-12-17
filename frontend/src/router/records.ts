@@ -328,7 +328,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/phone',
     name: 'MiragePhone',
     component: () => import('@/views/user/PhoneView.vue'),
-    meta: { requiresAuth: true, requiresAdmin: false, requiresAITools: true, title: '幻境空间', titleKey: 'nav.phone' }
+    meta: { requiresAuth: true, requiresAdmin: false, requiresAITools: true, requiresPhone: true, title: '幻境空间', titleKey: 'nav.phone' }
   },
   {
     path: '/infinite-canvas',

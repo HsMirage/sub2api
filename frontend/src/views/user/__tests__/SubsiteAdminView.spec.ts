@@ -2603,6 +2603,51 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
+  it('loads and toggles phone_enabled for Mirage Space in brand tab and saves it via updateBrand', async () => {
+    apiMock.getBrand.mockResolvedValueOnce({
+      site_name: 'Partner Demo AI',
+      site_subtitle: 'Fast relay',
+      logo_url: '',
+      contact_url: 'https://support.example.test',
+      footer_text: 'Partner Footer',
+      model_plaza_description: '',
+      show_main_announcements: true,
+      phone_enabled: true,
+    })
+    apiMock.updateBrand.mockImplementationOnce(async (payload: any) => ({
+      ...payload,
+    }))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="brand-phone-enabled-badge"]').text()).toContain(
+      'subsiteAdmin.brand.phoneEnabledStatusOn',
+    )
+
+    const switchEl = wrapper.get('[data-testid="brand-phone-enabled-switch"]')
+    await switchEl.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="brand-phone-enabled-badge"]').text()).toContain(
+      'subsiteAdmin.brand.phoneEnabledStatusOff',
+    )
+
+    await wrapper.get('[data-testid="brand-save-btn"]').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateBrand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        site_name: 'Partner Demo AI',
+        phone_enabled: false,
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
   it('guides novice users through apex HTTPS errors, inline DNS checks, URL cleaning, Step 2 verify failures, and prefilled support tickets', async () => {
     apiMock.listDomains.mockResolvedValue({
       items: [

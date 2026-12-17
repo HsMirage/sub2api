@@ -584,6 +584,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 
 		TeamsEnabled:                    !isFalseSettingValue(settings[SettingKeyTeamsEnabled]),
 		AIToolsEnabled:                  !isFalseSettingValue(settings[SettingKeyAIToolsEnabled]),
+		PhoneEnabled:                    !isFalseSettingValue(settings[SettingKeyAIToolsEnabled]),
 		PersonalAPIKeyEnabled:           !isFalseSettingValue(settings[SettingKeyPersonalAPIKeyEnabled]),
 		APIKeyCreateVerificationEnabled: !isFalseSettingValue(settings[SettingKeyAPIKeyCreateVerificationEnabled]),
 		BarkNotifyEnabled:               !isFalseSettingValue(settings[SettingKeyBarkNotifyEnabled]),
@@ -616,6 +617,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.LoginAgreementUpdatedAt = ""
 		// Project subsite's own masked usage ranking toggle instead of main-site's.
 		pub.UsageUserRankingEnabled = tenant.ShouldEnableUsageRankingPublic()
+		// Project subsite's Mirage Space toggle intersected with the platform AI tools master switch.
+		pub.PhoneEnabled = pub.AIToolsEnabled && tenant.ShouldEnablePhone()
 		pub.LoginAgreementRevision = ""
 		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
@@ -1045,6 +1048,7 @@ type PublicSettingsInjectionPayload struct {
 	UsageUserRankingEnabled         bool `json:"usage_user_ranking_enabled"`
 	TeamsEnabled                    bool `json:"teams_enabled"`
 	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+	PhoneEnabled                    bool `json:"phone_enabled"`
 	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
@@ -1168,6 +1172,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		UsageUserRankingEnabled:         settings.UsageUserRankingEnabled,
 		TeamsEnabled:                    settings.TeamsEnabled,
 		AIToolsEnabled:                  settings.AIToolsEnabled,
+		PhoneEnabled:                    settings.PhoneEnabled,
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,

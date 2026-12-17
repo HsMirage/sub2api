@@ -434,7 +434,11 @@ func registerRoutes(
 	}
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, keyRotationGate, settingService, panelRateLimiter)
-	routes.RegisterPhoneRoutes(v1, r, h.Phone, jwtAuth, settingService, panelRateLimiter, auditLog)
+	var subsiteSvc *service.SubsiteService
+	if h.Subsite != nil {
+		subsiteSvc = h.Subsite.SubsiteService()
+	}
+	routes.RegisterPhoneRoutes(v1, r, h.Phone, jwtAuth, settingService, subsiteSvc, panelRateLimiter, auditLog)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterSubsiteAdminRoutesWithSettings(v1, h, jwtAuth, auditLog, subsiteOwnerAuth, subsiteOwnerStepUp, panelRateLimiter, settingService)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)

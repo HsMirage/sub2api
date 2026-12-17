@@ -36,8 +36,10 @@ const appStore = vi.hoisted(() => ({
     teams_enabled?: boolean
     subsite_enabled?: boolean
     ai_tools_enabled?: boolean
+    phone_enabled?: boolean
     custom_menu_items?: []
   },
+  effectivePhoneEnabled: undefined as boolean | undefined,
   fetchPublicSettings: vi.fn(),
 }))
 
@@ -431,6 +433,40 @@ describe('feature route guard', () => {
       const { navigation, next } = runGuard({ ...(canvasRecord()?.meta ?? {}) }, '/infinite-canvas')
       await navigation
       expect(next).toHaveBeenCalledWith()
+    })
+
+    it('marks /phone with requiresPhone and redirects user away when phone_enabled is false while keeping /infinite-canvas allowed', async () => {
+      const phoneRecord = () => routes.find((r) => r.path === '/phone')
+      expect(phoneRecord()?.meta?.requiresPhone).toBe(true)
+
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { ai_tools_enabled: true, phone_enabled: false }
+      appStore.effectivePhoneEnabled = undefined
+
+      const phoneAttempt = runGuard({ ...(phoneRecord()?.meta ?? {}) }, '/phone')
+      await phoneAttempt.navigation
+      expect(phoneAttempt.next).toHaveBeenCalledWith('/dashboard')
+
+      const canvasAttempt = runGuard({ ...(canvasRecord()?.meta ?? {}) }, '/infinite-canvas')
+      await canvasAttempt.navigation
+      expect(canvasAttempt.next).toHaveBeenCalledWith()
+
+      appStore.cachedPublicSettings = { ai_tools_enabled: true, phone_enabled: true }
+      const allowedAttempt = runGuard({ ...(phoneRecord()?.meta ?? {}) }, '/phone')
+      await allowedAttempt.navigation
+      expect(allowedAttempt.next).toHaveBeenCalledWith()
+    })
+
+    it('redirects subsite user on main host away from /phone when effectivePhoneEnabled is false', async () => {
+      const phoneRecord = () => routes.find((r) => r.path === '/phone')
+      appStore.publicSettingsLoaded = true
+      appStore.cachedPublicSettings = { ai_tools_enabled: true, phone_enabled: true }
+      appStore.effectivePhoneEnabled = false
+
+      const { navigation, next } = runGuard({ ...(phoneRecord()?.meta ?? {}) }, '/phone')
+      await navigation
+      expect(next).toHaveBeenCalledWith('/dashboard')
+      appStore.effectivePhoneEnabled = undefined
     })
   })
 

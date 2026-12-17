@@ -565,6 +565,7 @@ type PublicSettings struct {
 
 	TeamsEnabled                    bool `json:"teams_enabled"`
 	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
+	PhoneEnabled                    bool `json:"phone_enabled"`
 	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
 	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
 	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`

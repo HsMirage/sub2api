@@ -75,6 +75,7 @@ export interface CurrentUserTenantProfile {
   footer_text: string
   affiliate_enabled: boolean
   usage_user_ranking_enabled: boolean
+  phone_enabled?: boolean
   tenant_active: boolean
   model_plaza_description?: string
   profile_revision?: string
@@ -361,6 +362,7 @@ export interface PublicSettings {
   subsite_self_apply_enabled?: boolean
   teams_enabled?: boolean
   ai_tools_enabled?: boolean
+  phone_enabled?: boolean
   personal_api_key_enabled?: boolean
   api_key_create_verification_enabled?: boolean
   bark_notify_enabled?: boolean

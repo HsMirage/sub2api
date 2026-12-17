@@ -265,6 +265,7 @@ type publicSettingsCacheKey struct {
 	tenantFooterText   string
 	tenantInviteRebate bool
 	tenantUsageRanking bool
+	tenantPhoneEnabled bool
 	repoVersion        uint64
 	injectionVersion   uint64
 	subsiteSecToken    string
@@ -354,6 +355,7 @@ func buildPublicSettingsCacheKey(
 		key.tenantFooterText = tenant.FooterText
 		key.tenantInviteRebate = tenant.InviteRebateEnabled
 		key.tenantUsageRanking = tenant.ShouldEnableUsageRankingPublic()
+		key.tenantPhoneEnabled = tenant.ShouldEnablePhone()
 	}
 	return key
 }
@@ -390,6 +392,7 @@ func (k publicSettingsCacheKey) flightKey() string {
 		k.tenantFooterText,
 		strconv.FormatBool(k.tenantInviteRebate),
 		strconv.FormatBool(k.tenantUsageRanking),
+		strconv.FormatBool(k.tenantPhoneEnabled),
 	)
 }
 
@@ -619,6 +622,7 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 
 		TeamsEnabled:                    settings.TeamsEnabled,
 		AIToolsEnabled:                  settings.AIToolsEnabled,
+		PhoneEnabled:                    settings.PhoneEnabled,
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,

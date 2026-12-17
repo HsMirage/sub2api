@@ -3369,6 +3369,7 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		SiteName:                cleanName,
 		ShowMainAnnouncements:   true,
 		ShowSelfOperatedMonitor: true,
+		PhoneEnabled:            true,
 		AutoApproveDomains:      autoApproveDomains,
 		RebateMode:              rebateMode,
 		MainSiteAffPolicy:       mainSiteAffPolicy,

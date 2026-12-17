@@ -2067,6 +2067,40 @@
                     </span>
                   </div>
                 </div>
+
+                <div
+                  class="flex items-start justify-between gap-4 rounded-xl border border-default bg-elevated/40 p-3.5 md:col-span-2"
+                  data-testid="brand-phone-enabled-row"
+                >
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-medium text-default">
+                        {{ t('subsiteAdmin.brand.phoneEnabled') }}
+                      </span>
+                      <UBadge
+                        :color="brandForm.phone_enabled ? 'success' : 'neutral'"
+                        variant="subtle"
+                        size="sm"
+                        data-testid="brand-phone-enabled-badge"
+                      >
+                        {{
+                          brandForm.phone_enabled
+                            ? t('subsiteAdmin.brand.phoneEnabledStatusOn')
+                            : t('subsiteAdmin.brand.phoneEnabledStatusOff')
+                        }}
+                      </UBadge>
+                    </div>
+                    <p class="text-xs text-muted">
+                      {{ t('subsiteAdmin.brand.phoneEnabledHint') }}
+                    </p>
+                  </div>
+                  <USwitch
+                    v-model="brandForm.phone_enabled"
+                    :disabled="isSubsiteReadOnly || savingBrand"
+                    :aria-label="t('subsiteAdmin.brand.phoneEnabled')"
+                    data-testid="brand-phone-enabled-switch"
+                  />
+                </div>
               </div>
 
               <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-end">
@@ -5884,6 +5918,7 @@ const brandForm = reactive<SubsiteBrandConfig>({
   footer_text: '',
   model_plaza_description: '',
   show_main_announcements: true,
+  phone_enabled: true,
 })
 
 const brandPlazaDescCharCount = computed(() => Array.from(brandForm.model_plaza_description || '').length)
@@ -5948,6 +5983,7 @@ async function loadBrand() {
     brandForm.footer_text = brand.footer_text || ''
     brandForm.model_plaza_description = brand.model_plaza_description || ''
     brandForm.show_main_announcements = brand.show_main_announcements !== false
+    brandForm.phone_enabled = brand.phone_enabled !== false
     brandLogoLoadFailed.value = false
     brandLoaded.value = true
   } catch (error) {
@@ -6003,6 +6039,7 @@ async function handleSaveBrand() {
       footer_text: brandForm.footer_text,
       model_plaza_description: brandForm.model_plaza_description ?? '',
       show_main_announcements: brandForm.show_main_announcements,
+      phone_enabled: brandForm.phone_enabled !== false,
     })
     if (overview.value) {
       overview.value.subsite.site_name = saved.site_name
@@ -6012,6 +6049,7 @@ async function handleSaveBrand() {
       overview.value.subsite.footer_text = saved.footer_text
       overview.value.subsite.model_plaza_description = saved.model_plaza_description || ''
       overview.value.subsite.show_main_announcements = saved.show_main_announcements
+      overview.value.subsite.phone_enabled = saved.phone_enabled
     }
     void appStore.fetchPublicSettings?.(true)
     appStore.showSuccess(t('subsiteAdmin.brand.saveSuccess'))

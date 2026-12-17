@@ -1,0 +1,4 @@
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE subsites
+    ADD COLUMN IF NOT EXISTS phone_enabled BOOLEAN NOT NULL DEFAULT TRUE;
