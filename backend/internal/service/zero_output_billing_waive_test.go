@@ -907,20 +907,33 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 
 	t.Run("gemini_chat_completions_compat_truncated_sse_not_masked_by_synthetic_done", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
-		truncatedSSE := "data: {\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":350,\"totalTokenCount\":350}}\n\n"
-		svc := newGeminiSignalService("text/event-stream; charset=utf-8", truncatedSSE)
+		// Empty truncated SSE without any content now fails over cleanly before writing HTTP 200 / synthetic DONE.
+		emptyTruncatedSSE := "data: {\"candidates\":[{\"content\":{\"parts\":[]}}],\"usageMetadata\":{\"promptTokenCount\":350,\"totalTokenCount\":350}}\n\n"
+		svc := newGeminiSignalService("text/event-stream; charset=utf-8", emptyTruncatedSSE)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
 		reqBody := []byte(`{"model":"gemini-3.7-flash","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
 
 		res, err := svc.ForwardAsChatCompletions(context.Background(), c, geminiSignalTestAccount(), reqBody)
-		require.NoError(t, err)
-		require.NotNil(t, res)
-		require.Contains(t, rec.Body.String(), "data: [DONE]", "downstream receives synthetic DONE")
-		require.True(t, res.IncompleteStream, "synthetic downstream DONE must not mask missing upstream finishReason")
-		require.Equal(t, 350, res.Usage.InputTokens)
-		require.Zero(t, res.Usage.OutputTokens)
+		require.Nil(t, res)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.NotContains(t, rec.Body.String(), "data: [DONE]")
+
+		// Truncated SSE after partial text (still missing finishReason) keeps IncompleteStream=true.
+		partialTruncatedSSE := "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}],\"usageMetadata\":{\"promptTokenCount\":350,\"candidatesTokenCount\":2,\"totalTokenCount\":352}}\n\n"
+		svc2 := newGeminiSignalService("text/event-stream; charset=utf-8", partialTruncatedSSE)
+		rec2 := httptest.NewRecorder()
+		c2, _ := gin.CreateTestContext(rec2)
+		c2.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
+
+		res2, err2 := svc2.ForwardAsChatCompletions(context.Background(), c2, geminiSignalTestAccount(), reqBody)
+		require.NoError(t, err2)
+		require.NotNil(t, res2)
+		require.True(t, res2.IncompleteStream, "synthetic downstream DONE must not mask missing upstream finishReason")
+		require.Equal(t, 350, res2.Usage.InputTokens)
+		require.Equal(t, 2, res2.Usage.OutputTokens)
 	})
 
 	t.Run("gemini_bridge_cyber_policy_prelude_then_client_disconnect_stays_billed", func(t *testing.T) {
@@ -1150,7 +1163,7 @@ func TestZeroOutputWaive_CodeRabbitMajorRegressions(t *testing.T) {
 
 	t.Run("gemini_chat_whitespace_finish_reason_stays_incomplete_456", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
-		sse := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[]},\"finishReason\":\"   \"}],\"usageMetadata\":{\"promptTokenCount\":120,\"candidatesTokenCount\":0}}\n\n"
+		sse := "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"   \"}],\"usageMetadata\":{\"promptTokenCount\":120,\"candidatesTokenCount\":1}}\n\n"
 		svc := newGeminiSignalService("text/event-stream; charset=utf-8", sse)
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)

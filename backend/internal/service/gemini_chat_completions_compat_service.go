@@ -314,9 +314,6 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		if err != nil {
 			var streamUpErr *geminiChatStreamUpstreamError
 			if errors.As(err, &streamUpErr) {
-				if streamUpErr.signal.Kind != geminiSignalNone {
-					s.markGeminiResponseSignal(c, account, streamUpErr.signal, true, requestID)
-				}
 				if s.shouldFailoverGeminiUpstreamError(streamUpErr.status) {
 					upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(streamUpErr.message))
 					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -336,12 +333,17 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 						ResponseBody:    streamUpErr.rawBody,
 					}
 				}
+				if streamUpErr.signal.Kind != geminiSignalNone {
+					s.markGeminiResponseSignal(c, account, streamUpErr.signal, true, requestID)
+				}
 				return nil, s.writeGeminiChatCompletionsMappedError(c, account, streamUpErr.status, requestID, streamUpErr.rawBody)
 			}
-			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
+			if streamRes == nil {
 				return nil, err
 			}
-			balanceAborted = true
+			if streamRes.balanceAborted || isBalanceHoldTopUpError(err) {
+				balanceAborted = true
+			}
 			responseErr = err
 		}
 		if streamRes != nil {
@@ -384,7 +386,6 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 			}
 		} else {
 			if stats.errorSignal.Kind == geminiSignalError {
-				s.markGeminiResponseSignal(c, account, stats.errorSignal, false, requestID)
 				errStatus := stats.errorSignal.Status
 				if errStatus < 400 {
 					errStatus = http.StatusBadGateway
@@ -394,20 +395,43 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 					rawErrBody, _ = json.Marshal(map[string]any{"error": map[string]any{"code": errStatus, "message": stats.errorSignal.Message}})
 				}
 				if s.shouldFailoverGeminiUpstreamError(errStatus) {
+					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+						ProxyID:            opsUpstreamProxyID(account),
+						ProxyName:          opsUpstreamProxyName(account),
+						Platform:           account.Platform,
+						AccountID:          account.ID,
+						AccountName:        account.Name,
+						UpstreamStatusCode: errStatus,
+						UpstreamRequestID:  requestID,
+						Kind:               "failover",
+						Message:            sanitizeUpstreamErrorMessage(strings.TrimSpace(stats.errorSignal.Message)),
+					})
 					return nil, &UpstreamFailoverError{
 						StatusCode:      errStatus,
 						ResponseHeaders: resp.Header.Clone(),
 						ResponseBody:    rawErrBody,
 					}
 				}
+				s.markGeminiResponseSignal(c, account, stats.errorSignal, false, requestID)
 				return nil, s.writeGeminiChatCompletionsMappedError(c, account, errStatus, requestID, rawErrBody)
 			}
 			incompleteStream = !stats.sawUpstreamTerminal
 			policyRefusalBilled = stats.policyRefusalBilled
 			collectedBytes, _ := json.Marshal(collected)
-			if !policyRefusalBilled && isGeminiEmptyResponseBody(collectedBytes) {
+			if !policyRefusalBilled && isGeminiChatEmptyResponse(collectedBytes) {
 				errBody := []byte(`{"error":{"message":"Upstream returned an empty response"}}`)
 				if s.shouldFailoverGeminiUpstreamError(http.StatusBadGateway) {
+					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+						ProxyID:            opsUpstreamProxyID(account),
+						ProxyName:          opsUpstreamProxyName(account),
+						Platform:           account.Platform,
+						AccountID:          account.ID,
+						AccountName:        account.Name,
+						UpstreamStatusCode: http.StatusBadGateway,
+						UpstreamRequestID:  requestID,
+						Kind:               "failover",
+						Message:            "Upstream returned an empty response",
+					})
 					return nil, &UpstreamFailoverError{
 						StatusCode:      http.StatusBadGateway,
 						ResponseHeaders: resp.Header.Clone(),
@@ -429,15 +453,26 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		if err != nil {
 			var streamUpErr *geminiChatStreamUpstreamError
 			if errors.As(err, &streamUpErr) {
-				if streamUpErr.signal.Kind != geminiSignalNone {
-					s.markGeminiResponseSignal(c, account, streamUpErr.signal, false, requestID)
-				}
 				if s.shouldFailoverGeminiUpstreamError(streamUpErr.status) {
+					appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+						ProxyID:            opsUpstreamProxyID(account),
+						ProxyName:          opsUpstreamProxyName(account),
+						Platform:           account.Platform,
+						AccountID:          account.ID,
+						AccountName:        account.Name,
+						UpstreamStatusCode: streamUpErr.status,
+						UpstreamRequestID:  requestID,
+						Kind:               "failover",
+						Message:            sanitizeUpstreamErrorMessage(strings.TrimSpace(streamUpErr.message)),
+					})
 					return nil, &UpstreamFailoverError{
 						StatusCode:      streamUpErr.status,
 						ResponseHeaders: resp.Header.Clone(),
 						ResponseBody:    streamUpErr.rawBody,
 					}
+				}
+				if streamUpErr.signal.Kind != geminiSignalNone {
+					s.markGeminiResponseSignal(c, account, streamUpErr.signal, false, requestID)
 				}
 				return nil, s.writeGeminiChatCompletionsMappedError(c, account, streamUpErr.status, requestID, streamUpErr.rawBody)
 			}
@@ -655,7 +690,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsNonStreamingResponseF
 		}
 	}
 	policyBlocked := geminiChunkHasPromptBlockReason(respBody)
-	if !policyBlocked && isGeminiEmptyResponseBody(respBody) {
+	if !policyBlocked && isGeminiChatEmptyResponse(respBody) {
 		return nil, false, &geminiChatStreamUpstreamError{
 			status:  http.StatusBadGateway,
 			message: "Upstream returned an empty response",
@@ -704,6 +739,59 @@ func geminiResponseToChatCompletions(
 	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(&anthropicResp)
 	return apicompat.ResponsesToChatCompletions(responsesResp, originalModel), usage, nil
+}
+
+// isGeminiChatEmptyResponse returns true when a non-streaming or collected Gemini
+// response carries neither substantive output parts nor a legitimate policy/token-limit stop.
+func isGeminiChatEmptyResponse(body []byte) bool {
+	if isGeminiEmptyResponseBody(body) {
+		return true
+	}
+	if geminiChunkHasPromptBlockReason(body) {
+		return false
+	}
+	var geminiResp map[string]any
+	if err := json.Unmarshal(body, &geminiResp); err != nil {
+		return false
+	}
+	if inner, ok := geminiResp["response"].(map[string]any); ok && inner != nil {
+		geminiResp = inner
+	}
+	if fr := strings.ToUpper(strings.TrimSpace(extractGeminiFinishReason(geminiResp))); fr != "" {
+		if isGeminiContentFilterFinishReason(fr) || fr == "MAX_TOKENS" {
+			return false
+		}
+	}
+	for _, part := range extractGeminiParts(geminiResp) {
+		if text, ok := part["text"].(string); ok && text != "" {
+			return false
+		}
+		if thought, ok := part["thought"].(string); ok && thought != "" {
+			return false
+		}
+		if fc, ok := part["functionCall"].(map[string]any); ok && len(fc) > 0 {
+			return false
+		}
+		if ec, ok := part["executableCode"].(map[string]any); ok && len(ec) > 0 {
+			return false
+		}
+		if cer, ok := part["codeExecutionResult"].(map[string]any); ok && len(cer) > 0 {
+			return false
+		}
+		if id, ok := part["inlineData"].(map[string]any); ok && len(id) > 0 {
+			return false
+		}
+		if id, ok := part["inline_data"].(map[string]any); ok && len(id) > 0 {
+			return false
+		}
+		if fd, ok := part["fileData"].(map[string]any); ok && len(fd) > 0 {
+			return false
+		}
+		if fd, ok := part["file_data"].(map[string]any); ok && len(fd) > 0 {
+			return false
+		}
+	}
+	return true
 }
 
 type geminiChatStreamUpstreamError struct {
@@ -913,20 +1001,23 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 					}
 
 					if sig, ok := detectGeminiResponseSignal(rawBytes, currentEventType); ok {
-						if sig.Kind == geminiSignalError {
+						switch sig.Kind {
+						case geminiSignalError:
 							streamErrSignal = sig
 							streamErrRaw = append([]byte(nil), rawBytes...)
 							if u := extractGeminiUsage(rawBytes); u != nil {
 								usage = *u
 							}
 							break
-						}
-						if sig.Kind == geminiSignalPromptBlocked {
+						case geminiSignalPromptBlocked:
 							policyRefusalBilled = true
 							sawPolicyRefusal = true
 							sawUpstreamTerminal = true
-						} else if sig.Kind == geminiSignalContentFilter {
+						case geminiSignalContentFilter:
 							sawPolicyRefusal = true
+						}
+						if streamErrSignal.Kind == geminiSignalError {
+							break
 						}
 					}
 
@@ -1163,11 +1254,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			firstTokenMs:     firstTokenMs,
 			outputTokens:     meter.tokens(),
 			incompleteStream: true,
-		}, errors.New(errMsg)
+		}, errors.New(strings.ToLower(errMsg[:1]) + errMsg[1:])
 	}
 
 	if !sawContent && !sawPolicyRefusal {
-		const emptyMsg = "Upstream stream ended without content"
+		const emptyClientMsg = "Upstream stream ended without content"
+		const emptyErrMsg = "upstream stream ended without content"
 		if !headersCommitted {
 			return &geminiStreamResult{
 					usage:            &usage,
@@ -1175,19 +1267,19 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 					incompleteStream: true,
 				}, &geminiChatStreamUpstreamError{
 					status:  http.StatusBadGateway,
-					message: emptyMsg,
+					message: emptyClientMsg,
 					rawBody: []byte(`{"error":{"message":"Upstream stream ended without content"}}`),
 				}
 		}
 		_ = closeOpenBlock()
 		_ = closeOpenTool()
-		writeSSEErrorFrame("upstream_error", emptyMsg)
+		writeSSEErrorFrame("upstream_error", emptyClientMsg)
 		return &geminiStreamResult{
 			usage:            &usage,
 			firstTokenMs:     firstTokenMs,
 			outputTokens:     meter.tokens(),
 			incompleteStream: true,
-		}, errors.New(emptyMsg)
+		}, errors.New(emptyErrMsg)
 	}
 
 	if ensureStreamStarted() {
