@@ -267,4 +267,58 @@ describe('角色发图的计费触发条件', () => {
       expect(alertUser).not.toHaveBeenCalled()
     }
   })
+
+  it.each([
+    '你没收到我的消息吗',
+    '你没发给我地址',
+    '刚才没收到快递通知',
+    '怎么还没收到验证码',
+    '没有收到验证码',
+  ])('非图片语境的普通追问“%s”不会误判为用户要图', text => {
+    const { turn } = setup(text, { image_mode: 'request' })
+    expect(turn.instruction).toBe('')
+  })
+
+  it.each([
+    '那发张照片吧',
+    '拍照发给我',
+    '自拍发给我吧',
+  ])('request 模式下支持语气前缀与裸句“%s”', text => {
+    const { turn } = setup(text, { image_mode: 'request' })
+    expect(turn.instruction).toContain('本轮用户希望看到图片')
+  })
+
+  it('群聊 sanitizeAiReply 清理数组内包裹标记时保留合法 JSON 结构', () => {
+    const raw = JSON.stringify(['好呀', [['MIRAGE_PHOTO: 海边晚霞']]])
+    expect(sanitizeAiReply(raw)).toBe(JSON.stringify(['好呀']))
+    expect(sanitizeAiReply(JSON.stringify([['MIRAGE_PHOTO: 海边晚霞']]))).toBe('')
+  })
+
+  it('合法 JSON 非图片对象字段里的包裹标记不会越权触发生图或破坏结构', async () => {
+    const raw = JSON.stringify([{ type: 'reply_to', content: [['MIRAGE_PHOTO: 海边晚霞']] }, '普通回复'])
+    const { turn, submit } = setup('给我发张照片', { image_mode: 'request' })
+    const out = turn.read(raw)
+    await turn.send()
+    expect(submit).not.toHaveBeenCalled()
+    expect(() => JSON.parse(out)).not.toThrow()
+    expect(JSON.parse(out)).toContain('普通回复')
+  })
+
+  it('标准标记内含引号时不会被外层数组归一化破坏', async () => {
+    const scene = '暖黄灯光下，镜面雾气上写着"早安"，台灯微亮'
+    const { turn, submit, alertUser } = setup('给我发张照片', { image_mode: 'request' })
+    expect(turn.read(`["拍好了", "[[MIRAGE_PHOTO: ${scene}]]"]`)).not.toContain('MIRAGE_PHOTO')
+    await turn.send()
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(submit.mock.calls[0][1].prompt).toBe(scene)
+    expect(alertUser).not.toHaveBeenCalled()
+  })
+
+  it('未闭合的长空白输入在线性时间内完成处理且不触发回溯卡顿', () => {
+    const adversarial = '[["MIRAGE_PHOTO: x"' + ' '.repeat(3000) + 'y'
+    const start = performance.now()
+    const { turn } = setup('给我发张照片', { image_mode: 'request' })
+    turn.read(adversarial)
+    expect(performance.now() - start).toBeLessThan(100)
+  })
 })
