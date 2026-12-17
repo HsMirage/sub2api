@@ -9,6 +9,8 @@ import { attachPhoto } from '../../../phone/history.js'
 // the phone's unrelated background services or making paid requests.
 const handset = readFileSync('phone/handset.js', 'utf8')
 const functions = [
+  'getActiveReplyChats', 'getPendingUserMessagesMap', 'isChatWaitingForReply',
+  'getPendingUserMessage', 'setPendingUserMessage', 'syncReplyControlsForCurrentChat',
   'triggerSmartReply', 'processAIReply', 'callChatAPI', 'renderMiragePhoto',
   'receiveMiragePhoto', 'appendMiragePhoto', 'loadMoments',
 ].map(name => {
@@ -36,7 +38,7 @@ function phone() {
   }
   const latest = { sender: 'sent', id: 'm1', timestamp: 1, content: [{ type: 'text', text: '给我发张照片' }] }
   const context = {
-    document, window: { emergencyCleanupDone: true }, db, chatSave: Promise.resolve(), currentChatCharacter: actor, attachMiragePhoto: attachPhoto,
+    document, window: { emergencyCleanupDone: true, publishMirageInbox: vi.fn() }, db, chatSave: Promise.resolve(), currentChatCharacter: actor, attachMiragePhoto: attachPhoto,
     characters: [actor, { id: 'two', name: '乙', isGroup: false }], groupChats: [],
     chatMessages: { one: [latest] as unknown[], two: [] }, smsMessages: {},
     isWaitingForReply: false, pendingUserMessage: null, isLoadingMoments: false,
@@ -52,13 +54,14 @@ function phone() {
     createPushNotification: vi.fn(), checkForAICallTrigger: vi.fn(), renderMessageList: vi.fn(),
     updateFloatingButtonsVisibility: vi.fn(), triggerStatusUpdateAfterMessage: vi.fn(),
     ChatStreakFlameManager: { recordInteraction: vi.fn() }, addMessageWithAnimation: vi.fn(),
+    aiBlockUser: vi.fn(),
     prepareMiragePhotoTurn: vi.fn(() => photoTurn),
     requestPhoneCompletion: vi.fn(async (_body: string) => ({
       ok: true, json: async () => ({ choices: [{ message: { content: '["好呀","给你看"]【生图】' } }] }),
     })),
     parseAiResponse: vi.fn(JSON.parse), startTimeUpdater: vi.fn(), skyEmpty: vi.fn(() => '<p>暂无动态</p>'),
   }
-  const actions = runInNewContext(functions + '\n;({triggerSmartReply, callChatAPI, receiveMiragePhoto, renderMiragePhoto, loadMoments})', context)
+  const actions = runInNewContext(functions + '\n;({triggerSmartReply, callChatAPI, receiveMiragePhoto, renderMiragePhoto, loadMoments, isChatWaitingForReply, syncReplyControlsForCurrentChat})', context)
   return { context, db, actions, photoTurn }
 }
 
@@ -116,17 +119,77 @@ describe('一对一角色发图', () => {
     expect(context.prepareMiragePhotoTurn).not.toHaveBeenCalled()
   })
 
-  it('请求返回前切换角色，旧回复不会执行在新会话上', async () => {
-    const { context, actions, photoTurn } = phone()
+  it('请求返回前切换到其他会话时，原会话在后台继续完成回复与生图且不污染当前会话', async () => {
+    const { context, actions, photoTurn, db } = phone()
     context.requestPhoneCompletion.mockImplementationOnce(async () => {
       context.currentChatCharacter = context.characters[1]
-      return { ok: true, json: async () => ({ choices: [{ message: { content: '[{"type":"block_user"}]' } }] }) }
+      actions.syncReplyControlsForCurrentChat()
+      return { ok: true, json: async () => ({ choices: [{ message: { content: '["我发给你啦",{"type":"block_user","reason":"测试"}]【生图】' } }] }) }
     })
     actions.triggerSmartReply()
-    await vi.waitFor(() => expect(context.isWaitingForReply).toBe(false))
-    expect(context.parseAiResponse).not.toHaveBeenCalled()
-    expect(context.addMessageWithAnimation).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('one')).toBe(false))
+    expect(context.chatMessages.one.slice(1)).toMatchObject([{ sender: 'received', content: '我发给你啦' }])
+    expect(context.aiBlockUser).toHaveBeenCalledWith('one', '测试')
     expect(context.chatMessages.two).toEqual([])
+    expect(context.addMessageWithAnimation).not.toHaveBeenCalled()
+    expect(photoTurn.send).toHaveBeenCalledTimes(1)
+    const saved = await db.table('chatMessages').toArray()
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({ characterId: 'one', messageData: { content: '我发给你啦' } })
+  })
+
+  it('会话 A 生成期间切换到会话 B，B 可并发生成回复且 A 继续完成互不干扰', async () => {
+    const { context, actions } = phone()
+    let resolveA!: (value: unknown) => void
+    let resolveB!: (value: unknown) => void
+    const promiseA = new Promise(res => { resolveA = res })
+    const promiseB = new Promise(res => { resolveB = res })
+    context.chatMessages.two.push({ sender: 'sent', id: 'm2', timestamp: 2, content: [{ type: 'text', text: '乙你好' }] })
+    context.requestPhoneCompletion
+      .mockImplementationOnce(() => promiseA as never)
+      .mockImplementationOnce(() => promiseB as never)
+
+    actions.triggerSmartReply()
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('one')).toBe(true))
+
+    // 切换到会话 B：按钮与状态立即可用，并发发起 B 的回复
+    context.currentChatCharacter = context.characters[1]
+    actions.syncReplyControlsForCurrentChat()
+    expect(context.isWaitingForReply).toBe(false)
+    actions.triggerSmartReply()
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('two')).toBe(true))
+    await vi.waitFor(() => expect(context.requestPhoneCompletion).toHaveBeenCalledTimes(2))
+
+    resolveB({ ok: true, json: async () => ({ choices: [{ message: { content: '["乙的回复"]' } }] }) })
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('two')).toBe(false))
+    expect(context.chatMessages.two.slice(1)).toMatchObject([{ sender: 'received', content: '乙的回复' }])
+    expect(context.addMessageWithAnimation).toHaveBeenCalledWith(expect.objectContaining({ content: '乙的回复' }), 'two')
+    expect(actions.isChatWaitingForReply('one')).toBe(true)
+
+    resolveA({ ok: true, json: async () => ({ choices: [{ message: { content: '["甲的后台回复"]' } }] }) })
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('one')).toBe(false))
+    expect(context.chatMessages.one.slice(1)).toMatchObject([{ sender: 'received', content: '甲的后台回复' }])
+    expect(context.chatMessages.two).toHaveLength(2)
+    expect(context.addMessageWithAnimation).not.toHaveBeenCalledWith(expect.anything(), 'one')
+  })
+
+  it('存在 sendWithFallback 时将提示词补全直接交由宿主托管，确保退出空间也能继续生图', async () => {
+    const { context, actions, photoTurn } = phone()
+    const sendWithFallback = vi.fn()
+    Object.assign(photoTurn, {
+      needsPromptFallback: vi.fn(() => true),
+      fallbackContext: vi.fn(() => ({ userMessage: '给我发张照片', assistantReply: '好呀给你看看' })),
+      sendWithFallback,
+    })
+    context.requestPhoneCompletion.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '["好呀给你看看"]' } }] }),
+    })
+    actions.triggerSmartReply()
+    await vi.waitFor(() => expect(actions.isChatWaitingForReply('one')).toBe(false))
+    expect(context.requestPhoneCompletion).toHaveBeenCalledTimes(1)
+    expect(sendWithFallback).toHaveBeenCalledTimes(1)
+    expect(sendWithFallback.mock.calls[0][0]).toHaveLength(2)
     expect(photoTurn.send).not.toHaveBeenCalled()
   })
   it('群聊不请求生图，文字请求失败也不会生图或重试', async () => {

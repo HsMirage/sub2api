@@ -431,6 +431,17 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores'
 import { phoneAPI, type PhoneState } from '@/api/phone'
 import { PhoneCloud, type CloudStatus, type Row } from './cloud'
+import {
+  abortUserPhotoJobs,
+  attachPhonePhotoWorkspace,
+  detachPhonePhotoWorkspace,
+  getPendingPhotoChatIds,
+  persistQueuedPhotoResults,
+  submitPhonePhotoJob,
+  waitForPendingPhotoSaves,
+  type PhonePhotoJobPayload,
+  type PhonePhotoWorkspaceSink,
+} from './photoJobs'
 import { companions, portrait } from './characters'
 import { phoneUUID } from './uuid'
 import PhoneSettings, { type SettingsTab } from './PhoneSettings.vue'
@@ -582,6 +593,28 @@ const statusMessage = computed(() => {
 
 const controller = new AbortController()
 const api = phoneAPI(props.userId, controller.signal)
+const queuedPhotoResults: Array<{ job: PhonePhotoJobPayload; image: string }> = []
+const photoWorkspaceSink: PhonePhotoWorkspaceSink = {
+  onPendingChange(chatIds) {
+    if (ready.value && !controller.signal.aborted) post('pending-photos', chatIds)
+  },
+  onDetachedResult(job, image) {
+    if (controller.signal.aborted) return
+    if (ready.value) {
+      post('photo-result', {
+        chat_id: job.chat_id,
+        request_id: job.request_id,
+        prompt: job.prompt,
+        image,
+      })
+    } else {
+      queuedPhotoResults.push({ job, image })
+    }
+  },
+  onSettled() {
+    if (ready.value && !controller.signal.aborted) void checkUpdates(true)
+  },
+}
 let port: MessagePort | undefined
 let restored: (() => void) | undefined
 let timer: ReturnType<typeof setInterval>
@@ -634,6 +667,9 @@ async function connect() {
     if (controller.signal.aborted || props.userId !== auth.user?.id) return
     if (type === 'connected') {
       try {
+        await waitForPendingPhotoSaves(props.userId)
+        if (controller.signal.aborted || props.userId !== auth.user?.id) return
+        attachPhonePhotoWorkspace(props.userId, photoWorkspaceSink)
         const initial = await api.state()
         latest = initial.revision
         state.value = initial
@@ -643,7 +679,20 @@ async function connect() {
       } catch { failure.value = '未能读取云端数据，请检查网络后重试。' }
     } else if (type === 'restored') { restored?.(); restored = undefined }
     else if (type === 'flushed' && waiting && payload?.id === waiting.id) waiting.finish(payload.error)
-    else if (type === 'ready') { ready.value = true; failure.value = ''; clearTimeout(startup) }
+    else if (type === 'ready') {
+      ready.value = true
+      failure.value = ''
+      clearTimeout(startup)
+      post('pending-photos', getPendingPhotoChatIds(props.userId))
+      for (const item of queuedPhotoResults.splice(0)) {
+        post('photo-result', {
+          chat_id: item.job.chat_id,
+          request_id: item.job.request_id,
+          prompt: item.job.prompt,
+          image: item.image,
+        })
+      }
+    }
     else if (type === 'error') failure.value = String(payload)
     else if (type === 'changes' && Array.isArray(payload)) cloud.enqueue(payload)
     else if (type === 'settings') openSettings(payload?.tab === 'image' || payload?.tab === 'video' ? payload.tab : 'chat')
@@ -665,21 +714,39 @@ async function connect() {
       }
     } else if (type === 'image' && ready.value) {
       try {
+        const snapshot = state.value
+        if (!snapshot || ['conflict', 'quota', 'capacity', 'failed'].includes(status.value)) {
+          throw new Error('请先完成云端同步')
+        }
         await cloud.flush()
-        if (needsAttention.value || !state.value) throw new Error('请先完成云端同步')
-        const current = state.value
+        const current = state.value ?? snapshot
+        if (!controller.signal.aborted && needsAttention.value) throw new Error('请先完成云端同步')
+        if (props.userId !== auth.user?.id) return
         if (current.used_bytes >= current.plan_gb * 1e9) throw new Error('空间已满，请先清理或升级后再发图。')
         if (current.image_mode === 'off' || payload.group_id !== current.image_group_id ||
           payload.model !== current.image_model || (current.image_mode === 'request' && payload.trigger !== 'request')) {
           throw new Error('发图设置已更改，本次已取消。')
         }
-        const data = await api.image(payload)
-        post('answer', { id: payload.id, data })
+        const result = await submitPhonePhotoJob({
+          userId: props.userId,
+          payload: {
+            ...payload,
+            chat_group_id: current.group_id,
+            chat_model: current.model,
+          },
+          callerSink: photoWorkspaceSink,
+          isSameAccount: () => props.userId === auth.user?.id,
+        })
+        if (!result.handledByDetachedSink && !controller.signal.aborted) {
+          post('answer', {
+            id: payload.id,
+            data: { image: result.image, prompt: result.prompt, skipped: result.skipped },
+          })
+        }
       } catch (err) {
-        post('answer', { id: payload.id, error: (err as { message?: string }).message || '图片没有生成成功，文字消息已保留。' })
-      } finally {
-        // A submitted generation counts even if the upstream model could not finish.
-        void checkUpdates(true)
+        if (!controller.signal.aborted) {
+          post('answer', { id: payload.id, error: (err as { message?: string }).message || '图片没有生成成功，文字消息已保留。' })
+        }
       }
     } else if (type === 'video-models' && ready.value) {
       try {
@@ -840,6 +907,13 @@ onBeforeUnmount(() => {
   window.removeEventListener('online', online)
   window.removeEventListener('pagehide', flush)
   document.removeEventListener('visibilitychange', whenVisible)
+  detachPhonePhotoWorkspace(props.userId, photoWorkspaceSink)
+  if (props.userId !== auth.user?.id) {
+    abortUserPhotoJobs(props.userId)
+    queuedPhotoResults.length = 0
+  } else if (queuedPhotoResults.length > 0) {
+    persistQueuedPhotoResults(props.userId, queuedPhotoResults.splice(0))
+  }
   controller.abort()
   waiting?.finish('已退出幻境空间')
   restored?.()

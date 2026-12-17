@@ -660,6 +660,15 @@ export class PhoneCloud {
     })
     this.backup = undefined
   }
+  async persistRowIfAbsent(row: Row) {
+    if (this.closed) return
+    await this.receiving
+    const name = await recordID(JSON.stringify([row[0], row[1]]))
+    const existing = await this.cache.get(name)
+    if (existing?.value) return
+    await this.store([row])
+    await this.flush()
+  }
   async close() {
     this.closed = true
     clearTimeout(this.timer)

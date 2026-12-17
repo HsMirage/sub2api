@@ -118,6 +118,30 @@ export function sanitizeAiReply(raw, { stripLegacyPhoto = true } = {}) {
   return text
 }
 
+export function extractFallbackPhotoPrompt(raw) {
+  if (typeof raw !== 'string') return { prompt: '', refused: false }
+  const cleaned = stripThinkingTags(raw).replace(/^```(?:json|text)?\s*|\s*```$/gi, '').trim()
+  if (!cleaned || /^NONE$/i.test(cleaned) || modelPhotoRefusal.test(cleaned)) {
+    return { prompt: '', refused: true }
+  }
+  const markerMatch = cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]?$/i) ||
+    cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]/i)
+  if (markerMatch) {
+    return { prompt: normalizeScene(markerMatch[1]), refused: false }
+  }
+  let extracted = ''
+  stripLegacyPhotoMarkup(cleaned, desc => {
+    if (!extracted) extracted = normalizeScene(desc)
+  })
+  if (extracted) return { prompt: extracted, refused: false }
+  // Accept a clean single visual description sentence if the model omitted the wrapper.
+  const plain = cleaned.replace(/^\[|\]$/g, '').trim()
+  if (plain && !plain.startsWith('{') && plain.length >= 6) {
+    return { prompt: normalizeScene(plain), refused: false }
+  }
+  return { prompt: '', refused: false }
+}
+
 export function preparePhotoTurn(chatID, messageID, text, config, submit, alertUser, options = {}) {
   const message = typeof text === 'string' ? text.trim() : ''
   const requested = message.split(/[，。！？、,!?；;\n]/).some(part => {
@@ -279,25 +303,40 @@ export function preparePhotoTurn(chatID, messageID, text, config, submit, alertU
     },
     acceptFallback(raw) {
       if (!permitted || prompt || typeof raw !== 'string') return false
-      const cleaned = stripThinkingTags(raw).replace(/^```(?:json|text)?\s*|\s*```$/gi, '').trim()
-      if (!cleaned || /^NONE$/i.test(cleaned) || modelPhotoRefusal.test(cleaned)) {
+      const { prompt: recovered, refused } = extractFallbackPhotoPrompt(raw)
+      if (refused) {
         fallbackRefused = true
         return false
       }
-      const markerMatch = cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]?$/i) ||
-        cleaned.match(/\[\[\s*MIRAGE_PHOTO\s*[:：]\s*([\s\S]*?)\s*\]\]/i)
-      if (markerMatch) return capturePrompt(markerMatch[1])
-      let extracted = false
-      stripLegacyPhotoMarkup(cleaned, desc => {
-        if (capturePrompt(desc)) extracted = true
-      })
-      if (extracted) return true
-      // Accept a clean single visual description sentence if the model omitted the wrapper.
-      const plain = cleaned.replace(/^\[|\]$/g, '').trim()
-      if (plain && !plain.startsWith('{') && plain.length >= 6) {
-        return capturePrompt(plain)
+      return recovered ? capturePrompt(recovered) : false
+    },
+    async sendWithFallback(fallbackMessages) {
+      if (sent) return
+      sent = true
+      if (!enabled) return
+      if (!available) {
+        if (requested) alertUser('今天的发图次数已用完，北京时间零点重置。')
+        return
       }
-      return false
+      try {
+        const requestBody = {
+          request_id: photoReceipt(chatID, messageID),
+          group_id: config.image_group_id,
+          model: config.image_model,
+          prompt: '',
+          trigger,
+          fallback_messages: Array.isArray(fallbackMessages) ? fallbackMessages : [],
+        }
+        const refs = typeof options?.getReferenceImages === 'function'
+          ? options.getReferenceImages(chatID, `${message} ${replySummary}`.trim())
+          : null
+        if (Array.isArray(refs) && refs.length > 0) {
+          requestBody.reference_images = refs
+        }
+        await submit(chatID, requestBody)
+      } catch (err) {
+        alertUser(err?.message || '图片没有生成成功，文字消息已保留。')
+      }
     },
     async send() {
       if (sent) return
