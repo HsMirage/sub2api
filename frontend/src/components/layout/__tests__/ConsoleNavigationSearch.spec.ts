@@ -387,4 +387,29 @@ describe('console navigation search', () => {
     await search('/infinite-canvas')
     expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
   })
+
+  it('hides /phone from command palette when phone_enabled is false while keeping /infinite-canvas searchable', async () => {
+    const { wrapper } = await render('user')
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      ai_tools_enabled: true,
+      phone_enabled: false,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+
+    await search('/phone')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(0)
+    await search('/infinite-canvas')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+
+    useAppStore().cachedPublicSettings = {
+      payment_enabled: false,
+      channel_monitor_enabled: false,
+      ai_tools_enabled: true,
+      phone_enabled: true,
+    } as NonNullable<ReturnType<typeof useAppStore>['cachedPublicSettings']>
+    await search('')
+    await search('/phone')
+    expect(wrapper.findAll('.console-search-result')).toHaveLength(1)
+  })
 })

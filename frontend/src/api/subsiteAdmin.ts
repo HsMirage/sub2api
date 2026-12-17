@@ -77,6 +77,7 @@ export interface SubsiteProfile {
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean
   usage_ranking_public_enabled?: boolean
+  phone_enabled?: boolean
   rebate_mode: SubsiteRebateMode
   max_markup_ratio: number
   commission_freeze_days: number
@@ -146,6 +147,7 @@ export interface SubsiteBrandConfig {
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean
   usage_ranking_public_enabled?: boolean
+  phone_enabled?: boolean
 }
 
 export interface SubsiteDomain {

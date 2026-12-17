@@ -103,6 +103,7 @@ type subsiteProfileDTO struct {
 	ShowMainAnnouncements     bool      `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor   bool      `json:"show_self_operated_monitor"`
 	UsageRankingPublicEnabled bool      `json:"usage_ranking_public_enabled"`
+	PhoneEnabled              bool      `json:"phone_enabled"`
 	RebateMode                string    `json:"rebate_mode"`
 	MaxMarkupRatio            float64   `json:"max_markup_ratio"`
 	CommissionFreezeDays      int       `json:"commission_freeze_days"`
@@ -173,6 +174,7 @@ type subsiteBrandDTO struct {
 	ShowMainAnnouncements     bool   `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor   bool   `json:"show_self_operated_monitor"`
 	UsageRankingPublicEnabled bool   `json:"usage_ranking_public_enabled"`
+	PhoneEnabled              bool   `json:"phone_enabled"`
 }
 
 type subsiteDomainDTO struct {
@@ -491,6 +493,7 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 		ShowMainAnnouncements:     s.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   s.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: s.UsageRankingPublicEnabled,
+		PhoneEnabled:              s.PhoneEnabled,
 		RebateMode:                s.RebateMode,
 		MaxMarkupRatio:            s.MaxMarkupRatio,
 		CommissionFreezeDays:      s.CommissionFreezeDays,
@@ -793,6 +796,7 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		ShowMainAnnouncements:     subsite.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   subsite.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: subsite.UsageRankingPublicEnabled,
+		PhoneEnabled:              subsite.PhoneEnabled,
 	})
 }
 
@@ -812,6 +816,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		ShowMainAnnouncements     *bool   `json:"show_main_announcements"`
 		ShowSelfOperatedMonitor   *bool   `json:"show_self_operated_monitor"`
 		UsageRankingPublicEnabled *bool   `json:"usage_ranking_public_enabled"`
+		PhoneEnabled              *bool   `json:"phone_enabled"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -827,6 +832,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		ShowMainAnnouncements:     req.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   req.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: req.UsageRankingPublicEnabled,
+		PhoneEnabled:              req.PhoneEnabled,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -837,6 +843,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		"show_main_announcements":      updated.ShowMainAnnouncements,
 		"show_self_operated_monitor":   updated.ShowSelfOperatedMonitor,
 		"usage_ranking_public_enabled": updated.UsageRankingPublicEnabled,
+		"phone_enabled":                updated.PhoneEnabled,
 		"model_plaza_description_len":  len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
 
@@ -850,6 +857,7 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		ShowMainAnnouncements:     updated.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   updated.ShowSelfOperatedMonitor,
 		UsageRankingPublicEnabled: updated.UsageRankingPublicEnabled,
+		PhoneEnabled:              updated.PhoneEnabled,
 	})
 }
 

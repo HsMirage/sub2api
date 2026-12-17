@@ -1144,6 +1144,7 @@ type CurrentUserTenantProfile struct {
 	FooterText              string `json:"footer_text"`
 	AffiliateEnabled        bool   `json:"affiliate_enabled"`
 	UsageUserRankingEnabled bool   `json:"usage_user_ranking_enabled"`
+	PhoneEnabled            bool   `json:"phone_enabled"`
 	TenantActive            bool   `json:"tenant_active"`
 	ModelPlazaDescription   string `json:"model_plaza_description,omitempty"`
 	ProfileRevision         string `json:"profile_revision,omitempty"`
@@ -1187,6 +1188,7 @@ func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *
 		p.FooterText,
 		p.AffiliateEnabled,
 		p.UsageUserRankingEnabled,
+		p.PhoneEnabled,
 		p.TenantActive,
 		p.ModelPlazaDescription,
 	})
@@ -1215,11 +1217,14 @@ func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsite
 		cfgFrontendURL = h.cfg.Server.FrontendURL
 	}
 	platformAffiliateEnabled := false
+	platformAIToolsEnabled := true
 	if h.settingSvc != nil {
 		baseCtx := service.WithoutSubsiteTenant(ctx)
 		frontendURL = h.settingSvc.GetFrontendURL(baseCtx)
 		apiBaseURL = h.settingSvc.GetAPIBaseURL(baseCtx)
 		platformAffiliateEnabled = h.settingSvc.IsAffiliateEnabled(baseCtx)
+		aiEnabled, aiErr := h.settingSvc.IsAIToolsEnabled(baseCtx)
+		platformAIToolsEnabled = aiErr == nil && aiEnabled
 	}
 	profile := &CurrentUserTenantProfile{
 		SiteName:                siteName,
@@ -1229,6 +1234,7 @@ func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsite
 		FooterText:              sub.FooterText,
 		AffiliateEnabled:        platformAffiliateEnabled && tenantActive && sub.IsInviteRebateEnabled(),
 		UsageUserRankingEnabled: tenantActive && sub.UsageRankingPublicEnabled,
+		PhoneEnabled:            platformAIToolsEnabled && tenantActive && sub.PhoneEnabled,
 		TenantActive:            tenantActive,
 		ModelPlazaDescription:   strings.TrimSpace(sub.ModelPlazaDescription),
 	}

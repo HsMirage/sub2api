@@ -67,6 +67,7 @@ type Subsite struct {
 	ShowMainAnnouncements     bool                     `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor   bool                     `json:"show_self_operated_monitor"`
 	UsageRankingPublicEnabled bool                     `json:"usage_ranking_public_enabled"`
+	PhoneEnabled              bool                     `json:"phone_enabled"`
 	AutoApproveDomains        bool                     `json:"auto_approve_domains"`
 	RebateMode                string                   `json:"rebate_mode"`
 	MainSiteAffPolicy         string                   `json:"main_site_aff_policy"`
@@ -92,6 +93,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 	showMain := s.ShowMainAnnouncements
 	showSelfOpMonitor := s.ShowSelfOperatedMonitor
 	usageRankingPublic := s.UsageRankingPublicEnabled
+	phoneEnabled := s.PhoneEnabled
 	return &SubsiteTenant{
 		ID:                        s.ID,
 		OwnerUserID:               s.OwnerUserID,
@@ -107,6 +109,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		ShowMainAnnouncements:     &showMain,
 		ShowSelfOperatedMonitor:   &showSelfOpMonitor,
 		UsageRankingPublicEnabled: &usageRankingPublic,
+		PhoneEnabled:              &phoneEnabled,
 		RebateMode:                s.RebateMode,
 		InviteRebateEnabled:       s.IsInviteRebateEnabled(),
 		InviteRebateRatePercent:   s.InviteRebateRatePercent,
@@ -531,6 +534,7 @@ type SubsiteBrandUpdateInput struct {
 	ShowMainAnnouncements     *bool
 	ShowSelfOperatedMonitor   *bool
 	UsageRankingPublicEnabled *bool
+	PhoneEnabled              *bool
 }
 
 type SubsiteAdminConfigUpdateInput struct {
@@ -2357,6 +2361,10 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	if input.UsageRankingPublicEnabled != nil {
 		v := *input.UsageRankingPublicEnabled
 		sanitized.UsageRankingPublicEnabled = &v
+	}
+	if input.PhoneEnabled != nil {
+		v := *input.PhoneEnabled
+		sanitized.PhoneEnabled = &v
 	}
 	sub, err := s.repo.UpdateSubsiteBranding(ctx, subsiteID, sanitized)
 	if err != nil {

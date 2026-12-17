@@ -138,6 +138,22 @@ export function resolveEffectiveUsageUserRankingEnabled(ctx: EffectiveBrandConte
   return ctx.publicSettings?.usage_user_ranking_enabled === true
 }
 
+export function resolveEffectivePhoneEnabled(ctx: EffectiveBrandContext): boolean {
+  if (ctx.publicSettings?.ai_tools_enabled === false) {
+    return false
+  }
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    const profilePhone = ctx.user?.tenant_profile?.phone_enabled
+    if (typeof profilePhone === 'boolean') {
+      return profilePhone
+    }
+  }
+  if (typeof ctx.publicSettings?.phone_enabled === 'boolean') {
+    return ctx.publicSettings.phone_enabled
+  }
+  return true
+}
+
 export function resolveEffectiveInvoiceEnabled(ctx: EffectiveBrandContext): boolean {
   return ctx.publicSettings?.invoice_enabled === true
 }

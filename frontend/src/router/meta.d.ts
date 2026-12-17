@@ -86,6 +86,12 @@ declare module 'vue-router' {
     requiresAITools?: boolean
 
     /**
+     * Whether this route requires Mirage Space (幻境空间) to be enabled
+     * @default false
+     */
+    requiresPhone?: boolean
+
+    /**
      * Whether this route is restricted to the main site and silently redirected
      * on isolated tenant hosts before loading the view or its locale chunks.
      * @default false

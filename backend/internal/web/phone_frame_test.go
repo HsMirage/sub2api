@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -86,4 +87,43 @@ func TestPhoneFrameIsolation(t *testing.T) {
 			require.NotContains(t, cspDirective(ordinary.Header().Get("Content-Security-Policy"), "script-src"), "'unsafe-inline'")
 		})
 	}
+}
+
+func TestPhoneFrameSubsitePhoneToggle(t *testing.T) {
+	server, err := NewFrontendServer(nil)
+	require.NoError(t, err)
+	boolPtr := func(v bool) *bool { return &v }
+
+	serveWithTenant := func(tenant *service.SubsiteTenant) *httptest.ResponseRecorder {
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			if tenant != nil {
+				c.Request = c.Request.WithContext(service.WithSubsiteTenant(c.Request.Context(), tenant))
+			}
+			c.Next()
+		})
+		router.Use(server.Middleware())
+		req := httptest.NewRequest(http.MethodGet, "/phone.html", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		return w
+	}
+
+	disabled := serveWithTenant(&service.SubsiteTenant{
+		ID:           42,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "off.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		PhoneEnabled: boolPtr(false),
+	})
+	require.Equal(t, http.StatusNotFound, disabled.Code)
+
+	enabled := serveWithTenant(&service.SubsiteTenant{
+		ID:           42,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "on.example.test",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		PhoneEnabled: boolPtr(true),
+	})
+	require.Equal(t, http.StatusOK, enabled.Code)
 }

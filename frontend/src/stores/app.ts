@@ -24,6 +24,7 @@ import {
   resolveEffectiveFooterText,
   resolveEffectiveInvoiceEnabled,
   resolveEffectiveModelPlazaDescription,
+  resolveEffectivePhoneEnabled,
   resolveEffectivePurchaseSubscriptionEnabled,
   resolveEffectiveSiteLogo,
   resolveEffectiveSiteName,
@@ -159,6 +160,9 @@ export const useAppStore = defineStore('app', () => {
   const effectiveAffiliateEnabled = computed(() => resolveEffectiveAffiliateEnabled(effectiveBrandContext.value))
   const effectiveUsageUserRankingEnabled = computed(() =>
     resolveEffectiveUsageUserRankingEnabled(effectiveBrandContext.value),
+  )
+  const effectivePhoneEnabled = computed(() =>
+    resolveEffectivePhoneEnabled(effectiveBrandContext.value),
   )
   const effectiveInvoiceEnabled = computed(() => resolveEffectiveInvoiceEnabled(effectiveBrandContext.value))
   const effectivePurchaseSubscriptionEnabled = computed(() =>
@@ -562,6 +566,7 @@ export const useAppStore = defineStore('app', () => {
         teams_enabled: true,
         subsite_enabled: true,
         ai_tools_enabled: true,
+        phone_enabled: true,
         personal_api_key_enabled: true,
         api_key_create_verification_enabled: true,
         bark_notify_enabled: true,
@@ -804,6 +809,7 @@ export const useAppStore = defineStore('app', () => {
     effectiveCustomMenuItems,
     effectiveAffiliateEnabled,
     effectiveUsageUserRankingEnabled,
+    effectivePhoneEnabled,
     effectiveInvoiceEnabled,
     effectivePurchaseSubscriptionEnabled,
     effectiveAvailableChannelsEnabled,

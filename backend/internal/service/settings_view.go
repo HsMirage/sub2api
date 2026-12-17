@@ -474,6 +474,9 @@ type PublicSettings struct {
 	// AI 工具入口开关（默认开启）
 	AIToolsEnabled bool `json:"ai_tools_enabled"`
 
+	// 幻境空间入口开关（主站跟随 AI 工具开关，分站由站长与平台共同控制）
+	PhoneEnabled bool `json:"phone_enabled"`
+
 	// 个人接口密钥开关（默认开启）
 	PersonalAPIKeyEnabled bool `json:"personal_api_key_enabled"`
 

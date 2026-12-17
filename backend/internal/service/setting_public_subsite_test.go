@@ -349,3 +349,75 @@ func TestInvoiceServiceWiring_SettingsCallbackAndSubsiteGuard(t *testing.T) {
 	_, err = svc.GetUserOptions(subCtx, 7)
 	require.ErrorIs(t, err, subinvoice.ErrInvoiceDisabled)
 }
+
+func TestSettingService_SubsitePhoneEnabledProjection(t *testing.T) {
+	ctx := context.Background()
+	boolPtr := func(v bool) *bool { return &v }
+
+	t.Run("platform ai_tools_enabled true allows subsite to independently toggle phone_enabled", func(t *testing.T) {
+		settingSvc := NewSettingService(&settingRepoStub{
+			values: map[string]string{
+				SettingKeyAIToolsEnabled: "true",
+			},
+		}, &config.Config{})
+
+		mainPub, err := settingSvc.GetPublicSettings(ctx)
+		require.NoError(t, err)
+		require.True(t, mainPub.AIToolsEnabled)
+		require.True(t, mainPub.PhoneEnabled)
+
+		subOffCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           10,
+			Status:       SubsiteStatusActive,
+			Domain:       "off.example.test",
+			DomainStatus: SubsiteDomainStatusActive,
+			SiteName:     "Off Sub",
+			PhoneEnabled: boolPtr(false),
+		})
+		subOffPub, err := settingSvc.GetPublicSettings(subOffCtx)
+		require.NoError(t, err)
+		require.True(t, subOffPub.AIToolsEnabled, "disabling phone on subsite must not disable other AI tools")
+		require.False(t, subOffPub.PhoneEnabled)
+
+		injOffAny, err := settingSvc.GetPublicSettingsForInjection(subOffCtx)
+		require.NoError(t, err)
+		injOff, ok := injOffAny.(*PublicSettingsInjectionPayload)
+		require.True(t, ok)
+		require.True(t, injOff.AIToolsEnabled)
+		require.False(t, injOff.PhoneEnabled)
+
+		subOnCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           11,
+			Status:       SubsiteStatusActive,
+			Domain:       "on.example.test",
+			DomainStatus: SubsiteDomainStatusActive,
+			SiteName:     "On Sub",
+			PhoneEnabled: boolPtr(true),
+		})
+		subOnPub, err := settingSvc.GetPublicSettings(subOnCtx)
+		require.NoError(t, err)
+		require.True(t, subOnPub.AIToolsEnabled)
+		require.True(t, subOnPub.PhoneEnabled)
+	})
+
+	t.Run("platform ai_tools_enabled false overrides subsite phone_enabled true", func(t *testing.T) {
+		settingSvc := NewSettingService(&settingRepoStub{
+			values: map[string]string{
+				SettingKeyAIToolsEnabled: "false",
+			},
+		}, &config.Config{})
+
+		subOnCtx := WithSubsiteTenant(ctx, &SubsiteTenant{
+			ID:           12,
+			Status:       SubsiteStatusActive,
+			Domain:       "on-master-off.example.test",
+			DomainStatus: SubsiteDomainStatusActive,
+			SiteName:     "Master Off Sub",
+			PhoneEnabled: boolPtr(true),
+		})
+		subPub, err := settingSvc.GetPublicSettings(subOnCtx)
+		require.NoError(t, err)
+		require.False(t, subPub.AIToolsEnabled)
+		require.False(t, subPub.PhoneEnabled)
+	})
+}

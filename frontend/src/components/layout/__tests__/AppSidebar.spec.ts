@@ -1100,6 +1100,39 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     withoutTeams.unmount()
   })
 
+  it('hides /phone when phone_enabled is false while keeping /infinite-canvas visible when ai_tools_enabled is true', async () => {
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.isAdminObserver = false
+    sidebarAuthState.isSimpleMode = false
+    sidebarAuthState.user = { id: 900201, role: 'user', email: 'u@example.test', username: 'u' }
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      ai_tools_enabled: true,
+      phone_enabled: false,
+      teams_enabled: true,
+      custom_menu_items: [],
+    }
+
+    const { wrapper: phoneOff } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(phoneOff.find('[data-to="/phone"]').exists()).toBe(false)
+    expect(phoneOff.find('[data-to="/infinite-canvas"]').exists()).toBe(true)
+    phoneOff.unmount()
+
+    sidebarAppState.cachedPublicSettings = {
+      model_plaza_enabled: true,
+      ai_tools_enabled: true,
+      phone_enabled: true,
+      teams_enabled: true,
+      custom_menu_items: [],
+    }
+    const { wrapper: phoneOn } = mountSidebar('/dashboard')
+    await flushPromises()
+    expect(phoneOn.find('[data-to="/phone"]').exists()).toBe(true)
+    expect(phoneOn.find('[data-to="/infinite-canvas"]').exists()).toBe(true)
+    phoneOn.unmount()
+  })
+
   it('omits top-left console logo images in expanded and collapsed states while keeping home link and site title', async () => {
     sidebarAuthState.isAdmin = false
     sidebarAuthState.isAdminObserver = false

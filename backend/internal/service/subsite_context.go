@@ -232,6 +232,7 @@ type SubsiteTenant struct {
 	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
 	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
 	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
+	PhoneEnabled              *bool    `json:"phone_enabled,omitempty"`
 	RebateMode                string   `json:"rebate_mode"`
 	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
 	InviteRebateRatePercent   *float64 `json:"invite_rebate_rate_percent,omitempty"`
@@ -265,6 +266,15 @@ func (t *SubsiteTenant) ShouldEnableUsageRankingPublic() bool {
 		return false
 	}
 	return *t.UsageRankingPublicEnabled
+}
+
+// ShouldEnablePhone reports whether this subsite enables the Mirage Space
+// (幻境空间) workspace for its customers (defaults to true when unset).
+func (t *SubsiteTenant) ShouldEnablePhone() bool {
+	if t == nil || t.PhoneEnabled == nil {
+		return true
+	}
+	return *t.PhoneEnabled
 }
 
 // IsActive reports whether both the subsite and its matched domain are active.
