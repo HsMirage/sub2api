@@ -344,6 +344,12 @@ describe('photoJobs 后台生图宿主托管', () => {
     expect(onSaveFailed).toHaveBeenCalledWith('QuotaExceededError')
     expect(getFailedPhotoSaves(userId)).toHaveLength(1)
 
+    // 切换到另一个账号时，保留原账号已完成图片的失败记录，不跨账号重试也不清空
+    const otherUserId = allocUserId()
+    attachPhonePhotoWorkspace(otherUserId, { onPendingChange: vi.fn(), onDetachedResult: vi.fn() })
+    expect(getFailedPhotoSaves(otherUserId)).toEqual([])
+    expect(getFailedPhotoSaves(userId)).toHaveLength(1)
+
     const remaining = await retryFailedPhotoSaves(userId, () => server as never)
     expect(remaining).toEqual([])
     expect(getFailedPhotoSaves(userId)).toEqual([])

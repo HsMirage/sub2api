@@ -27436,14 +27436,25 @@ async function sendTransfer() {
   };
   _0x26efdd ? (_0x45ae57.recipientId = _0x26efdd.id, _0x45ae57.recipientName = _0x26efdd.name, void 0) : void 0;
   try {
-    await db.walletTransactions.add({
-      "type": "expense",
-      "amount": _0x2d7ed1,
-      "description": "转账-" + (_0x26efdd ? _0x26efdd.name : _targetChat.name),
-      "timestamp": Date.now()
-    }), await setWalletBalance(_0x4c76d5 - _0x2d7ed1), void 0;
+    await db.transaction("rw", db.walletTransactions, db.walletBalance, async () => {
+      const _balRecord = await db.walletBalance.get("main");
+      const _curBal = _balRecord ? Number(_balRecord.balance) || 0 : 0;
+      if (_curBal < _0x2d7ed1) throw new Error("INSUFFICIENT_BALANCE");
+      await db.walletTransactions.add({
+        "type": "expense",
+        "amount": _0x2d7ed1,
+        "description": "转账-" + (_0x26efdd ? _0x26efdd.name : _targetChat.name),
+        "timestamp": Date.now()
+      });
+      await db.walletBalance.put({
+        "id": "main",
+        "balance": _curBal - _0x2d7ed1,
+        "timestamp": Date.now()
+      });
+    });
+    await updateWalletDisplay();
   } catch (_0x5aac29) {
-    showToast("转账失败，请重试", "error");
+    showToast(_0x5aac29?.message === "INSUFFICIENT_BALANCE" ? "钱包余额不足" : "转账失败，请重试", "error");
     return;
   }
   !chatMessages[_targetID] && (chatMessages[_targetID] = []);
@@ -27471,47 +27482,58 @@ function showTransferConfirmDialog(_0x5eba43) {
 }
 async function acceptTransfer() {
   if (!currentTransferMsg || !currentChatCharacter) return;
-  const _0x2cc344 = chatMessages[currentChatCharacter.id] || [],
-    _0xee276 = _0x2cc344.findIndex(_0x5ddf5f => _0x5ddf5f.timestamp === currentTransferMsg.timestamp && _0x5ddf5f.type === "transfer");
+  const _targetChat = currentChatCharacter;
+  const _targetID = _targetChat.id;
+  const _transferMsg = currentTransferMsg;
+  const _0x2cc344 = chatMessages[_targetID] || [],
+    _0xee276 = _0x2cc344.findIndex(_0x5ddf5f => _0x5ddf5f.timestamp === _transferMsg.timestamp && _0x5ddf5f.type === "transfer");
   if (_0xee276 !== -1) {
-    _0x2cc344[_0xee276].status = "accepted", updateTransferDisplay(currentTransferMsg.timestamp, "accepted");
+    _0x2cc344[_0xee276].status = "accepted", updateTransferDisplay(_transferMsg.timestamp, "accepted");
     const _0x22c0c4 = {
-      "id": "system_transfer_accept_" + currentTransferMsg.timestamp,
+      "id": "system_transfer_accept_" + _transferMsg.timestamp,
       "sender": "system",
-      "content": "你已确认收款 ¥" + Number(currentTransferMsg.amount).toFixed(2),
+      "content": "你已确认收款 ¥" + Number(_transferMsg.amount).toFixed(2),
       "timestamp": Date.now()
     };
     _0x2cc344.push(_0x22c0c4);
     try {
-      const _0x3c04ea = currentChatCharacter.id + "_" + (_0x2cc344[_0xee276].id || _0x2cc344[_0xee276].timestamp);
+      const _0x3c04ea = _targetID + "_" + (_0x2cc344[_0xee276].id || _0x2cc344[_0xee276].timestamp);
       await db.chatMessages.put({
         "id": _0x3c04ea,
-        "characterId": currentChatCharacter.id,
+        "characterId": _targetID,
         "messageData": _0x2cc344[_0xee276],
         "timestamp": _0x2cc344[_0xee276].timestamp,
         "originalMessageId": _0x2cc344[_0xee276].id
       });
-      const _0xe66d44 = currentChatCharacter.id + "_" + _0x22c0c4.id;
+      const _0xe66d44 = _targetID + "_" + _0x22c0c4.id;
       await db.chatMessages.put({
         "id": _0xe66d44,
-        "characterId": currentChatCharacter.id,
+        "characterId": _targetID,
         "messageData": _0x22c0c4,
         "timestamp": _0x22c0c4.timestamp,
         "originalMessageId": _0x22c0c4.id
       }), void 0;
     } catch (_0x96b7b3) {}
     try {
-      const _0x1a2f8a = Number(currentTransferMsg.amount);
-      await db.walletTransactions.add({
-        "type": "income",
-        "amount": _0x1a2f8a,
-        "description": "转账-" + currentChatCharacter.name,
-        "timestamp": Date.now()
+      const _0x1a2f8a = Number(_transferMsg.amount);
+      await db.transaction("rw", db.walletTransactions, db.walletBalance, async () => {
+        await db.walletTransactions.add({
+          "type": "income",
+          "amount": _0x1a2f8a,
+          "description": "转账-" + _targetChat.name,
+          "timestamp": Date.now()
+        });
+        const _balRecord = await db.walletBalance.get("main");
+        const _curBal = _balRecord ? Number(_balRecord.balance) || 0 : 0;
+        await db.walletBalance.put({
+          "id": "main",
+          "balance": _curBal + _0x1a2f8a,
+          "timestamp": Date.now()
+        });
       });
-      const _0x31ff3a = await getWalletBalance();
-      await setWalletBalance(_0x31ff3a + _0x1a2f8a), void 0;
+      await updateWalletDisplay();
     } catch (_0x3a15d0) {}
-    renderChatMessages(currentChatCharacter.id);
+    if (currentChatCharacter?.id === _targetID) renderChatMessages(_targetID);
   }
   document.getElementById("transfer-confirm-modal").classList.remove("visible"), currentTransferMsg = null, showToast("已确认收款", "success");
 }

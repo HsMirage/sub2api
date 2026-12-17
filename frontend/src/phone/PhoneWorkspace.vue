@@ -434,6 +434,7 @@ import { PhoneCloud, type CloudStatus, type Row } from './cloud'
 import {
   abortUserPhotoJobs,
   attachPhonePhotoWorkspace,
+  buildDetachedPhotoRow,
   detachPhonePhotoWorkspace,
   getFailedPhotoSaves,
   getPendingPhotoChatIds,
@@ -596,7 +597,15 @@ const statusMessage = computed(() => {
 const controller = new AbortController()
 const api = phoneAPI(props.userId, controller.signal)
 const photoDeliveryKey = (chatId: string, requestId: string) => JSON.stringify([chatId, `photo-${requestId}`])
-const pendingPhotoDeliveries = new Map<string, { job: PhonePhotoJobPayload; image: string; sent: boolean }>()
+const pendingPhotoDeliveries = new Map<string, { job: PhonePhotoJobPayload; image: string; sent: boolean; persisted: boolean }>()
+async function persistHostPhotoCopy(job: PhonePhotoJobPayload, image: string): Promise<boolean> {
+  if (!job.chat_id || !job.request_id || !/^data:image\/(?:png|jpeg|webp);base64,/.test(image)) return false
+  try {
+    return await cloud.persistRowLocallyIfAbsent(buildDetachedPhotoRow(job, image))
+  } catch {
+    return false
+  }
+}
 const photoWorkspaceSink: PhonePhotoWorkspaceSink = {
   onPendingChange(chatIds) {
     if (ready.value && !controller.signal.aborted) post('pending-photos', chatIds)
@@ -604,17 +613,23 @@ const photoWorkspaceSink: PhonePhotoWorkspaceSink = {
   onDetachedResult(job, image) {
     if (controller.signal.aborted) return
     const key = photoDeliveryKey(job.chat_id, job.request_id)
-    const sent = ready.value
-    // Retain a host-side copy until PhoneCloud confirms local IndexedDB persistence.
-    pendingPhotoDeliveries.set(key, { job, image, sent })
-    if (sent) {
-      post('photo-result', {
-        chat_id: job.chat_id,
-        request_id: job.request_id,
-        prompt: job.prompt,
-        image,
-      })
-    }
+    const entry = { job, image, sent: false, persisted: false }
+    // Persist immediately to host IndexedDB before/alongside iframe delivery so page reload never loses the photo.
+    pendingPhotoDeliveries.set(key, entry)
+    void persistHostPhotoCopy(job, image).then(saved => {
+      if (saved) entry.persisted = true
+      if (controller.signal.aborted) return
+      if (ready.value && !entry.sent) {
+        entry.sent = true
+        post('photo-result', {
+          chat_id: job.chat_id,
+          request_id: job.request_id,
+          prompt: job.prompt,
+          image,
+        })
+      }
+      if (entry.persisted && entry.sent) pendingPhotoDeliveries.delete(key)
+    })
   },
   onSettled() {
     if (ready.value && !controller.signal.aborted) void checkUpdates(true)
@@ -696,15 +711,17 @@ async function connect() {
       if (!getFailedPhotoSaves(props.userId).length) failure.value = ''
       clearTimeout(startup)
       post('pending-photos', getPendingPhotoChatIds(props.userId))
-      for (const entry of pendingPhotoDeliveries.values()) {
-        if (entry.sent) continue
-        entry.sent = true
-        post('photo-result', {
-          chat_id: entry.job.chat_id,
-          request_id: entry.job.request_id,
-          prompt: entry.job.prompt,
-          image: entry.image,
-        })
+      for (const [key, entry] of [...pendingPhotoDeliveries.entries()]) {
+        if (!entry.sent) {
+          entry.sent = true
+          post('photo-result', {
+            chat_id: entry.job.chat_id,
+            request_id: entry.job.request_id,
+            prompt: entry.job.prompt,
+            image: entry.image,
+          })
+        }
+        if (entry.persisted && entry.sent) pendingPhotoDeliveries.delete(key)
       }
     }
     else if (type === 'error') failure.value = String(payload)
@@ -764,11 +781,15 @@ async function connect() {
         })
         if (!result.handledByDetachedSink && !controller.signal.aborted) {
           if (!result.skipped && result.image && payload.chat_id && payload.request_id) {
-            pendingPhotoDeliveries.set(photoDeliveryKey(payload.chat_id, payload.request_id), {
-              job: { ...payload, prompt: result.prompt || payload.prompt },
-              image: result.image,
-              sent: true,
-            })
+            const deliveredJob = { ...payload, prompt: result.prompt || payload.prompt }
+            const key = photoDeliveryKey(payload.chat_id, payload.request_id)
+            const entry = { job: deliveredJob, image: result.image, sent: false, persisted: false }
+            pendingPhotoDeliveries.set(key, entry)
+            const saved = await persistHostPhotoCopy(deliveredJob, result.image)
+            if (saved) entry.persisted = true
+            if (controller.signal.aborted) return
+            entry.sent = true
+            if (entry.persisted) pendingPhotoDeliveries.delete(key)
           }
           post('answer', {
             id: payload.id,
@@ -944,9 +965,11 @@ onBeforeUnmount(() => {
     abortUserPhotoJobs(props.userId)
     pendingPhotoDeliveries.clear()
   } else if (pendingPhotoDeliveries.size > 0) {
-    const unconfirmed = [...pendingPhotoDeliveries.values()].map(({ job, image }) => ({ job, image }))
+    const unconfirmed = [...pendingPhotoDeliveries.values()]
+      .filter(entry => !entry.persisted)
+      .map(({ job, image }) => ({ job, image }))
     pendingPhotoDeliveries.clear()
-    persistQueuedPhotoResults(props.userId, unconfirmed)
+    if (unconfirmed.length > 0) persistQueuedPhotoResults(props.userId, unconfirmed)
   }
   controller.abort()
   waiting?.finish('已退出幻境空间')

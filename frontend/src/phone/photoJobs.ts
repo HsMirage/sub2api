@@ -83,14 +83,12 @@ function notifyPending(userId: number) {
 }
 
 export function attachPhonePhotoWorkspace(userId: number, sink: PhonePhotoWorkspaceSink) {
-  // Cross-account hygiene: abort any active jobs and discard failed saves for another user.
+  // Cross-account hygiene: abort any active in-flight jobs that belong to another user,
+  // while preserving per-user failed saves so returning to that account can retry them.
   for (const [key, job] of activeJobs.entries()) {
     if (job.userId === userId) continue
     job.controller.abort()
     activeJobs.delete(key)
-  }
-  for (const uid of [...failedSaves.keys()]) {
-    if (uid !== userId) failedSaves.delete(uid)
   }
   activeSinks.set(userId, sink)
   sink.onPendingChange(getPendingPhotoChatIds(userId))
@@ -108,7 +106,6 @@ export function abortUserPhotoJobs(userId: number) {
     job.controller.abort()
     activeJobs.delete(key)
   }
-  failedSaves.delete(userId)
   notifyPending(userId)
 }
 

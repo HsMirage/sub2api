@@ -37,5 +37,5 @@ exceptions:
   - package: vite
     advisory: GHSA-p4f5-76q4-ffq7
     severity: critical
-    mitigation: Dev/build dependency only. Production serves prebuilt static assets embedded in the Go binary and never runs the Vite development server; both pnpm dev (frontend/vite.config.ts) and local console preview bind strictly to 127.0.0.1 by default (opt-in via VITE_DEV_HOST only).
+    mitigation: Dev/build dependency only. Production serves prebuilt static assets embedded in the Go binary and never runs the Vite development server. pnpm dev (frontend/vite.config.ts) binds to 127.0.0.1 by default. It binds to another address only when VITE_DEV_HOST is set or when --host or server.host is passed explicitly. Console preview (frontend/dev/serve.mjs) always binds to 127.0.0.1 and rejects any other host.
     expires_on: 2026-12-31

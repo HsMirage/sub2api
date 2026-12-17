@@ -161,6 +161,7 @@ export default defineConfig(({ mode }) => {
   // 加载环境变量
   const env = loadEnv(mode, process.cwd(), '')
   const backendUrl = env.VITE_DEV_PROXY_TARGET || 'http://localhost:8080'
+  const devHost = env.VITE_DEV_HOST || '127.0.0.1'
   const devPort = Number(env.VITE_DEV_PORT || 3000)
 
   return {
@@ -284,7 +285,7 @@ export default defineConfig(({ mode }) => {
     }
   },
     server: {
-      host: process.env.VITE_DEV_HOST || '127.0.0.1',
+      host: devHost,
       port: devPort,
       fs: {
         allow: [searchForWorkspaceRoot(process.cwd()), resolve(__dirname, '..')],
