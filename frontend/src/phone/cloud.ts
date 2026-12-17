@@ -132,6 +132,7 @@ export class PhoneCloud {
   private readonly outbox: Table<Batch, string>
   private readonly drafts: Table<Draft, string>
   private readonly seen = new Map<string, string>()
+  private readonly preStoredPhotos = new Map<string, { stamp: string; hash: string }>()
   private readonly queue: Row[][] = []
   private photoQueue = Promise.resolve()
   private backup?: { stamps: Map<string, string>; drafts: string[]; staged: StagedPart[] }
@@ -314,10 +315,11 @@ export class PhoneCloud {
     return data
   }
 
-  enqueue(rows: Row[]) {
-    if (this.closed) return
+  enqueue(rows: Row[]): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false)
     this.queue.push(rows)
     this.receive()
+    return this.receiving.then(() => !this.closed && this.blocked !== 'failed')
   }
   private stop(status: CloudStatus) {
     this.blocked = status
@@ -365,6 +367,12 @@ export class PhoneCloud {
             messageData: { ...message, photoBytes: photoMessage(previous.row)?.photoBytes },
           }]
           value = JSON.stringify({ ...previous, row: metadata })
+        }
+        const pre = message?.photoData ? this.preStoredPhotos.get(name) : undefined
+        if (pre && current?.stamp === pre.stamp && await recordID(message!.photoData!) === pre.hash) {
+          this.preStoredPhotos.delete(name)
+          updated.set(name, current.stamp)
+          continue
         }
         if ((current?.value ?? null) === value) {
           updated.set(name, current?.value ? current.stamp : undefined)
@@ -659,6 +667,45 @@ export class PhoneCloud {
       }
     })
     this.backup = undefined
+  }
+  async persistRowLocallyIfAbsent(row: Row): Promise<boolean> {
+    if (this.closed) return false
+    let ok = false
+    this.receiving = this.receiving.then(async () => {
+      if (this.closed || this.blocked === 'failed') return
+      const name = await recordID(JSON.stringify([row[0], row[1]]))
+      const existing = await this.cache.get(name)
+      if (existing?.value) {
+        this.seen.set(name, existing.stamp)
+        ok = true
+        return
+      }
+      await this.store([row])
+      const message = photoMessage(row)
+      const storedStamp = this.seen.get(name)
+      if (message?.photoData && storedStamp) {
+        this.preStoredPhotos.set(name, { stamp: storedStamp, hash: await recordID(message.photoData) })
+      }
+      ok = !this.closed
+      if (!this.closed && !this.blocked) {
+        clearTimeout(this.timer)
+        this.timer = setTimeout(() => void this.flush(), 140)
+      }
+    }).catch(error => {
+      console.error('[mirage-phone] local photo cache write failed:', error)
+      this.stop('failed')
+    })
+    await this.receiving
+    return ok
+  }
+  async persistRowIfAbsent(row: Row) {
+    if (this.closed) return
+    await this.receiving
+    const name = await recordID(JSON.stringify([row[0], row[1]]))
+    const existing = await this.cache.get(name)
+    if (existing?.value) return
+    await this.store([row])
+    await this.flush()
   }
   async close() {
     this.closed = true

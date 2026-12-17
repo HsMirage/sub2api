@@ -1,5 +1,5 @@
 /* global currentChatCharacter, characters, groupChats, chatMessages, isPinned, apiSettings,
-   showToast, isWaitingForReply, getRandomColor, saveCharacters, db, phoneMessageKey,
+   showToast, getRandomColor, saveCharacters, db, phoneMessageKey,
    contacts, saveContacts, showGreetingSelectionModal, startChat, showCharacterForm,
    gotoHome, switchChatTab, openMyFavorites, openMyBookshelf, openMyWallet, openCompanionStats,
    switchWorldbookTab, personas, showApp, showPersonaForm, createGroupChat */
@@ -205,10 +205,6 @@ window.mountMirageNavigation = function mountMirageNavigation(notify) {
   publishInbox()
   if (currentChatCharacter) window.updatePhoneHeader(currentChatCharacter)
   window.mirageNavigate = async payload => {
-    if (isWaitingForReply && (payload.type === 'chat' || payload.type === 'preset')) {
-      showToast('请等当前角色回复后再切换', 'warning')
-      return
-    }
     window.closeMirageOverlays()
     if (payload.type === 'chat' || payload.type === 'preset') {
       let person = [...characters,...groupChats].find(c => c.id === payload.id)

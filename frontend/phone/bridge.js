@@ -51,9 +51,25 @@ function request(type, payload, timeoutMs) {
 }
 
 const pendingPhotos = new Map()
+const pendingPhotoFallbacks = new Map()
+let hostPendingPhotoChats = new Set()
 function updatePhotoStatus(chatID) {
   const status = document.getElementById('photo-progress')
-  if (status) status.hidden = ![...pendingPhotos.values()].includes(chatID)
+  if (!status) return
+  const active = Boolean(chatID) && (
+    [...pendingPhotos.values()].includes(chatID) ||
+    (pendingPhotoFallbacks.get(chatID) || 0) > 0 ||
+    hostPendingPhotoChats.has(chatID)
+  )
+  status.hidden = !active
+}
+function setPhotoFallbackPending(chatID, active) {
+  if (!chatID) return
+  const count = pendingPhotoFallbacks.get(chatID) || 0
+  if (active) pendingPhotoFallbacks.set(chatID, count + 1)
+  else if (count <= 1) pendingPhotoFallbacks.delete(chatID)
+  else pendingPhotoFallbacks.set(chatID, count - 1)
+  window.refreshPhotoStatus?.()
 }
 async function sendPhoto(chatID, payload) {
   if (account.image_model !== payload.model || account.image_group_id !== payload.group_id ||
@@ -62,14 +78,24 @@ async function sendPhoto(chatID, payload) {
   }
   if (pendingPhotos.has(payload.request_id)) return
   pendingPhotos.set(payload.request_id, chatID)
-  window.refreshPhotoStatus()
+  window.refreshPhotoStatus?.()
   try {
-    const { image } = await request('image', payload, 365000)
-    await window.receiveMiragePhoto(chatID, image, payload.request_id, payload.prompt)
-    window.publishMirageInbox()
+    const messageOrder = Array.isArray(window.chatMessages?.[chatID])
+      ? window.chatMessages[chatID].length
+      : Date.now()
+    const hasFallback = Array.isArray(payload.fallback_messages) && payload.fallback_messages.length > 0
+    const timeoutMs = hasFallback ? 560000 : 375000
+    const res = await request('image', {
+      ...payload,
+      chat_id: chatID,
+      message_order: messageOrder,
+    }, timeoutMs)
+    if (res?.skipped || !res?.image) return
+    await window.receiveMiragePhoto(chatID, res.image, payload.request_id, res.prompt || payload.prompt)
+    window.publishMirageInbox?.()
   } finally {
     pendingPhotos.delete(payload.request_id)
-    window.refreshPhotoStatus()
+    window.refreshPhotoStatus?.()
   }
 }
 
@@ -165,7 +191,7 @@ async function flush(id) {
       if (writing.size) await Promise.all(writing)
       if (pending.size || publishing) await schedulePublish()
     }
-    if (pendingPhotos.size) {
+    if (pendingPhotos.size || pendingPhotoFallbacks.size || hostPendingPhotoChats.size) {
       notify('flushed', { id, error: '图片仍在生成或保存中，请等待完成后再同步。' })
       return
     }
@@ -256,7 +282,7 @@ const DeviceSpeech = {
 }
 const readPhoto = name => request('read-photo', { name }, 135000)
 Object.assign(window, {
-  db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus, phoneRandomUUID,
+  db, DeviceSpeech, phoneConfiguration, requestPhoneCompletion, updatePhotoStatus, setPhotoFallbackPending, phoneRandomUUID,
   sanitizeMirageReply: sanitizeAiReply,
   stripMirageThinking: stripThinkingTags,
   attachMiragePhoto: (bubble, message) => attachPhoto(bubble, message, readPhoto),
@@ -313,6 +339,15 @@ async function receive({ type, payload }) {
     clearTimeout(call.timeout)
     if (payload.error) call.reject(new Error(payload.error))
     else call.resolve(payload.data)
+  } else if (type === 'pending-photos') {
+    hostPendingPhotoChats = new Set(Array.isArray(payload) ? payload : [])
+    window.refreshPhotoStatus?.()
+  } else if (type === 'photo-result' && live) {
+    if (payload?.chat_id && payload?.image && payload?.request_id) {
+      await window.receiveMiragePhoto(payload.chat_id, payload.image, payload.request_id, payload.prompt || '')
+      window.publishMirageInbox?.()
+      window.refreshPhotoStatus?.()
+    }
   } else if (type === 'navigate' && live) {
     await window.mirageNavigate(payload)
   }
@@ -323,7 +358,8 @@ window.addEventListener('message', event => {
   let task = Promise.resolve()
   port.onmessage = event => {
     // A navigation may wait indefinitely for a greeting selection.
-    if (event.data.type === 'answer') return receive(event.data)
+    if (event.data.type === 'answer' || event.data.type === 'pending-photos') return receive(event.data)
+    if (event.data.type === 'photo-result' && live) return void receive(event.data).catch(() => {})
     if (event.data.type === 'flush' && live) return flush(event.data.payload.id)
     task = task.then(() => receive(event.data)).catch(() => notify('error', '读取失败，请重新打开幻境空间。已有云端数据不会被清空。'))
   }
