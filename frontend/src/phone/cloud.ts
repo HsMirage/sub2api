@@ -686,7 +686,7 @@ export class PhoneCloud {
       if (message?.photoData && storedStamp) {
         this.preStoredPhotos.set(name, { stamp: storedStamp, hash: await recordID(message.photoData) })
       }
-      ok = !this.closed && this.blocked !== 'failed'
+      ok = !this.closed
       if (!this.closed && !this.blocked) {
         clearTimeout(this.timer)
         this.timer = setTimeout(() => void this.flush(), 140)
