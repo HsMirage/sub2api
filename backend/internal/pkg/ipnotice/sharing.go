@@ -38,6 +38,8 @@ var gatewayBusinessRootPaths = []string{
 	"/images/edits",
 	"/images/tasks",
 	"/videos",
+	"/audio",
+	"/media",
 	"/tts",
 	"/stt",
 	"/custom-voices",

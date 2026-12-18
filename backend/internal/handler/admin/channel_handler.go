@@ -143,8 +143,9 @@ type channelModelPricingRequest struct {
 	ImageOutputPrice             *float64                    `json:"image_output_price" binding:"omitempty,min=0"`
 	PerRequestPrice              *float64                    `json:"per_request_price" binding:"omitempty,min=0"`
 	Intervals                    []pricingIntervalRequest    `json:"intervals"`
-	TimePricing                  *channelTimePricingRequest  `json:"time_pricing"`
-	VideoPricing                 *channelVideoPricingRequest `json:"video_pricing"`
+	TimePricing                  *channelTimePricingRequest   `json:"time_pricing"`
+	VideoPricing                 *channelVideoPricingRequest  `json:"video_pricing"`
+	AudioPricing                 *service.ChannelAudioPricing `json:"audio_pricing"`
 }
 
 type channelTimePricingRequest struct {
@@ -247,6 +248,7 @@ type channelModelPricingResponse struct {
 	Intervals                    []pricingIntervalResponse    `json:"intervals"`
 	TimePricing                  *channelTimePricingResponse  `json:"time_pricing"`
 	VideoPricing                 *channelVideoPricingResponse `json:"video_pricing"`
+	AudioPricing                 *service.ChannelAudioPricing `json:"audio_pricing,omitempty"`
 }
 
 type channelTimePricingResponse struct {
@@ -390,6 +392,7 @@ func pricingToResponse(p *service.ChannelModelPricing) channelModelPricingRespon
 		Intervals:                    intervals,
 		TimePricing:                  timePricingToResponse(p.TimePricing),
 		VideoPricing:                 videoPricingToResponse(p.VideoPricing),
+		AudioPricing:                 p.AudioPricing.Clone(),
 	}
 }
 
@@ -527,6 +530,7 @@ func pricingRequestToService(reqs []channelModelPricingRequest, allowChannelMult
 			Intervals:                    intervals,
 			TimePricing:                  timePricingRequestToService(r.TimePricing),
 			VideoPricing:                 videoPricingRequestToService(r.VideoPricing),
+			AudioPricing:                 r.AudioPricing.Clone(),
 		})
 	}
 	return result

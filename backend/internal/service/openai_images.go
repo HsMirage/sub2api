@@ -86,6 +86,7 @@ type OpenAIImagesRequest struct {
 	Stream             bool
 	N                  int
 	Size               string
+	Resolution         string
 	ExplicitSize       bool
 	SizeTier           string
 	ResponseFormat     string
@@ -314,9 +315,24 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	if err := validateCompatibleImagesModelWithExtras(req.Model, req.extraModelPrefixes); err != nil {
 		return nil, err
 	}
-	req.SizeTier = normalizeOpenAIImageSizeTier(req.Size)
+	req.SizeTier = normalizeOpenAIImageSizeTier(req.EffectiveBillingSizeInput())
 	req.RequiredCapability = classifyOpenAIImagesCapability(req)
 	return req, nil
+}
+
+// EffectiveBillingSizeInput returns the authoritative client-side size hint for
+// billing tier resolution. Explicit resolution (e.g. "1K", "1.5K", "2K", "4K")
+// takes precedence over size (which may hold an aspect ratio like "16:9").
+func (r *OpenAIImagesRequest) EffectiveBillingSizeInput() string {
+	if r == nil {
+		return ""
+	}
+	if res := strings.TrimSpace(r.Resolution); res != "" {
+		if _, ok := ClassifyImageBillingTier(res); ok {
+			return res
+		}
+	}
+	return strings.TrimSpace(r.Size)
 }
 
 func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
@@ -341,11 +357,22 @@ func parseOpenAIImagesJSONRequest(body []byte, req *OpenAIImagesRequest) error {
 		if req.N <= 0 {
 			return fmt.Errorf("n must be greater than 0")
 		}
+	} else if countResult := gjson.GetBytes(body, "count"); countResult.Exists() && countResult.Type != gjson.Null {
+		if countResult.Type != gjson.Number {
+			return fmt.Errorf("invalid count field type")
+		}
+		req.N = int(countResult.Int())
+		if req.N <= 0 {
+			return fmt.Errorf("count must be greater than 0")
+		}
 	}
 
 	if sizeResult := gjson.GetBytes(body, "size"); sizeResult.Exists() {
 		req.Size = strings.TrimSpace(sizeResult.String())
 		req.ExplicitSize = req.Size != ""
+	}
+	if resResult := gjson.GetBytes(body, "resolution"); resResult.Exists() && resResult.Type == gjson.String {
+		req.Resolution = strings.TrimSpace(resResult.String())
 	}
 	req.ResponseFormat = strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "response_format").String()))
 	req.Quality = strings.TrimSpace(gjson.GetBytes(body, "quality").String())
@@ -730,6 +757,7 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 	}
 
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+	hasExplicitN := false
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -844,6 +872,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 		case "size":
 			req.Size = value
 			req.ExplicitSize = value != ""
+		case "resolution":
+			req.Resolution = value
 		case "response_format":
 			req.ResponseFormat = strings.ToLower(value)
 		case "stream":
@@ -858,6 +888,15 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 				return fmt.Errorf("n must be a positive integer")
 			}
 			req.N = n
+			hasExplicitN = true
+		case "count":
+			if !hasExplicitN {
+				n, err := strconv.Atoi(value)
+				if err != nil || n <= 0 {
+					return fmt.Errorf("count must be a positive integer")
+				}
+				req.N = n
+			}
 		case "quality":
 			req.Quality = value
 			req.HasNativeOptions = true
@@ -1308,7 +1347,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 					FirstTokenMs:     ttft,
 					ImageCount:       streamCount,
 					ImageSize:        parsed.SizeTier,
-					ImageInputSize:   parsed.Size,
+					ImageInputSize:   parsed.EffectiveBillingSizeInput(),
 					ImageOutputSizes: streamSizes,
 				}, err
 			}
@@ -1330,7 +1369,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			FirstTokenMs:     firstTokenMs,
 			ImageCount:       imageCount,
 			ImageSize:        parsed.SizeTier,
-			ImageInputSize:   parsed.Size,
+			ImageInputSize:   parsed.EffectiveBillingSizeInput(),
 			ImageOutputSizes: imageOutputSizes,
 		}, nil
 	} else {
@@ -1354,7 +1393,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 			FirstTokenMs:     firstTokenMs,
 			ImageCount:       imageCount,
 			ImageSize:        parsed.SizeTier,
-			ImageInputSize:   parsed.Size,
+			ImageInputSize:   parsed.EffectiveBillingSizeInput(),
 			ImageOutputSizes: nonStreamSizes,
 		}, nil
 	}

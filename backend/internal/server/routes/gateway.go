@@ -387,6 +387,24 @@ func RegisterGatewayRoutes(
 		gateway.GET("/realtime", realtimeHandler)
 		gateway.POST("/web_search", webSearchHandler)
 		gateway.POST("/x_search", xSearchHandler)
+
+		// Seed Audio APIs (OpenAI platform / composite resolved to openai):
+		// OpenAI-compatible synchronous /v1/audio/speech + async /v1/audio/tasks + /v1/media.
+		seedAudioHandler := func(next gin.HandlerFunc) gin.HandlerFunc {
+			return func(c *gin.Context) {
+				if getGroupPlatform(c) != service.PlatformOpenAI {
+					writeUnsupportedGatewayFeature(c, "Audio")
+					return
+				}
+				next(c)
+			}
+		}
+		gateway.POST("/audio/speech", seedAudioHandler(h.OpenAIGateway.SeedAudioSpeech))
+		gateway.POST("/audio/tasks", seedAudioHandler(h.OpenAIGateway.SeedAudioTaskCreate))
+		gateway.GET("/audio/tasks/:task_id", seedAudioHandler(h.OpenAIGateway.SeedAudioTaskGet))
+		gateway.POST("/audio/tasks/:task_id/cancel", seedAudioHandler(h.OpenAIGateway.SeedAudioTaskCancel))
+		gateway.POST("/media", seedAudioHandler(h.OpenAIGateway.SeedAudioMediaUpload))
+		gateway.POST("/media/import", seedAudioHandler(h.OpenAIGateway.SeedAudioMediaImport))
 	}
 
 	// Ark native task management keeps ordinary key authentication and routing.
@@ -508,6 +526,21 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodGet, "/realtime", bodyLimit, realtimeHandler)
 	rootRoute(http.MethodPost, "/web_search", bodyLimit, webSearchHandler)
 	rootRoute(http.MethodPost, "/x_search", bodyLimit, xSearchHandler)
+	seedAudioRootHandler := func(next gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			if getGroupPlatform(c) != service.PlatformOpenAI {
+				writeUnsupportedGatewayFeature(c, "Audio")
+				return
+			}
+			next(c)
+		}
+	}
+	rootRoute(http.MethodPost, "/audio/speech", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioSpeech))
+	rootRoute(http.MethodPost, "/audio/tasks", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioTaskCreate))
+	rootRoute(http.MethodGet, "/audio/tasks/:task_id", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioTaskGet))
+	rootRoute(http.MethodPost, "/audio/tasks/:task_id/cancel", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioTaskCancel))
+	rootRoute(http.MethodPost, "/media", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioMediaUpload))
+	rootRoute(http.MethodPost, "/media/import", bodyLimit, seedAudioRootHandler(h.OpenAIGateway.SeedAudioMediaImport))
 
 	// Antigravity 模型列表
 	r.GET("/antigravity/models", gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, requireGroupAnthropic, h.Gateway.AntigravityModels)

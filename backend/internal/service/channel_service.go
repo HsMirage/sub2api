@@ -1228,6 +1228,15 @@ func validatePricingCurrencyAndVideo(pricing []ChannelModelPricing) error {
 				return err
 			}
 		}
+		if pricing[i].AudioPricing != nil {
+			if pricing[i].AudioPricing.IsEmpty() {
+				pricing[i].AudioPricing = nil
+				continue
+			}
+			if err := ValidateChannelAudioPricing(pricing[i].AudioPricing); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

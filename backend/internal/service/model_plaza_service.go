@@ -803,6 +803,7 @@ func plazaPricingFromResolvedNonToken(resolved *ResolvedPricing) *ChannelModelPr
 		out.PerRequestPrice = clonePricingFloat64(resolved.channelPricing.PerRequestPrice)
 		out.MaxReasoningEffortMultiplier = clonePricingFloat64(resolved.channelPricing.MaxReasoningEffortMultiplier)
 		out.VideoPricing = resolved.channelPricing.VideoPricing.Clone()
+		out.AudioPricing = resolved.channelPricing.AudioPricing.Clone()
 	} else if resolved.DefaultPerRequestPrice > 0 {
 		v := resolved.DefaultPerRequestPrice
 		out.PerRequestPrice = &v
@@ -828,6 +829,7 @@ func plazaPricingFromNonTokenCard(card *ChannelModelPricing) *ChannelModelPricin
 		PerRequestPrice:              clonePricingFloat64(card.PerRequestPrice),
 		MaxReasoningEffortMultiplier: clonePricingFloat64(card.MaxReasoningEffortMultiplier),
 		VideoPricing:                 card.VideoPricing.Clone(),
+		AudioPricing:                 card.AudioPricing.Clone(),
 	}
 	if len(card.Intervals) > 0 {
 		out.Intervals = make([]PricingInterval, 0, len(card.Intervals))

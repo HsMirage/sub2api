@@ -116,6 +116,7 @@ type ChannelModelPricing struct {
 	Intervals                    []PricingInterval    `json:"intervals"`
 	TimePricing                  *ChannelTimePricing  `json:"time_pricing,omitempty"`
 	VideoPricing                 *ChannelVideoPricing `json:"video_pricing,omitempty"`
+	AudioPricing                 *ChannelAudioPricing `json:"audio_pricing,omitempty"`
 	CreatedAt                    time.Time            `json:"created_at,omitempty"`
 	UpdatedAt                    time.Time            `json:"updated_at,omitempty"`
 }
@@ -262,6 +263,7 @@ func (p ChannelModelPricing) Clone() ChannelModelPricing {
 	cp.ImageOutputPrice = clonePricingFloat64(p.ImageOutputPrice)
 	cp.PerRequestPrice = clonePricingFloat64(p.PerRequestPrice)
 	cp.VideoPricing = p.VideoPricing.Clone()
+	cp.AudioPricing = p.AudioPricing.Clone()
 	return cp
 }
 

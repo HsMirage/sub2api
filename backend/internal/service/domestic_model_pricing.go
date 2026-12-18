@@ -342,6 +342,12 @@ func ConvertChannelPricingToBalanceUnits(entry *ChannelModelPricing, channelRate
 			cp.VideoPricing.ReferenceVideoSecondPrices[res] = ConvertCNYAmountToBalance(price, rate)
 		}
 	}
+	if cp.AudioPricing != nil {
+		cp.AudioPricing.StepPrice = convertOptionalCNYPrice(cp.AudioPricing.StepPrice, rate)
+		cp.AudioPricing.DubbingPricePerMinute = convertOptionalCNYPrice(cp.AudioPricing.DubbingPricePerMinute, rate)
+		cp.AudioPricing.TranslationPricePerMinute = convertOptionalCNYPrice(cp.AudioPricing.TranslationPricePerMinute, rate)
+		cp.AudioPricing.SeparationPricePerMinute = convertOptionalCNYPrice(cp.AudioPricing.SeparationPricePerMinute, rate)
+	}
 	return &cp
 }
 
