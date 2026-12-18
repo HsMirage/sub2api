@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	ImageBillingSize1K = "1K"
-	ImageBillingSize2K = "2K"
-	ImageBillingSize4K = "4K"
+	ImageBillingSize1K  = "1K"
+	ImageBillingSize15K = "1.5K"
+	ImageBillingSize2K  = "2K"
+	ImageBillingSize4K  = "4K"
 
 	ImageSizeSourceOutput  = "output"
 	ImageSizeSourceInput   = "input"
@@ -33,6 +34,8 @@ func ClassifyImageBillingTier(size string) (string, bool) {
 		return "", false
 	case "1k":
 		return ImageBillingSize1K, true
+	case "1.5k":
+		return ImageBillingSize15K, true
 	case "2k":
 		return ImageBillingSize2K, true
 	case "4k":
@@ -72,6 +75,7 @@ func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillin
 	inputSize = strings.TrimSpace(inputSize)
 	outputSizes = compactTrimmedStrings(outputSizes)
 
+	inputTier, inputTierOK := ClassifyImageBillingTier(inputSize)
 	breakdown := map[string]int{}
 	outputSize := firstDisplayImageOutputSize(outputSizes)
 	outputTier := ""
@@ -79,6 +83,20 @@ func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillin
 		tier, ok := ClassifyImageBillingTier(output)
 		if !ok {
 			continue
+		}
+		// When the caller explicitly requested 1.5K and upstream returned a
+		// pixel dimension in the 1.5K band (1025..1600px max edge), preserve
+		// 1.5K instead of silently bumping it into 2K.
+		if inputTier == ImageBillingSize15K && tier == ImageBillingSize2K {
+			if w, h, dimOK := parseImageBillingDimensions(output); dimOK {
+				maxEdge := w
+				if h > maxEdge {
+					maxEdge = h
+				}
+				if maxEdge > 1024 && maxEdge <= 1600 {
+					tier = ImageBillingSize15K
+				}
+			}
 		}
 		breakdown[tier]++
 		if imageTierRank(tier) > imageTierRank(outputTier) {
@@ -95,9 +113,9 @@ func ResolveImageBillingSize(inputSize string, outputSizes []string) ImageBillin
 		}
 	}
 
-	if tier, ok := ClassifyImageBillingTier(inputSize); ok {
+	if inputTierOK {
 		return ImageBillingSizeResolution{
-			BillingSize: tier,
+			BillingSize: inputTier,
 			InputSize:   inputSize,
 			OutputSize:  outputSize,
 			Source:      ImageSizeSourceInput,
@@ -219,10 +237,12 @@ func imageTierRank(tier string) int {
 	switch strings.ToUpper(strings.TrimSpace(tier)) {
 	case ImageBillingSize1K:
 		return 1
-	case ImageBillingSize2K:
+	case ImageBillingSize15K:
 		return 2
-	case ImageBillingSize4K:
+	case ImageBillingSize2K:
 		return 3
+	case ImageBillingSize4K:
+		return 4
 	default:
 		return 0
 	}
@@ -233,7 +253,7 @@ func normalizeImageSizeBreakdown(in map[string]int) map[string]int {
 		return nil
 	}
 	out := make(map[string]int, len(in))
-	for _, tier := range []string{ImageBillingSize1K, ImageBillingSize2K, ImageBillingSize4K} {
+	for _, tier := range []string{ImageBillingSize1K, ImageBillingSize15K, ImageBillingSize2K, ImageBillingSize4K} {
 		if count := in[tier]; count > 0 {
 			out[tier] = count
 		}

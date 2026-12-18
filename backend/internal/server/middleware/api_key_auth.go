@@ -250,7 +250,7 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 		// Async image task polling only reads data that already belongs to the
 		// authenticated key and must remain available after the completed
 		// generation consumes the key's remaining balance.
-		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path)
+		skipBilling := isModelDiscoveryRequest(c.Request.Method, c.Request.URL.Path) || c.Request.URL.Path == "/v1/usage" || keySelfServiceRequest || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) || isAsyncAudioTaskControl(c.Request.Method, c.Request.URL.Path)
 
 		// ── 4. SimpleMode → early return ─────────────────────────────
 
@@ -561,6 +561,19 @@ func isAsyncImageTaskRead(method, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, "/v1/images/tasks/") || strings.HasPrefix(path, "/images/tasks/")
+}
+
+// isAsyncAudioTaskControl exempts status polling and cancellation of an already
+// submitted Seed Audio task from new-charge balance gates (ownership is still
+// enforced in the handler).
+func isAsyncAudioTaskControl(method, path string) bool {
+	if method == http.MethodGet {
+		return strings.HasPrefix(path, "/v1/audio/tasks/") || strings.HasPrefix(path, "/audio/tasks/")
+	}
+	if method == http.MethodPost {
+		return (strings.HasPrefix(path, "/v1/audio/tasks/") || strings.HasPrefix(path, "/audio/tasks/")) && strings.HasSuffix(path, "/cancel")
+	}
+	return false
 }
 
 // GetAPIKeyFromContext 从上下文中获取API key

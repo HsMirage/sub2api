@@ -16,7 +16,7 @@ import (
 
 func (r *channelRepository) ListModelPricing(ctx context.Context, channelID int64) ([]service.ChannelModelPricing, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, created_at, updated_at
+		`SELECT id, channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing, created_at, updated_at
 		 FROM channel_model_pricing WHERE channel_id = $1 ORDER BY id`, channelID,
 	)
 	if err != nil {
@@ -71,6 +71,10 @@ func (r *channelRepository) UpdateModelPricing(ctx context.Context, pricing *ser
 	if err != nil {
 		return err
 	}
+	audioPricingJSON, err := marshalChannelAudioPricing(pricing.AudioPricing)
+	if err != nil {
+		return err
+	}
 	currency := strings.ToUpper(strings.TrimSpace(pricing.PricingCurrency))
 	if currency == "" {
 		currency = service.PricingCurrencyUSD
@@ -81,11 +85,11 @@ func (r *channelRepository) UpdateModelPricing(ctx context.Context, pricing *ser
 	}
 	result, err := r.db.ExecContext(ctx,
 		`UPDATE channel_model_pricing
-		 SET models = $1, billing_mode = $2, input_price = $3, output_price = $4, cache_write_price = $5, cache_write_1h_price = $6, cache_write_12h_price = $7, cache_read_price = $8, fast_multiplier = $9, flex_multiplier = $10, ultrafast_multiplier = $11, max_reasoning_effort_multiplier = $12, image_input_price = $13, image_output_price = $14, per_request_price = $15, time_pricing = $16, platform = $17, pricing_currency = $18, cny_exchange_rate = $19, video_pricing = $20, updated_at = NOW()
-		 WHERE id = $21`,
+		 SET models = $1, billing_mode = $2, input_price = $3, output_price = $4, cache_write_price = $5, cache_write_1h_price = $6, cache_write_12h_price = $7, cache_read_price = $8, fast_multiplier = $9, flex_multiplier = $10, ultrafast_multiplier = $11, max_reasoning_effort_multiplier = $12, image_input_price = $13, image_output_price = $14, per_request_price = $15, time_pricing = $16, platform = $17, pricing_currency = $18, cny_exchange_rate = $19, video_pricing = $20, audio_pricing = $21, updated_at = NOW()
+		 WHERE id = $22`,
 		modelsJSON, billingMode, pricing.InputPrice, pricing.OutputPrice, pricing.CacheWritePrice, pricing.CacheWrite1hPrice, pricing.CacheWrite12hPrice, pricing.CacheReadPrice,
 		pricing.FastMultiplier, pricing.FlexMultiplier, pricing.UltrafastMultiplier, pricing.MaxReasoningEffortMultiplier, pricing.ImageInputPrice, pricing.ImageOutputPrice, pricing.PerRequestPrice,
-		timePricingJSON, pricing.Platform, currency, pricing.CNYExchangeRate, videoPricingJSON, pricing.ID,
+		timePricingJSON, pricing.Platform, currency, pricing.CNYExchangeRate, videoPricingJSON, audioPricingJSON, pricing.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("update model pricing: %w", err)
@@ -116,7 +120,7 @@ func (r *channelRepository) ReplaceModelPricing(ctx context.Context, channelID i
 // batchLoadModelPricing 批量加载多个渠道的模型定价（含区间）
 func (r *channelRepository) batchLoadModelPricing(ctx context.Context, channelIDs []int64) (map[int64][]service.ChannelModelPricing, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, created_at, updated_at
+		`SELECT id, channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing, created_at, updated_at
 		 FROM channel_model_pricing WHERE channel_id = ANY($1) ORDER BY channel_id, id`,
 		pq.Array(channelIDs),
 	)
@@ -198,13 +202,14 @@ func scanModelPricingRows(rows *sql.Rows) ([]service.ChannelModelPricing, []int6
 		var modelsJSON []byte
 		var timePricingJSON []byte
 		var videoPricingJSON []byte
+		var audioPricingJSON []byte
 		var pricingCurrency sql.NullString
 		if err := rows.Scan(
 			&p.ID, &p.ChannelID, &p.Platform, &modelsJSON, &p.BillingMode,
 			&p.InputPrice, &p.OutputPrice, &p.CacheWritePrice, &p.CacheWrite1hPrice, &p.CacheWrite12hPrice, &p.CacheReadPrice,
 			&p.FastMultiplier, &p.FlexMultiplier, &p.UltrafastMultiplier, &p.MaxReasoningEffortMultiplier,
 			&p.ImageInputPrice, &p.ImageOutputPrice, &p.PerRequestPrice, &timePricingJSON,
-			&pricingCurrency, &p.CNYExchangeRate, &videoPricingJSON,
+			&pricingCurrency, &p.CNYExchangeRate, &videoPricingJSON, &audioPricingJSON,
 			&p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan model pricing: %w", err)
@@ -227,6 +232,11 @@ func scanModelPricingRows(rows *sql.Rows) ([]service.ChannelModelPricing, []int6
 			return nil, nil, err
 		}
 		p.VideoPricing = videoPricing
+		audioPricing, err := unmarshalChannelAudioPricing(audioPricingJSON)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.AudioPricing = audioPricing
 		pricingIDs = append(pricingIDs, p.ID)
 		result = append(result, p)
 	}
@@ -277,6 +287,10 @@ func createModelPricingExec(ctx context.Context, exec dbExec, pricing *service.C
 	if err != nil {
 		return err
 	}
+	audioPricingJSON, err := marshalChannelAudioPricing(pricing.AudioPricing)
+	if err != nil {
+		return err
+	}
 	currency := strings.ToUpper(strings.TrimSpace(pricing.PricingCurrency))
 	if currency == "" {
 		currency = service.PricingCurrencyUSD
@@ -290,12 +304,12 @@ func createModelPricingExec(ctx context.Context, exec dbExec, pricing *service.C
 		platform = "anthropic"
 	}
 	err = exec.QueryRowContext(ctx,
-		`INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) RETURNING id, created_at, updated_at`,
+		`INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id, created_at, updated_at`,
 		pricing.ChannelID, platform, modelsJSON, billingMode,
 		pricing.InputPrice, pricing.OutputPrice, pricing.CacheWritePrice, pricing.CacheWrite1hPrice, pricing.CacheWrite12hPrice, pricing.CacheReadPrice,
 		pricing.FastMultiplier, pricing.FlexMultiplier, pricing.UltrafastMultiplier, pricing.MaxReasoningEffortMultiplier, pricing.ImageInputPrice, pricing.ImageOutputPrice,
-		pricing.PerRequestPrice, timePricingJSON, currency, pricing.CNYExchangeRate, videoPricingJSON,
+		pricing.PerRequestPrice, timePricingJSON, currency, pricing.CNYExchangeRate, videoPricingJSON, audioPricingJSON,
 	).Scan(&pricing.ID, &pricing.CreatedAt, &pricing.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("insert model pricing: %w", err)
@@ -351,6 +365,31 @@ func unmarshalChannelVideoPricing(data []byte) (*service.ChannelVideoPricing, er
 	var config service.ChannelVideoPricing
 	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, fmt.Errorf("unmarshal video pricing: %w", err)
+	}
+	if config.IsEmpty() {
+		return nil, nil
+	}
+	return &config, nil
+}
+
+func marshalChannelAudioPricing(config *service.ChannelAudioPricing) (any, error) {
+	if config == nil || config.IsEmpty() {
+		return nil, nil
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return nil, fmt.Errorf("marshal audio pricing: %w", err)
+	}
+	return string(data), nil
+}
+
+func unmarshalChannelAudioPricing(data []byte) (*service.ChannelAudioPricing, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var config service.ChannelAudioPricing
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, fmt.Errorf("unmarshal audio pricing: %w", err)
 	}
 	if config.IsEmpty() {
 		return nil, nil

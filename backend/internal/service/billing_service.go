@@ -2829,6 +2829,10 @@ func (s *BillingService) getImageUnitPrice(model string, imageSize string, group
 			if groupConfig.Price1K != nil {
 				return *groupConfig.Price1K
 			}
+		case "1.5K":
+			if groupConfig.Price2K != nil {
+				return *groupConfig.Price2K
+			}
 		case "2K":
 			if groupConfig.Price2K != nil {
 				return *groupConfig.Price2K

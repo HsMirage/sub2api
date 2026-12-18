@@ -1228,6 +1228,15 @@ func validatePricingCurrencyAndVideo(pricing []ChannelModelPricing) error {
 				return err
 			}
 		}
+		if pricing[i].AudioPricing != nil {
+			if pricing[i].AudioPricing.IsEmpty() {
+				pricing[i].AudioPricing = nil
+				continue
+			}
+			if err := ValidateChannelAudioPricing(pricing[i].AudioPricing); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -1268,6 +1277,10 @@ func validateAccountStatsPricingRules(rules []AccountStatsPricingRule) error {
 			if pricing.BillingMode == BillingModeVideo || (pricing.VideoPricing != nil && !pricing.VideoPricing.IsEmpty()) {
 				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
 					infraerrors.BadRequest("ACCOUNT_STATS_VIDEO_PRICING_UNSUPPORTED", "account stats pricing does not support video pricing"))
+			}
+			if pricing.AudioPricing != nil && !pricing.AudioPricing.IsEmpty() {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_AUDIO_PRICING_UNSUPPORTED", "account stats pricing does not support audio pricing"))
 			}
 		}
 		if err := validatePricingEntries(rules[i].Pricing); err != nil {

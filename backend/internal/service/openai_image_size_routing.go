@@ -59,9 +59,19 @@ func (a *Account) OpenAIImageSizeTiers() []string {
 }
 
 // SupportsOpenAIImageSizeTier 报告账号是否允许承接该尺寸档位。
+// 1.5K 落在 1K–2K 之间：当账号显式声明 1.5K 或允许 2K 时放行。
 func (a *Account) SupportsOpenAIImageSizeTier(tier string) bool {
 	tiers := a.OpenAIImageSizeTiers()
-	return tiers == nil || slices.Contains(tiers, tier)
+	if tiers == nil {
+		return true
+	}
+	if slices.Contains(tiers, tier) {
+		return true
+	}
+	if tier == ImageBillingSize15K && slices.Contains(tiers, ImageBillingSize2K) {
+		return true
+	}
+	return false
 }
 
 // OpenAIImageTestSize 返回测试连接应发送的尺寸：不限档位时为空（沿用上游默认），

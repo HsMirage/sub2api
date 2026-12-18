@@ -766,7 +766,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	result.RequestID = "grok-video-pending:" + uuid.NewString()
 	result.ResponseID = result.RequestID
 	billingModel := firstNonEmptyString(pending.BillingModel, pending.Model, result.BillingModel, result.Model)
-	isLegacyMiniMaxH3 := pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost != nil
+	isLegacyMiniMaxH3 := (pending.Provider == VideoProviderMiniMaxH3 || pending.Provider == VideoProviderSeedAudio) && pending.MiniMaxH3BaseCost != nil
 	if pending.Provider == VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil && !s.HasGroupVideoPricingCardForMiniMaxH3(ctx, billingModel, input.APIKey) {
 		return nil, errors.New("MiniMax-H3 video price is not configured")
 	}
@@ -820,7 +820,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		explicitFreeMiniMax := isLegacyMiniMaxH3 &&
 			unit.Usage.TotalCost == 0 &&
 			pending.MiniMaxH3BaseCost != nil && *pending.MiniMaxH3BaseCost == 0 &&
-			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds)
+			(pending.Provider == VideoProviderSeedAudio ||
+				hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds))
 		if unit.Usage.TotalCost <= 0 && !explicitFreeMiniMax {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}
@@ -1146,7 +1147,7 @@ func (s *OpenAIGatewayService) SettleGrokVideoBillingJob(ctx context.Context, jo
 			return err
 		}
 		seconds := result.VideoDurationSeconds
-		if snapshot.Pending.Provider == VideoProviderMiniMaxH3 && snapshot.Pending.MiniMaxH3BaseCost != nil {
+		if (snapshot.Pending.Provider == VideoProviderMiniMaxH3 || snapshot.Pending.Provider == VideoProviderSeedAudio) && snapshot.Pending.MiniMaxH3BaseCost != nil {
 			seconds = snapshot.Pending.VideoDurationSeconds
 		}
 		if seconds <= 0 {
@@ -1544,6 +1545,9 @@ func (s *OpenAIGatewayService) pollGrokVideoBillingJob(ctx context.Context, job 
 	account, err := s.GetVideoProviderBoundAccount(ctx, job.AccountID, pending.Provider)
 	if err != nil {
 		return err
+	}
+	if pending.Provider == VideoProviderSeedAudio {
+		return s.pollSeedAudioBillingJob(ctx, account, job, pending)
 	}
 	writer := &mediaStatusWriter{headers: make(http.Header)}
 	c, _ := gin.CreateTestContext(writer)

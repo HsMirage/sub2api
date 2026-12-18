@@ -1338,9 +1338,15 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	if resolved != nil && resolved.Source == PricingSourceGroup &&
 		(resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage) {
 		gid := apiKey.Group.ID
+		billedCount := result.ImageCount
+		// BillingModePerRequest bills once per generation call even when a model
+		// (such as Midjourney V7) returns a fixed grid of multiple candidate images.
+		if resolved.Mode == BillingModePerRequest && billedCount > 0 {
+			billedCount = 1
+		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
-			RequestCount: result.ImageCount, SizeTier: sizeTier,
+			RequestCount: billedCount, SizeTier: sizeTier,
 			RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 		})
 		if err == nil {
@@ -1361,12 +1367,16 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	if resolved != nil && resolved.Source == PricingSourceChannel &&
 		(resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage) {
 		gid := apiKey.Group.ID
+		billedCount := result.ImageCount
+		if resolved.Mode == BillingModePerRequest && billedCount > 0 {
+			billedCount = 1
+		}
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
 			Ctx:            ctx,
 			Model:          billingModel,
 			GroupID:        &gid,
 			Group:          apiKey.Group,
-			RequestCount:   result.ImageCount,
+			RequestCount:   billedCount,
 			SizeTier:       sizeTier,
 			RateMultiplier: multiplier,
 			Resolver:       s.resolver,
@@ -1379,6 +1389,16 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	}
 
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
+}
+
+// IsPerRequestImageModel reports whether the resolved pricing card for billingModel
+// uses BillingModePerRequest (fixed charge per generation call rather than per output image).
+func (s *OpenAIGatewayService) IsPerRequestImageModel(ctx context.Context, billingModel string, apiKey *APIKey) bool {
+	if s == nil || apiKey == nil {
+		return false
+	}
+	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	return resolved != nil && resolved.Mode == BillingModePerRequest
 }
 
 // ResolveVideoPricingCard returns the structured ChannelVideoPricing on a resolved BillingModeVideo
@@ -1423,7 +1443,11 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	multiplier float64,
 ) *CostBreakdown {
 	if result.MiniMaxH3BaseCost != nil {
-		return &CostBreakdown{TotalCost: *result.MiniMaxH3BaseCost, ActualCost: *result.MiniMaxH3BaseCost * multiplier, BillingMode: string(BillingModeVideo)}
+		mode := string(BillingModeVideo)
+		if result.VideoProvider == VideoProviderSeedAudio {
+			mode = string(BillingModePerRequest)
+		}
+		return &CostBreakdown{TotalCost: *result.MiniMaxH3BaseCost, ActualCost: *result.MiniMaxH3BaseCost * multiplier, BillingMode: mode}
 	}
 	videoCount := result.VideoCount
 	if videoCount <= 0 {

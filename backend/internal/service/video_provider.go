@@ -15,6 +15,7 @@ import (
 const (
 	VideoProviderSeedance  = "seedance"
 	VideoProviderMiniMaxH3 = "minimax-h3"
+	VideoProviderSeedAudio = "seed-audio"
 )
 
 func (e GrokMediaEndpoint) VideoProvider() string {
@@ -29,7 +30,7 @@ func (e GrokMediaEndpoint) VideoProvider() string {
 
 func VideoProviderPlatform(provider string) string {
 	switch provider {
-	case VideoProviderSeedance:
+	case VideoProviderSeedance, VideoProviderSeedAudio:
 		return PlatformOpenAI
 	case VideoProviderMiniMaxH3:
 		return PlatformMiniMax
@@ -47,6 +48,8 @@ func videoProviderAccountMatches(account *Account, provider string) bool {
 		return account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilitySeedance)
 	case VideoProviderMiniMaxH3:
 		return account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3)
+	case VideoProviderSeedAudio:
+		return account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey
 	default:
 		return account.Platform == PlatformGrok
 	}
