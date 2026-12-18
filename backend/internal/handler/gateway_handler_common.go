@@ -156,6 +156,7 @@ func submitMandatoryUsageRecordTaskCommon(
 type openAIIngressOptions struct {
 	component        string
 	lenientJSON      bool
+	allowEmptyBody   bool
 	checkDeepSeekMax bool
 	setInitialOpsCtx bool
 	writeErr         func(c *gin.Context, status int, errType, message string)
@@ -190,9 +191,12 @@ func (h *OpenAIGatewayHandler) prepareOpenAIIngress(
 		}
 	}
 
-	body, ok := readGatewayRequestBody(c, ingress.reqLog, opts.lenientJSON, h.cfg, writeErr)
-	if !ok {
-		return nil, nil, false
+	var body []byte
+	if !opts.allowEmptyBody {
+		body, ok = readGatewayRequestBody(c, ingress.reqLog, opts.lenientJSON, h.cfg, writeErr)
+		if !ok {
+			return nil, nil, false
+		}
 	}
 	if opts.setInitialOpsCtx {
 		setOpsRequestContext(c, "", false)

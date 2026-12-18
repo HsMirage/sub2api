@@ -820,7 +820,8 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 		explicitFreeMiniMax := isLegacyMiniMaxH3 &&
 			unit.Usage.TotalCost == 0 &&
 			pending.MiniMaxH3BaseCost != nil && *pending.MiniMaxH3BaseCost == 0 &&
-			hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds)
+			(pending.Provider == VideoProviderSeedAudio ||
+				hasExplicitFreeMiniMaxH3Price(input.APIKey, pending.VideoDurationSeconds))
 		if unit.Usage.TotalCost <= 0 && !explicitFreeMiniMax {
 			return nil, errors.New("asynchronous video price must be greater than zero")
 		}

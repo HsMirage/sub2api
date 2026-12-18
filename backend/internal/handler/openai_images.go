@@ -131,8 +131,14 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	}
 	deferImgPricingGuard := imgPricingGuard.DeferToPostSelection
 
+	billingModelForPreauth := service.BalancePreauthorizationBillingModel(routingModel, channelMapping)
+	preauthImageCount := parsed.N
+	if h.gatewayService.IsPerRequestImageModel(c.Request.Context(), billingModelForPreauth, apiKey) {
+		preauthImageCount = 1
+	}
+
 	// 余额模式在途预留（与计费同口径估算；计费任务扣减余额缓存后才释放）。
-	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: parsed.N})
+	inflightDone, inflightErr := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, service.InflightEstimateRequest{Model: routingModel, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: preauthImageCount})
 	if inflightErr != nil {
 		writeBillingErrorResponse(c, inflightErr, func(c *gin.Context, status int, code, message string) {
 			h.handleStreamingAwareError(c, status, code, message, streamStarted)
@@ -143,7 +149,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, body)
 
-	// 预扣：图片按“张数 × 尺寸档单价”计费，在选号（上游产生费用）之前按请求参数
+	// 预扣：图片按“张数 × 尺寸档单价”（或 per_request 按次）计费，在选号（上游产生费用）之前按请求参数
 	// 精确预留余额；结算走 RecordUsage → applyUsageBilling 的 guard.Finalize 退实际
 	// 差额，兜底 defer 退款在 worker 交接后自动失效。pricingAt 与 Images 结算口径
 	// 一致地使用调用时刻。
@@ -151,10 +157,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	balanceGuard, err := preauthorizePerRequestGatewayRequest(
 		c.Request.Context(), h.balancePreauthorizer, h.gatewayService,
 		apiKey, subscription, body,
-		service.BalancePreauthorizationBillingModel(routingModel, channelMapping),
+		billingModelForPreauth,
 		pricingAt,
 		service.PerRequestPreauthorizationEstimate{
-			RequestCount: parsed.N,
+			RequestCount: preauthImageCount,
 			SizeTier:     parsed.SizeTier,
 		},
 	)
@@ -194,10 +200,14 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 		imgRouteGroupChanged := false
 		if err == nil && routedKey != nil {
 			imgRouteGroupChanged = keyRouteGroupChanged(apiKey, routedKey)
+			routedImageCount := parsed.N
+			if h.gatewayService.IsPerRequestImageModel(c.Request.Context(), routingModel, routedKey) {
+				routedImageCount = 1
+			}
 			if bindErr := h.bindSelectedKeyRoute(c, keyRouteBinding{
 				Previous: apiKey, Selected: routedKey, Subscription: &subscription,
 				Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: routingModel, PricingAt: pricingAt,
-				PerRequest: &service.PerRequestPreauthorizationEstimate{RequestCount: parsed.N, SizeTier: parsed.SizeTier},
+				PerRequest: &service.PerRequestPreauthorizationEstimate{RequestCount: routedImageCount, SizeTier: parsed.SizeTier},
 			}); bindErr != nil {
 				releaseRejectedKeyRouteSelection(selection)
 				h.handlePreauthorizationError(c, bindErr, streamStarted)

@@ -1391,6 +1391,16 @@ func (s *OpenAIGatewayService) calculateOpenAIImageCost(
 	return s.billingService.CalculateImageCost(billingModel, sizeTier, result.ImageCount, groupConfig, multiplier)
 }
 
+// IsPerRequestImageModel reports whether the resolved pricing card for billingModel
+// uses BillingModePerRequest (fixed charge per generation call rather than per output image).
+func (s *OpenAIGatewayService) IsPerRequestImageModel(ctx context.Context, billingModel string, apiKey *APIKey) bool {
+	if s == nil || apiKey == nil {
+		return false
+	}
+	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+	return resolved != nil && resolved.Mode == BillingModePerRequest
+}
+
 // ResolveVideoPricingCard returns the structured ChannelVideoPricing on a resolved BillingModeVideo
 // card (group or channel), or nil if no structured video pricing is configured.
 func (s *OpenAIGatewayService) ResolveVideoPricingCard(ctx context.Context, billingModel string, apiKey *APIKey) *ChannelVideoPricing {

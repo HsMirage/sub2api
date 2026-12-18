@@ -1278,6 +1278,10 @@ func validateAccountStatsPricingRules(rules []AccountStatsPricingRule) error {
 				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
 					infraerrors.BadRequest("ACCOUNT_STATS_VIDEO_PRICING_UNSUPPORTED", "account stats pricing does not support video pricing"))
 			}
+			if pricing.AudioPricing != nil && !pricing.AudioPricing.IsEmpty() {
+				return fmt.Errorf("account stats pricing rule #%d: %w", i+1,
+					infraerrors.BadRequest("ACCOUNT_STATS_AUDIO_PRICING_UNSUPPORTED", "account stats pricing does not support audio pricing"))
+			}
 		}
 		if err := validatePricingEntries(rules[i].Pricing); err != nil {
 			return fmt.Errorf("account stats pricing rule #%d: %w", i+1, err)

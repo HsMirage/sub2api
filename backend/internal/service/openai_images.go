@@ -758,6 +758,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
 	hasExplicitN := false
+	hasCount := false
+	rawCount := ""
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -890,13 +892,8 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 			req.N = n
 			hasExplicitN = true
 		case "count":
-			if !hasExplicitN {
-				n, err := strconv.Atoi(value)
-				if err != nil || n <= 0 {
-					return fmt.Errorf("count must be a positive integer")
-				}
-				req.N = n
-			}
+			hasCount = true
+			rawCount = value
 		case "quality":
 			req.Quality = value
 			req.HasNativeOptions = true
@@ -951,6 +948,14 @@ func parseOpenAIImagesMultipartRequest(body []byte, contentType string, req *Ope
 				req.HasNativeOptions = true
 			}
 		}
+	}
+
+	if !hasExplicitN && hasCount {
+		n, err := strconv.Atoi(rawCount)
+		if err != nil || n <= 0 {
+			return fmt.Errorf("count must be a positive integer")
+		}
+		req.N = n
 	}
 
 	if len(req.Uploads) == 0 && len(req.InputImageURLs) == 0 && req.IsEdits() {
@@ -1230,6 +1235,13 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	forwardBody, err := normalizeOpenAIImagesAnimationFields(forwardBody, forwardContentType)
 	if err != nil {
 		return nil, err
+	}
+	// Normalize non-standard "count" alias to standard OpenAI "n" when forwarding JSON without explicit "n".
+	if !parsed.Multipart && gjson.ValidBytes(forwardBody) &&
+		!gjson.GetBytes(forwardBody, "n").Exists() && gjson.GetBytes(forwardBody, "count").Exists() {
+		if updated, setErr := sjson.SetBytes(forwardBody, "n", parsed.N); setErr == nil {
+			forwardBody = updated
+		}
 	}
 	upstreamEndpoint := parsed.Endpoint
 	officialOpenAI := isOfficialOpenAIImagesBaseURL(account.GetOpenAIBaseURL())

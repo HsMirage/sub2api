@@ -62,8 +62,12 @@ func (h *OpenAIGatewayHandler) SeedAudioMediaUpload(c *gin.Context) {
 		h.errorResponse(c, http.StatusServiceUnavailable, "no_available_accounts", "No available upstream account for media upload")
 		return
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+	accountReleaseFunc, slotAcquired := h.acquireSeedAudioAccountSlot(c, apiKey.GroupID, sessionHash, selection, ingress.reqLog)
+	if !slotAcquired {
+		return
+	}
+	if accountReleaseFunc != nil {
+		defer accountReleaseFunc()
 	}
 	status, respBody, _, err := h.gatewayService.SeedAudioUploadMedia(requestCtx, selection.Account, subject.UserID, apiKey.ID, body, contentType)
 	if err != nil {
@@ -74,6 +78,7 @@ func (h *OpenAIGatewayHandler) SeedAudioMediaUpload(c *gin.Context) {
 		service.WriteSeedAudioUpstreamError(c, status, respBody)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(status, "application/json", respBody)
 }
 
@@ -126,8 +131,12 @@ func (h *OpenAIGatewayHandler) SeedAudioMediaImport(c *gin.Context) {
 		h.errorResponse(c, http.StatusServiceUnavailable, "no_available_accounts", "No available upstream account for media import")
 		return
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+	accountReleaseFunc, slotAcquired := h.acquireSeedAudioAccountSlot(c, apiKey.GroupID, sessionHash, selection, ingress.reqLog)
+	if !slotAcquired {
+		return
+	}
+	if accountReleaseFunc != nil {
+		defer accountReleaseFunc()
 	}
 	if mediaType == "audio" {
 		rec, regErr := h.gatewayService.SeedAudioRegisterMediaURL(requestCtx, selection.Account, subject.UserID, apiKey.ID, rawURL, "audio")
@@ -135,6 +144,7 @@ func (h *OpenAIGatewayHandler) SeedAudioMediaImport(c *gin.Context) {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", regErr.Error())
 			return
 		}
+		c.Header("Cache-Control", "no-store")
 		c.JSON(http.StatusOK, gin.H{
 			"id":         rec.MediaID,
 			"type":       rec.Type,
@@ -152,6 +162,7 @@ func (h *OpenAIGatewayHandler) SeedAudioMediaImport(c *gin.Context) {
 		service.WriteSeedAudioUpstreamError(c, status, respBody)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(status, "application/json", respBody)
 }
 
@@ -329,17 +340,13 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCreate(c *gin.Context) {
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, []byte(fmt.Sprintf("seed-audio-media:%d:%d", subject.UserID, apiKey.ID)))
 	requestCtx := service.WithOpenAIProfitControlSuppressed(c.Request.Context())
-	selection, _, err := h.gatewayService.SelectAccountWithSchedulerForImages(
-		requestCtx, apiKey.GroupID, sessionHash, routingModel, nil, service.OpenAIImagesCapabilityAPIKey,
-	)
-	if err != nil || selection == nil || selection.Account == nil {
-		h.errorResponse(c, http.StatusServiceUnavailable, "no_available_accounts", "No available upstream account for Seed Audio")
+	account, accountReleaseFunc, ok := h.selectSeedAudioAccountForBody(c, requestCtx, apiKey, subject.UserID, sessionHash, routingModel, body, reqLog)
+	if !ok {
 		return
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+	if accountReleaseFunc != nil {
+		defer accountReleaseFunc()
 	}
-	account := selection.Account
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
 	resolvedBody, durationMs, err := h.resolveSeedAudioTaskInputs(requestCtx, account, subject.UserID, apiKey.ID, body, info.Mode)
@@ -395,7 +402,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCreate(c *gin.Context) {
 		}
 	}
 
-	resp, err := h.gatewayService.SeedAudioCreateTask(requestCtx, account, resolvedBody, upstreamModel, publicModel, c.GetHeader("Idempotency-Key"))
+	resp, err := h.gatewayService.SeedAudioCreateTask(requestCtx, account, resolvedBody, upstreamModel, publicModel, info.Mode, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		if createJob != nil {
 			_ = h.gatewayService.FailGrokVideoBillingJob(requestCtx, createJob)
@@ -416,12 +423,15 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCreate(c *gin.Context) {
 	defer cancel()
 	_ = h.gatewayService.BindGrokMediaVideoRequestAccount(storeCtx, apiKey.GroupID, taskKey, subject.UserID, apiKey.ID, account.ID)
 	if createJob != nil {
-		if submitErr := h.gatewayService.SubmitGrokVideoBillingJob(storeCtx, createJob, taskKey, pending); submitErr != nil {
+		if submitErr := h.submitSeedAudioBillingJobWithRetry(storeCtx, createJob, taskKey, pending); submitErr != nil {
 			reqLog.Error("seed_audio.submit_billing_job_failed", zap.String("task_id", resp.TaskID), zap.Error(submitErr))
+			h.errorResponse(c, http.StatusServiceUnavailable, "billing_error", "Audio task was accepted upstream but billing persistence failed; contact support with task id "+resp.TaskID)
+			return
 		}
 	}
 	_ = h.gatewayService.StoreGrokVideoPendingBilling(storeCtx, taskKey, subject.UserID, apiKey.ID, pending)
 
+	c.Header("Cache-Control", "no-store")
 	c.Data(resp.StatusCode, "application/json", resp.Body)
 }
 
@@ -432,6 +442,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskGet(c *gin.Context) {
 
 	ingress, _, ok := h.prepareOpenAIIngress(c, openAIIngressOptions{
 		component:        "handler.openai_gateway.seed_audio_task_get",
+		allowEmptyBody:   true,
 		setInitialOpsCtx: true,
 		writeErr:         h.errorResponse,
 	})
@@ -486,6 +497,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskGet(c *gin.Context) {
 			}
 		}
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(resp.StatusCode, "application/json", resp.Body)
 }
 
@@ -496,6 +508,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCancel(c *gin.Context) {
 
 	ingress, _, ok := h.prepareOpenAIIngress(c, openAIIngressOptions{
 		component:        "handler.openai_gateway.seed_audio_task_cancel",
+		allowEmptyBody:   true,
 		setInitialOpsCtx: true,
 		writeErr:         h.errorResponse,
 	})
@@ -537,6 +550,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCancel(c *gin.Context) {
 	if durableJob != nil && (resp.Status == "canceled" || resp.Status == "cancelled" || resp.Status == "failed") {
 		_ = h.gatewayService.FailGrokVideoBillingJob(ctx, durableJob)
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Data(resp.StatusCode, "application/json", resp.Body)
 }
 
@@ -645,17 +659,13 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 
 	sessionHash := h.gatewayService.GenerateExplicitSessionHash(c, []byte(fmt.Sprintf("seed-audio-media:%d:%d", subject.UserID, apiKey.ID)))
 	requestCtx := service.WithOpenAIProfitControlSuppressed(c.Request.Context())
-	selection, _, err := h.gatewayService.SelectAccountWithSchedulerForImages(
-		requestCtx, apiKey.GroupID, sessionHash, routingModel, nil, service.OpenAIImagesCapabilityAPIKey,
-	)
-	if err != nil || selection == nil || selection.Account == nil {
-		h.errorResponse(c, http.StatusServiceUnavailable, "no_available_accounts", "No available upstream account for Seed Audio")
+	account, accountReleaseFunc, ok := h.selectSeedAudioAccountForBody(c, requestCtx, apiKey, subject.UserID, sessionHash, routingModel, body, reqLog)
+	if !ok {
 		return
 	}
-	if selection.ReleaseFunc != nil {
-		defer selection.ReleaseFunc()
+	if accountReleaseFunc != nil {
+		defer accountReleaseFunc()
 	}
-	account := selection.Account
 	setOpsSelectedAccount(c, account.ID, account.Platform)
 
 	params := map[string]any{
@@ -740,7 +750,7 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 		}
 	}
 
-	createResp, err := h.gatewayService.SeedAudioCreateTask(requestCtx, account, taskPayload, upstreamModel, publicModel, c.GetHeader("Idempotency-Key"))
+	createResp, err := h.gatewayService.SeedAudioCreateTask(requestCtx, account, taskPayload, upstreamModel, publicModel, service.SeedAudioModeAudioGeneration, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		if createJob != nil {
 			_ = h.gatewayService.FailGrokVideoBillingJob(requestCtx, createJob)
@@ -760,7 +770,12 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(requestCtx), 5*time.Second)
 	_ = h.gatewayService.BindGrokMediaVideoRequestAccount(storeCtx, apiKey.GroupID, taskKey, subject.UserID, apiKey.ID, account.ID)
 	if createJob != nil {
-		_ = h.gatewayService.SubmitGrokVideoBillingJob(storeCtx, createJob, taskKey, pending)
+		if submitErr := h.submitSeedAudioBillingJobWithRetry(storeCtx, createJob, taskKey, pending); submitErr != nil {
+			cancelStore()
+			reqLog.Error("seed_audio.speech_submit_billing_job_failed", zap.String("task_id", createResp.TaskID), zap.Error(submitErr))
+			h.errorResponse(c, http.StatusServiceUnavailable, "billing_error", "Audio task was accepted upstream but billing persistence failed; contact support with task id "+createResp.TaskID)
+			return
+		}
 	}
 	_ = h.gatewayService.StoreGrokVideoPendingBilling(storeCtx, taskKey, subject.UserID, apiKey.ID, pending)
 	cancelStore()
@@ -791,13 +806,11 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 			return
 		case <-ticker.C:
 			pollResp, pollErr := h.gatewayService.SeedAudioGetTask(pollCtx, account, createResp.TaskID, publicModel)
-			if pollErr != nil || pollResp.StatusCode >= 500 {
+			if pollErr != nil || pollResp.StatusCode >= 500 || pollResp.StatusCode == http.StatusTooManyRequests || pollResp.StatusCode == http.StatusRequestTimeout {
 				continue
 			}
 			if pollResp.StatusCode >= 400 {
-				if createJob != nil {
-					_ = h.gatewayService.FailGrokVideoBillingJob(context.Background(), createJob)
-				}
+				// Do not refund on ambiguous non-terminal 4xx poll errors; leave durable job for background reconciliation.
 				service.WriteSeedAudioUpstreamError(c, pollResp.StatusCode, pollResp.Body)
 				return
 			}
@@ -857,13 +870,110 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 			reqLog.Warn("seed_audio.speech_settle_failed", zap.String("task_id", createResp.TaskID), zap.Error(settleErr))
 		}
 	}
-	contentType := outputMime
-	if contentType == "" || contentType == "application/octet-stream" {
+	contentType := strings.TrimSpace(outputMime)
+	if !strings.HasPrefix(strings.ToLower(contentType), "audio/") {
 		contentType = dlMime
 	}
 	if contentType == "" {
 		contentType = service.SeedAudioContentTypeForFormat(parsed.Format)
 	}
+	c.Header("Cache-Control", "no-store")
 	c.Header("X-Audio-Task-ID", createResp.TaskID)
 	c.Data(http.StatusOK, contentType, audioBytes)
+}
+
+func (h *OpenAIGatewayHandler) acquireSeedAudioAccountSlot(
+	c *gin.Context,
+	groupID *int64,
+	sessionHash string,
+	selection *service.AccountSelectionResult,
+	reqLog *zap.Logger,
+) (func(), bool) {
+	streamStarted := false
+	releaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, groupID, sessionHash, selection, false, &streamStarted, reqLog, nil, nil)
+	if slotResult == openAISlotAcquireOK {
+		return releaseFunc, true
+	}
+	if releaseFunc != nil {
+		releaseFunc()
+	}
+	if !c.Writer.Written() {
+		h.errorResponse(c, http.StatusTooManyRequests, "rate_limit_error", "Upstream audio account is currently at capacity; retry shortly")
+	}
+	return nil, false
+}
+
+// selectSeedAudioAccountForBody pins account selection to the owner account of any referenced mediaId
+// when present, falling back to normal API-key scheduling otherwise, and acquires an upstream account slot.
+func (h *OpenAIGatewayHandler) selectSeedAudioAccountForBody(
+	c *gin.Context,
+	ctx context.Context,
+	apiKey *service.APIKey,
+	userID int64,
+	sessionHash string,
+	routingModel string,
+	body []byte,
+	reqLog *zap.Logger,
+) (*service.Account, func(), bool) {
+	if pinnedID := h.findSeedAudioPinnedAccountID(ctx, userID, apiKey.ID, body); pinnedID > 0 {
+		selection, _, err := h.gatewayService.SelectGrokMediaVideoRequestAccount(ctx, apiKey.GroupID, sessionHash, pinnedID, routingModel)
+		if err == nil && selection != nil && selection.Account != nil {
+			releaseFunc, acquired := h.acquireSeedAudioAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqLog)
+			if !acquired {
+				return nil, nil, false
+			}
+			return selection.Account, releaseFunc, true
+		}
+	}
+	selection, _, err := h.gatewayService.SelectAccountWithSchedulerForImages(
+		ctx, apiKey.GroupID, sessionHash, routingModel, nil, service.OpenAIImagesCapabilityAPIKey,
+	)
+	if err != nil || selection == nil || selection.Account == nil {
+		h.errorResponse(c, http.StatusServiceUnavailable, "no_available_accounts", "No available upstream account for Seed Audio")
+		return nil, nil, false
+	}
+	releaseFunc, acquired := h.acquireSeedAudioAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqLog)
+	if !acquired {
+		return nil, nil, false
+	}
+	return selection.Account, releaseFunc, true
+}
+
+func (h *OpenAIGatewayHandler) findSeedAudioPinnedAccountID(ctx context.Context, userID, apiKeyID int64, body []byte) int64 {
+	for _, field := range []string{"inputs.videos", "inputs.audios", "inputs.images"} {
+		arr := gjson.GetBytes(body, field)
+		if !arr.IsArray() {
+			continue
+		}
+		for _, item := range arr.Array() {
+			mediaID := strings.TrimSpace(item.Get("mediaId").String())
+			if mediaID == "" {
+				continue
+			}
+			rec, err := h.gatewayService.LoadSeedAudioMediaRecord(ctx, userID, apiKeyID, mediaID)
+			if err == nil && rec != nil && rec.AccountID > 0 {
+				return rec.AccountID
+			}
+		}
+	}
+	return 0
+}
+
+func (h *OpenAIGatewayHandler) submitSeedAudioBillingJobWithRetry(
+	ctx context.Context,
+	job *service.MediaBillingJob,
+	taskKey string,
+	pending service.GrokVideoPendingBilling,
+) error {
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		err = h.gatewayService.SubmitGrokVideoBillingJob(ctx, job, taskKey, pending)
+		if err == nil {
+			job.UpstreamTaskID = taskKey
+			job.Status = service.MediaBillingSubmitted
+			return nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return err
 }

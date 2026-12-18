@@ -67,7 +67,7 @@ func (a *ChannelAudioPricing) IsEmpty() bool {
 	if a == nil {
 		return true
 	}
-	return a.StepCharacters <= 0 &&
+	return a.StepCharacters == 0 &&
 		a.StepPrice == nil &&
 		a.DubbingPricePerMinute == nil &&
 		a.TranslationPricePerMinute == nil &&
@@ -239,9 +239,14 @@ type SeedAudioMediaRecord struct {
 	MimeType   string `json:"mime_type,omitempty"`
 }
 
+type seedAudioLocalMediaEntry struct {
+	Record    SeedAudioMediaRecord
+	ExpiresAt time.Time
+}
+
 var (
 	seedAudioLocalMediaMu    sync.RWMutex
-	seedAudioLocalMediaStore = map[string]SeedAudioMediaRecord{}
+	seedAudioLocalMediaStore = map[string]seedAudioLocalMediaEntry{}
 )
 
 func seedAudioMediaCacheKey(userID, apiKeyID int64, mediaID string) string {
@@ -257,17 +262,26 @@ func (s *OpenAIGatewayService) StoreSeedAudioMediaRecord(ctx context.Context, re
 	if key == "" {
 		return fmt.Errorf("invalid seed audio media ownership record")
 	}
+	if s != nil && s.cache != nil {
+		payload, err := json.Marshal(rec)
+		if err != nil {
+			return err
+		}
+		return s.cache.SetGrokVideoPendingBilling(ctx, key, payload, SeedAudioMediaRecordTTL)
+	}
+	now := time.Now()
 	seedAudioLocalMediaMu.Lock()
-	seedAudioLocalMediaStore[key] = rec
+	for k, entry := range seedAudioLocalMediaStore {
+		if now.After(entry.ExpiresAt) {
+			delete(seedAudioLocalMediaStore, k)
+		}
+	}
+	seedAudioLocalMediaStore[key] = seedAudioLocalMediaEntry{
+		Record:    rec,
+		ExpiresAt: now.Add(SeedAudioMediaRecordTTL),
+	}
 	seedAudioLocalMediaMu.Unlock()
-	if s == nil || s.cache == nil {
-		return nil
-	}
-	payload, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	return s.cache.SetGrokVideoPendingBilling(ctx, key, payload, SeedAudioMediaRecordTTL)
+	return nil
 }
 
 func (s *OpenAIGatewayService) LoadSeedAudioMediaRecord(ctx context.Context, userID, apiKeyID int64, mediaID string) (*SeedAudioMediaRecord, error) {
@@ -277,20 +291,24 @@ func (s *OpenAIGatewayService) LoadSeedAudioMediaRecord(ctx context.Context, use
 	}
 	if s != nil && s.cache != nil {
 		raw, err := s.cache.GetGrokVideoPendingBilling(ctx, key)
-		if err == nil && len(raw) > 0 {
-			var rec SeedAudioMediaRecord
-			if unmarshalErr := json.Unmarshal(raw, &rec); unmarshalErr == nil && rec.MediaID != "" {
-				return &rec, nil
-			}
-		} else if err != nil && !errors.Is(err, ErrStickySessionNotFound) {
+		if err != nil {
 			return nil, err
 		}
+		if len(raw) == 0 {
+			return nil, ErrStickySessionNotFound
+		}
+		var rec SeedAudioMediaRecord
+		if unmarshalErr := json.Unmarshal(raw, &rec); unmarshalErr != nil || rec.MediaID == "" {
+			return nil, ErrStickySessionNotFound
+		}
+		return &rec, nil
 	}
+	now := time.Now()
 	seedAudioLocalMediaMu.RLock()
-	rec, ok := seedAudioLocalMediaStore[key]
+	entry, ok := seedAudioLocalMediaStore[key]
 	seedAudioLocalMediaMu.RUnlock()
-	if ok {
-		cp := rec
+	if ok && !now.After(entry.ExpiresAt) {
+		cp := entry.Record
 		return &cp, nil
 	}
 	return nil, ErrStickySessionNotFound
@@ -375,6 +393,9 @@ func (s *OpenAIGatewayService) buildSeedAudioUpstreamRequest(
 	if err != nil {
 		return nil, err
 	}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(validatedURL)), "https://") {
+		return nil, fmt.Errorf("Seed Audio upstream base_url must use https")
+	}
 	targetURL := buildOpenAIEndpointURL(validatedURL, endpoint)
 	token, _, err := s.GetAccessToken(ctx, account)
 	if err != nil {
@@ -447,21 +468,27 @@ func (s *OpenAIGatewayService) SeedAudioUploadMedia(
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	if status >= 200 && status < 300 && gjson.ValidBytes(respBody) {
-		mediaID := strings.TrimSpace(gjson.GetBytes(respBody, "id").String())
-		if mediaID != "" {
-			rec := SeedAudioMediaRecord{
-				MediaID:    mediaID,
-				UserID:     userID,
-				APIKeyID:   apiKeyID,
-				AccountID:  account.ID,
-				Type:       strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "type").String())),
-				DurationMs: gjson.GetBytes(respBody, "durationMs").Int(),
-				MimeType:   strings.TrimSpace(gjson.GetBytes(respBody, "mimeType").String()),
-			}
-			_ = s.StoreSeedAudioMediaRecord(ctx, rec)
-			return status, respBody, &rec, nil
+	if status >= 200 && status < 300 {
+		if !gjson.ValidBytes(respBody) {
+			return http.StatusBadGateway, nil, nil, fmt.Errorf("upstream media upload returned invalid JSON")
 		}
+		mediaID := strings.TrimSpace(gjson.GetBytes(respBody, "id").String())
+		if mediaID == "" {
+			return http.StatusBadGateway, nil, nil, fmt.Errorf("upstream media upload returned empty media id")
+		}
+		rec := SeedAudioMediaRecord{
+			MediaID:    mediaID,
+			UserID:     userID,
+			APIKeyID:   apiKeyID,
+			AccountID:  account.ID,
+			Type:       strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "type").String())),
+			DurationMs: gjson.GetBytes(respBody, "durationMs").Int(),
+			MimeType:   strings.TrimSpace(gjson.GetBytes(respBody, "mimeType").String()),
+		}
+		if storeErr := s.StoreSeedAudioMediaRecord(ctx, rec); storeErr != nil {
+			return http.StatusServiceUnavailable, nil, nil, fmt.Errorf("failed to persist media ownership: %w", storeErr)
+		}
+		return status, respBody, &rec, nil
 	}
 	return status, respBody, nil, nil
 }
@@ -476,21 +503,27 @@ func (s *OpenAIGatewayService) SeedAudioImportMedia(
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	if status >= 200 && status < 300 && gjson.ValidBytes(respBody) {
-		mediaID := strings.TrimSpace(gjson.GetBytes(respBody, "id").String())
-		if mediaID != "" {
-			rec := SeedAudioMediaRecord{
-				MediaID:    mediaID,
-				UserID:     userID,
-				APIKeyID:   apiKeyID,
-				AccountID:  account.ID,
-				Type:       strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "type").String())),
-				DurationMs: gjson.GetBytes(respBody, "durationMs").Int(),
-				MimeType:   strings.TrimSpace(gjson.GetBytes(respBody, "mimeType").String()),
-			}
-			_ = s.StoreSeedAudioMediaRecord(ctx, rec)
-			return status, respBody, &rec, nil
+	if status >= 200 && status < 300 {
+		if !gjson.ValidBytes(respBody) {
+			return http.StatusBadGateway, nil, nil, fmt.Errorf("upstream media import returned invalid JSON")
 		}
+		mediaID := strings.TrimSpace(gjson.GetBytes(respBody, "id").String())
+		if mediaID == "" {
+			return http.StatusBadGateway, nil, nil, fmt.Errorf("upstream media import returned empty media id")
+		}
+		rec := SeedAudioMediaRecord{
+			MediaID:    mediaID,
+			UserID:     userID,
+			APIKeyID:   apiKeyID,
+			AccountID:  account.ID,
+			Type:       strings.ToLower(strings.TrimSpace(gjson.GetBytes(respBody, "type").String())),
+			DurationMs: gjson.GetBytes(respBody, "durationMs").Int(),
+			MimeType:   strings.TrimSpace(gjson.GetBytes(respBody, "mimeType").String()),
+		}
+		if storeErr := s.StoreSeedAudioMediaRecord(ctx, rec); storeErr != nil {
+			return http.StatusServiceUnavailable, nil, nil, fmt.Errorf("failed to persist media ownership: %w", storeErr)
+		}
+		return status, respBody, &rec, nil
 	}
 	return status, respBody, nil, nil
 }
@@ -613,6 +646,7 @@ func (s *OpenAIGatewayService) SeedAudioCreateTask(
 	body []byte,
 	upstreamModel string,
 	publicModel string,
+	canonicalMode string,
 	idempotencyKey string,
 ) (*SeedAudioTaskResponse, error) {
 	payload, err := sjson.SetBytes(body, "type", "audio")
@@ -622,6 +656,18 @@ func (s *OpenAIGatewayService) SeedAudioCreateTask(
 	payload, err = sjson.SetBytes(payload, "model", upstreamModel)
 	if err != nil {
 		return nil, err
+	}
+	if canonicalMode != "" {
+		payload, err = sjson.SetBytes(payload, "mode", canonicalMode)
+		if err != nil {
+			return nil, err
+		}
+		if gjson.GetBytes(payload, "parameters.mode").Exists() {
+			payload, err = sjson.SetBytes(payload, "parameters.mode", canonicalMode)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	status, respBody, _, err := s.doSeedAudioUpstream(ctx, account, http.MethodPost, "/v1/tasks", payload, "application/json", idempotencyKey)
 	if err != nil {
@@ -892,12 +938,12 @@ func ParseSeedAudioTaskCreateRequest(body []byte) (SeedAudioTaskCreateInfo, erro
 	}
 	info.Mode = mode
 	info.Prompt = gjson.GetBytes(body, "prompt").String()
-	trimmedPrompt := strings.TrimSpace(info.Prompt)
-	info.CharCount = utf8.RuneCountInString(trimmedPrompt)
+	// Count exact runes of the prompt forwarded upstream so local billing matches upstream character counting.
+	info.CharCount = utf8.RuneCountInString(info.Prompt)
 	if info.CharCount > SeedAudioMaxPromptRunes {
 		return info, fmt.Errorf("prompt exceeds maximum length of %d characters", SeedAudioMaxPromptRunes)
 	}
-	if mode == SeedAudioModeAudioGeneration && trimmedPrompt == "" {
+	if mode == SeedAudioModeAudioGeneration && strings.TrimSpace(info.Prompt) == "" {
 		return info, fmt.Errorf("prompt is required for audio_generation")
 	}
 	if mode == SeedAudioModeVideoTranslationDubbing {

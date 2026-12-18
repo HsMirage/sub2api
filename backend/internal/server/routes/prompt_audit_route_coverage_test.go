@@ -92,6 +92,18 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 			require.Containsf(t, string(source), "checkSecurityAudit", "%s route handler %s bypasses Coordinator", route, filename)
 		}
 	}
+	// Verify both Seed Audio prompt entrypoints individually invoke checkSecurityAudit.
+	seedAudioSource, readErr := os.ReadFile(filepath.Join("..", "..", "handler", "seed_audio.go"))
+	require.NoError(t, readErr)
+	for _, fnName := range []string{"func (h *OpenAIGatewayHandler) SeedAudioTaskCreate(", "func (h *OpenAIGatewayHandler) SeedAudioSpeech("} {
+		idx := strings.Index(string(seedAudioSource), fnName)
+		require.NotEqual(t, -1, idx, "missing handler %s", fnName)
+		rest := string(seedAudioSource)[idx+len(fnName):]
+		if nextFn := strings.Index(rest, "\nfunc "); nextFn >= 0 {
+			rest = rest[:nextFn]
+		}
+		require.Containsf(t, rest, "checkSecurityAudit", "%s must invoke checkSecurityAudit", fnName)
+	}
 
 	for route, reason := range excluded {
 		require.NotEmpty(t, strings.TrimSpace(reason))
