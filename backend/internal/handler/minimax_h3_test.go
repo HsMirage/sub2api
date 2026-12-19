@@ -180,3 +180,57 @@ func TestCompositeGroupVideoLookupDelegatesMiniMaxH3(t *testing.T) {
 	require.Len(t, upstream.requests, 2)
 	require.Equal(t, "https://relay.example/v1/videos/video_42/content", upstream.requests[1].URL.String())
 }
+
+func TestMiniMaxH3VideosRejectsUnsupportedReferenceFieldsWithoutUpstreamCall(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{
+		RunMode: config.RunModeSimple,
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{Enabled: false, AllowInsecureHTTP: true, AllowPrivateHosts: true},
+		},
+	}
+	groupID := int64(101)
+	user := &service.User{ID: 1, Balance: 100, Status: service.StatusActive}
+	group := &service.Group{
+		ID:       groupID,
+		Name:     "video-group",
+		Platform: service.PlatformMiniMax,
+		Status:   service.StatusActive,
+	}
+	apiKey := &service.APIKey{ID: 11, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+	upstream := &miniMaxH3StubHTTPUpstream{}
+	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billingCache.Stop)
+	gateway := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil,
+		nil, cfg, nil, nil,
+		service.NewBillingService(cfg, nil),
+		nil, billingCache, upstream, &service.DeferredService{},
+		nil, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(gateway.CloseOpenAIWSPool)
+	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(testutil.StubConcurrencyCache{}), billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+
+	for _, tc := range []struct {
+		name       string
+		body       string
+		wantSubstr string
+	}{
+		{"image_url", `{"model":"muse-video-2.0","prompt":"wave","seconds":5,"image_url":"https://example.com/a.png"}`, `unsupported field \"image_url\"`},
+		{"top_level_content", `{"model":"muse-video-2.0","prompt":"wave","seconds":5,"content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}`, `top-level \"content\"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID, Concurrency: 10})
+			h.MiniMaxH3Videos(c)
+			require.Equal(t, http.StatusBadRequest, w.Code)
+			require.Contains(t, w.Body.String(), `"invalid_request_error"`)
+			require.Contains(t, w.Body.String(), tc.wantSubstr)
+			require.Empty(t, upstream.requests)
+		})
+	}
+}
