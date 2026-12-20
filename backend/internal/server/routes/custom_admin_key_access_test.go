@@ -181,7 +181,20 @@ func TestScopedAdminRegisteredModelDefaultsRequireExplicitPermission(t *testing.
 type scopedRoutePlazaChannels struct{ service.ChannelRepository }
 
 func (*scopedRoutePlazaChannels) ListAll(context.Context) ([]service.Channel, error) {
-	return nil, nil
+	subsiteID := int64(7)
+	inPrice := 1.0
+	outPrice := 2.0
+	pricing := []service.ChannelModelPricing{{
+		Platform:    "openai",
+		Models:      []string{"gpt-test"},
+		BillingMode: service.BillingModeToken,
+		InputPrice:  &inPrice,
+		OutputPrice: &outPrice,
+	}}
+	return []service.Channel{
+		{ID: 100, Name: "main-channel", Status: service.StatusActive, GroupIDs: []int64{10}, ModelPricing: pricing},
+		{ID: 101, Name: "subsite-channel", Status: service.StatusActive, GroupIDs: []int64{11}, SubsiteID: &subsiteID, ModelPricing: pricing},
+	}, nil
 }
 
 type scopedRoutePlazaGroups struct{ service.GroupRepository }
