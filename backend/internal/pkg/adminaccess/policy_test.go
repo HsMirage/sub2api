@@ -42,6 +42,24 @@ func TestScopedAdminModelPermissionsAreIndependent(t *testing.T) {
 	}
 }
 
+func TestScopedAdminModelPlazaPermissionIsIndependent(t *testing.T) {
+	plaza := Policy{GlobalPermissions: []string{"models.plaza.read"}}
+	defaults := Policy{GlobalPermissions: []string{"models.defaults.read"}}
+	groups := Policy{GlobalPermissions: []string{"groups.read"}}
+	require.NoError(t, ValidatePolicy(plaza))
+	require.Error(t, ValidatePolicy(Policy{Rules: []Rule{{Permissions: []string{"models.plaza.read"}, AllGroups: true}}}))
+	require.True(t, RouteAllowed(plaza, "GET", "/api/v1/admin/model-plaza"))
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		require.False(t, RouteAllowed(plaza, method, "/api/v1/admin/model-plaza"), method)
+	}
+	for _, path := range []string{"/api/v1/admin/groups", "/api/v1/admin/groups/all", "/api/v1/admin/accounts", "/api/v1/admin/settings/admin-api-keys"} {
+		require.False(t, RouteAllowed(plaza, "GET", path), path)
+	}
+	for _, policy := range []Policy{{}, defaults, groups} {
+		require.False(t, RouteAllowed(policy, "GET", "/api/v1/admin/model-plaza"))
+	}
+}
+
 func TestScopedAdminPolicyAccountRulesNeverCrossProduct(t *testing.T) {
 	p := Policy{Rules: []Rule{
 		{Permissions: []string{"accounts.read", "accounts.refresh"}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}, Platforms: []string{"openai"}},
