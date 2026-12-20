@@ -178,6 +178,60 @@ func TestScopedAdminRegisteredModelDefaultsRequireExplicitPermission(t *testing.
 	}
 }
 
+type scopedRoutePlazaChannels struct{ service.ChannelRepository }
+
+func (*scopedRoutePlazaChannels) ListAll(context.Context) ([]service.Channel, error) {
+	return nil, nil
+}
+
+type scopedRoutePlazaGroups struct{ service.GroupRepository }
+
+func (*scopedRoutePlazaGroups) ListActive(context.Context) ([]service.Group, error) {
+	subsiteID := int64(7)
+	return []service.Group{
+		{ID: 10, Name: "exclusive-pricing", Platform: "openai", IsExclusive: true, RateMultiplier: 0.75},
+		{ID: 11, Name: "subsite-hidden", Platform: "openai", IsExclusive: true, SubsiteID: &subsiteID, RateMultiplier: 1.5},
+	}, nil
+}
+
+func TestScopedAdminRegisteredModelPlazaRequiresExplicitPermission(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		perms  []string
+		status int
+	}{
+		{"空权限拒绝", nil, 403},
+		{"groups.read与models.defaults.read不可替代", []string{"groups.read", "models.defaults.read"}, 403},
+		{"显式授予models.plaza.read放行", []string{"models.plaza.read"}, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := &scopedRouteKeys{}
+			settings := service.NewSettingService(nil, nil)
+			settings.SetScopedAdminKeyRepository(keys)
+			key, _, err := settings.CreateScopedAdminKey(context.Background(), service.ScopedAdminKeyInput{
+				Name: "模型广场只读", Enabled: true, Policy: adminaccess.Policy{GlobalPermissions: tc.perms},
+			}, 9)
+			require.NoError(t, err)
+			users := service.NewUserService(&scopedRouteUsers{}, nil, nil, nil)
+			auth := middleware.NewAdminAuthMiddleware(nil, users, settings, nil, nil)
+			plazaSvc := service.NewModelPlazaService(&scopedRoutePlazaChannels{}, &scopedRoutePlazaGroups{}, nil, nil, nil)
+			plazaHandler := handler.NewModelPlazaHandler(plazaSvc, nil, settings, nil)
+			r := gin.New()
+			RegisterAdminRoutes(r.Group("/api/v1"), &handler.Handlers{ModelPlaza: plazaHandler, Admin: &handler.AdminHandlers{}}, auth, middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), middleware.StepUpAuthMiddleware(func(c *gin.Context) { c.Next() }), nil, nil)
+			req := httptest.NewRequest("GET", "/api/v1/admin/model-plaza", nil)
+			req.Header.Set("x-api-key", key)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			if tc.status == 200 {
+				require.Contains(t, w.Body.String(), `"exclusive-pricing"`)
+				require.NotContains(t, w.Body.String(), `"subsite-hidden"`)
+			}
+		})
+	}
+}
+
 // 使用真实注册路由，验证旧 Key 的模型读写入口也能进入受限处理器。
 func TestScopedAdminRegisteredLegacyModelInterfaces(t *testing.T) {
 	gin.SetMode(gin.TestMode)
