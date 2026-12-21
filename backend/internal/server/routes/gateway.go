@@ -426,7 +426,7 @@ func RegisterGatewayRoutes(
 		seedAudioHandler := func(allowCompositeLookup bool, next gin.HandlerFunc) gin.HandlerFunc {
 			return func(c *gin.Context) {
 				platform := getGroupPlatform(c)
-				if platform != service.PlatformOpenAI && !(allowCompositeLookup && platform == service.PlatformComposite) {
+				if platform != service.PlatformOpenAI && (!allowCompositeLookup || platform != service.PlatformComposite) {
 					writeUnsupportedGatewayFeature(c, "Audio")
 					return
 				}
@@ -566,7 +566,7 @@ func RegisterGatewayRoutes(
 	seedAudioRootHandler := func(allowCompositeLookup bool, next gin.HandlerFunc) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			platform := getGroupPlatform(c)
-			if platform != service.PlatformOpenAI && !(allowCompositeLookup && platform == service.PlatformComposite) {
+			if platform != service.PlatformOpenAI && (!allowCompositeLookup || platform != service.PlatformComposite) {
 				writeUnsupportedGatewayFeature(c, "Audio")
 				return
 			}

@@ -641,6 +641,7 @@ func isCodexUsageMeRequest(method, rawPath string) bool {
 	clean := strings.TrimRight(path.Clean(rawPath), "/")
 	return clean == "/v1/usage/me" || clean == "/usage/me"
 }
+
 // GetAPIKeyFromContext 从上下文中获取API key
 func GetAPIKeyFromContext(c *gin.Context) (*service.APIKey, bool) {
 	value, exists := c.Get(string(ContextKeyAPIKey))
