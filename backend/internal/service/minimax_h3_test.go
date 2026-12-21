@@ -327,3 +327,157 @@ func TestMiniMaxH3TariffsAndBillingSnapshot(t *testing.T) {
 	require.Equal(t, 30, NormalizeVideoBillingDurationSecondsForProvider(VideoProviderMiniMaxH3, 30))
 	require.Equal(t, 30, NormalizeVideoBillingDurationSecondsForProvider(VideoProviderMiniMaxH3, 45))
 }
+
+func TestMiniMaxH3RejectsUnsupportedReferenceImageFieldsJSON(t *testing.T) {
+	rejected := []struct {
+		name      string
+		body      string
+		wantSubstr string
+	}{
+		{"image_url", `{"model":"video","prompt":"x","seconds":5,"image_url":"https://example.com/a.png"}`, `unsupported field "image_url"`},
+		{"image_urls", `{"model":"video","prompt":"x","seconds":5,"image_urls":["https://example.com/a.png"]}`, `unsupported field "image_urls"`},
+		{"reference_image", `{"model":"video","prompt":"x","seconds":5,"reference_image":"https://example.com/a.png"}`, `unsupported field "reference_image"`},
+		{"input_references", `{"model":"video","prompt":"x","seconds":5,"input_references":["https://example.com/a.png"]}`, `unsupported field "input_references"`},
+		{"input_image", `{"model":"video","prompt":"x","seconds":5,"input_image":"https://example.com/a.png"}`, `unsupported field "input_image"`},
+		{"input_images", `{"model":"video","prompt":"x","seconds":5,"input_images":["https://example.com/a.png"]}`, `unsupported field "input_images"`},
+		{"first_frame_image", `{"model":"video","prompt":"x","seconds":5,"first_frame_image":"https://example.com/a.png"}`, `unsupported field "first_frame_image"`},
+		{"img_url", `{"model":"video","prompt":"x","seconds":5,"img_url":"https://example.com/a.png"}`, `unsupported field "img_url"`},
+		{"top_level_content", `{"model":"video","prompt":"x","seconds":5,"content":[{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}`, `top-level "content"`},
+		{"top_level_inputs", `{"model":"video","prompt":"x","seconds":5,"inputs":{"images":["https://example.com/a.png"]}}`, `top-level "inputs"`},
+		{"images_image_url_string", `{"model":"video","prompt":"x","seconds":5,"images":[{"image_url":"https://example.com/a.png"}]}`, `field "images" uses unsupported "image_url"`},
+		{"images_image_url_object", `{"model":"video","prompt":"x","seconds":5,"images":[{"image_url":{"url":"https://example.com/a.png"}}]}`, `field "images" uses unsupported "image_url"`},
+		{"input_reference_image_url_object", `{"model":"video","prompt":"x","seconds":5,"input_reference":{"image_url":{"url":"https://example.com/a.png"}}}`, `field "input_reference" uses unsupported "image_url"`},
+	}
+	for _, tc := range rejected {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ParseMiniMaxH3RequestWithOptions("application/json", []byte(tc.body), 60, 50000, true)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.wantSubstr)
+		})
+	}
+}
+
+func TestMiniMaxH3AllowsValidAndEmptyFieldsJSON(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		wantMode string
+	}{
+		{"null_and_empty_aliases", `{"model":"video","prompt":"x","seconds":5,"image_url":null,"reference_image":"","image_urls":[],"inputs":{}}`, VideoModeTextToVideo},
+		{"images_string_array", `{"model":"video","prompt":"x","seconds":5,"images":["https://example.com/a.png"]}`, VideoModeReferenceToVideo},
+		{"images_url_object", `{"model":"video","prompt":"x","seconds":5,"images":[{"url":"https://example.com/a.png"}]}`, VideoModeReferenceToVideo},
+		{"images_media_id", `{"model":"video","prompt":"x","seconds":5,"images":[{"mediaId":"m_1"}]}`, VideoModeReferenceToVideo},
+		{"input_reference_string", `{"model":"video","prompt":"x","seconds":5,"input_reference":"https://example.com/a.png"}`, VideoModeImageToVideo},
+		{"reference_images_array", `{"model":"video","prompt":"x","seconds":5,"reference_images":["https://example.com/a.png"]}`, VideoModeReferenceToVideo},
+		{"metadata_content_image_url", `{"model":"video","prompt":"x","seconds":5,"metadata":{"content":[{"type":"image_url","role":"reference_image","image_url":{"url":"https://example.com/a.png"}}]}}`, VideoModeReferenceToVideo},
+		{"future_extension_field", `{"model":"video","prompt":"x","seconds":5,"future":{"keep":true}}`, VideoModeTextToVideo},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := ParseMiniMaxH3RequestWithOptions("application/json", []byte(tc.body), 60, 50000, true)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMode, info.VideoMode)
+		})
+	}
+}
+
+func TestMiniMaxH3MultipartMediaFieldValidationAndParsing(t *testing.T) {
+	buildMP := func(fields [][2]string, files [][3]string) (string, []byte) {
+		var buf bytes.Buffer
+		mw := multipart.NewWriter(&buf)
+		for _, kv := range fields {
+			require.NoError(t, mw.WriteField(kv[0], kv[1]))
+		}
+		for _, f := range files {
+			part, err := mw.CreateFormFile(f[0], f[1])
+			require.NoError(t, err)
+			_, err = part.Write([]byte(f[2]))
+			require.NoError(t, err)
+		}
+		require.NoError(t, mw.Close())
+		return mw.FormDataContentType(), buf.Bytes()
+	}
+
+	t.Run("parses text image fields for video mode", func(t *testing.T) {
+		for _, tc := range []struct {
+			field    string
+			wantMode string
+		}{
+			{"images", VideoModeReferenceToVideo},
+			{"images[]", VideoModeReferenceToVideo},
+			{"reference_images", VideoModeReferenceToVideo},
+			{"image", VideoModeImageToVideo},
+		} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {tc.field, "https://example.com/a.png"}}, nil)
+			info, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.NoError(t, err, tc.field)
+			require.Equal(t, tc.wantMode, info.VideoMode, tc.field)
+			require.Equal(t, []string{"https://example.com/a.png"}, info.InputImageURLs, tc.field)
+		}
+	})
+
+	t.Run("rejects unsupported text and oversized alias fields", func(t *testing.T) {
+		oversized := strings.Repeat("a", miniMaxH3MaxMultipartFieldBytes+1024)
+		for _, tc := range []struct {
+			name       string
+			field      string
+			val        string
+			wantSubstr string
+		}{
+			{"image_url_text", "image_url", "https://example.com/a.png", `unsupported field "image_url"`},
+			{"content_text", "content", `[{"type":"image_url"}]`, `top-level "content"`},
+			{"oversized_image_url", "image_url", oversized, `unsupported field "image_url"`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {tc.field, tc.val}}, nil)
+				_, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.wantSubstr)
+			})
+		}
+	})
+
+	t.Run("rejects unsupported file fields", func(t *testing.T) {
+		for _, field := range []string{"image_url", "reference_image"} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}}, [][3]string{{field, "a.png", "png-bytes"}})
+			_, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.Error(t, err, field)
+			require.Contains(t, err.Error(), `unsupported field "`+field+`"`)
+		}
+	})
+
+	t.Run("allows empty unsupported text field", func(t *testing.T) {
+		ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {"image_url", "   "}}, nil)
+		info, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+		require.NoError(t, err)
+		require.Equal(t, VideoModeTextToVideo, info.VideoMode)
+	})
+
+	t.Run("allows multibyte utf8 whitespace crossing probe boundary", func(t *testing.T) {
+		// 342 * U+3000 = 1026 bytes, splitting a 3-byte UTF-8 whitespace rune across the 1024-byte buffer boundary.
+		wideSpaces := strings.Repeat("\u3000", 342)
+		for _, field := range []string{"image_url", "content", "inputs"} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {field, wideSpaces}}, nil)
+			info, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.NoError(t, err, field)
+			require.Equal(t, VideoModeTextToVideo, info.VideoMode, field)
+		}
+	})
+
+	t.Run("rejects non-whitespace after multibyte utf8 whitespace crossing probe boundary", func(t *testing.T) {
+		wideSpacesThenText := strings.Repeat("\u3000", 342) + "x"
+		for _, tc := range []struct {
+			field      string
+			wantSubstr string
+		}{
+			{"image_url", `unsupported field "image_url"`},
+			{"content", `top-level "content"`},
+			{"inputs", `top-level "inputs"`},
+		} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {tc.field, wideSpacesThenText}}, nil)
+			_, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.Error(t, err, tc.field)
+			require.Contains(t, err.Error(), tc.wantSubstr, tc.field)
+		}
+	})
+}

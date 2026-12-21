@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -30,7 +32,106 @@ const (
 	MiniMaxH3PerSecond                                         = "per_second"
 	MiniMaxH3PerRequest                                        = "per_request"
 	miniMaxH3MaxMultipartFieldBytes                            = 64 << 10
+	miniMaxH3MultipartProbeBytes                               = 1024
 )
+
+var unsupportedOpenAIVideosMediaFields = []string{
+	"image_url",
+	"image_urls",
+	"img_url",
+	"img_urls",
+	"reference_image",
+	"ref_image",
+	"ref_images",
+	"input_references",
+	"input_image",
+	"input_images",
+	"first_frame_image",
+	"last_frame_image",
+	"first_frame_url",
+	"last_frame_url",
+}
+
+var unsupportedOpenAIVideosMediaFieldSet = func() map[string]struct{} {
+	set := make(map[string]struct{}, len(unsupportedOpenAIVideosMediaFields))
+	for _, field := range unsupportedOpenAIVideosMediaFields {
+		set[field] = struct{}{}
+	}
+	return set
+}()
+
+func hasNonEmptyJSONMediaField(v gjson.Result) bool {
+	if !v.Exists() || v.Type == gjson.Null {
+		return false
+	}
+	switch {
+	case v.Type == gjson.String:
+		return strings.TrimSpace(v.String()) != ""
+	case v.IsArray():
+		return len(v.Array()) > 0
+	case v.IsObject():
+		return len(v.Map()) > 0
+	default:
+		return true
+	}
+}
+
+func isUnsupportedImageURLObject(elem gjson.Result) bool {
+	if !elem.IsObject() {
+		return false
+	}
+	return hasNonEmptyJSONMediaField(elem.Get("image_url")) &&
+		!hasNonEmptyJSONMediaField(elem.Get("url")) &&
+		!hasNonEmptyJSONMediaField(elem.Get("mediaId"))
+}
+
+func validateMiniMaxH3JSONMediaFields(body []byte) error {
+	if hasNonEmptyJSONMediaField(gjson.GetBytes(body, "content")) {
+		return fmt.Errorf(`top-level "content" is not supported on /v1/videos; use /api/v3/contents/generations/tasks for Ark content arrays, or pass "metadata.content", "input_reference", or "images"`)
+	}
+	if hasNonEmptyJSONMediaField(gjson.GetBytes(body, "inputs")) {
+		return fmt.Errorf(`top-level "inputs" is not supported on /v1/videos; pass "input_reference", "images", "videos", or "audios" at top level`)
+	}
+	for _, field := range unsupportedOpenAIVideosMediaFields {
+		if hasNonEmptyJSONMediaField(gjson.GetBytes(body, field)) {
+			return fmt.Errorf(`unsupported field %q on /v1/videos; use "input_reference", "images", "first_frame", "last_frame", "image", or "reference_images" (or "metadata.content") so reference images are not silently ignored`, field)
+		}
+	}
+	for _, field := range []string{"input_reference", "first_frame", "last_frame", "image", "images", "reference_images", "metadata.images"} {
+		val := gjson.GetBytes(body, field)
+		if !val.Exists() || val.Type == gjson.Null {
+			continue
+		}
+		if val.IsObject() && isUnsupportedImageURLObject(val) {
+			return fmt.Errorf(`field %q uses unsupported "image_url" object format on /v1/videos; pass a URL/data-URI string or {"url": "..."} instead (or use /api/v3/contents/generations/tasks for {"type":"image_url","image_url":{"url":"..."}})`, field)
+		}
+		if val.IsArray() {
+			for _, elem := range val.Array() {
+				if isUnsupportedImageURLObject(elem) {
+					return fmt.Errorf(`field %q uses unsupported "image_url" object format on /v1/videos; pass a URL/data-URI string or {"url": "..."} instead (or use /api/v3/contents/generations/tasks for {"type":"image_url","image_url":{"url":"..."}})`, field)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func multipartPartHasNonWhitespace(part *multipart.Part) (bool, error) {
+	reader := bufio.NewReaderSize(part, miniMaxH3MultipartProbeBytes)
+	for {
+		r, size, err := reader.ReadRune()
+		if size > 0 && !unicode.IsSpace(r) {
+			_, _ = io.Copy(io.Discard, reader)
+			return true, nil
+		}
+		if err == io.EOF {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+}
 
 func (e GrokMediaEndpoint) IsMiniMaxH3() bool {
 	return e == MiniMaxH3EndpointCreate || e == MiniMaxH3EndpointStatus || e == MiniMaxH3EndpointContent
@@ -134,6 +235,9 @@ func ParseMiniMaxH3RequestWithOptions(contentType string, body []byte, maxSecond
 	// H3 creates one task/video. Reject batching fields rather than undercharge.
 	if n := gjson.GetBytes(body, "n"); n.Exists() && (n.Type != gjson.Number || n.Float() != 1) {
 		return info, fmt.Errorf("MiniMax-H3 supports one video per request")
+	}
+	if err := validateMiniMaxH3JSONMediaFields(body); err != nil {
+		return info, err
 	}
 	info.Model, info.Prompt, info.DurationSeconds = strings.TrimSpace(model.String()), prompt.String(), duration
 	info.Size = strings.TrimSpace(gjson.GetBytes(body, "size").String())
@@ -306,7 +410,13 @@ func parseMiniMaxH3MultipartRequestWithOptions(boundary string, body []byte, max
 			return info, fmt.Errorf("invalid multipart/form-data body")
 		}
 		name := part.FormName()
+		baseFieldName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), "[]")
 		if part.FileName() != "" {
+			if _, blocked := unsupportedOpenAIVideosMediaFieldSet[baseFieldName]; blocked {
+				_, _ = io.Copy(io.Discard, part)
+				_ = part.Close()
+				return info, fmt.Errorf(`unsupported field %q on /v1/videos; use "input_reference", "images", "first_frame", "last_frame", "image", or "reference_images" (or "metadata.content") so reference images are not silently ignored`, name)
+			}
 			partCT := part.Header.Get("Content-Type")
 			if extended && isMultipartVideoPart(name, part.FileName(), partCT) {
 				blob, readErr := io.ReadAll(part)
@@ -332,9 +442,36 @@ func parseMiniMaxH3MultipartRequestWithOptions(boundary string, body []byte, max
 			}
 			continue
 		}
+		if baseFieldName == "content" || baseFieldName == "inputs" {
+			hasValue, readErr := multipartPartHasNonWhitespace(part)
+			_ = part.Close()
+			if readErr != nil {
+				return info, fmt.Errorf("multipart field %q is invalid or too large", name)
+			}
+			if hasValue {
+				if baseFieldName == "content" {
+					return info, fmt.Errorf(`top-level "content" is not supported on /v1/videos; use /api/v3/contents/generations/tasks for Ark content arrays, or pass "metadata.content", "input_reference", or "images"`)
+				}
+				return info, fmt.Errorf(`top-level "inputs" is not supported on /v1/videos; pass "input_reference", "images", "videos", or "audios" at top level`)
+			}
+			continue
+		}
+		if _, blocked := unsupportedOpenAIVideosMediaFieldSet[baseFieldName]; blocked {
+			hasValue, readErr := multipartPartHasNonWhitespace(part)
+			_ = part.Close()
+			if readErr != nil {
+				return info, fmt.Errorf("multipart field %q is invalid or too large", name)
+			}
+			if hasValue {
+				return info, fmt.Errorf(`unsupported field %q on /v1/videos; use "input_reference", "images", "first_frame", "last_frame", "image", or "reference_images" (or "metadata.content") so reference images are not silently ignored`, name)
+			}
+			continue
+		}
 		switch name {
 		case "model", "prompt", "seconds", "duration", "size", "resolution", "mode", "n",
-			"input_reference", "first_frame", "last_frame", "videos", "video", "videos[]", "audios", "audio", "audios[]",
+			"input_reference", "first_frame", "last_frame",
+			"image", "images", "images[]", "reference_images", "reference_images[]",
+			"videos", "video", "videos[]", "audios", "audio", "audios[]",
 			"generate_audio", "with_audio":
 			raw, readErr := io.ReadAll(io.LimitReader(part, miniMaxH3MaxMultipartFieldBytes+1))
 			_ = part.Close()
@@ -375,9 +512,14 @@ func parseMiniMaxH3MultipartRequestWithOptions(boundary string, body []byte, max
 					return info, fmt.Errorf("duplicate n field is not allowed")
 				}
 				nVal, hasN = strings.TrimSpace(val), true
-			case "input_reference", "first_frame":
+			case "input_reference", "first_frame", "image":
 				if trimmed := strings.TrimSpace(val); trimmed != "" {
 					info.InputImageURLs = append(info.InputImageURLs, trimmed)
+				}
+			case "images", "images[]", "reference_images", "reference_images[]":
+				if trimmed := strings.TrimSpace(val); trimmed != "" {
+					info.InputImageURLs = append(info.InputImageURLs, trimmed)
+					hasReferenceImageRole = true
 				}
 			case "last_frame":
 				if trimmed := strings.TrimSpace(val); trimmed != "" {
