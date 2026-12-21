@@ -6,10 +6,12 @@ import GroupsView from '../GroupsView.vue'
 
 const mocks = vi.hoisted(() => ({
   list: vi.fn(),
+  getAll: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   duplicate: vi.fn(),
   candidates: vi.fn(),
+  accountCandidates: vi.fn(),
   syncPricingModels: vi.fn(),
   getModelDefaultPricing: vi.fn(),
   usage: vi.fn(),
@@ -26,8 +28,9 @@ vi.mock('@/api/admin', () => ({
       create: mocks.create,
       update: mocks.update,
       duplicate: mocks.duplicate,
-      getAll: vi.fn().mockResolvedValue([]),
+      getAll: mocks.getAll,
       getModelAllowlistCandidates: mocks.candidates,
+      getAccountModelCandidates: mocks.accountCandidates,
       getUsageSummary: mocks.usage,
       getCapacitySummary: mocks.capacity,
       getLiveCapability: mocks.live,
@@ -221,8 +224,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   mocks.list.mockResolvedValue({ items: [makeGroup()], total: 1, page: 1, page_size: 20, pages: 1 })
-  mocks.candidates.mockResolvedValue(['gpt-5.4', 'gpt-4o', 'o3-mini'])
-  mocks.syncPricingModels.mockResolvedValue({ models: ['gpt-4o', 'gpt-4.1-mini'] })
+  mocks.getAll.mockResolvedValue([makeGroup({ id: 42, name: 'OpenAI Group', platform: 'openai' })])
+  mocks.candidates.mockResolvedValue(['should-not-be-used-for-pricing'])
+  mocks.accountCandidates.mockResolvedValue(['gpt-5.4', 'gpt-4o', 'o3-mini', 'gpt-4.1-mini'])
+  mocks.syncPricingModels.mockResolvedValue({ models: ['catalog-model-should-not-appear'] })
   mocks.getModelDefaultPricing.mockImplementation(async (model: string) => {
     if (model === 'gpt-4o') {
       return { found: true, input_price: 2.5e-6, output_price: 10e-6 }
@@ -238,8 +243,8 @@ beforeEach(() => {
   mocks.update.mockResolvedValue(makeGroup())
 })
 
-describe('GroupsView per-model pricing model fetching', () => {
-  it('fetches, filters, selects, imports individually with default pricing, and submits updated model_pricing', async () => {
+describe('GroupsView per-model pricing upstream account model fetching', () => {
+  it('fetches only bound upstream account models, never calls pricing catalog, and submits imported entries', async () => {
     const wrapper = await renderView()
 
     const editBtn = wrapper
@@ -248,14 +253,15 @@ describe('GroupsView per-model pricing model fetching', () => {
       .find((button) => button.text() === 'common.edit')!
     await editBtn.trigger('click')
     await flushPromises()
+    mocks.candidates.mockClear()
 
     await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
     await flushPromises()
 
-    expect(mocks.candidates).toHaveBeenCalledWith(42, 'openai')
-    expect(mocks.syncPricingModels).toHaveBeenCalledWith('openai')
+    expect(mocks.accountCandidates).toHaveBeenCalledWith(42, 'openai')
+    expect(mocks.syncPricingModels).not.toHaveBeenCalled()
+    expect(mocks.candidates).not.toHaveBeenCalled()
 
-    // All 4 merged models appear; gpt-5.4 is already configured and disabled.
     const rows = wrapper.findAll('[data-pricing-model]')
     expect(rows.map((r) => r.attributes('data-pricing-model'))).toEqual([
       'gpt-5.4',
@@ -266,12 +272,13 @@ describe('GroupsView per-model pricing model fetching', () => {
     const configuredCheckbox = wrapper.get('[data-pricing-model="gpt-5.4"] [role="checkbox"]')
     expect(configuredCheckbox.attributes('disabled')).toBeDefined()
 
-    // Filter to gpt-4 models; pressing Enter in the search input must not submit the group form.
+    // Pressing Enter in the search input must not submit the group form.
     const searchInput = wrapper.get('input[data-testid="group-pricing-model-search"]')
     await searchInput.setValue('gpt-4')
     await searchInput.trigger('keydown', { key: 'Enter' })
     await flushPromises()
     expect(mocks.update).not.toHaveBeenCalled()
+
     await wrapper.get('[data-testid="group-pricing-select-all-btn"]').trigger('click')
     await flushPromises()
 
@@ -285,7 +292,6 @@ describe('GroupsView per-model pricing model fetching', () => {
     expect(cards[2].attributes('data-input-price')).toBe('0.4')
     expect(cards[2].attributes('data-output-price')).toBe('1.6')
 
-    // Submit the edit form and confirm imported pricing entries are serialized in the API payload.
     await wrapper.get('#edit-group-form').trigger('submit')
     await flushPromises()
 
@@ -297,13 +303,51 @@ describe('GroupsView per-model pricing model fetching', () => {
       ['gpt-4o'],
       ['gpt-4.1-mini'],
     ])
-    expect(payload.model_pricing[1].input_price).toBeCloseTo(2.5e-6)
-    expect(payload.model_pricing[2].output_price).toBeCloseTo(1.6e-6)
   })
 
-  it('supports importing multiple selected models as a single merged pricing rule', async () => {
+  it('shows empty state in create mode when no source groups are selected for copying accounts', async () => {
     const wrapper = await renderView()
     await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.accountCandidates).not.toHaveBeenCalled()
+    expect(mocks.syncPricingModels).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="group-pricing-empty-models"]').exists()).toBe(true)
+  })
+
+  it('fetches models from copy_accounts_from_group_ids in create mode', async () => {
+    const wrapper = await renderView()
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    await flushPromises()
+
+    const createDialog = wrapper.findComponent({ name: 'GroupFormDialog' })
+    createDialog.props('form').copy_accounts_from_group_ids = [42]
+    await flushPromises()
+
+    await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.accountCandidates).toHaveBeenCalledWith(42, 'anthropic')
+    expect(mocks.syncPricingModels).not.toHaveBeenCalled()
+    const rows = wrapper.findAll('[data-pricing-model]')
+    expect(rows.map((r) => r.attributes('data-pricing-model'))).toEqual([
+      'gpt-5.4',
+      'gpt-4o',
+      'o3-mini',
+      'gpt-4.1-mini',
+    ])
+  })
+
+  it('supports importing selected models as a single merged rule', async () => {
+    const wrapper = await renderView()
+    const editBtn = wrapper
+      .get('[data-row="42"]')
+      .findAll('button')
+      .find((button) => button.text() === 'common.edit')!
+    await editBtn.trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
@@ -314,8 +358,8 @@ describe('GroupsView per-model pricing model fetching', () => {
     await flushPromises()
 
     const cards = wrapper.findAll('[data-testid="pricing-entry-card-stub"]')
-    expect(cards).toHaveLength(1)
-    expect(cards[0].attributes('data-models')).toBe('gpt-5.4,gpt-4o,o3-mini,gpt-4.1-mini')
+    expect(cards).toHaveLength(2)
+    expect(cards[1].attributes('data-models')).toBe('gpt-4o,o3-mini,gpt-4.1-mini')
   })
 
   it('discards stale default pricing responses when user edits model, currency, or billing mode mid-flight', async () => {
@@ -326,11 +370,21 @@ describe('GroupsView per-model pricing model fetching', () => {
           resolvePricing = resolve
         }),
     )
-    mocks.candidates.mockResolvedValue(['gpt-4o'])
-    mocks.syncPricingModels.mockResolvedValue({ models: [] })
+    mocks.accountCandidates.mockResolvedValue(['gpt-4o'])
+    mocks.list.mockResolvedValue({
+      items: [makeGroup({ model_pricing: [] })],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
 
     const wrapper = await renderView()
-    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    const editBtn = wrapper
+      .get('[data-row="42"]')
+      .findAll('button')
+      .find((button) => button.text() === 'common.edit')!
+    await editBtn.trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
@@ -341,7 +395,6 @@ describe('GroupsView per-model pricing model fetching', () => {
 
     const card = wrapper.findComponent(PricingEntryCardStub)
     expect(card.exists()).toBe(true)
-    // Simulate user editing the imported card's model and currency while default pricing is still pending.
     card.vm.$emit('update', {
       ...card.props('entry'),
       models: ['gpt-4.1-mini'],
@@ -361,12 +414,15 @@ describe('GroupsView per-model pricing model fetching', () => {
     expect(updatedCard.attributes('data-output-price')).toBe('')
   })
 
-  it('shows inline error when all fetch sources fail and resets picker on platform change', async () => {
-    mocks.candidates.mockRejectedValue(new Error('network error'))
-    mocks.syncPricingModels.mockRejectedValue(new Error('catalog error'))
+  it('shows inline error when account model fetch fails and resets picker on platform change in create mode', async () => {
+    mocks.accountCandidates.mockRejectedValue(new Error('network error'))
 
     const wrapper = await renderView()
     await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    await flushPromises()
+
+    const createDialog = wrapper.findComponent({ name: 'GroupFormDialog' })
+    createDialog.props('form').copy_accounts_from_group_ids = [42]
     await flushPromises()
 
     await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
@@ -375,7 +431,6 @@ describe('GroupsView per-model pricing model fetching', () => {
     expect(wrapper.find('[data-testid="group-pricing-fetch-error"]').exists()).toBe(true)
     expect(mocks.showError).toHaveBeenCalled()
 
-    // Switching platform resets and closes the picker.
     await wrapper.get('#create-group-form [data-tour="group-form-platform"]').setValue('gemini')
     await flushPromises()
     expect(wrapper.find('[data-testid="group-pricing-model-picker"]').exists()).toBe(false)

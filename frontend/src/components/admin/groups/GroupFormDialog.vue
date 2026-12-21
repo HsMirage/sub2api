@@ -2054,13 +2054,28 @@ const closePricingModelPicker = () => {
 };
 
 watch(
-  () => [props.show, formState.value.platform, props.editingGroup?.id ?? 0],
+  () => [
+    props.show,
+    formState.value.platform,
+    props.editingGroup?.id ?? 0,
+    props.mode === "create"
+      ? (formState.value.copy_accounts_from_group_ids || []).join(",")
+      : "",
+  ],
   ([show], prev) => {
     if (!show || !prev) {
       resetPricingModelPicker();
       return;
     }
-    if (prev[1] !== formState.value.platform || prev[2] !== (props.editingGroup?.id ?? 0)) {
+    const currentCopyKey =
+      props.mode === "create"
+        ? (formState.value.copy_accounts_from_group_ids || []).join(",")
+        : "";
+    if (
+      prev[1] !== formState.value.platform ||
+      prev[2] !== (props.editingGroup?.id ?? 0) ||
+      prev[3] !== currentCopyKey
+    ) {
       resetPricingModelPicker();
     }
   },
@@ -2146,16 +2161,19 @@ const handleFetchPricingModels = async () => {
 
   const sessionId = pricingDialogSessionId;
   const fetchSeq = ++pricingFetchSeq;
-  const groupId = props.mode === "edit" ? (props.editingGroup?.id ?? 0) : 0;
+  const groupIds =
+    props.mode === "edit"
+      ? props.editingGroup?.id && props.editingGroup.id > 0
+        ? [props.editingGroup.id]
+        : []
+      : (formState.value.copy_accounts_from_group_ids || []).filter((id) => id > 0);
   const platform = formState.value.platform;
-  const allowlistModels = allowlistState.value.items.map((item) => item.id);
 
   try {
     const models = await fetchGroupPricingModelCandidates({
-      groupId,
+      groupIds,
       platform,
       isSimpleMode: props.isSimpleMode,
-      allowlistModels,
     });
     if (fetchSeq !== pricingFetchSeq || sessionId !== pricingDialogSessionId || !props.show) return;
     fetchedPricingModels.value = models;

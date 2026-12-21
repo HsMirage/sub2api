@@ -38,6 +38,10 @@ func (*scopedRouteGroupModels) GetGroupModelsListCandidates(context.Context, int
 	return []string{"gpt-test", "gpt-default"}, nil
 }
 
+func (*scopedRouteGroupModels) GetGroupAccountModels(context.Context, int64, string) ([]string, error) {
+	return []string{"gpt-test"}, nil
+}
+
 func (s *scopedRouteGroupModels) ScopedAdminListGroupModels(ctx context.Context, _ pagination.PaginationParams, _ bool, _, _, _ string) ([]service.Group, int64, error) {
 	g, err := s.GetGroup(ctx, 2)
 	return []service.Group{*g}, 1, err

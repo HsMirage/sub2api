@@ -342,6 +342,138 @@ func collectGroupModelCandidates(
 	return candidates, nil
 }
 
+func collectActiveGroupAccountConfiguredModels(
+	ctx context.Context,
+	group *Group,
+	accountRepo AccountRepository,
+	platform string,
+) ([]groupModelCandidate, error) {
+	platform = strings.TrimSpace(platform)
+	if group == nil || group.ID <= 0 || accountRepo == nil {
+		return nil, nil
+	}
+	if platform == "" {
+		platform = strings.TrimSpace(group.Platform)
+	}
+	if platform == "" {
+		platform = PlatformAnthropic
+	}
+
+	accounts, err := accountRepo.ListByGroup(ctx, group.ID)
+	if err != nil {
+		return nil, err
+	}
+
+	type dedupKey struct {
+		platform string
+		lower    string
+	}
+	seen := make(map[dedupKey]struct{})
+	candidates := make([]groupModelCandidate, 0)
+
+	for i := range accounts {
+		acc := &accounts[i]
+		if acc.Status != StatusActive {
+			continue
+		}
+		if !channelSubsiteIDEqual(group.SubsiteID, acc.SubsiteID) {
+			continue
+		}
+		if !groupAccountPlatformMatches(platform, acc.Platform) {
+			continue
+		}
+
+		candidatePlatform := platform
+		if platform == PlatformComposite {
+			candidatePlatform = acc.Platform
+		}
+
+		keySet := make(map[string]string)
+		addConcreteModel := func(raw string) {
+			model := strings.TrimSpace(raw)
+			if model == "" || strings.Contains(model, "*") {
+				return
+			}
+			lower := strings.ToLower(model)
+			if _, exists := keySet[lower]; !exists {
+				keySet[lower] = model
+			}
+		}
+
+		// Prefer concrete model_mapping keys when present so unselected models
+		// from upstream_model_metadata do not pollute the pricing candidate list.
+		if mapping := acc.GetModelMapping(); len(mapping) > 0 {
+			mappingKeys := make([]string, 0, len(mapping))
+			for model := range mapping {
+				mappingKeys = append(mappingKeys, model)
+			}
+			sort.Strings(mappingKeys)
+			for _, model := range mappingKeys {
+				addConcreteModel(model)
+			}
+		}
+		if len(keySet) == 0 {
+			if snapshot := acc.GetUpstreamModelMetadataSnapshot(); snapshot != nil && len(snapshot.Models) > 0 {
+				metaKeys := make([]string, 0, len(snapshot.Models))
+				for model := range snapshot.Models {
+					metaKeys = append(metaKeys, model)
+				}
+				sort.Strings(metaKeys)
+				for _, model := range metaKeys {
+					addConcreteModel(model)
+				}
+			}
+		}
+
+		if len(keySet) == 0 {
+			continue
+		}
+		lowers := make([]string, 0, len(keySet))
+		for lower := range keySet {
+			lowers = append(lowers, lower)
+		}
+		sort.Strings(lowers)
+		for _, lower := range lowers {
+			dk := dedupKey{platform: candidatePlatform, lower: lower}
+			if _, dup := seen[dk]; dup {
+				continue
+			}
+			seen[dk] = struct{}{}
+			candidates = append(candidates, groupModelCandidate{
+				Model:    keySet[lower],
+				Platform: candidatePlatform,
+			})
+		}
+	}
+	return candidates, nil
+}
+
+func (s *adminServiceImpl) GetGroupAccountModels(ctx context.Context, id int64, platform string) ([]string, error) {
+	if id <= 0 {
+		return []string{}, nil
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := collectActiveGroupAccountConfiguredModels(ctx, group, s.accountRepo, platform)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	models := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		lower := strings.ToLower(item.Model)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		models = append(models, item.Model)
+	}
+	sort.Strings(models)
+	return models, nil
+}
+
 func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error) {
 	platform = strings.TrimSpace(platform)
 	var group *Group
