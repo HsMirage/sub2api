@@ -489,13 +489,210 @@
                   {{ t("admin.groups.modelPricing.description") }}
                 </p>
               </div>
-              <UButton
-                @click="addGroupPricing"
-                icon="i-lucide-plus"
-                color="neutral"
-                variant="outline"
-                class="shrink-0 whitespace-nowrap"
-              >{{ t("admin.groups.modelPricing.add") }}</UButton>
+              <div class="flex shrink-0 flex-wrap items-center gap-2">
+                <UButton
+                  @click="handleFetchPricingModels"
+                  icon="i-lucide-refresh-cw"
+                  color="neutral"
+                  variant="outline"
+                  :loading="fetchingPricingModels"
+                  :disabled="submitting || fetchingPricingModels"
+                  data-testid="group-pricing-fetch-models-btn"
+                  class="shrink-0 whitespace-nowrap"
+                >
+                  {{
+                    fetchingPricingModels
+                      ? t("admin.groups.modelPricing.fetchingModels")
+                      : t("admin.groups.modelPricing.fetchModels")
+                  }}
+                </UButton>
+                <UButton
+                  @click="addGroupPricing"
+                  icon="i-lucide-plus"
+                  color="neutral"
+                  variant="outline"
+                  class="shrink-0 whitespace-nowrap"
+                >{{ t("admin.groups.modelPricing.add") }}</UButton>
+              </div>
+            </div>
+            <div
+              v-if="pricingModelPickerOpen"
+              data-testid="group-pricing-model-picker"
+              class="mt-3 overflow-hidden rounded-lg border border-default bg-elevated/30"
+            >
+              <div class="flex flex-wrap items-center gap-2 border-b border-default px-3 py-2">
+                <UInput
+                  v-model="pricingModelSearch"
+                  icon="i-lucide-search"
+                  size="sm"
+                  class="min-w-[12rem] flex-1"
+                  data-testid="group-pricing-model-search"
+                  :placeholder="t('admin.groups.modelPricing.searchPlaceholder')"
+                  @keydown.enter.prevent
+                />
+                <div class="flex items-center gap-1">
+                  <UButton
+                    @click="handleFetchPricingModels"
+                    icon="i-lucide-refresh-cw"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :loading="fetchingPricingModels"
+                    :disabled="fetchingPricingModels"
+                    data-testid="group-pricing-refresh-models-btn"
+                  >{{ t("admin.groups.modelPricing.refreshModels") }}</UButton>
+                  <UButton
+                    @click="closePricingModelPicker"
+                    icon="i-lucide-x"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    data-testid="group-pricing-close-picker-btn"
+                  >{{ t("admin.groups.modelPricing.closePicker") }}</UButton>
+                </div>
+              </div>
+              <div
+                v-if="pricingModelFetchError"
+                data-testid="group-pricing-fetch-error"
+                class="flex items-center justify-between gap-2 px-3 py-2.5 text-xs text-error"
+              >
+                <span>{{ pricingModelFetchError }}</span>
+                <UButton
+                  @click="handleFetchPricingModels"
+                  color="error"
+                  variant="ghost"
+                  size="xs"
+                >{{ t("admin.groups.modelPricing.refreshModels") }}</UButton>
+              </div>
+              <template v-else-if="!fetchingPricingModels && fetchedPricingModels.length === 0">
+                <p
+                  data-testid="group-pricing-empty-models"
+                  class="px-3 py-3 text-xs text-muted"
+                >
+                  {{ t("admin.groups.modelPricing.emptyModels") }}
+                </p>
+              </template>
+              <template v-else>
+                <div
+                  v-if="fetchedPricingModels.length > 0"
+                  class="flex flex-wrap items-center justify-between gap-2 border-b border-default px-3 py-1.5 text-xs"
+                >
+                  <span class="text-muted" data-testid="group-pricing-picker-summary">
+                    {{
+                      t("admin.groups.modelPricing.pickerSummary", {
+                        selected: selectedAvailablePricingModels.length,
+                        available: availablePricingModelCount,
+                        total: fetchedPricingModels.length,
+                      })
+                    }}
+                  </span>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <UButton
+                      @click="selectAllVisibleAvailablePricingModels"
+                      color="primary"
+                      variant="ghost"
+                      size="xs"
+                      :disabled="visibleAvailablePricingModels.length === 0"
+                      data-testid="group-pricing-select-all-btn"
+                    >{{ t("admin.groups.modelPricing.selectAllAvailable") }}</UButton>
+                    <UButton
+                      @click="invertVisibleAvailablePricingModels"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      :disabled="visibleAvailablePricingModels.length === 0"
+                      data-testid="group-pricing-invert-selection-btn"
+                    >{{ t("admin.groups.modelPricing.invertSelection") }}</UButton>
+                    <UButton
+                      @click="clearPricingModelSelection"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      :disabled="selectedAvailablePricingModels.length === 0"
+                      data-testid="group-pricing-clear-selection-btn"
+                    >{{ t("admin.groups.modelPricing.clearSelection") }}</UButton>
+                  </div>
+                </div>
+                <div class="max-h-56 space-y-1 overflow-y-auto p-2">
+                  <p v-if="fetchingPricingModels" class="px-1 py-2 text-xs text-muted">
+                    {{ t("admin.groups.modelPricing.fetchingModels") }}
+                  </p>
+                  <p
+                    v-else-if="filteredFetchedPricingModels.length === 0"
+                    class="px-1 py-2 text-xs text-muted"
+                  >
+                    {{ t("admin.groups.modelPricing.noMatchingModels") }}
+                  </p>
+                  <label
+                    v-else
+                    v-for="model in filteredFetchedPricingModels"
+                    :key="model"
+                    :data-pricing-model="model"
+                    class="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm"
+                    :class="
+                      isPricingModelConfigured(model)
+                        ? 'cursor-not-allowed opacity-60'
+                        : 'cursor-pointer hover:bg-elevated/70'
+                    "
+                  >
+                    <UCheckbox
+                      :model-value="isPricingModelSelected(model)"
+                      :disabled="isPricingModelConfigured(model)"
+                      @update:model-value="togglePricingModelSelection(model, Boolean($event))"
+                    />
+                    <span class="min-w-0 flex-1 wrap-anywhere font-mono text-xs text-default">
+                      {{ model }}
+                    </span>
+                    <UBadge
+                      v-if="isPricingModelConfigured(model)"
+                      :label="t('admin.groups.modelPricing.configuredBadge')"
+                      color="neutral"
+                      variant="subtle"
+                      size="xs"
+                      class="shrink-0"
+                    />
+                  </label>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default px-3 py-2">
+                  <span
+                    v-if="fetchedPricingModels.length > 0 && availablePricingModelCount === 0"
+                    class="text-xs text-muted"
+                  >
+                    {{ t("admin.groups.modelPricing.allConfiguredHint") }}
+                  </span>
+                  <span v-else class="text-xs text-muted" />
+                  <div class="flex flex-wrap items-center gap-2">
+                    <UButton
+                      @click="importSelectedPricingModels('merged')"
+                      color="neutral"
+                      variant="outline"
+                      size="xs"
+                      :disabled="selectedAvailablePricingModels.length === 0"
+                      data-testid="group-pricing-import-merged-btn"
+                    >
+                      {{
+                        t("admin.groups.modelPricing.importMerged", {
+                          count: selectedAvailablePricingModels.length,
+                        })
+                      }}
+                    </UButton>
+                    <UButton
+                      @click="importSelectedPricingModels('separate')"
+                      color="primary"
+                      variant="solid"
+                      size="xs"
+                      :disabled="selectedAvailablePricingModels.length === 0"
+                      data-testid="group-pricing-import-separate-btn"
+                    >
+                      {{
+                        t("admin.groups.modelPricing.importSeparate", {
+                          count: selectedAvailablePricingModels.length,
+                        })
+                      }}
+                    </UButton>
+                  </div>
+                </div>
+              </template>
             </div>
             <UCheckbox class="mt-3" v-model="formState.long_context_pricing_enabled">
               <template #label>
@@ -508,12 +705,12 @@
             <div class="mt-3 space-y-2">
               <PricingEntryCard
                 v-for="(entry, index) in formState.model_pricing"
-                :key="index"
+                :key="entry._uid ?? index"
                 :entry="entry"
                 :platform="formState.platform"
                 hide-token-intervals
-                @update="formState.model_pricing[index] = $event"
-                @remove="formState.model_pricing.splice(index, 1)"
+                @update="updateGroupPricingEntry(index, entry._uid, $event)"
+                @remove="removeGroupPricingEntry(index, entry._uid)"
               />
             </div>
           </div>
@@ -1656,8 +1853,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import { useAppStore } from "@/stores/app";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import Select from "@/components/common/Select.vue";
 import Toggle from "@/components/common/Toggle.vue";
@@ -1669,11 +1867,17 @@ import CodexManifestAccountsField from "@/components/admin/group/CodexManifestAc
 import GroupFieldHelp from "@/components/admin/group/GroupFieldHelp.vue";
 import OpenAITierMultiplierFields from "@/components/admin/group/OpenAITierMultiplierFields.vue";
 import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
+import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
-  createDefaultTimePricingForm,
-  createDefaultVideoPricingForm,
-  type PricingFormEntry,
-} from "@/components/admin/channel/types";
+  applyModelDefaultPricingToEntry,
+  canHydrateGroupPricingEntry,
+  collectConfiguredPricingModelSet,
+  createGroupPricingEntry,
+  createGroupPricingHydrationSnapshot,
+  fetchGroupPricingModelCandidates,
+  hydrateDefaultPricingForEntries,
+  type GroupPricingHydrationSnapshot,
+} from "./groupModelPricing";
 import type { AdminGroup, CodexModelsManifestConfig } from "@/types";
 import {
   invertModelAllowlistSelection,
@@ -1764,6 +1968,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const appStore = useAppStore();
 
 const formState = computed(() => props.form);
 const allowlistState = computed(() => props.modelAllowlistState);
@@ -1798,27 +2003,215 @@ defineExpose<GroupFormDialogExpose>({
 const supportsLivePlatform = (platform: string): boolean =>
   platform === "openai" || platform === "composite";
 
-const emptyGroupPricing = (): PricingFormEntry => ({
-  models: [],
-  billing_mode: "token",
-  pricing_currency: "USD",
-  cny_exchange_rate: null,
-  input_price: null,
-  output_price: null,
-  cache_write_price: null,
-  cache_write_1h_price: null,
-  cache_write_12h_price: null,
-  cache_read_price: null,
-  image_input_price: null,
-  image_output_price: null,
-  per_request_price: null,
-  intervals: [],
-  time_pricing: createDefaultTimePricingForm(),
-  video_pricing: createDefaultVideoPricingForm(),
+const addGroupPricing = () => {
+  formState.value.model_pricing.push(createGroupPricingEntry());
+};
+
+const updateGroupPricingEntry = (
+  fallbackIndex: number,
+  uid: string | undefined,
+  updated: PricingFormEntry,
+) => {
+  const list = formState.value.model_pricing;
+  const idx = uid ? list.findIndex((item) => item._uid === uid) : fallbackIndex;
+  if (idx < 0 || idx >= list.length) return;
+  list[idx] = uid ? { ...updated, _uid: uid } : updated;
+};
+
+const removeGroupPricingEntry = (fallbackIndex: number, uid: string | undefined) => {
+  const list = formState.value.model_pricing;
+  const idx = uid ? list.findIndex((item) => item._uid === uid) : fallbackIndex;
+  if (idx < 0 || idx >= list.length) return;
+  list.splice(idx, 1);
+};
+
+const pricingModelPickerOpen = ref(false);
+const fetchingPricingModels = ref(false);
+const pricingModelFetchError = ref<string | null>(null);
+const pricingModelSearch = ref("");
+const fetchedPricingModels = ref<string[]>([]);
+const selectedPricingModelKeys = ref<string[]>([]);
+let pricingDialogSessionId = 0;
+let pricingFetchSeq = 0;
+
+const resetPricingModelPicker = () => {
+  pricingDialogSessionId += 1;
+  pricingFetchSeq += 1;
+  pricingModelPickerOpen.value = false;
+  fetchingPricingModels.value = false;
+  pricingModelFetchError.value = null;
+  pricingModelSearch.value = "";
+  fetchedPricingModels.value = [];
+  selectedPricingModelKeys.value = [];
+};
+
+const closePricingModelPicker = () => {
+  pricingFetchSeq += 1;
+  fetchingPricingModels.value = false;
+  pricingModelPickerOpen.value = false;
+  pricingModelSearch.value = "";
+  pricingModelFetchError.value = null;
+};
+
+watch(
+  () => [props.show, formState.value.platform, props.editingGroup?.id ?? 0],
+  ([show], prev) => {
+    if (!show || !prev) {
+      resetPricingModelPicker();
+      return;
+    }
+    if (prev[1] !== formState.value.platform || prev[2] !== (props.editingGroup?.id ?? 0)) {
+      resetPricingModelPicker();
+    }
+  },
+);
+
+onUnmounted(() => {
+  pricingDialogSessionId += 1;
+  pricingFetchSeq += 1;
 });
 
-const addGroupPricing = () => {
-  formState.value.model_pricing.push(emptyGroupPricing());
+const configuredPricingModelSet = computed(() =>
+  collectConfiguredPricingModelSet(formState.value.model_pricing),
+);
+
+const isPricingModelConfigured = (model: string): boolean =>
+  configuredPricingModelSet.value.has(model.trim().toLowerCase());
+
+const selectedPricingModelKeySet = computed(() => new Set(selectedPricingModelKeys.value));
+
+const isPricingModelSelected = (model: string): boolean =>
+  !isPricingModelConfigured(model) && selectedPricingModelKeySet.value.has(model.trim().toLowerCase());
+
+const filteredFetchedPricingModels = computed(() => {
+  const keyword = pricingModelSearch.value.trim().toLowerCase();
+  if (!keyword) return fetchedPricingModels.value;
+  return fetchedPricingModels.value.filter((model) => model.toLowerCase().includes(keyword));
+});
+
+const availablePricingModelCount = computed(
+  () => fetchedPricingModels.value.filter((model) => !isPricingModelConfigured(model)).length,
+);
+
+const visibleAvailablePricingModels = computed(() =>
+  filteredFetchedPricingModels.value.filter((model) => !isPricingModelConfigured(model)),
+);
+
+const selectedAvailablePricingModels = computed(() =>
+  fetchedPricingModels.value.filter((model) => isPricingModelSelected(model)),
+);
+
+const togglePricingModelSelection = (model: string, checked: boolean) => {
+  if (isPricingModelConfigured(model)) return;
+  const key = model.trim().toLowerCase();
+  if (checked) {
+    if (!selectedPricingModelKeySet.value.has(key)) {
+      selectedPricingModelKeys.value = [...selectedPricingModelKeys.value, key];
+    }
+  } else {
+    selectedPricingModelKeys.value = selectedPricingModelKeys.value.filter((item) => item !== key);
+  }
+};
+
+const selectAllVisibleAvailablePricingModels = () => {
+  const next = new Set(selectedPricingModelKeys.value);
+  for (const model of visibleAvailablePricingModels.value) {
+    next.add(model.trim().toLowerCase());
+  }
+  selectedPricingModelKeys.value = Array.from(next);
+};
+
+const invertVisibleAvailablePricingModels = () => {
+  const next = new Set(selectedPricingModelKeys.value);
+  for (const model of visibleAvailablePricingModels.value) {
+    const key = model.trim().toLowerCase();
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+    }
+  }
+  selectedPricingModelKeys.value = Array.from(next);
+};
+
+const clearPricingModelSelection = () => {
+  selectedPricingModelKeys.value = [];
+};
+
+const handleFetchPricingModels = async () => {
+  if (fetchingPricingModels.value) return;
+  pricingModelPickerOpen.value = true;
+  fetchingPricingModels.value = true;
+  pricingModelFetchError.value = null;
+
+  const sessionId = pricingDialogSessionId;
+  const fetchSeq = ++pricingFetchSeq;
+  const groupId = props.mode === "edit" ? (props.editingGroup?.id ?? 0) : 0;
+  const platform = formState.value.platform;
+  const allowlistModels = allowlistState.value.items.map((item) => item.id);
+
+  try {
+    const models = await fetchGroupPricingModelCandidates({
+      groupId,
+      platform,
+      isSimpleMode: props.isSimpleMode,
+      allowlistModels,
+    });
+    if (fetchSeq !== pricingFetchSeq || sessionId !== pricingDialogSessionId || !props.show) return;
+    fetchedPricingModels.value = models;
+    const validKeys = new Set(models.map((model) => model.trim().toLowerCase()));
+    selectedPricingModelKeys.value = selectedPricingModelKeys.value.filter(
+      (key) => validKeys.has(key) && !configuredPricingModelSet.value.has(key),
+    );
+  } catch (error) {
+    if (fetchSeq !== pricingFetchSeq || sessionId !== pricingDialogSessionId || !props.show) return;
+    console.error("Error fetching group pricing models:", error);
+    const message = t("admin.groups.modelPricing.fetchError");
+    pricingModelFetchError.value = message;
+    appStore.showError(message);
+  } finally {
+    if (fetchSeq === pricingFetchSeq && sessionId === pricingDialogSessionId) {
+      fetchingPricingModels.value = false;
+    }
+  }
+};
+
+const importSelectedPricingModels = (mode: "separate" | "merged") => {
+  const chosen = selectedAvailablePricingModels.value;
+  if (chosen.length === 0) return;
+
+  const newEntries: PricingFormEntry[] =
+    mode === "separate"
+      ? chosen.map((model) => createGroupPricingEntry([model]))
+      : [createGroupPricingEntry(chosen)];
+
+  formState.value.model_pricing.push(...newEntries);
+
+  const importedKeys = new Set(chosen.map((model) => model.trim().toLowerCase()));
+  selectedPricingModelKeys.value = selectedPricingModelKeys.value.filter(
+    (key) => !importedKeys.has(key),
+  );
+  appStore.showSuccess(t("admin.groups.modelPricing.importSuccess", { count: chosen.length }));
+
+  const hydrationSession = pricingDialogSessionId;
+  const snapshots = new Map<string, GroupPricingHydrationSnapshot>();
+  for (const entry of newEntries) {
+    if (entry._uid) {
+      snapshots.set(entry._uid, createGroupPricingHydrationSnapshot(entry));
+    }
+  }
+  void hydrateDefaultPricingForEntries(newEntries, {
+    isCancelled: () => hydrationSession !== pricingDialogSessionId || !props.show,
+    onEntryHydrated: (uid, result) => {
+      const snapshot = snapshots.get(uid);
+      if (!snapshot) return;
+      const idx = formState.value.model_pricing.findIndex((item) => item._uid === uid);
+      if (idx === -1) return;
+      const current = formState.value.model_pricing[idx];
+      if (!canHydrateGroupPricingEntry(current, snapshot)) return;
+      formState.value.model_pricing[idx] = applyModelDefaultPricingToEntry(current, result);
+    },
+  });
 };
 
 const imagePricingTiers = [

@@ -1019,6 +1019,9 @@ import {
   createVideoModelPricesForm,
   serializeVideoModelPrices,
 } from "./groupsVideoModelPricing";
+import {
+  nextGroupPricingUid,
+} from "@/components/admin/groups/groupModelPricing";
 import { confirm } from '@/composables/useConfirmation'
 
 const supportsLivePlatform = (platform: string): boolean =>
@@ -1028,6 +1031,7 @@ const groupPricingFromAPI = (
   pricing: ChannelModelPricing[] | undefined,
 ): PricingFormEntry[] =>
   (pricing || []).map((entry) => ({
+    _uid: nextGroupPricingUid(),
     models: entry.models || [],
     billing_mode: entry.billing_mode || "token",
     pricing_currency: entry.pricing_currency === "CNY" ? "CNY" : "USD",
