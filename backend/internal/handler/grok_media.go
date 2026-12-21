@@ -186,6 +186,10 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		return
 	}
 	requestModel := requestInfo.Model
+	if len(requestModel) > service.MaxGatewayModelNameLength {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", service.ErrModelNameTooLong.Error())
+		return
+	}
 	finishModelResponse := service.InstallRequestedModelResponse(c, "openai", clientRequestedModel(c, requestModel), func() bool {
 		return service.ContextShouldReturnRequestedModel(c)
 	})
@@ -801,7 +805,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 
 		if err != nil {
 			if endpoint.IsGenerationRequest() {
-				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, sessionHash, account, err)
+				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, sessionHash, account, err)
 			}
 			if createJob != nil && !videoRequestRejected {
 				if !videoRequestStarted {
@@ -1276,6 +1280,10 @@ func recordGrokMediaUsage(
 		ChannelUsageFields: channelUsageFields,
 	}
 	if h.gatewayService.HasDurableMediaBilling() || mediaSettlementRequired(c) {
+		if err := runMediaSettlementPreflight(c); err != nil {
+			recordMediaSettlementResult(c, err)
+			return err
+		}
 		err := h.gatewayService.RecordMediaUsage(c.Request.Context(), input)
 		recordMediaSettlementResult(c, err)
 		return err

@@ -129,7 +129,7 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		if code == "" {
 			code = strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.code").String()))
 		}
-		return code == "server_is_overloaded" || code == "slow_down"
+		return code == "server_is_overloaded" || code == "slow_down" || code == "policy_capacity_unavailable"
 	}
 
 	if len(upstreamBody) > 0 && hasOpenAIServerOverloadedCode(upstreamBody) {
@@ -141,8 +141,30 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 		(!gjson.ValidBytes(upstreamBody) && isOpenAICapacityShedMessage(string(upstreamBody))) {
 		return true
 	}
-	if upstreamStatusCode != http.StatusBadRequest && upstreamStatusCode != http.StatusServiceUnavailable {
-		return false
+
+	// Upstream deployments also emit "selected model is at capacity" on non-400
+	// capacity statuses (429/500/502/503/529) in addition to 400.
+	switch upstreamStatusCode {
+	case http.StatusBadRequest,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		529:
+		isAtCapacity := func(text string) bool {
+			return strings.Contains(strings.ToLower(strings.TrimSpace(text)), "selected model is at capacity")
+		}
+		if isAtCapacity(upstreamMsg) {
+			return true
+		}
+		if len(upstreamBody) > 0 {
+			if isAtCapacity(gjson.GetBytes(upstreamBody, "error.message").String()) ||
+				isAtCapacity(gjson.GetBytes(upstreamBody, "response.error.message").String()) ||
+				isAtCapacity(gjson.GetBytes(upstreamBody, "message").String()) ||
+				(!gjson.ValidBytes(upstreamBody) && isAtCapacity(string(upstreamBody))) {
+				return true
+			}
+		}
 	}
 	if upstreamStatusCode != http.StatusBadRequest {
 		return false
@@ -154,9 +176,6 @@ func isOpenAITransientProcessingError(upstreamStatusCode int, upstreamMsg string
 			return false
 		}
 		if strings.Contains(lower, "an error occurred while processing your request") {
-			return true
-		}
-		if strings.Contains(lower, "selected model is at capacity") {
 			return true
 		}
 		return strings.Contains(lower, "you can retry your request") &&
@@ -332,7 +351,21 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
 	}
-	return openAIEncryptedContentHydrationFailedMessage(lowerMsg)
+	if openAIEncryptedContentHydrationFailedMessage(lowerMsg) {
+		return true
+	}
+	msg := upstreamMsg
+	if strings.TrimSpace(msg) == "" {
+		msg = extractUpstreamErrorMessage(body)
+	}
+	return isOpenAIInvalidEncryptedReasoningMessage(msg)
+}
+
+// isOpenAIInvalidEncryptedReasoningMessage 识别部分 OpenAI 兼容上游（如第三方
+// Responses 中转）不带 error.code、仅以 message 表达的密文失效错误，例如
+// {"error":{"message":"invalid encrypted reasoning"}}。语义与 invalid_encrypted_content 相同。
+func isOpenAIInvalidEncryptedReasoningMessage(msg string) bool {
+	return strings.Contains(strings.ToLower(msg), "invalid encrypted reasoning")
 }
 
 // isOpenAINonBillableRequestError identifies deterministic request failures
@@ -512,17 +545,19 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 		return false
 	}
 	if isOpenAICapabilityMismatchUpstreamError(statusCode, upstreamBody) ||
-		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) {
+		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) ||
+		isOpenAICodexUpstreamRelayRouteError(statusCode, upstreamBody) {
 		// Mirror UpstreamFailureModelMissing: bare single-account callers
 		// without an account repository keep the direct upstream error, while
-		// managed gateway instances rotate to a non-SIWC account without
-		// penalizing the healthy subscription-sharing account.
+		// managed gateway instances rotate to another account without
+		// penalizing healthy subscription-sharing or relay accounts.
 		return s != nil && s.accountRepo != nil && (account == nil || account.Platform != PlatformGrok)
 	}
 	if isOpenAIDeterministicClientErrorMessage(upstreamMsg, upstreamBody) {
 		return false
 	}
-	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) {
+	if isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMsg, upstreamBody) ||
+		isOpenAIStrongSessionRequiredError(upstreamBody) {
 		return true
 	}
 	if isOpenAIRequestBodyTooLargeError(statusCode, upstreamMsg, upstreamBody) {
@@ -605,7 +640,197 @@ func isOpenAISubscriptionSharingUnsupportedCapabilityError(statusCode int, body 
 			return true
 		}
 	}
+	if openAIStructuredUpstreamErrorCodeMatches(body, "bad_request") {
+		msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+		if msg == "invalid configuration_update reasoning.effort" {
+			return true
+		}
+	}
+	if isOpenAIUnsupportedVideoReadToolError(statusCode, body) {
+		return true
+	}
 	return false
+}
+
+// IsOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400 JSON error explicitly rejects the native Responses video_read tool.
+func IsOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedVideoReadToolError(statusCode, body)
+}
+
+// isOpenAIUnsupportedVideoReadToolError reports whether an OpenAI upstream HTTP
+// 400 JSON error explicitly rejects the native Responses video_read tool
+// ("Unsupported tool type: video_read" or "This route does not support video_read."),
+// allowing managed gateways to record the capability gap and fail over to an
+// upstream that supports native video_read.
+func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	trimmedMsg := strings.TrimRight(msg, ".! ")
+	if trimmedMsg == "this route does not support video_read" ||
+		trimmedMsg == "this route does not support 'video_read'" ||
+		trimmedMsg == `this route does not support "video_read"` {
+		return true
+	}
+	const prefix = "unsupported tool type:"
+	if !strings.HasPrefix(msg, prefix) {
+		return false
+	}
+	rest := strings.TrimSpace(msg[len(prefix):])
+	rest = strings.TrimLeft(rest, `"'`+"`")
+	if !strings.HasPrefix(rest, "video_read") {
+		return false
+	}
+	if len(rest) == len("video_read") {
+		return true
+	}
+	switch rest[len("video_read")] {
+	case '.', ',', ';', ':', ' ', '\t', '(', ')', '\'', '"', '`':
+		return true
+	default:
+		return false
+	}
+}
+
+// IsOpenAIUnsupportedAudioInputError reports whether an OpenAI upstream
+// 400/422 JSON error explicitly rejects audio inputs as an unsupported model
+// or route capability (as opposed to client audio size/format/decode errors).
+func IsOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
+	return isOpenAIUnsupportedAudioInputError(statusCode, body)
+}
+
+func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
+	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+		return false
+	}
+	errCode := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.code", "response.error.code", "detail.code", "code")))
+	switch errCode {
+	case "audio_not_supported",
+		"audio_input_not_supported",
+		"unsupported_audio_input":
+		return true
+	case "invalid_audio",
+		"invalid_audio_format",
+		"invalid_audio_data",
+		"audio_too_long",
+		"audio_too_large",
+		"audio_too_short",
+		"missing_audio_sample_rate",
+		"content_policy_violation",
+		"context_length_exceeded",
+		"missing_required_parameter",
+		"invalid_value":
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	if msg == "" {
+		return false
+	}
+	// Exclude client-side bad audio / duration / size / format / parameter errors.
+	for _, clientErr := range []string{
+		"too long",
+		"too large",
+		"too short",
+		"audio_too_large",
+		"audio_too_short",
+		"invalid_audio_data",
+		"missing_audio_sample_rate",
+		"audio output",
+		"audio format",
+		"exceeds",
+		"corrupt",
+		"decode",
+		"invalid audio",
+		"invalid_audio",
+		"unsupported audio format",
+		"supported audio formats",
+		"mime type",
+		"base64",
+		"missing required parameter",
+		"could not download",
+		"failed to download",
+		"downloading audio",
+	} {
+		if strings.Contains(msg, clientErr) {
+			return false
+		}
+	}
+	for _, prefix := range []string{
+		"audio input is not supported",
+		"audio input not supported",
+		"audio inputs are not supported",
+		"input_audio is not supported",
+		"audio content is not supported",
+		"this route does not support audio",
+		"this route does not support input_audio",
+		"this model does not support audio",
+		"this model does not support input_audio",
+		"the model does not support audio",
+		"the model does not support input_audio",
+	} {
+		if strings.HasPrefix(msg, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(msg, "model ") &&
+		(strings.Contains(msg, "does not support audio") || strings.Contains(msg, "does not support input_audio")) {
+		return true
+	}
+	for _, zhPrefix := range []string{
+		"当前模型不支持音频输入",
+		"该模型不支持音频输入",
+		"此模型不支持音频输入",
+		"模型不支持音频输入",
+		"当前接口不支持音频输入",
+		"当前路由不支持音频输入",
+		"当前渠道不支持音频输入",
+		"不支持音频输入",
+	} {
+		if strings.HasPrefix(msg, zhPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// isOpenAICodexUpstreamRelayRouteError reports whether an OpenAI upstream HTTP
+// 400 carries a structured Codex relay routing/session/account-eligibility code
+// (such as codex_upstream_route_unavailable or codex_root_account_wait_timeout).
+// These errors describe upstream relay state rather than an invalid client
+// payload, so managed gateways should fail over to another account and never
+// leak upstream admin guidance to downstream users.
+func isOpenAICodexUpstreamRelayRouteError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
+	for _, code := range []string{
+		"codex_upstream_route_unavailable",
+		"codex_root_account_wait_timeout",
+		"codex_session_continuity_ownership_unavailable",
+		"codex_session_identity_unavailable",
+		"codex_user_not_eligible",
+	} {
+		if openAIStructuredUpstreamErrorCodeMatches(body, code) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsOpenAICodexUpstreamRelayRouteError exposes the structured Codex relay
+// route/session error classifier for tests and handlers.
+func IsOpenAICodexUpstreamRelayRouteError(statusCode int, body []byte) bool {
+	return isOpenAICodexUpstreamRelayRouteError(statusCode, body)
 }
 
 // IsOpenAISubscriptionSharingUnsupportedCapabilityError reports whether an
@@ -700,6 +925,25 @@ func isOpenAIRequestBodyTooLargeError(statusCode int, upstreamMsg string, upstre
 	return statusCode == http.StatusRequestEntityTooLarge && !isOpenAIContextWindowError(upstreamMsg, upstreamBody)
 }
 
+func isOpenAIAccountScopedRejection(statusCode int, upstreamMessage string, body []byte) bool {
+	return isOpenAIStrongSessionRequiredError(body) ||
+		isOpenAIHTTPUpstreamAccessStateError(statusCode, upstreamMessage, body) ||
+		isUpstreamBillingAccountFrozen(body) ||
+		isUpstreamUsageLimitExhausted(body) ||
+		openAIStreamCredentialAuthFailure(body)
+}
+
+func isOpenAIModelMissingFailure(statusCode int, responseBody []byte) bool {
+	if IsUpstreamFinancialError(statusCode, responseBody) ||
+		isOpenAIAccountScopedRejection(statusCode, "", responseBody) {
+		return false
+	}
+	if isUpstreamModelNotFoundError(statusCode, responseBody) || isOpenAICodexPlanGatedModelError(statusCode, responseBody) {
+		return true
+	}
+	return ClassifyUpstreamFailure(statusCode, nil, responseBody, nil).Kind == UpstreamFailureModelMissing
+}
+
 func newOpenAIUpstreamFailoverError(
 	statusCode int,
 	responseHeaders http.Header,
@@ -774,6 +1018,36 @@ func newOpenAIUpstreamFailoverError(
 		failoverErr.NextAccountAction = NextAccountRetry
 		failoverErr.ClientStatusCode = http.StatusBadGateway
 		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	} else if isOpenAIStrongSessionRequiredError(responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageAccountAuth
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = OpenAIStrongSessionRequiredReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = openAIUpstreamAccessUnavailableClientMessage
+	} else if isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody) {
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageInference
+		failoverErr.Scope = GatewayFailureScopeAccount
+		failoverErr.Reason = OpenAICodexUpstreamRouteUnavailableReason
+		failoverErr.NextAccountAction = NextAccountRetry
+		failoverErr.ClientStatusCode = http.StatusBadGateway
+		failoverErr.ClientMessage = "Upstream service temporarily unavailable"
+	} else if !IsUpstreamFinancialError(statusCode, responseBody) &&
+		(class.Kind == UpstreamFailureModelMissing ||
+			isUpstreamModelNotFoundError(statusCode, responseBody) ||
+			isOpenAICodexPlanGatedModelError(statusCode, responseBody)) {
+		// A missing model is an account/model compatibility gap, not an account
+		// outage. The per-(account, model) cooldown keeps other models routable,
+		// while affinity/account-health bookkeeping must stay scoped to this request.
+		failoverErr.RetryableOnSameAccount = false
+		failoverErr.RequestScopedTransient = false
+		failoverErr.Stage = GatewayFailureStageRequestCompatibility
+		failoverErr.Scope = GatewayFailureScopeRequest
+		failoverErr.NextAccountAction = NextAccountRetry
 	} else if isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
 		failoverErr.RetryableOnSameAccount = false
 		failoverErr.RequestScopedTransient = false
@@ -895,6 +1169,11 @@ const (
 	// HTTP 424 siwc_search_incomplete so a managed gateway can fail over to a
 	// non-SIWC account without replaying on the same account or cooling it down.
 	OpenAISIWCSearchIncompleteReason = GatewayFailureReason("openai_siwc_search_incomplete")
+	// OpenAICodexUpstreamRouteUnavailableReason marks an OpenAI Codex relay
+	// returning an upstream route/session/eligibility 400 (e.g.
+	// codex_upstream_route_unavailable, codex_root_account_wait_timeout) so the
+	// gateway rotates to another account and sanitizes exhausted responses as 502.
+	OpenAICodexUpstreamRouteUnavailableReason = GatewayFailureReason("openai_codex_upstream_route_unavailable")
 )
 
 // openAIResponsesFeatureUnsupportedMessage is the client-visible explanation
@@ -964,6 +1243,22 @@ func isOpenAIUpstreamAccessStateCode(value string) bool {
 		}
 	}
 	return false
+}
+
+// OpenAIStrongSessionRequiredReason marks upstream rejections carrying
+// daybreak_red_strong_session_required (Codex #67964), indicating the upstream
+// OAuth session needs interactive re-authentication. Managed pools rotate away
+// and apply 403 cooldown instead of stalling the user.
+const OpenAIStrongSessionRequiredReason GatewayFailureReason = "openai_strong_session_required"
+
+func isOpenAIStrongSessionRequiredError(body []byte) bool {
+	return openAIStructuredUpstreamErrorCodeMatches(body, "daybreak_red_strong_session_required")
+}
+
+// IsOpenAIStrongSessionRequiredError exposes the Codex #67964 strong-session
+// rejection classifier for tests and handlers.
+func IsOpenAIStrongSessionRequiredError(body []byte) bool {
+	return isOpenAIStrongSessionRequiredError(body)
 }
 
 // isOpenAIHTTPUpstreamAccessStateError is deliberately status-independent:
@@ -1153,6 +1448,9 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			truncateForLog(body, s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes),
 		)
 	}
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	if isOpenAIRequestBodyTooLargeError(resp.StatusCode, upstreamMsg, body) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
@@ -1244,7 +1542,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		reqModel, _, _ = extractOpenAIRequestMetaFromBody(requestBody)
 		reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
 	}
-	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body)
+	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !isOpenAIStrongSessionRequiredError(body)
 	shouldDisable := false
 	if !clientFailure {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
@@ -1266,11 +1564,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)
@@ -1424,6 +1728,9 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		upstreamDetail = truncateString(string(body), maxBytes)
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
+	if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 
 	// Apply error passthrough rules
 	if status, errType, errMsg, matched := applyErrorPassthroughRule(
@@ -1489,11 +1796,17 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		Detail:             upstreamDetail,
 	})
 	if shouldDisable {
-		return nil, &UpstreamFailoverError{
+		failoverErr := &UpstreamFailoverError{
 			StatusCode:             resp.StatusCode,
 			ResponseBody:           body,
 			RetryableOnSameAccount: false,
 		}
+		if isOpenAIModelMissingFailure(resp.StatusCode, body) {
+			failoverErr.Stage = GatewayFailureStageRequestCompatibility
+			failoverErr.Scope = GatewayFailureScopeRequest
+			failoverErr.NextAccountAction = NextAccountRetry
+		}
+		return nil, failoverErr
 	}
 
 	MarkResponseCommitted(c)

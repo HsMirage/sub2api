@@ -209,13 +209,24 @@ func (s *SettingService) IsWeComNotifyEnabled(ctx context.Context) (bool, error)
 }
 
 // IsAffiliateAdminRechargeEnabled reports whether admin balance
-// deposits should participate in the affiliate rebate program.
+// deposits should participate in the affiliate rebate program (defaults to true).
+// Transient storage errors fail closed (false); only ErrSettingNotFound or blank
+// values fall back to AdminRechargeRebateEnabledDefault.
 func (s *SettingService) IsAffiliateAdminRechargeEnabled(ctx context.Context) bool {
-	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateAdminRechargeEnabled)
-	if err != nil {
+	if s == nil || s.settingRepo == nil {
 		return AdminRechargeRebateEnabledDefault
 	}
-	return value == "true"
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateAdminRechargeEnabled)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return AdminRechargeRebateEnabledDefault
+		}
+		return false
+	}
+	if strings.TrimSpace(value) == "" {
+		return AdminRechargeRebateEnabledDefault
+	}
+	return !isFalseSettingValue(value)
 }
 
 // GetAffiliateRebateRatePercent 读取并 clamp 全局返利比例。
@@ -279,6 +290,43 @@ func (s *SettingService) GetAffiliateRebatePerInviteeCap(ctx context.Context) fl
 		return AffiliateRebatePerInviteeCapDefault
 	}
 	return cap
+}
+
+// IsAffiliateWithdrawalEnabled reports whether main-site affiliate withdrawals
+// are enabled (defaults to false; storage errors fail closed).
+func (s *SettingService) IsAffiliateWithdrawalEnabled(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return AffiliateWithdrawalEnabledDefault
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateWithdrawalEnabled)
+	if err != nil {
+		return false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	return trimmed == "true" || trimmed == "1"
+}
+
+// GetAffiliateMinWithdrawalAmount returns the configured minimum main-site
+// affiliate withdrawal amount, falling back to AffiliateMinWithdrawalAmountDefault (10.0).
+func (s *SettingService) GetAffiliateMinWithdrawalAmount(ctx context.Context) float64 {
+	if s == nil || s.settingRepo == nil {
+		return AffiliateMinWithdrawalAmountDefault
+	}
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateMinWithdrawalAmount)
+	if err != nil {
+		return AffiliateMinWithdrawalAmountDefault
+	}
+	amount, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(amount) || math.IsInf(amount, 0) {
+		return AffiliateMinWithdrawalAmountDefault
+	}
+	if amount < AffiliateMinWithdrawalAmountMin {
+		return AffiliateMinWithdrawalAmountMin
+	}
+	if amount > AffiliateMinWithdrawalAmountMax {
+		return AffiliateMinWithdrawalAmountMax
+	}
+	return amount
 }
 
 // IsPasswordResetEnabled 检查是否启用密码重置功能。

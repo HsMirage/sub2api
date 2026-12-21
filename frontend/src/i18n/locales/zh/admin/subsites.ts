@@ -12,8 +12,8 @@ export default {
       audit: '操作审计'
     },
     selfApplyConfig: {
-      title: '自助开通申请门槛配置',
-      description: '配置主站用户自助申请开通分站的开关、提交后自动审核开关、开通门槛及分站佣金最低提现门槛。',
+      title: '自助开通与新分站默认规则',
+      description: '配置主站用户自助申请开通分站的开关、自动审核开关、开通门槛、最低提现门槛，以及新分站的默认分润模式和佣金冻结天数。',
       enabledLabel: '允许主站自助申请',
       autoApproveLabel: '提交后自动审核开通',
       autoApproveOnBadge: '自动审核 · 即时开通',
@@ -21,10 +21,15 @@ export default {
       minTotalRechargedLabel: '累充免开通费门槛 ($)',
       balanceFeeLabel: '未达标余额开通费 ($)',
       minWithdrawalAmountLabel: '分站最低提现门槛 ($)',
+      defaultRebateModeLabel: '新分站默认分润模式',
+      defaultFreezeDaysLabel: '新分站默认冻结天数（天）',
+      newSubsiteDefaultsHint: '默认分润模式与冻结天数仅对保存后新开通的分站生效（后台新建、人工审核通过、自动审核通过），不影响已有分站；个别分站仍可单独调整。',
       save: '保存门槛配置',
-      saveSuccess: '自助开通配置已更新',
+      saveSuccess: '分站默认规则与门槛配置已更新',
       validationError: '累充门槛与余额开通费须为 0 至 1000000000 之间的有效数字',
-      minWithdrawalValidationError: '分站最低提现门槛须为 1 至 100000 之间的有效数字'
+      minWithdrawalValidationError: '分站最低提现门槛须为 1 至 100000 之间的有效数字',
+      defaultRebateModeValidationError: '请选择有效的新分站默认分润模式',
+      defaultFreezeDaysValidationError: '新分站默认冻结天数须为 0 至 365 之间的整数'
     },
     cnameConfig: {
       title: '接入 CNAME 目标',
@@ -62,7 +67,16 @@ export default {
       save: '保存泛解析配置',
       saveSuccess: '泛解析基础域名配置已更新',
       invalidDomain: '存在不合法的基础域名「{domain}」（禁止 IP、协议、通配符 *. 或路径）',
-      invalidMaxPerSubsite: '单分站认领配额须为 1 至 10 之间的整数'
+      invalidMaxPerSubsite: '单分站认领配额须为 1 至 10 之间的整数',
+      reservedPrefixesTitle: '各基础域名保留前缀（仅限制分站认领）',
+      reservedPrefixesHint: '每行一个前缀，精确匹配且不区分大小写（例如保留 shop 后禁止认领 shop.基础域名，但仍允许 shop01.基础域名）。不影响管理员自行使用这些域名，也不会自动停用已被认领的现有域名。',
+      reservedPrefixesPlaceholder: '每行一个前缀，例如：\nshop\npay\nstatus',
+      invalidReservedPrefix: '基础域名「{domain}」存在不合法的保留前缀「{prefix}」（须为 1-63 位字母、数字或短横线，且首尾不能为短横线）',
+      conflictsTitle: '以下保留前缀已被现有分站认领（未自动停用）',
+      conflictsDesc: '请管理员自行确认并处理以下冲突域名，系统不会自动停用或修改现有分站域名。',
+      conflictSubsiteLabel: '分站 #{id}',
+      conflictPrimaryBadge: '主域名',
+      conflictManageDomains: '处理域名'
     },
     kpi: {
       totalSubsites: '分站总数',
@@ -134,11 +148,14 @@ export default {
         auto_bind_subsite: '自动归属分站'
       },
       autoBindBadge: '主站邀新自动归属',
+      allowOnlineClawbackLabel: '允许划回客户在线自充余额',
+      allowOnlineClawbackHint: '默认关闭（仅限主站超管开启）。开启后，站长可在 2FA 验证下将客户本分站实付且未开票的在线支付与已确认 USDT 余额划回站长钱包（先抵欠款）；划回时将自动锁减原单主站可退额度并按比例冲回关联邀请返利，严禁划回赠金、优惠码、迁移前老余额、主站充值及已开票订单。',
+      allowOnlineClawbackBadge: '可划回在线自充',
       maxMarkupLabel: '加价上限倍数',
       freezeDaysLabel: '冻结周期（天）',
       save: '保存',
       success: '分站配置已更新',
-      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–90 整数'
+      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–365 整数'
     },
     domainsDialog: {
       wildcardBadge: '平台泛解析子域',
@@ -250,6 +267,7 @@ export default {
       columns: {
         time: '时间',
         subsite: '分站',
+        sourceType: '来源类型',
         ref: '单号',
         user: '用户',
         billed: '标价',
@@ -404,7 +422,14 @@ export default {
       }
     },
     withdrawals: {
-      empty: '暂无分站提现申请记录',
+      empty: '暂无提现申请记录',
+      debtBadge: '欠款 {amount}',
+      sources: {
+        label: '提现来源',
+        all: '全部',
+        subsite: '分站佣金',
+        affiliate: '主站邀请返利'
+      },
       kpi: {
         pending: '待审核申请',
         approved: '审核通过待打款',
@@ -419,7 +444,8 @@ export default {
         statusAll: '全部状态',
         methodAll: '全部收款方式',
         subsiteIdPlaceholder: '分站 ID',
-        searchPlaceholder: '搜索提现单号、分站名、站长邮箱或收款地址...',
+        userIdPlaceholder: '用户 ID',
+        searchPlaceholder: '搜索提现单号、分站名、用户邮箱或收款地址...',
         reset: '重置筛选',
         emptyFiltered: '当前筛选条件下没有匹配的提现记录'
       },
@@ -451,6 +477,7 @@ export default {
       columns: {
         request: '申请单号 & 时间',
         subsite: '分站 & 站长',
+        applicant: '来源 & 申请人',
         amount: '提现金额',
         payout: '收款方式 & 快照',
         status: '状态',
@@ -466,6 +493,7 @@ export default {
         copySha256: '复制指纹',
         copied: '已复制',
         downloadQr: '下载原图',
+        saveQr: '保存原图',
         retryQr: '重试加载'
       },
       modal: {
@@ -483,19 +511,30 @@ export default {
         alipayRecipientFallback: '未填写收款人备注',
         alipayShaLabel: '原图 SHA-256 指纹',
         alipayScanHint: '请使用支付宝扫描上方高清收款码完成人工转账，核对金额无误后回填转账单号并标记已打款。',
+        alipaySaveIosHint: 'iOS 端点击「保存原图」后在系统菜单选择「存储图像」，或直接长按上方收款码保存到相册。',
+        alipaySaveIosFallbackHint: '当前浏览器不支持直接写入相册，请长按上方收款码并选择「存储到照片」。',
         alipayQrAlt: '支付宝收款码快照',
         alipayQrMissing: '该提现记录未包含收款码图片快照',
         alipayQrLoadError: '收款码加载失败，请检查网络或重试',
         ownerNoteLabel: '站长申请备注',
+        applicantNoteLabel: '用户申请备注',
+        debtWarningTitle: '当前账户存在实时欠款 {amount}，系统将拦截审核通过',
+        debtWarningDescSubsite: '该分站钱包仍存在未结清欠款，按反套利规则需先等待后续分润冲抵清零或执行拒绝退回。',
+        debtWarningDescAffiliate: '该用户存在负余额或名下已关停分站欠款，按反套利规则审核通过将被拦截，可先拒绝退回以优先冲抵欠款。',
         actionSectionTitle: '审核与打款操作',
         modePayApproved: '确认已手动打款',
         modeApproveOnly: '审核通过并锁定待打款',
         modeReject: '拒绝并退回佣金',
+        modeRejectAffiliate: '拒绝并退回返利',
         modeRejectApproved: '确认未打款并退回佣金',
+        modeRejectApprovedAffiliate: '确认未打款并退回返利',
         claimedByOtherNotice: '该笔申请已由管理员 {admin} 锁定处理中，仅锁定人可执行确认打款或退回操作。',
         modePayApprovedDesc: '该笔申请已由您锁定（站长不可撤销）。完成线下/链上人工转账后，请回填流水号或 TxHash 并确认结案。',
+        modePayApprovedDescAffiliate: '该笔申请已由您锁定（用户不可撤销）。完成线下/链上人工转账后，请回填流水号或 TxHash 并确认结案。',
         modeApproveOnlyDesc: '先审核通过并锁定该笔提现（防止打款期间站长撤销或他人重复处理），锁定后再按快照信息执行人工打款。',
+        modeApproveOnlyDescAffiliate: '先审核通过并锁定该笔主站返利提现（防止打款期间用户撤销或他人重复处理），锁定后再按快照信息执行人工打款。',
         rejectWarning: '拒绝后冻结的提现金额将立即原路退回分站可提现佣金（若分站存在欠款，将按账本规则优先冲抵欠款）。',
+        rejectWarningAffiliate: '拒绝后冻结的提现金额将原路退回用户可用返利额度（若用户存在负余额或已开通分站，将按账本规则自动冲抵或并入分站佣金钱包）。',
         payoutReferenceLabel: '打款流水号 / 链上 TxHash（推荐填写）',
         payoutReferencePlaceholder: '例如：链上交易哈希或支付宝转账流水号，站长可在记录中核对',
         adminNoteLabel: '管理员内部备注（可选）',
@@ -506,6 +545,7 @@ export default {
         confirmMarkPaid: '确认已手动打款',
         confirmApproveOnly: '审核通过并锁定待打款',
         confirmReject: '确认拒绝并退回佣金',
+        confirmRejectAffiliate: '确认拒绝并退回返利',
         auditTitle: '审核与结算记录',
         reviewedBy: '审核锁定人',
         reviewedAt: '锁定时间',
@@ -517,7 +557,8 @@ export default {
         noReference: '未填写流水号',
         approveSuccess: '已审核通过并锁定待打款，现可安全执行人工打款',
         markPaidSuccess: '已确认打款完成',
-        rejectSuccess: '已拒绝申请并将冻结佣金退回分站钱包'
+        rejectSuccess: '已拒绝申请并将冻结佣金退回分站钱包',
+        rejectSuccessAffiliate: '已拒绝申请并将冻结返利退回用户账户'
       }
     },
     migrationModal: {

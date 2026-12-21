@@ -88,6 +88,95 @@
           </div>
         </div>
 
+        <div class="rounded-xl border border-default p-3">
+          <div class="flex items-center justify-between gap-2">
+            <UCheckbox
+              v-model="form.applyProbeEnabled"
+              :label="t('subsiteAdmin.selfOperated.accounts.probeEnabledLabel')"
+              data-testid="batch-edit-toggle-probe"
+            />
+            <div class="w-40">
+              <Select
+                v-model="form.probe_enabled"
+                :options="booleanToggleOptions"
+                :searchable="false"
+                :disabled="!form.applyProbeEnabled || submitting"
+                data-testid="batch-edit-probe-select"
+              />
+            </div>
+          </div>
+          <p class="mt-1.5 text-xs text-muted">
+            {{ t('subsiteAdmin.selfOperated.accounts.batchEditProbeHint') }}
+          </p>
+        </div>
+
+        <div class="rounded-xl border border-default p-3">
+          <div class="flex items-center justify-between gap-2">
+            <UCheckbox
+              v-model="form.applyRateSyncEnabled"
+              :label="t('subsiteAdmin.selfOperated.accounts.rateSyncEnabledLabel')"
+              data-testid="batch-edit-toggle-rate-sync"
+            />
+            <div class="w-40">
+              <Select
+                v-model="form.rate_sync_enabled"
+                :options="booleanToggleOptions"
+                :searchable="false"
+                :disabled="!form.applyRateSyncEnabled || submitting"
+                data-testid="batch-edit-rate-sync-select"
+              />
+            </div>
+          </div>
+          <p v-if="billingProbeConflictError" class="mt-1.5 text-xs text-error" data-testid="batch-edit-rate-sync-conflict">
+            {{ billingProbeConflictError }}
+          </p>
+          <p v-else class="mt-1.5 text-xs text-muted">
+            {{ t('subsiteAdmin.selfOperated.accounts.batchEditRateSyncHint') }}
+          </p>
+        </div>
+
+        <div class="space-y-2 rounded-xl border border-default p-3">
+          <UCheckbox
+            v-model="form.applyProbeIntervals"
+            :label="t('admin.accounts.upstreamBilling.customIntervalSection')"
+            data-testid="batch-edit-toggle-probe-intervals"
+          />
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" :class="{ 'pointer-events-none opacity-55': !form.applyProbeIntervals || submitting }">
+            <UFormField :label="t('admin.accounts.upstreamBilling.customRateInterval')">
+              <UInput
+                v-model="form.probe_interval_minutes"
+                type="number"
+                min="0"
+                max="1440"
+                step="1"
+                class="w-full"
+                :disabled="!form.applyProbeIntervals || submitting"
+                :placeholder="t('admin.accounts.upstreamBilling.bulkIntervalPlaceholder')"
+                data-testid="batch-edit-probe-interval-input"
+              />
+            </UFormField>
+            <UFormField :label="t('admin.accounts.upstreamBilling.customBalanceInterval')">
+              <UInput
+                v-model="form.probe_balance_interval_minutes"
+                type="number"
+                min="0"
+                max="1440"
+                step="1"
+                class="w-full"
+                :disabled="!form.applyProbeIntervals || submitting"
+                :placeholder="t('admin.accounts.upstreamBilling.bulkIntervalPlaceholder')"
+                data-testid="batch-edit-probe-balance-interval-input"
+              />
+            </UFormField>
+          </div>
+          <p v-if="probeIntervalError" class="text-xs text-error" data-testid="batch-edit-probe-interval-error">
+            {{ probeIntervalError }}
+          </p>
+          <p v-else class="text-xs text-muted">
+            {{ t('admin.accounts.upstreamBilling.bulkIntervalHint') }}
+          </p>
+        </div>
+
         <div class="space-y-2 rounded-xl border border-default p-3">
           <UCheckbox
             v-model="form.applyGroupIds"
@@ -136,7 +225,7 @@
           form="self-operated-accounts-batch-edit-form"
           color="primary"
           :loading="submitting"
-          :disabled="readOnly || !hasAnyFieldSelected || Boolean(rateMultiplierError) || accountIds.length === 0"
+          :disabled="readOnly || !hasAnyFieldSelected || Boolean(rateMultiplierError) || Boolean(billingProbeConflictError) || Boolean(probeIntervalError) || accountIds.length === 0"
           :label="t('common.save')"
           data-testid="batch-edit-submit-btn"
         />
@@ -207,6 +296,13 @@ const form = reactive({
   priority: 50,
   applySchedulable: false,
   schedulable: true,
+  applyProbeEnabled: false,
+  probe_enabled: true,
+  applyRateSyncEnabled: false,
+  rate_sync_enabled: true,
+  applyProbeIntervals: false,
+  probe_interval_minutes: '',
+  probe_balance_interval_minutes: '',
   applyGroupIds: false,
   group_ids: [] as number[],
   applyProxy: false,
@@ -222,6 +318,13 @@ function resetForm() {
   form.priority = 50
   form.applySchedulable = false
   form.schedulable = true
+  form.applyProbeEnabled = false
+  form.probe_enabled = true
+  form.applyRateSyncEnabled = false
+  form.rate_sync_enabled = true
+  form.applyProbeIntervals = false
+  form.probe_interval_minutes = ''
+  form.probe_balance_interval_minutes = ''
   form.applyGroupIds = false
   form.group_ids = []
   form.applyProxy = false
@@ -243,6 +346,11 @@ const schedulableOptions = computed(() => [
   { value: false, label: t('subsiteAdmin.selfOperated.accounts.schedulableOff') },
 ])
 
+const booleanToggleOptions = computed(() => [
+  { value: true, label: t('admin.accounts.upstreamBilling.enabled') },
+  { value: false, label: t('admin.accounts.upstreamBilling.disabled') },
+])
+
 const commonPlatform = computed<GroupPlatform | undefined>(() => {
   const unique = Array.from(
     new Set(
@@ -260,9 +368,24 @@ const hasAnyFieldSelected = computed(
     form.applyConcurrency ||
     form.applyPriority ||
     form.applySchedulable ||
+    form.applyProbeEnabled ||
+    form.applyRateSyncEnabled ||
+    form.applyProbeIntervals ||
     form.applyGroupIds ||
     form.applyProxy,
 )
+
+const billingProbeConflictError = computed<string>(() => {
+  if (form.applyRateSyncEnabled && form.rate_sync_enabled) {
+    if (form.applyProbeEnabled && !form.probe_enabled) {
+      return t('subsiteAdmin.selfOperated.accounts.batchEditRateSyncRequiresProbe')
+    }
+    if (form.applyRateMultiplier) {
+      return t('subsiteAdmin.selfOperated.accounts.batchEditRateSyncConflict')
+    }
+  }
+  return ''
+})
 
 const parsedRateMultiplier = computed<number | null>(() => {
   const raw = String(form.rate_multiplier ?? '').trim()
@@ -280,8 +403,35 @@ const rateMultiplierError = computed<string>(() => {
   return ''
 })
 
+const parseBatchProbeInterval = (raw: string | number | null | undefined): 'empty' | 'invalid' | number => {
+  const s = String(raw ?? '').trim()
+  if (s === '') return 'empty'
+  const n = Number(s)
+  if (!Number.isFinite(n) || !Number.isInteger(n) || (n !== 0 && (n < 5 || n > 1440))) {
+    return 'invalid'
+  }
+  return n
+}
+
+const probeIntervalError = computed<string>(() => {
+  if (!form.applyProbeIntervals) return ''
+  const r = parseBatchProbeInterval(form.probe_interval_minutes)
+  const b = parseBatchProbeInterval(form.probe_balance_interval_minutes)
+  if (r === 'invalid' || b === 'invalid' || (r === 'empty' && b === 'empty')) {
+    return t('admin.accounts.upstreamBilling.bulkIntervalInvalid')
+  }
+  return ''
+})
+
 async function handleSubmit() {
-  if (props.readOnly || submitting.value || props.accountIds.length === 0 || !hasAnyFieldSelected.value) {
+  if (
+    props.readOnly ||
+    submitting.value ||
+    props.accountIds.length === 0 ||
+    !hasAnyFieldSelected.value ||
+    Boolean(billingProbeConflictError.value) ||
+    Boolean(probeIntervalError.value)
+  ) {
     return
   }
 
@@ -312,6 +462,18 @@ async function handleSubmit() {
   }
   if (form.applySchedulable) {
     updates.schedulable = Boolean(form.schedulable)
+  }
+  if (form.applyProbeEnabled) {
+    updates.probe_enabled = Boolean(form.probe_enabled)
+  }
+  if (form.applyRateSyncEnabled) {
+    updates.rate_sync_enabled = Boolean(form.rate_sync_enabled)
+  }
+  if (form.applyProbeIntervals) {
+    const r = parseBatchProbeInterval(form.probe_interval_minutes)
+    const b = parseBatchProbeInterval(form.probe_balance_interval_minutes)
+    if (typeof r === 'number') updates.probe_interval_minutes = r
+    if (typeof b === 'number') updates.probe_balance_interval_minutes = b
   }
   if (form.applyGroupIds) {
     updates.group_ids = Array.from(

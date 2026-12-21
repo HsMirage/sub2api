@@ -85,7 +85,21 @@ export default {
       groupPricingDesc: 'Configure batch discount and hold ratio',
       systemSettings: 'System Settings',
       configureSystem: 'Configure system settings',
-      failedToLoad: 'Failed to load dashboard statistics'
+      failedToLoad: 'Failed to load dashboard statistics',
+      upstreamBalance: {
+        title: 'Upstream Balance Summary',
+        subtitle: 'Aggregated from cached upstream balance probes (no live upstream calls)',
+        withBalanceCount: '{count} account(s) with balance',
+        healthyCount: '{count} healthy',
+        staleCount: '{count} stale',
+        failedCount: '{count} failed',
+        openAlertsCount: '{count} open alert(s)',
+        rateChanges24h: '{count} rate change(s) (24h)',
+        noBalanceData: 'No cached upstream balances yet',
+        viewMonitor: 'Upstream Monitor',
+        viewAccounts: 'Accounts with Balance',
+        viewAnomalies: 'Inspect Anomalies'
+      }
     },
 
     backup: {
@@ -313,6 +327,7 @@ export default {
       invitesDescription: 'View site-wide inviter and invitee relationships',
       rebatesDescription: 'View recharge orders that generated affiliate rebates',
       transfersDescription: 'View affiliate quota transfers into account balance',
+      withdrawalsDescription: 'Review and settle main-site affiliate rebate and subsite commission withdrawals',
       errors: {
         loadFailed: 'Failed to load affiliate records'
       },
@@ -338,7 +353,33 @@ export default {
         historyQuotaAfter: 'Historical Rebate After',
         invitedAt: 'Invited At',
         rebatedAt: 'Rebated At',
-        transferredAt: 'Transferred At'
+        transferredAt: 'Transferred At',
+        typeSource: 'Type & Source',
+        rebateStatus: 'Rebate Status',
+        noOrder: 'No linked order',
+        frozenUntilShort: 'Frozen until {time}',
+        frozenTooltip: 'Scheduled to unlock at {time}',
+        actionFilterLabel: 'Filter by type',
+        sourceFilterLabel: 'Filter by source',
+        statusFilterLabel: 'Filter by status',
+        actions: {
+          all: 'All Types',
+          accrue: 'Rebate Accrued',
+          refund_reversal: 'Refund Reversal'
+        },
+        sources: {
+          all: 'All Sources',
+          payment_order: 'Online Recharge',
+          redeem_code: 'Redeem Code',
+          sub_user_transfer: 'Balance Transfer',
+          adjustment: 'Rebate Adjustment'
+        },
+        statuses: {
+          all: 'All Statuses',
+          available: 'Credited',
+          frozen: 'Frozen',
+          reversed: 'Reversed'
+        }
       },
       overview: {
         title: 'Affiliate User Overview',
@@ -502,6 +543,7 @@ export default {
         subscriptions: 'Subscriptions',
         balance: 'Balance',
         balancePlatformQuota: 'Balance (Platform Quota)',
+        totalSpent: 'Total Spent',
         usage: 'Usage',
         usageAnthropic: 'Usage (Claude)',
         usageOpenAI: 'Usage (OpenAI)',
@@ -658,6 +700,7 @@ export default {
       failedToLoadBalanceHistory: 'Failed to load balance history',
       createdAt: 'Created',
       totalRecharged: 'Total Recharged',
+      refundedDeducted: 'Refunded -{amount}',
       roles: {
         admin: 'Admin',
         user: 'User'
@@ -1293,6 +1336,11 @@ export default {
         filterAll: 'All error redaction',
         filterEnabled: 'Redaction on',
         filterDisabled: 'Redaction off'
+      },
+      autoPriorityByRate: {
+        label: 'Auto-reorder priority on rate changes',
+        hint: 'Disabled by default. When enabled, automatically reorders bound account priorities (1..N, lowest rate first) whenever an account cost multiplier changes (including upstream sync, key rotation refresh, or manual edits).',
+        sharedWarning: 'Note: If an account is shared across multiple groups, automatic reordering will also change its scheduling priority in other groups.'
       },
       openaiLive: {
         title: 'OpenAI Live',

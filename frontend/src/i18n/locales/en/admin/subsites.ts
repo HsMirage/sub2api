@@ -12,8 +12,8 @@ export default {
       audit: 'Audit Logs'
     },
     selfApplyConfig: {
-      title: 'Self-Service Application Rules',
-      description: 'Configure main-site subsite self-application toggle, instant auto-approval, onboarding thresholds, and minimum subsite commission withdrawal amount.',
+      title: 'Self-Service & New Subsite Defaults',
+      description: 'Configure main-site self-application toggle, instant auto-approval, onboarding thresholds, minimum withdrawal amount, and default rebate mode and freeze days for newly created subsites.',
       enabledLabel: 'Allow Self-Application',
       autoApproveLabel: 'Auto-Approve on Submit',
       autoApproveOnBadge: 'Auto-Approve · Instant',
@@ -21,10 +21,15 @@ export default {
       minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
       balanceFeeLabel: 'Fallback Balance Fee ($)',
       minWithdrawalAmountLabel: 'Min Withdrawal Amount ($)',
+      defaultRebateModeLabel: 'Default Rebate Mode',
+      defaultFreezeDaysLabel: 'Default Freeze Days',
+      newSubsiteDefaultsHint: 'Default rebate mode and freeze days only apply to subsites created after saving (manual creation, manual approval, and auto-approval). Existing subsites are unaffected and can still be adjusted individually.',
       save: 'Save Rules',
-      saveSuccess: 'Self-application rules updated',
+      saveSuccess: 'Subsite defaults and application rules updated',
       validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000',
-      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000'
+      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000',
+      defaultRebateModeValidationError: 'Select a valid default rebate mode',
+      defaultFreezeDaysValidationError: 'Default freeze days must be an integer between 0 and 365'
     },
     cnameConfig: {
       title: 'CNAME Target',
@@ -62,7 +67,16 @@ export default {
       save: 'Save Wildcard Config',
       saveSuccess: 'Wildcard base domain configuration updated',
       invalidDomain: 'Invalid base domain "{domain}" (no IP, scheme, *. wildcard, or path)',
-      invalidMaxPerSubsite: 'Per-subsite quota must be an integer between 1 and 10'
+      invalidMaxPerSubsite: 'Per-subsite quota must be an integer between 1 and 10',
+      reservedPrefixesTitle: 'Reserved Prefixes per Base Domain (subsite claims only)',
+      reservedPrefixesHint: 'One prefix per line, exact match, case-insensitive (e.g. reserving "shop" blocks shop.<base> while allowing shop01.<base>). Does not restrict admin usage or auto-disable existing claimed domains.',
+      reservedPrefixesPlaceholder: 'One prefix per line, e.g.\nshop\npay\nstatus',
+      invalidReservedPrefix: 'Invalid reserved prefix "{prefix}" for "{domain}" (use 1-63 letters, digits, or hyphens with no leading/trailing hyphen)',
+      conflictsTitle: 'Existing subsite domains conflict with reserved prefixes (not auto-disabled)',
+      conflictsDesc: 'Review and handle these existing domains manually. The platform will not automatically disable them.',
+      conflictSubsiteLabel: 'Subsite #{id}',
+      conflictPrimaryBadge: 'Primary',
+      conflictManageDomains: 'Manage Domains'
     },
     kpi: {
       totalSubsites: 'Total',
@@ -134,11 +148,14 @@ export default {
         auto_bind_subsite: 'Auto-Bind to Subsite'
       },
       autoBindBadge: 'Auto-Bind Aff',
+      allowOnlineClawbackLabel: 'Allow Reclaiming Customer Online Top-Up Balance',
+      allowOnlineClawbackHint: 'Disabled by default (super-admin only). When enabled, the subsite owner may reclaim uninvoiced, confirmed self-paid online orders and confirmed USDT deposits on this subsite (offsetting owner debt first) under 2FA. Reclaimed amounts automatically reduce original order refund caps and proportionally reverse linked invite rebates; bonuses, coupons, pre-migration balances, main-site top-ups, and invoiced orders remain excluded.',
+      allowOnlineClawbackBadge: 'Online Clawback',
       maxMarkupLabel: 'Max Markup Ratio',
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',
       success: 'Subsite updated',
-      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–90'
+      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–365'
     },
     domainsDialog: {
       wildcardBadge: 'Wildcard Subdomain',
@@ -250,6 +267,7 @@ export default {
       columns: {
         time: 'Time',
         subsite: 'Subsite',
+        sourceType: 'Source',
         ref: 'Ref',
         user: 'User',
         billed: 'Billed',
@@ -404,7 +422,14 @@ export default {
       }
     },
     withdrawals: {
-      empty: 'No subsite withdrawal requests yet.',
+      empty: 'No withdrawal requests yet.',
+      debtBadge: 'Debt {amount}',
+      sources: {
+        label: 'Withdrawal Source',
+        all: 'All',
+        subsite: 'Subsite Commission',
+        affiliate: 'Main-Site Invite Rebate'
+      },
       kpi: {
         pending: 'Pending Review',
         approved: 'Approved · Awaiting Payout',
@@ -419,7 +444,8 @@ export default {
         statusAll: 'All Statuses',
         methodAll: 'All Payout Methods',
         subsiteIdPlaceholder: 'Subsite ID',
-        searchPlaceholder: 'Search request no, subsite, owner email, or address...',
+        userIdPlaceholder: 'User ID',
+        searchPlaceholder: 'Search request no, subsite, user email, or address...',
         reset: 'Reset Filters',
         emptyFiltered: 'No withdrawal requests match the current filters'
       },
@@ -451,6 +477,7 @@ export default {
       columns: {
         request: 'Request & Time',
         subsite: 'Subsite & Owner',
+        applicant: 'Source & Applicant',
         amount: 'Amount',
         payout: 'Payout Snapshot',
         status: 'Status',
@@ -466,6 +493,7 @@ export default {
         copySha256: 'Copy SHA-256',
         copied: 'Copied',
         downloadQr: 'Download Original',
+        saveQr: 'Save Image',
         retryQr: 'Retry'
       },
       modal: {
@@ -483,19 +511,30 @@ export default {
         alipayRecipientFallback: 'No recipient name provided',
         alipayShaLabel: 'Original SHA-256 Fingerprint',
         alipayScanHint: 'Scan the QR code above with Alipay to complete the manual transfer, then record the reference number and mark as paid.',
+        alipaySaveIosHint: 'On iOS, tap "Save Image" and choose "Save Image" in the share sheet, or long-press the QR code to save it to Photos.',
+        alipaySaveIosFallbackHint: 'Direct save to Photos is unavailable in this browser. Long-press the QR image above and choose "Save to Photos".',
         alipayQrAlt: 'Alipay payout QR snapshot',
         alipayQrMissing: 'No Alipay QR image snapshot attached to this request',
         alipayQrLoadError: 'Failed to load QR image. Please retry.',
         ownerNoteLabel: 'Owner Note',
+        applicantNoteLabel: 'Applicant Note',
+        debtWarningTitle: 'Live debt balance ({amount}) detected — approval will be blocked',
+        debtWarningDescSubsite: 'This subsite wallet still carries outstanding debt. Wait for future commissions to offset it or reject and refund.',
+        debtWarningDescAffiliate: 'This user has negative balance or closed-subsite debt. Approval is blocked by anti-arbitrage rules; rejecting refunds to offset debt first.',
         actionSectionTitle: 'Review & Payout Actions',
         modePayApproved: 'Confirm Manual Payout',
         modeApproveOnly: 'Approve & Lock for Payout',
         modeReject: 'Reject & Refund Commission',
+        modeRejectAffiliate: 'Reject & Refund Rebate',
         modeRejectApproved: 'Confirm Unpaid & Refund',
+        modeRejectApprovedAffiliate: 'Confirm Unpaid & Refund Rebate',
         claimedByOtherNotice: 'This withdrawal is locked by administrator {admin}. Only the claimant can confirm payout or release it as unpaid.',
         modePayApprovedDesc: 'This request is locked to you (owner cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
+        modePayApprovedDescAffiliate: 'This request is locked to you (user cancellation disabled). After sending funds externally, record the reference/TxHash and mark as paid.',
         modeApproveOnlyDesc: 'Approve and exclusively claim this request first so the owner cannot cancel or trigger a concurrent refund while you transfer funds manually.',
+        modeApproveOnlyDescAffiliate: 'Approve and exclusively claim this affiliate withdrawal first so the user cannot cancel while you execute manual payout.',
         rejectWarning: 'Rejecting immediately refunds the frozen withdrawal amount back to the subsite available commission (offsetting any debt balance first).',
+        rejectWarningAffiliate: 'Rejecting refunds the frozen amount back to the user’s available rebate balance (auto-offsetting any negative balance or routing to their unified subsite wallet if applicable).',
         payoutReferenceLabel: 'Payout Reference / On-Chain TxHash (Recommended)',
         payoutReferencePlaceholder: 'e.g. On-chain TxHash or Alipay transfer reference for owner reconciliation',
         adminNoteLabel: 'Internal Admin Note (Optional)',
@@ -506,6 +545,7 @@ export default {
         confirmMarkPaid: 'Confirm Paid',
         confirmApproveOnly: 'Approve & Lock',
         confirmReject: 'Reject & Refund',
+        confirmRejectAffiliate: 'Reject & Refund Rebate',
         auditTitle: 'Review & Settlement Trail',
         reviewedBy: 'Claimed / Reviewed By',
         reviewedAt: 'Claimed At',
@@ -517,7 +557,8 @@ export default {
         noReference: 'No reference recorded',
         approveSuccess: 'Withdrawal approved and locked for manual payout',
         markPaidSuccess: 'Withdrawal marked as paid',
-        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet'
+        rejectSuccess: 'Withdrawal rejected and commission refunded to subsite wallet',
+        rejectSuccessAffiliate: 'Withdrawal rejected and rebate refunded to user account'
       }
     },
     migrationModal: {

@@ -3,6 +3,7 @@ import { setActivePinia, createPinia } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { useTeamsStore } from '@/stores/teams'
+import { keyRotationGateState, markKeyRotationRequired } from '@/composables/useKeyRotationGate'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
 
@@ -581,6 +582,7 @@ describe('useAuthStore', () => {
         await vi.advanceTimersByTimeAsync(0)
 
         expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+        expect(mockGetCurrentUser).toHaveBeenCalledWith({ fresh: true })
         expect(store.user?.balance).toBe(55)
       })
 
@@ -592,6 +594,7 @@ describe('useAuthStore', () => {
         await vi.advanceTimersByTimeAsync(0)
 
         expect(mockGetCurrentUser).toHaveBeenCalledTimes(1)
+        expect(mockGetCurrentUser).toHaveBeenCalledWith({ fresh: true })
         expect(store.user?.balance).toBe(55)
       })
 
@@ -966,6 +969,62 @@ describe('useAuthStore', () => {
       return { ephemeral, spend }
     }
 
+    it('clears local account data before waiting for sign-out, including late spend responses', async () => {
+      const store = useAuthStore()
+      store.user = { ...fakeUser }
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      setViewCache('user:dashboard:init', 'previous')
+      let finishRevoke!: () => void
+      let finishStats!: (stats: { today_actual_cost: number }) => void
+      mockRevokeAllSessions.mockImplementationOnce(() => new Promise<void>(resolve => { finishRevoke = resolve }))
+      mockLogout.mockResolvedValueOnce(undefined)
+      mockGetDashboardStats.mockImplementationOnce(() => new Promise(resolve => { finishStats = resolve }))
+      const pending = spend.refreshTodaySpend(fakeUser.id, true)
+      const signingOut = store.logout()
+
+      expect(mockRevokeAllSessions).toHaveBeenCalledTimes(1)
+      expect(mockLogout).not.toHaveBeenCalled()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(getViewCache('user:dashboard:init')).toBeUndefined()
+      finishStats({ today_actual_cost: 77 })
+      expect(await pending).toBeNull()
+      expect(spend.todayCostUserId.value).toBeNull()
+      finishRevoke()
+      await signingOut
+      expect(mockLogout).toHaveBeenCalledTimes(1)
+      expect(store.user).toBeNull()
+    })
+
+    it('keeps account state warm on ordinary refresh but resets it on a same-user site change', async () => {
+      const store = useAuthStore()
+      const member = { ...fakeUser, tenant_isolated: true, subsite_id: 11 }
+      store.user = member
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
+      const teams = useTeamsStore()
+      teams.setActiveTeamId(17)
+      setViewCache('user:dashboard:init', 'same-site')
+      const epoch = store.accountDataEpoch
+
+      store.user = { ...member, balance: 110 }
+      expect(store.accountDataEpoch).toBe(epoch)
+      expect(getViewCache('user:dashboard:init')).toBe('same-site')
+      expect(ephemeral.has(101)).toBe(true)
+      expect(spend.todayCost.value).toBe(42.5)
+      expect(teams.activeTeamId).toBe(17)
+
+      store.user = { ...member, subsite_id: 22 }
+      expect(store.accountDataEpoch).toBeGreaterThan(epoch)
+      expect(getViewCache('user:dashboard:init')).toBeUndefined()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(ephemeral.activeKeyId).toBeNull()
+      expect(ephemeral.pastedPlaintext).toBe('')
+      expect(spend.todayCost.value).toBeNull()
+      expect(teams.activeTeamId).toBeNull()
+      expect(localStorage.getItem('app.active_team_id')).toBeNull()
+    })
+
     it('clears ephemeral keys and today spend cache on setAuthFromResponse (token mode)', async () => {
       const { ephemeral, spend } = await seedPreviousAccountCaches()
       const store = useAuthStore()
@@ -1300,7 +1359,8 @@ describe('useAuthStore', () => {
       expect(teamsStore.loaded).toBe(false)
       expect(teamsStore.activeTeamId).toBeNull()
 
-      // Subsequent profile_revision change invalidates SWR cache again.
+      // A profile revision is a boundary even without a change to user or site.
+      const { ephemeral, spend } = await seedPreviousAccountCaches()
       setViewCache('user:dashboard:stats', { rev: 1 })
       mockGetCurrentUser.mockResolvedValueOnce({
         data: {
@@ -1321,6 +1381,104 @@ describe('useAuthStore', () => {
       })
       await store.refreshUser({ force: true })
       expect(getViewCache('user:dashboard:stats')).toBeUndefined()
+      expect(ephemeral.has(101)).toBe(false)
+      expect(spend.todayCost.value).toBeNull()
+    })
+
+    it('resets keyRotationGate immediately inside clearAccountData on logout-start, session switch, and same-uid subsite switch', async () => {
+      const store = useAuthStore()
+      store.user = { ...fakeUser, tenant_isolated: true, subsite_id: 11 } as any
+
+      // 1. Logout start resets key-rotation gate before remote revocation settles
+      markKeyRotationRequired()
+      expect(keyRotationGateState().required).toBe(true)
+      let finishRevoke!: () => void
+      mockRevokeAllSessions.mockImplementationOnce(() => new Promise<void>((resolve) => { finishRevoke = resolve }))
+      mockLogout.mockResolvedValueOnce(undefined)
+      const signingOut = store.logout()
+      expect(store.signingOut).toBe(true)
+      expect(keyRotationGateState().required).toBe(false)
+      finishRevoke()
+      await signingOut
+      expect(store.signingOut).toBe(false)
+
+      // 2. Direct session replacement resets key-rotation gate
+      markKeyRotationRequired()
+      expect(keyRotationGateState().required).toBe(true)
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 2, tenant_isolated: true, subsite_id: 11 },
+      })
+      expect(keyRotationGateState().required).toBe(false)
+
+      // 3. Same-uid subsite switch resets key-rotation gate via sync scope watcher -> clearAccountData
+      markKeyRotationRequired()
+      expect(keyRotationGateState().required).toBe(true)
+      store.user = { ...store.user!, subsite_id: 22 }
+      expect(keyRotationGateState().required).toBe(false)
+    })
+
+    it('mergeProfileUser preserves /auth/me-only fields, ignores undefined values, and rejects stale user/epoch', () => {
+      const store = useAuthStore()
+      const base = {
+        ...fakeUser,
+        id: 7,
+        username: 'alice',
+        avatar_url: 'https://cdn.example.test/old.png',
+        tenant_isolated: true,
+        is_subsite_user: true,
+        subsite_id: 15,
+        owns_subsite: true,
+        owned_subsite_id: 15,
+        bonus_balance: 30,
+        frozen_balance: 4.5,
+        tenant_profile: {
+          site_name: 'Alpha',
+          site_subtitle: '',
+          site_logo: '',
+          contact_url: '',
+          footer_text: '',
+          affiliate_enabled: false,
+          usage_user_ranking_enabled: false,
+          tenant_active: true,
+          profile_revision: 'rev-1',
+        },
+      }
+      store.user = base as any
+      const epoch = store.accountDataEpoch
+
+      // Normal partial merge preserves /auth/me-only fields and ignores explicit undefined keys
+      const ok = store.mergeProfileUser(
+        {
+          id: 7,
+          username: 'alice-renamed',
+          avatar_url: '',
+          subsite_id: undefined,
+          owns_subsite: undefined,
+          bonus_balance: undefined,
+          frozen_balance: undefined,
+        },
+        7,
+        epoch,
+      )
+      expect(ok).toBe(true)
+      expect(store.user?.username).toBe('alice-renamed')
+      expect(store.user?.avatar_url).toBe('')
+      expect(store.user?.tenant_isolated).toBe(true)
+      expect(store.user?.is_subsite_user).toBe(true)
+      expect(store.user?.subsite_id).toBe(15)
+      expect(store.user?.owns_subsite).toBe(true)
+      expect(store.user?.owned_subsite_id).toBe(15)
+      expect(store.user?.bonus_balance).toBe(30)
+      expect(store.user?.frozen_balance).toBe(4.5)
+      expect(store.user?.tenant_profile?.profile_revision).toBe('rev-1')
+
+      // Rejects wrong user id in payload or expectation
+      expect(store.mergeProfileUser({ id: 8, username: 'intruder' }, 7, epoch)).toBe(false)
+      expect(store.mergeProfileUser({ id: 7, username: 'intruder' }, 99, epoch)).toBe(false)
+      // Rejects stale epoch
+      expect(store.mergeProfileUser({ id: 7, username: 'stale' }, 7, epoch - 1)).toBe(false)
+      expect(store.user?.username).toBe('alice-renamed')
     })
   })
 })

@@ -38,7 +38,37 @@ func TestUpstreamBalanceSortExpressionAndOrder(t *testing.T) {
 			require.Contains(t, query, tc.wantDir)
 			require.True(t, strings.Contains(query, `"accounts"."type" = 'apikey'`), "expected apikey guard in query: %s", query)
 			require.Contains(t, query, `"accounts"."id"`)
+			require.Contains(t, query, "fresh_until")
+			require.Contains(t, query, "unsupported")
+			require.Contains(t, query, "> CURRENT_TIMESTAMP, FALSE)")
+			require.NotContains(t, query, "> CURRENT_TIMESTAMP, TRUE)")
 		})
+	}
+}
+
+func TestUpstreamBillingRateSortExpressionSupportsAliasAndFreshnessTier(t *testing.T) {
+	for _, sortBy := range []string{"upstream_billing_rate", "upstream_declared_rate"} {
+		for _, tc := range []struct {
+			sortOrder string
+			wantDir   string
+		}{
+			{sortOrder: "asc", wantDir: "ASC NULLS LAST"},
+			{sortOrder: "desc", wantDir: "DESC NULLS LAST"},
+		} {
+			t.Run(sortBy+"_"+tc.sortOrder, func(t *testing.T) {
+				query := accountListOrderSQL(pagination.PaginationParams{
+					SortBy:    sortBy,
+					SortOrder: tc.sortOrder,
+				})
+				require.Contains(t, query, tc.wantDir)
+				require.Contains(t, query, `"accounts"."type" = 'apikey'`)
+				require.Contains(t, query, "fresh_until")
+				require.Contains(t, query, `COALESCE("accounts"."extra" #>> '{upstream_billing_probe,status}', '') = 'ok'`)
+				require.Contains(t, query, "> CURRENT_TIMESTAMP, FALSE)")
+				require.NotContains(t, query, "> CURRENT_TIMESTAMP, TRUE)")
+				require.Contains(t, query, `"accounts"."id"`)
+			})
+		}
 	}
 }
 
@@ -66,8 +96,8 @@ func TestSubsiteGetDashboardSummary_IncludesTodayNewUsers(t *testing.T) {
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "frozen_commission", "available_commission", "pending_withdrawal",
-			"total_earned", "total_withdrawn", "debt_balance", "updated_at",
-		}).AddRow(int64(7), 1.0, 5.0, 0.0, 10.0, 4.0, 0.0, now))
+			"total_earned", "total_withdrawn", "paid_withdrawn", "clawback_deducted", "debt_balance", "updated_at",
+		}).AddRow(int64(7), 1.0, 5.0, 0.0, 10.0, 4.0, 4.0, 0.0, 0.0, now))
 
 	repo := NewSubsiteRepository(db)
 	summary, err := repo.GetDashboardSummary(context.Background(), 7, now)

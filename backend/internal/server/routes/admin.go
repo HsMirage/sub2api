@@ -237,6 +237,9 @@ func RegisterAdminRoutes(
 		// 分站管理（Super-Admin）
 		registerAdminSubsiteRoutes(admin, h)
 
+		// 统一提现管理（分站佣金 + 主站邀请返利）
+		registerAdminWithdrawalRoutes(admin, h, panelRateLimiter)
+
 		// 团队管理（Super-Admin）
 		registerAdminTeamRoutes(admin, h)
 
@@ -397,6 +400,7 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		ops.GET("/dashboard/snapshot-v2", h.Admin.Ops.GetDashboardSnapshotV2)
 		ops.GET("/dashboard/overview", h.Admin.Ops.GetDashboardOverview)
 		ops.GET("/dashboard/throughput-trend", h.Admin.Ops.GetDashboardThroughputTrend)
+		ops.GET("/dashboard/system-metrics-trend", h.Admin.Ops.GetDashboardSystemMetricsTrend)
 		ops.GET("/dashboard/latency-histogram", h.Admin.Ops.GetDashboardLatencyHistogram)
 		ops.GET("/dashboard/error-trend", h.Admin.Ops.GetDashboardErrorTrend)
 		ops.GET("/dashboard/error-distribution", h.Admin.Ops.GetDashboardErrorDistribution)
@@ -1066,6 +1070,7 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.POST("/withdrawals/:id/mark-paid", h.Admin.Subsite.MarkWithdrawalPaid)
 		subsites.POST("/withdrawals/:id/reject", h.Admin.Subsite.RejectWithdrawal)
 		subsites.GET("/:id", h.Admin.Subsite.Get)
+		subsites.GET("/:id/commission-ledger", h.Admin.Subsite.ListSubsiteCommissionLedger)
 		subsites.POST("/:id/approve", h.Admin.Subsite.Approve)
 		subsites.POST("/:id/suspend", h.Admin.Subsite.Suspend)
 		subsites.POST("/:id/resume", h.Admin.Subsite.Resume)
@@ -1081,6 +1086,29 @@ func registerAdminSubsiteRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		subsites.GET("/:id/user-migrations", h.Admin.Subsite.ListUserMigrationBatches)
 		subsites.GET("/:id/user-migrations/:batch_id", h.Admin.Subsite.GetUserMigrationBatch)
 		subsites.POST("/:id/user-migrations/:batch_id/rollback", h.Admin.Subsite.RollbackUserMigration)
+	}
+}
+
+// registerAdminWithdrawalRoutes 注册超管统一提现工作台与配置路由（/api/v1/admin/withdrawals*）。
+// GET 由 adminroutepolicy free:withdrawals 放行真人会话（拒绝机器凭据），
+// POST/PUT 由 mutating:withdrawals 强制执行 Step-Up 2FA 门控。
+func registerAdminWithdrawalRoutes(admin *gin.RouterGroup, h *handler.Handlers, panelRateLimiter *middleware.PanelRateLimiter) {
+	if h == nil || h.Admin == nil || h.Admin.Subsite == nil {
+		return
+	}
+	heavy := gin.HandlerFunc(func(c *gin.Context) { c.Next() })
+	if panelRateLimiter != nil {
+		heavy = panelRateLimiter.Heavy()
+	}
+	withdrawals := admin.Group("/withdrawals")
+	{
+		withdrawals.GET("", heavy, h.Admin.Subsite.ListUnifiedWithdrawals)
+		withdrawals.GET("/config", h.Admin.Subsite.GetWithdrawalConfig)
+		withdrawals.PUT("/config", h.Admin.Subsite.UpdateWithdrawalConfig)
+		withdrawals.GET("/:id/alipay-qr", h.Admin.Subsite.GetWithdrawalAlipayQR)
+		withdrawals.POST("/:id/approve", h.Admin.Subsite.ApproveWithdrawal)
+		withdrawals.POST("/:id/mark-paid", h.Admin.Subsite.MarkWithdrawalPaid)
+		withdrawals.POST("/:id/reject", h.Admin.Subsite.RejectWithdrawal)
 	}
 }
 

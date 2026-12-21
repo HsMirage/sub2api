@@ -119,7 +119,13 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 			COALESCE(po.refund_amount, 0)::text,
 			po.provider_snapshot,
 			po.subsite_id,
-			COALESCE(iro.invoice_request_id, 0)
+			COALESCE(iro.invoice_request_id, 0),
+			COALESCE((
+				SELECT SUM(oc.amount)
+				FROM subsite_online_order_clawbacks oc
+				WHERE oc.source_type = 'payment_order'
+				  AND oc.source_id = po.id
+			), 0)::text
 		FROM payment_orders AS po
 		LEFT JOIN invoice_request_orders AS iro
 			ON iro.payment_order_id = po.id AND iro.active = TRUE
@@ -135,11 +141,12 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 	out := make([]service.InvoiceEligibleOrder, 0, len(sortedIDs))
 	for rows.Next() {
 		var (
-			item           service.InvoiceEligibleOrder
-			amtStr, payStr string
-			refundStr      string
-			snapshotRaw    []byte
-			subsiteID      sql.NullInt64
+			item              service.InvoiceEligibleOrder
+			amtStr, payStr    string
+			refundStr         string
+			onlineClawbackStr string
+			snapshotRaw       []byte
+			subsiteID         sql.NullInt64
 		)
 		if scanErr := rows.Scan(
 			&item.ID,
@@ -155,12 +162,14 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 			&snapshotRaw,
 			&subsiteID,
 			&item.ActiveInvoiceID,
+			&onlineClawbackStr,
 		); scanErr != nil {
 			return nil, scanErr
 		}
 		item.Amount = parseInvoiceDecimal(amtStr)
 		item.PayAmount = parseInvoiceDecimal(payStr)
 		item.RefundAmount = parseInvoiceDecimal(refundStr)
+		item.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
 		item.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
 		if subsiteID.Valid && subsiteID.Int64 > 0 {
 			item.SubsiteID = subsiteID.Int64
@@ -209,6 +218,8 @@ func (r *invoiceRepository) GetRedeemCodesForInvoicePreview(ctx context.Context,
 			ON irrc.redeem_code_id = rc.id AND irrc.active = TRUE
 		WHERE rc.id = ANY($1)
 		  AND rc.used_by = $2
+		  AND (rc.subsite_id IS NULL OR rc.subsite_id <= 0)
+		  AND LOWER(BTRIM(COALESCE(rc.source_ref, ''))) NOT LIKE 'subsite:%'
 		ORDER BY rc.id ASC
 	`, pq.Array(sortedIDs), userID)
 	if err != nil {
@@ -338,22 +349,29 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				pay_amount::text,
 				COALESCE(refund_amount, 0)::text,
 				provider_snapshot,
-				subsite_id
+				subsite_id,
+				COALESCE((
+					SELECT SUM(oc.amount)
+					FROM subsite_online_order_clawbacks oc
+					WHERE oc.source_type = 'payment_order'
+					  AND oc.source_id = payment_orders.id
+				), 0)::text
 			FROM payment_orders
-			WHERE id = ANY($1)
+			WHERE id = ANY($1) AND user_id = $2
 			ORDER BY id ASC
 			FOR UPDATE
-		`, pq.Array(sortedIDs))
+		`, pq.Array(sortedIDs), input.UserID)
 		if qErr != nil {
 			return nil, 0, false, qErr
 		}
 		for orderRows.Next() {
 			var (
-				o              service.InvoiceEligibleOrder
-				amtStr, payStr string
-				refundStr      string
-				snapshotRaw    []byte
-				oSubsite       sql.NullInt64
+				o                 service.InvoiceEligibleOrder
+				amtStr, payStr    string
+				refundStr         string
+				onlineClawbackStr string
+				snapshotRaw       []byte
+				oSubsite          sql.NullInt64
 			)
 			if scanErr := orderRows.Scan(
 				&o.ID,
@@ -368,6 +386,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				&refundStr,
 				&snapshotRaw,
 				&oSubsite,
+				&onlineClawbackStr,
 			); scanErr != nil {
 				_ = orderRows.Close()
 				return nil, 0, false, scanErr
@@ -375,6 +394,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			o.Amount = parseInvoiceDecimal(amtStr)
 			o.PayAmount = parseInvoiceDecimal(payStr)
 			o.RefundAmount = parseInvoiceDecimal(refundStr)
+			o.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
 			o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
 			if oSubsite.Valid && oSubsite.Int64 > 0 {
 				o.SubsiteID = oSubsite.Int64
@@ -403,7 +423,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		if o.Status != service.OrderStatusCompleted {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_COMPLETED", "only completed orders are eligible for invoicing")
 		}
-		if !o.RefundAmount.IsZero() {
+		if !o.RefundAmount.IsZero() || o.OnlineClawedBack.IsPositive() {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_REFUNDED", "refunded orders are not eligible for invoicing")
 		}
 		if o.OrderType != payment.OrderTypeBalance && o.OrderType != payment.OrderTypeSubscription {
@@ -438,9 +458,12 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 				subsite_id
 			FROM redeem_codes
 			WHERE id = ANY($1)
+			  AND used_by = $2
+			  AND (subsite_id IS NULL OR subsite_id <= 0)
+			  AND LOWER(BTRIM(COALESCE(source_ref, ''))) NOT LIKE 'subsite:%'
 			ORDER BY id ASC
 			FOR UPDATE
-		`, pq.Array(sortedRedeemIDs))
+		`, pq.Array(sortedRedeemIDs), input.UserID)
 		if qErr != nil {
 			return nil, 0, false, qErr
 		}
@@ -527,7 +550,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	allFeeItems = append(allFeeItems, orders...)
 	allFeeItems = append(allFeeItems, redeemFeeItems...)
 
-	calc, err := service.ComputeInvoiceFee(allFeeItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
+	calc, err := service.ComputeInvoiceFeeWithOptions(allFeeItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate, input.IncludeFee)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -725,6 +748,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			return nil, 0, false, err
 		}
 		negFee := calc.FeeBalanceAmount.Neg()
+		ledgerNote := fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2))
+		if calc.IncludeFee {
+			ledgerNote = fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s 含税费，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2))
+		}
 		if err := insertBalanceLedgerRowTx(
 			ctx,
 			tx,
@@ -732,7 +759,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			service.RedeemTypeInvoiceFee,
 			negFee,
 			"invoice_fee:"+input.InvoiceNo,
-			fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2)),
+			ledgerNote,
 		); err != nil {
 			return nil, 0, false, err
 		}
@@ -743,6 +770,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		return nil, 0, false, err
 	}
 
+	baseAmtF, _ := calc.BaseAmountCNY.Float64()
 	invAmtF, _ := calc.InvoiceAmountCNY.Float64()
 	credTotF, _ := calc.CreditedAmountTotal.Float64()
 	upRateF, _ := calc.UpstreamFeeRate.Float64()
@@ -761,8 +789,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		Status:              service.InvoiceStatusPendingReview,
 		RedFlushStatus:      service.InvoiceRedFlushNone,
 		OrderCount:          calc.OrderCount,
+		BaseAmountCNY:       baseAmtF,
 		InvoiceAmountCNY:    invAmtF,
 		CreditedAmountTotal: credTotF,
+		IncludeFee:          calc.IncludeFee,
 		UpstreamFeeRate:     upRateF,
 		SurchargeFeeRate:    surRateF,
 		UserFeeRate:         usrRateF,
@@ -787,7 +817,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 }
 
 func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedOrderIDs, sortedRedeemIDs []int64, input service.CreateInvoiceRequestAtomicInput) bool {
-	return service.SameInvoiceIdempotencyPayloadItems(
+	return service.SameInvoiceIdempotencyPayloadItemsWithOptions(
 		existing,
 		sortedOrderIDs,
 		sortedRedeemIDs,
@@ -801,6 +831,7 @@ func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedOrder
 		input.Specification,
 		input.Unit,
 		input.Remark,
+		input.IncludeFee,
 	)
 }
 
@@ -1044,6 +1075,7 @@ func populateInvoiceRequestItems(ctx context.Context, q subsiteSQLQuerier, items
 			continue
 		}
 		it.RedeemItems = redeemMap[it.ID]
+		it.PopulateDerivedFeeInclusion()
 	}
 	return nil
 }
@@ -2054,6 +2086,7 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 	for i := range items {
 		items[i].Orders = ordersMap[items[i].ID]
 		items[i].RedeemItems = redeemMap[items[i].ID]
+		items[i].PopulateDerivedFeeInclusion()
 	}
 
 	return &service.InvoiceListResult{

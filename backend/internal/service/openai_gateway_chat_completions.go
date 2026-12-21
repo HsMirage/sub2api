@@ -113,12 +113,18 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			if err := json.Unmarshal(body, &responsesReq); err != nil {
 				return nil, fmt.Errorf("parse responses-shaped chat completions request: %w", err)
 			}
+			if responsesReq.MaxOutputTokens == nil {
+				responsesReq.MaxOutputTokens = fallbackResponsesMaxOutputTokens(body)
+			}
 			chatReq, err := apicompat.ResponsesToChatCompletionsRequestWithOptions(
 				&responsesReq,
 				&apicompat.ResponsesToChatOptions{
 					ReasoningContentByID:       s.reasoningContentByID,
 					PreserveSafetyCheck:        account.Platform == PlatformDeepseek,
 					PreservePromptCacheOptions: account.Platform == PlatformKimi,
+					// Leave UseMaxTokens false before model mapping: forwardAsRawChatCompletions
+					// resolves model_mapping first and then sendCCUpstreamRequest runs
+					// normalizeDeepSeekChatMaxTokens against the concrete upstream model.
 				},
 			)
 			if err != nil {
@@ -1383,22 +1389,27 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if clientDisconnected {
 				continue
 			}
-			if refusalDetector.Enabled() && !clientOutputStarted {
-				continue
-			}
 			if !keepalive.Ready(lastDataAt) {
 				continue
 			}
-			// Send SSE comment as keepalive
-			writeStreamHeaders()
-			if _, err := c.Writer.Write(streamengine.KeepaliveCommentBytes); err != nil {
+			// Send SSE comment as keepalive without suspending an active
+			// pre-header heartbeat manager across silent-refusal retries.
+			n, err, handledByKeepalive := WriteOpenAIStreamSSEHeartbeat(c, streamengine.KeepaliveCommentBytes)
+			if !handledByKeepalive {
+				writeStreamHeaders()
+				n, err = c.Writer.Write(streamengine.KeepaliveCommentBytes)
+			}
+			recordOpenAIStreamKeepaliveBytes(c, n)
+			if err != nil {
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)
 				markGone()
 				continue
 			}
-			c.Writer.Flush()
+			if !handledByKeepalive {
+				c.Writer.Flush()
+			}
 		}
 	}
 }

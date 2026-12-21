@@ -30,6 +30,10 @@ type ResponsesToChatOptions struct {
 	// PreservePromptCacheOptions forwards Kimi-compatible prompt_cache_options
 	// (or derives it from top-level cache_control.ttl) onto Chat Completions.
 	PreservePromptCacheOptions bool
+	// UseMaxTokens maps Responses max_output_tokens onto Chat Completions
+	// max_tokens instead of max_completion_tokens for upstreams (such as
+	// DeepSeek) that silently ignore max_completion_tokens.
+	UseMaxTokens bool
 	// ReasoningContentByID looks up the cached reasoning text for a reasoning
 	// item id. Codex histories may carry reasoning items with no plaintext
 	// summary (empty summary + opaque encrypted_content, e.g. after remote
@@ -62,14 +66,18 @@ func ResponsesToChatCompletionsRequestWithOptions(req *ResponsesRequest, opts *R
 	}
 
 	out := &ChatCompletionsRequest{
-		Model:               req.Model,
-		Messages:            messages,
-		MaxCompletionTokens: req.MaxOutputTokens,
-		Temperature:         req.Temperature,
-		TopP:                req.TopP,
-		Stream:              req.Stream,
-		ServiceTier:         req.ServiceTier,
-		ParallelToolCalls:   req.ParallelToolCalls,
+		Model:             req.Model,
+		Messages:          messages,
+		Temperature:       req.Temperature,
+		TopP:              req.TopP,
+		Stream:            req.Stream,
+		ServiceTier:       req.ServiceTier,
+		ParallelToolCalls: req.ParallelToolCalls,
+	}
+	if opts != nil && opts.UseMaxTokens {
+		out.MaxTokens = req.MaxOutputTokens
+	} else {
+		out.MaxCompletionTokens = req.MaxOutputTokens
 	}
 	if req.Reasoning != nil {
 		out.ReasoningEffort = req.Reasoning.Effort
@@ -1227,6 +1235,13 @@ func responsesAudioPartToChat(part map[string]json.RawMessage) *ChatInputAudio {
 }
 
 func audioFormatToMIME(format string) string {
+	return AudioFormatToMIME(format)
+}
+
+// AudioFormatToMIME converts an OpenAI audio format token (e.g. "wav", "mp3",
+// "ogg") into a canonical audio/* MIME type for data URIs. Malformed tokens
+// containing whitespace or data-URI delimiters fall back to "audio/wav".
+func AudioFormatToMIME(format string) string {
 	f := strings.ToLower(strings.TrimSpace(format))
 	switch f {
 	case "", "wav", "wave":
@@ -1248,11 +1263,29 @@ func audioFormatToMIME(format string) string {
 	case "pcm", "pcm16":
 		return "audio/pcm"
 	default:
-		if strings.HasPrefix(f, "audio/") {
-			return f
+		sub := f
+		if cut, ok := strings.CutPrefix(f, "audio/"); ok {
+			sub = cut
 		}
-		return "audio/" + f
+		if !isSafeAudioMIMESubtype(sub) {
+			return "audio/wav"
+		}
+		return "audio/" + sub
 	}
+}
+
+func isSafeAudioMIMESubtype(sub string) bool {
+	if sub == "" || len(sub) > 64 {
+		return false
+	}
+	for i := 0; i < len(sub); i++ {
+		c := sub[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func audioMIMEToFormat(mime string) string {
@@ -1954,9 +1987,11 @@ type ChatCompletionsToResponsesStreamState struct {
 	Reasoning     strings.Builder
 
 	// Tool-call lifecycle, keyed by the upstream tool_call index.
-	ToolCalls       map[int]*ChatToolCall
-	ToolItemIDs     map[int]string
-	ToolOutputIndex map[int]int
+	ToolCalls           map[int]*ChatToolCall
+	ToolItemIDs         map[int]string
+	ToolOutputIndex     map[int]int
+	toolOrder           []int // upstream indices in first-seen order, possibly sparse
+	toolArgumentBuffers map[int]*strings.Builder
 
 	// CustomTools 是客户端请求中 custom/freeform 工具的名字集合（见
 	// CustomToolNames）。命中的调用按 custom_tool_call 生命周期下发，codex 才能
@@ -2055,18 +2090,28 @@ func (state *ChatCompletionsToResponsesStreamState) ValidateToolCallArguments() 
 // with its own id, in its own chunk; defaulting to 0 merged those calls into
 // one invalid JSON argument string. Without an index, a delta continues the
 // last call when it has no id or repeats that call's id, and otherwise opens
-// the next slot (slots stay contiguous, as closeChatToolItems expects).
+// a free slot. Explicit indexes can be sparse and mixed with indexless calls.
 func chatToolCallSlot(state *ChatCompletionsToResponsesStreamState, toolCall ChatToolCall) int {
 	if toolCall.Index != nil {
 		return *toolCall.Index
 	}
-	last := len(state.ToolCalls) - 1
-	if last >= 0 {
-		if prev := state.ToolCalls[last]; prev != nil && (toolCall.ID == "" || toolCall.ID == prev.ID) {
-			return last
+	if n := len(state.toolOrder); n > 0 {
+		idx := state.toolOrder[n-1]
+		if toolCall.ID == "" || state.ToolCalls[idx].ID == toolCall.ID {
+			return idx
 		}
 	}
-	return len(state.ToolCalls)
+	for idx := len(state.ToolCalls); ; idx++ {
+		if state.ToolCalls[idx] == nil {
+			return idx
+		}
+	}
+}
+
+func (state *ChatCompletionsToResponsesStreamState) registerTool(idx int, call *ChatToolCall) {
+	state.ToolCalls[idx] = call
+	state.toolOrder = append(state.toolOrder, idx)
+	state.ToolItemIDs[idx] = generateItemID()
 }
 
 func (state *ChatCompletionsToResponsesStreamState) allocOutputIndex() int {
@@ -2143,13 +2188,11 @@ func ChatCompletionsChunkToResponsesEvents(
 				// emitted delta and the stored value stay in sync. Some upstreams
 				// (e.g. GLM/Zhipu) pack id+name+arguments into the first tool_call
 				// chunk; without this reset the first chunk's arguments would be
-				// counted twice (once from this copy, once from the += below),
+				// counted twice (once from this copy, once from the append below),
 				// producing a doubled, invalid JSON like {"a":1}{"a":1}.
 				copyCall.Function.Arguments = ""
-				state.ToolCalls[idx] = &copyCall
 				stored = &copyCall
-				state.ToolItemIDs[idx] = generateItemID()
-				state.ToolOutputIndex[idx] = state.allocOutputIndex()
+				state.registerTool(idx, stored)
 			} else {
 				if toolCall.ID != "" {
 					stored.ID = toolCall.ID
@@ -2158,15 +2201,15 @@ func ChatCompletionsChunkToResponsesEvents(
 					stored.Function.Name = toolCall.Function.Name
 				}
 			}
-			if state.duplicateToolIndex(idx) {
-				if toolCall.Function.Arguments != "" {
-					stored.Function.Arguments += toolCall.Function.Arguments
-				}
-				continue
+			duplicate := state.duplicateToolIndex(idx, false)
+			if !duplicate {
+				events = append(events, announceChatToolItem(state, idx, stored, false)...)
 			}
-			events = append(events, announceChatToolItem(state, idx, stored, false)...)
 			if toolCall.Function.Arguments != "" {
-				stored.Function.Arguments += toolCall.Function.Arguments
+				stored.Function.Arguments = appendIndexedStreamString(&state.toolArgumentBuffers, idx, stored.Function.Arguments, toolCall.Function.Arguments)
+				if duplicate {
+					continue
+				}
 				// 未宣告（名字未到）时仅累积，宣告时统一补发；custom 调用的
 				// arguments 是包裹 input 的 JSON 片段，无法增量还原为自由文本
 				// 输入，缓冲整份 arguments 收尾时一次性下发（见 closeChatToolItems）；
@@ -2244,7 +2287,8 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 	// tool call only after function_call_arguments.done + output_item.done for
 	// that item; without them the call never completes and the session wedges.
 	// Mirrors cc-switch's finalize_tools.
-	events = append(events, closeChatToolItems(state)...)
+	toolEvents := closeChatToolItems(state)
+	events = append(events, toolEvents...)
 
 	// 终止事件名必须与 response.status 一致：被 max_tokens 或 content_filter 截断/拒答的流以
 	// response.incomplete 收尾（与 Anthropic→Responses 转换器及原生上游一致），
@@ -2324,7 +2368,7 @@ func FinalizeChatCompletionsResponsesStream(state *ChatCompletionsToResponsesStr
 			Model:             state.Model,
 			Status:            status,
 			ServiceTier:       state.ServiceTier,
-			Output:            state.chatOutput(),
+			Output:            state.chatOutput(toolEvents),
 			Usage:             state.Usage,
 			IncompleteDetails: incompleteDetails,
 		},
@@ -2517,6 +2561,8 @@ func announceChatToolItem(
 		return nil
 	}
 	state.toolAnnounced[idx] = true
+	// An unannounced duplicate must not leave a hole in response.output.
+	state.ToolOutputIndex[idx] = state.allocOutputIndex()
 	customName, isCustom := customToolCallName(stored.Function.Name, state.CustomTools, state.FunctionTools, state.NamespaceTools)
 	localShellName, isLocalShell := localShellToolCallName(stored.Function.Name, state.LocalShellTools, state.FunctionTools, state.CustomTools)
 	if isCustom {
@@ -2583,9 +2629,9 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 		return nil
 	}
 	var events []ResponsesStreamEvent
-	for i := 0; i < len(state.ToolCalls); i++ {
-		toolCall, ok := state.ToolCalls[i]
-		if !ok || toolCall == nil || state.duplicateToolIndex(i) {
+	for _, i := range state.toolOrder {
+		toolCall := state.ToolCalls[i]
+		if state.duplicateToolIndex(i, true) {
 			continue
 		}
 		itemID, opened := state.ToolItemIDs[i]
@@ -2695,112 +2741,52 @@ func closeChatToolItems(state *ChatCompletionsToResponsesStreamState) []Response
 	return events
 }
 
-func (state *ChatCompletionsToResponsesStreamState) chatOutput() []ResponsesOutput {
-	outputs := []ResponsesOutput{}
-	if state.FinishReason != "content_filter" {
-		if state.Reasoning.Len() > 0 {
-			outputs = append(outputs, ResponsesOutput{
-				Type: "reasoning",
-				ID:   generateItemID(),
-				Content: []ResponsesContentPart{{
-					Type: "reasoning_text",
-					Text: state.Reasoning.String(),
-				}},
-				Summary: []ResponsesSummary{{
-					Type: "summary_text",
-					Text: state.Reasoning.String(),
-				}},
-			})
-		}
-		if state.MessageItemID != "" || len(state.ToolCalls) == 0 {
-			outputs = append(outputs, ResponsesOutput{
-				Type: "message",
-				ID:   nonEmpty(state.MessageItemID, generateItemID()),
-				Role: "assistant",
-				Content: []ResponsesContentPart{{
-					Type: "output_text",
-					Text: state.Text.String(),
-				}},
-				Status: "completed",
-			})
+// Reuse closed tool items, including decoded custom input, in their announced
+// positions. Reasoning replay also depends on the exact output_item.done ID.
+func (state *ChatCompletionsToResponsesStreamState) chatOutput(toolEvents []ResponsesStreamEvent) []ResponsesOutput {
+	outputs := make([]ResponsesOutput, state.nextOutputIndex)
+	for i := range toolEvents {
+		event := &toolEvents[i]
+		if event.Type == "response.output_item.done" {
+			outputs[event.OutputIndex] = *event.Item
 		}
 	}
-	for i := 0; i < len(state.ToolCalls); i++ {
-		toolCall, ok := state.ToolCalls[i]
-		if !ok || toolCall == nil || state.duplicateToolIndex(i) {
-			continue
-		}
-		arguments := toolCall.Function.Arguments
-		if strings.TrimSpace(arguments) == "" {
-			arguments = "{}"
-		}
-		if state.toolIsCustom[i] {
-			outputs = append(outputs, ResponsesOutput{
-				Type:   "custom_tool_call",
-				ID:     generateItemID(),
-				CallID: toolCall.ID,
-				Name:   customNameForStreamTool(state, toolCall.Function.Name),
-				Input:  extractCustomToolCallInput(arguments),
-				Status: "completed",
-			})
-			continue
-		}
-		if state.toolIsToolSearch[i] {
-			outputs = append(outputs, ResponsesOutput{
-				Type:      "tool_search_call",
-				ID:        generateItemID(),
-				CallID:    toolCall.ID,
-				Arguments: arguments,
-				Status:    "completed",
-			})
-			continue
-		}
-		if state.toolIsLocalShell[i] {
-			name := toolCall.Function.Name
-			if name == "" {
-				name = defaultLocalShellToolName
-			}
-			outputs = append(outputs, ResponsesOutput{
-				Type:      "local_shell_call",
-				ID:        generateItemID(),
-				CallID:    toolCall.ID,
-				Name:      name,
-				Arguments: arguments,
-				Status:    "completed",
-			})
-			continue
-		}
-		name, namespace := toolCall.Function.Name, ""
-		if ns, ok := state.toolNamespace[i]; ok {
-			name, namespace = ns.Name, ns.Namespace
-		}
-		outputs = append(outputs, ResponsesOutput{
-			Type:      "function_call",
-			ID:        generateItemID(),
-			CallID:    toolCall.ID,
-			Name:      name,
-			Namespace: namespace,
-			Arguments: arguments,
-			Status:    "completed",
-		})
-	}
-	// Preserve streamed item order: FinalizeChatCompletionsToResponsesStream
-	// allocates the refusal item's output_index after all streamed tool calls.
 	if state.FinishReason == "content_filter" {
-		if refusal := state.Refusal.String(); refusal != "" {
-			outputs = append(outputs, ResponsesOutput{
-				Type: "message",
-				ID:   nonEmpty(state.RefusalItemID, generateItemID()),
-				Role: "assistant",
-				Content: []ResponsesContentPart{{
-					Type:    "refusal",
-					Refusal: refusal,
-				}},
-				Status: "completed",
-			})
+		// Drop draft text and reasoning, but keep tools and the final refusal.
+		if state.RefusalItemID != "" {
+			outputs[len(outputs)-1] = ResponsesOutput{
+				Type: "message", ID: state.RefusalItemID, Role: "assistant", Status: "completed",
+				Content: []ResponsesContentPart{{Type: "refusal", Refusal: state.Refusal.String()}},
+			}
+		}
+	} else {
+		if state.Reasoning.Len() > 0 {
+			outputs[state.ReasoningIndex] = ResponsesOutput{
+				Type: "reasoning", ID: state.ReasoningItemID,
+				Content: []ResponsesContentPart{{Type: "reasoning_text", Text: state.Reasoning.String()}},
+				Summary: []ResponsesSummary{{Type: "summary_text", Text: state.Reasoning.String()}},
+			}
+		}
+		if state.MessageItemID != "" {
+			outputs[state.MessageIndex] = ResponsesOutput{
+				Type: "message", ID: state.MessageItemID, Role: "assistant", Status: "completed",
+				Content: []ResponsesContentPart{{Type: "output_text", Text: state.Text.String()}},
+			}
+		} else if len(state.ToolCalls) == 0 {
+			outputs = append(outputs, emptyResponsesMessageOutput())
 		}
 	}
-	return outputs
+	// A filtered draft or late duplicate can have an index but no final item.
+	n := 0
+	for i := range outputs {
+		if outputs[i].Type != "" {
+			if n != i {
+				outputs[n] = outputs[i]
+			}
+			n++
+		}
+	}
+	return outputs[:n]
 }
 
 func chatToResponsesEvent(
@@ -2840,13 +2826,6 @@ func bytesTrimSpace(raw json.RawMessage) json.RawMessage {
 	return json.RawMessage(strings.TrimSpace(string(raw)))
 }
 
-func nonEmpty(value, fallback string) string {
-	if value != "" {
-		return value
-	}
-	return fallback
-}
-
 func callDuplicatesTool(calls []ChatToolCall, call DeepSeekCall) bool {
 	for _, tc := range calls {
 		if call.CallID != "" && tc.ID == call.CallID {
@@ -2860,7 +2839,7 @@ func callDuplicatesTool(calls []ChatToolCall, call DeepSeekCall) bool {
 	return false
 }
 
-func (state *ChatCompletionsToResponsesStreamState) duplicateToolIndex(idx int) bool {
+func (state *ChatCompletionsToResponsesStreamState) duplicateToolIndex(idx int, final bool) bool {
 	if state == nil || state.ToolCalls == nil {
 		return false
 	}
@@ -2868,13 +2847,26 @@ func (state *ChatCompletionsToResponsesStreamState) duplicateToolIndex(idx int) 
 	if tc == nil {
 		return false
 	}
-	for i := 0; i < idx; i++ {
+	// An announced item must still be closed even if it turns out to duplicate
+	// another call, otherwise output_item.added is left without its done event.
+	if final && state.toolAnnounced[idx] {
+		return false
+	}
+	for _, i := range state.toolOrder {
+		if i == idx {
+			break
+		}
 		prev := state.ToolCalls[i]
 		if prev == nil {
 			continue
 		}
 		if tc.ID != "" && prev.ID == tc.ID {
 			return true
+		}
+		// Distinct parallel calls can have identical partial JSON. Compare
+		// arguments for inline/structured duplicates only once complete.
+		if !final {
+			continue
 		}
 		args := strings.TrimSpace(tc.Function.Arguments)
 		if tc.Function.Name != "" && args != "" && args != "{}" && prev.Function.Name == tc.Function.Name && prev.Function.Arguments == tc.Function.Arguments {

@@ -319,11 +319,11 @@ func TestVideoCardPricingCardsAndModes(t *testing.T) {
 
 	// Keep the video multiplier identity independent of the display unit.
 	plazaSvc := &ModelPlazaService{resolver: resolver, billingService: billingSvc}
-	timedDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-seconds", Platform: PlatformComposite}, group)
+	timedDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-seconds", Platform: PlatformComposite}, group, false)
 	require.NotNil(t, timedDisplay)
 	require.Equal(t, BillingModeVideo, timedDisplay.BillingMode)
 
-	modeDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-mode", Platform: PlatformComposite}, group)
+	modeDisplay := plazaSvc.plazaNonTokenDisplayPricing(ctx, &PlazaModel{Name: "test-video-mode", Platform: PlatformComposite}, group, false)
 	require.NotNil(t, modeDisplay)
 	require.Equal(t, BillingModeVideo, modeDisplay.BillingMode)
 	require.Equal(t, ChannelVideoUnitPerRequest, modeDisplay.VideoPricing.Unit)

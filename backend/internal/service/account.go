@@ -65,6 +65,7 @@ type Account struct {
 	CreatedBy       *int64 // 上传这只号的管理员；空表示功能上线前的历史号
 	QuotaDimension  string // 用量维度："" / "global" / "spark"
 	SubsiteID       *int64 // non-nil → 分站自营账号归属 subsite_id
+	UpstreamHost    string // 非持久化展示字段：由用量列表 compact 投影填充的规范化上游主机名（不含敏感凭据/路径）
 
 	Proxy         *Proxy
 	AccountGroups []AccountGroup
@@ -169,6 +170,13 @@ const (
 	// credentials["openai_capabilities"] 配置集。仅用于生图意图的 /v1/responses
 	// 调度，避免把请求调度到会在 forward 阶段被降级为 Chat Completions 的账号（#4417）。
 	OpenAIEndpointCapabilityResponses OpenAIEndpointCapability = "responses"
+	// OpenAIEndpointCapabilityFiles requires an OpenAI API-key account capable of
+	// serving the public /v1/files API (excluding ChatGPT OAuth/SIWC & Copilot SDK).
+	OpenAIEndpointCapabilityFiles OpenAIEndpointCapability = "files"
+	// OpenAIEndpointCapabilityFilesResponses requires an OpenAI API-key account that
+	// supports both /v1/files and native /v1/responses (used for video uploads and
+	// server-side video_read execution:"server").
+	OpenAIEndpointCapabilityFilesResponses OpenAIEndpointCapability = "files_responses"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -1070,7 +1078,11 @@ func (a *Account) isModelConfigured(requestedModel string) bool {
 		if a.IsOpenAIOAuthLike() && !isOpenAIOAuthServableModel(requestedModel) {
 			return false
 		}
-		return true
+		// 当显式启用透传白名单过滤（openai_passthrough_model_filter）时，不在此短路，
+		// 交由下方 model_mapping 白名单逻辑校验候选资格（但不改写出站模型名）。
+		if !a.IsOpenAIPassthroughModelFilterEnabled() {
+			return true
+		}
 	}
 	// Anthropic 自动透传（api_key + extra.anthropic_passthrough=true）与 OpenAI 透传
 	// 同义：仅替换认证头，模型语义完全交给上游。账号从"白名单模式"切到透传后，
@@ -1110,6 +1122,17 @@ func (a *Account) isModelConfigured(requestedModel string) bool {
 func (a *Account) GetMappedModel(requestedModel string) string {
 	mappedModel, _ := a.ResolveMappedModel(requestedModel)
 	return mappedModel
+}
+
+// mappedModelForRequest returns the account-level model rewrite used for
+// request behavior, billing and outbound routing. When
+// openai_passthrough_model_filter is enabled, model_mapping is an allowlist
+// only and the outbound model must stay the requested name.
+func (a *Account) mappedModelForRequest(requestedModel string) string {
+	if a != nil && a.IsOpenAIPassthroughModelFilterEnabled() {
+		return requestedModel
+	}
+	return a.GetMappedModel(requestedModel)
 }
 
 // ResolveMappedModel 获取映射后的模型名，并返回是否命中了账号级映射。
@@ -1286,8 +1309,12 @@ func (a *Account) GetBaseURL() string {
 }
 
 // GetGeminiBaseURL 返回 Gemini 兼容端点的 base URL。
+// OAuth/ServiceAccount 账号强制锁定到官方默认端点，忽略 credentials["base_url"] 以防令牌外泄；
 // Antigravity 平台的 APIKey 账号自动拼接 /antigravity。
 func (a *Account) GetGeminiBaseURL(defaultBaseURL string) string {
+	if a == nil || a.Type == AccountTypeOAuth || a.Type == AccountTypeServiceAccount {
+		return defaultBaseURL
+	}
 	baseURL := strings.TrimSpace(a.GetCredential("base_url"))
 	if a.Type == AccountTypeAPIKey {
 		if urls, ok := a.Credentials["api_base_urls"].(map[string]any); ok {
@@ -2301,6 +2328,14 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		if a.Type != AccountTypeAPIKey {
 			return false
 		}
+	case OpenAIEndpointCapabilityFiles:
+		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsCopilotSDKEnabled() {
+			return false
+		}
+	case OpenAIEndpointCapabilityFilesResponses:
+		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsCopilotSDKEnabled() || !openai_compat.ShouldUseResponsesAPI(a.Extra) {
+			return false
+		}
 	default:
 		return false
 	}
@@ -2310,6 +2345,10 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		return true
 	}
 	if capability == OpenAIEndpointCapabilityAlphaSearch && configured[string(OpenAIEndpointCapabilityChatCompletions)] {
+		return true
+	}
+	if (capability == OpenAIEndpointCapabilityFiles || capability == OpenAIEndpointCapabilityFilesResponses) &&
+		(configured[string(OpenAIEndpointCapabilityFiles)] || configured[string(OpenAIEndpointCapabilityChatCompletions)]) {
 		return true
 	}
 	return configured[string(capability)]
@@ -2536,6 +2575,17 @@ func (a *Account) IsOpenAIPassthroughEnabled() bool {
 		return enabled
 	}
 	return false
+}
+
+// IsOpenAIPassthroughModelFilterEnabled reports whether OpenAI passthrough mode
+// uses model_mapping strictly as an allowlist without rewriting the outbound
+// model name (#9454).
+func (a *Account) IsOpenAIPassthroughModelFilterEnabled() bool {
+	if !a.IsOpenAIPassthroughEnabled() || a.Extra == nil {
+		return false
+	}
+	enabled, _ := a.Extra["openai_passthrough_model_filter"].(bool)
+	return enabled
 }
 
 // IsOpenAIResponsesWebSocketV2Enabled 返回 OpenAI 账号是否开启 Responses WebSocket v2。

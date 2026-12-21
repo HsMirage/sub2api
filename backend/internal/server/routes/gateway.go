@@ -19,7 +19,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
-	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -98,7 +97,17 @@ func RegisterGatewayRoutes(
 
 	// 未分组 Key 拦截中间件（按协议格式区分错误响应）
 	requireGroupAnthropic := middleware.RequireGroupAssignment(settingService, middleware.AnthropicErrorWriter)
+	requireGroupOpenAI := middleware.RequireGroupAssignment(settingService, middleware.OpenAIErrorWriter)
 	requireGroupGoogle := middleware.RequireGroupAssignment(settingService, middleware.GoogleErrorWriter)
+	filesMaxUploadBytes := int64(256 * 1024 * 1024)
+	if cfg != nil {
+		if cfg.Gateway.FilesMaxUploadBytes > 0 {
+			filesMaxUploadBytes = cfg.Gateway.FilesMaxUploadBytes
+		} else if cfg.Gateway.MaxBodySize > 0 && cfg.Gateway.MaxBodySize < filesMaxUploadBytes {
+			filesMaxUploadBytes = cfg.Gateway.MaxBodySize
+		}
+	}
+	filesBodyLimit := middleware.RequestBodyLimit(filesMaxUploadBytes)
 
 	// 分组级模型白名单准入：在 apiKeyAuth 之后、compositeTarget 之前，
 	// 保证校验发生在合成路由改写与调度之前，且只看客户端书写的模型名。
@@ -277,6 +286,29 @@ func RegisterGatewayRoutes(
 	gatewayLegacySub2API.GET("/billing", h.Gateway.KeyBillingInfo)
 	registerLegacySub2APISelfServiceRoutes(gatewayLegacySub2API, h, redisClient)
 
+	// OpenAI Files API (/v1/files, /files) uses a dedicated streaming-safe
+	// middleware chain (skipping full-body pre-read middlewares such as
+	// RejectConflictingRequestFields, GroupModelAllowlist, CompositeTarget, and
+	// RequestCapture) so large multipart video uploads stream directly to
+	// bounded disk spooling with O(1) RAM overhead.
+	registerOpenAIFilesRoutes := func(group *gin.RouterGroup) {
+		group.Use(filesBodyLimit)
+		group.Use(clientRequestID)
+		group.Use(opsErrorLogger)
+		group.Use(endpointNorm)
+		group.Use(gin.HandlerFunc(apiKeyAuth), regional)
+		group.Use(ipSharing)
+		group.Use(ipNotice)
+		group.Use(requireGroupOpenAI)
+		group.POST("", h.OpenAIGateway.FilesUpload)
+		group.GET("", h.OpenAIGateway.FilesList)
+		group.GET("/:id/content", h.OpenAIGateway.FilesContent)
+		group.GET("/:id", h.OpenAIGateway.FilesGet)
+		group.DELETE("/:id", h.OpenAIGateway.FilesDelete)
+	}
+	registerOpenAIFilesRoutes(r.Group("/v1/files"))
+	registerOpenAIFilesRoutes(r.Group("/files"))
+
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
 	gateway.Use(bodyLimit)
@@ -287,6 +319,7 @@ func RegisterGatewayRoutes(
 	gateway.Use(ipSharing)
 	gateway.Use(ipNotice)
 	gateway.GET("/account/billing", h.Gateway.KeyBillingInfo)
+	gateway.GET("/usage/me", middleware.KeyInfoRateLimit(redisClient, "usage_me"), h.Gateway.CodexUsageMe)
 	registerKeySelfServiceRoutes(gateway, h, redisClient)
 	gateway.Use(countTokensBodyLimit)
 	gateway.Use(groupModelAllowlist)
@@ -463,6 +496,9 @@ func RegisterGatewayRoutes(
 	})
 	rootRoute(http.MethodGet, "/models", bodyLimit, modelsHandler)
 	rootRoute(http.MethodGet, "/models/:model", bodyLimit, h.Gateway.Models)
+	// Codex 0.178+ gateway usage endpoint alias (base_url without /v1). Mounted
+	// directly with API-key auth + per-key rate limit, leaving SPA /usage untouched.
+	r.GET("/usage/me", bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, middleware.KeyInfoRateLimit(redisClient, "usage_me"), h.Gateway.CodexUsageMe)
 	rootRoute(http.MethodPost, "/messages", bodyLimit, messagesHandler)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	// Anthropic SDK base_url 兼容前缀（例如 DeepSeek 官方文档 https://<host>/anthropic
@@ -731,7 +767,7 @@ func prepareCompositeTargetPlatform(c *gin.Context, resolver *service.CompositeR
 					return false
 				}
 				c.Request = c.Request.WithContext(service.WithCompositeRouteDecision(c.Request.Context(), decision))
-				if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && gjson.ValidBytes(body) {
+				if upstreamModel := strings.TrimSpace(decision.UpstreamModel); upstreamModel != "" && upstreamModel != model && service.ValidJSONBytes(body) {
 					if _, modelPath := requestmodel.JSONModelPathForRoute(routePath, body); modelPath != "" {
 						if rewritten, rewriteErr := sjson.SetBytes(body, modelPath, upstreamModel); rewriteErr == nil {
 							body = rewritten

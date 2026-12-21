@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
@@ -27,6 +28,52 @@ import (
 )
 
 const openAIResponsesClientToolMappingContextKey = "openai_responses_client_tool_mapping"
+
+type openAIInvalidEncryptedRecoveryStage uint8
+
+const (
+	openAIInvalidEncryptedRecoveryNone openAIInvalidEncryptedRecoveryStage = iota
+	openAIInvalidEncryptedRecoveryTargeted
+	openAIInvalidEncryptedRecoveryFull
+)
+
+func sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body []byte, targetID string) ([]byte, bool, error) {
+	if len(body) == 0 || targetID == "" || !gjson.GetBytes(body, "input").Exists() {
+		return body, false, nil
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode passthrough invalid encrypted targeted retry body: %w", err)
+	}
+	if !stripOpenAIEncryptedContentItemByID(decoded, targetID, true) {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize passthrough invalid encrypted targeted retry body: %w", marshalErr)
+	}
+	return out, true, nil
+}
+
+func sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body []byte) ([]byte, bool, error) {
+	if len(body) == 0 || !gjson.GetBytes(body, "input").Exists() {
+		return body, false, nil
+	}
+	var decoded map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &decoded); err != nil {
+		return body, false, fmt.Errorf("decode passthrough invalid encrypted fallback body: %w", err)
+	}
+	droppedReasoning := dropOpenAIEncryptedReasoningInputItems(decoded)
+	strippedOther := stripOpenAIUnhydratableEncryptedContent(decoded)
+	if !droppedReasoning && !strippedOther {
+		return body, false, nil
+	}
+	out, marshalErr := marshalOpenAIUpstreamJSON(decoded)
+	if marshalErr != nil {
+		return body, false, fmt.Errorf("serialize passthrough invalid encrypted fallback body: %w", marshalErr)
+	}
+	return out, true, nil
+}
 
 func hasOpenAIResponsesClientToolMapping(mapping apicompat.ResponsesClientToolMapping) bool {
 	return len(mapping.CustomTools) > 0 || mapping.ToolSearch || len(mapping.LocalShellTools) > 0 || len(mapping.NamespaceTools) > 0
@@ -83,41 +130,15 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 	root := parseRawJSONView(body)
 	// apicompat.AdaptResponsesClientTools decodes into map[string]any (where the
 	// last duplicate top-level key wins) and returns changed=false whenever
-	// top-level tools is absent or an empty array. Scan all top-level members so
-	// duplicate "tools" keys match decoder semantics; if top-level scanning
-	// cannot complete (e.g. escaped keys or malformed JSON), fall through.
-	if len(root.Raw) > 0 && root.Raw[0] == '{' {
-		lastToolsRaw := ""
-		if jsonForEachMember(root.Raw, func(key, val string) bool {
-			if key == "tools" {
-				lastToolsRaw = val
-			}
-			return true
-		}) {
-			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
-				return false
-			}
-			hasTools := false
-			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
-				hasTools = true
-				return false
-			}) && !hasTools {
-				return false
-			}
-		}
-	}
-
-	// Zero-allocation raw JSON walk: avoids gjson.ForEach eagerly unescaping
-	// multi-KB prompt/reasoning strings while falling back to gjson on malformed
-	// JSON, escaped keys, or deep nesting.
-	const maxRawWalkDepth = 128
+	// top-level tools is absent or an empty array. Scan top-level members to
+	// locate the effective "tools" and "input" slices without walking unrelated
+	// fields; if top-level scanning cannot complete (e.g. escaped keys), fall
+	// through to the depth-capped gjson fallback scoped to "tools" and "input".
+	const maxClientToolAdaptDepth = 16
 	var walkRaw func(raw string, depth int) (found bool, ok bool)
 	walkRaw = func(raw string, depth int) (bool, bool) {
-		if len(raw) == 0 {
+		if len(raw) == 0 || depth > maxClientToolAdaptDepth {
 			return false, true
-		}
-		if depth > maxRawWalkDepth {
-			return false, false
 		}
 		switch raw[0] {
 		case '{':
@@ -176,25 +197,95 @@ func needsOpenAIResponsesClientToolAdaptation(body []byte) bool {
 			return false, true
 		}
 	}
-	if found, ok := walkRaw(root.Raw, 0); ok {
-		return found
+
+	if len(root.Raw) > 0 && root.Raw[0] == '{' {
+		lastToolsRaw := ""
+		lastInputRaw := ""
+		if jsonForEachMember(root.Raw, func(key, val string) bool {
+			switch key {
+			case "tools":
+				lastToolsRaw = val
+			case "input":
+				lastInputRaw = val
+			}
+			return true
+		}) {
+			if len(lastToolsRaw) == 0 || lastToolsRaw[0] != '[' {
+				return false
+			}
+			hasTools := false
+			if jsonForEachElement(lastToolsRaw, func(_ string) bool {
+				hasTools = true
+				return false
+			}) && !hasTools {
+				return false
+			}
+			found, toolsOK := walkRaw(lastToolsRaw, 1)
+			if found {
+				return true
+			}
+			inputOK := true
+			if toolsOK && len(lastInputRaw) > 0 && (lastInputRaw[0] == '{' || lastInputRaw[0] == '[') {
+				found, inputOK = walkRaw(lastInputRaw, 1)
+				if found {
+					return true
+				}
+			}
+			if toolsOK && inputOK {
+				return false
+			}
+		}
+	}
+
+	if !root.IsObject() {
+		return false
+	}
+	var lastTools, lastInput gjson.Result
+	hasToolsField, hasInputField := false, false
+	root.ForEach(func(key, val gjson.Result) bool {
+		switch key.Str {
+		case "tools":
+			lastTools = val
+			hasToolsField = true
+		case "input":
+			lastInput = val
+			hasInputField = true
+		}
+		return true
+	})
+	if !hasToolsField || !lastTools.IsArray() {
+		return false
+	}
+	hasToolsElem := false
+	lastTools.ForEach(func(_, _ gjson.Result) bool {
+		hasToolsElem = true
+		return false
+	})
+	if !hasToolsElem {
+		return false
 	}
 
 	needsAdaptation := false
-	var visit func(gjson.Result) bool
-	visit = func(value gjson.Result) bool {
+	var visit func(value gjson.Result, depth int) bool
+	visit = func(value gjson.Result, depth int) bool {
+		if depth > maxClientToolAdaptDepth {
+			return true
+		}
 		if value.IsObject() && isOpenAIResponsesClientToolAdaptableType(value.Get("type").String()) {
 			needsAdaptation = true
 			return false
 		}
 		if value.IsObject() || value.IsArray() {
 			value.ForEach(func(_, child gjson.Result) bool {
-				return visit(child)
+				return visit(child, depth+1)
 			})
 		}
 		return !needsAdaptation
 	}
-	visit(root)
+	visit(lastTools, 1)
+	if !needsAdaptation && hasInputField {
+		visit(lastInput, 1)
+	}
 	return needsAdaptation
 }
 
@@ -290,7 +381,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		mappedModel := ""
 		if account.IsOpenAI() && account.IsOAuth() {
-			mappedModel = account.GetMappedModel(RequestBodyTop(c, body).Get("model").String())
+			rawModel := RequestBodyTop(c, body).Get("model").String()
+			if account.IsOpenAIPassthroughModelFilterEnabled() {
+				mappedModel = rawModel
+			} else {
+				mappedModel = account.GetMappedModel(rawModel)
+			}
 		}
 		normalizedBody, normalized, err := normalizeOpenAIPassthroughOAuthBodyWithContext(c, body, mappedModel, isOpenAIResponsesCompactPath(c))
 		if err != nil {
@@ -302,7 +398,12 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		alreadyOAuthNormalized = true
 		reqStream = RequestBodyTop(c, body).Get("stream").Bool()
 
-		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c))
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		outboundOriginator := s.resolveCodexOutboundOriginatorForRequest(account, clientHeaders)
+		accountScopedBody, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(body, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), outboundOriginator)
 		if scopeErr != nil {
 			return nil, scopeErr
 		}
@@ -316,11 +417,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		// 手术，透传热路径禁全量 Unmarshal），出站头改写由请求构造器读取
 		// context 中的同一份 IDs 完成（turn_id 等随机字段两侧必须一致）。
 		if !isOpenAIResponsesCompactPath(c) {
-			var clientHeaders http.Header
-			if c != nil && c.Request != nil {
-				clientHeaders = c.Request.Header
-			}
-			fpIDs := resolveCodexFingerprintIDsFromRequest(account, clientHeaders)
+			fpIDs := s.resolveCodexFingerprintIDsForRequest(account, clientHeaders)
 			if fpIDs != nil {
 				fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
 				if fpErr != nil {
@@ -482,6 +579,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 	agentTaskRecoveryTried := false
 	compactModelFallbackRetried := false
+	invalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
+	lineageGroupID := getOpenAIGroupIDFromContext(c)
+	lineageSessionHash := ""
+	lineageEntryBody := body
 	responsesLiteParallelToolCallsRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	// The upstream request runs detached from the client (billing and failover must
@@ -495,6 +596,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	responseID := ""
 	imageCount := 0
 	searchCount := 0
+	fixedToolBilling := false
 	var imageOutputSizes []string
 	nonBillableUpstreamError := false
 	evictStickySession := false
@@ -513,6 +615,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		body = nil
 		canonicalImageIntentBody = nil
+		lineageEntryBody = nil
 		if rejectedFieldRetryState != nil {
 			rejectedFieldRetryState.releasePendingBodies()
 		}
@@ -554,8 +657,11 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			forwardResult.ImageOutputSizes = imageOutputSizes
 			forwardResult.BillingModel = imageBillingModel
 		}
-		if searchCount > 0 {
+		if searchCount > 0 && (fixedToolBilling || openAINativeSearchBillingApplies(account)) {
 			forwardResult.SearchCount = searchCount
+			if fixedToolBilling {
+				forwardResult.FixedToolBilling = true
+			}
 		}
 		return forwardResult
 	}
@@ -668,6 +774,53 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				continue
 			}
 			upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(probeBody)))
+			// 会话在其他账号（如 OAuth）产生的 encrypted reasoning/compaction 被 failover
+			// 带到本透传账号时，上游无法解密并确定性返回 400。采用两阶段恢复：
+			// 1) 上游点名 cmp_/rs_ 时先仅精准剥离并毒化该项，保护同轮健康密文项；
+			// 2) 若重试仍返回 invalid_encrypted_content（多坏项 failover），再做一次全量剥离并毒化全部剩余密文摘要。
+			if invalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull && isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
+				var (
+					sanitized      []byte
+					changed        bool
+					sanitizeErr    error
+					invalidDigests []string
+					nextStage      openAIInvalidEncryptedRecoveryStage
+				)
+				if invalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
+					if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+						sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body, targetID)
+						if sanitizeErr == nil && changed {
+							invalidDigests = collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, upstreamMsg)
+							nextStage = openAIInvalidEncryptedRecoveryTargeted
+						}
+					}
+				}
+				if !changed && sanitizeErr == nil {
+					sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body)
+					if sanitizeErr == nil && changed {
+						invalidDigests = collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
+						nextStage = openAIInvalidEncryptedRecoveryFull
+					}
+				}
+				if sanitizeErr == nil && changed {
+					if len(invalidDigests) > 0 {
+						if lineageSessionHash == "" {
+							lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+						}
+						s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+					}
+					invalidEncryptedRecoveryStage = nextStage
+					body = sanitized
+					rejectedFieldRetryState.remember(body)
+					if nextStage == openAIInvalidEncryptedRecoveryTargeted {
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after targeted invalid encrypted item strip (account: %s)", account.Name)
+					} else {
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with all encrypted items stripped (account: %s)", account.Name)
+					}
+					continue
+				}
+				invalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
+			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, probeBody, compactModelFallbackRetried,
 			); retry {
@@ -721,6 +874,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		serviceTier = extractOpenAIServiceTierFromBody(c, body)
+		lineageEntryBody = nil
 
 		compactFallbackArmed := isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried
 		if reqStream {
@@ -895,6 +1049,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			imageCount = result.imageCount
 			imageOutputSizes = result.imageOutputSizes
 			searchCount = result.searchCount
+			fixedToolBilling = result.fixedToolBilling
 			nonBillableUpstreamError = result.nonBillableUpstreamError
 			evictStickySession = result.evictStickySession
 			if !nonBillableUpstreamError && usage != nil {
@@ -1215,7 +1370,8 @@ func shouldFailoverOpenAIPassthroughResponse(account *Account, statusCode int, r
 	}
 	if (account == nil || account.Platform != PlatformGrok) &&
 		(isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) ||
-			isOpenAISIWCSearchIncompleteError(statusCode, responseBody)) {
+			isOpenAISIWCSearchIncompleteError(statusCode, responseBody) ||
+			isOpenAICodexUpstreamRelayRouteError(statusCode, responseBody)) {
 		return true
 	}
 	if isOpenAIHTTPUpstreamAccessStateError(statusCode, "", responseBody) {
@@ -1461,12 +1617,27 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	}
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, upstreamDetail)
 	logOpenAIInstructionsRequiredDebug(ctx, c, account, resp.StatusCode, upstreamMsg, requestBody, body)
+	accountScopedRejection := isOpenAIAccountScopedRejection(resp.StatusCode, upstreamMsg, body)
+	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !accountScopedRejection
+	modelUnavailable := !accountScopedRejection &&
+		(isUpstreamModelNotFoundError(resp.StatusCode, body) ||
+			isOpenAICodexPlanGatedModelError(resp.StatusCode, body) ||
+			ClassifyUpstreamFailure(resp.StatusCode, resp.Header, body, nil).Kind == UpstreamFailureModelMissing)
 	// 错误体虽不会原样透传，运行态账号状态仍需更新，避免粘性路由继续复用
 	// 刚被限流的账号。cyber 例外：不冷却账号。
 	if !cyberHit {
 		reqModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody)
 		canonicalModel := canonicalOpenAIAccountSchedulingModel(account, reqModel)
 		_ = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, canonicalModel)
+	}
+	// 确定性请求参数错误与模型缺失只属于当前请求/模型：保留请求级标记，
+	// 让后续 InvalidateUpstreamAffinity 不写跨会话的 upstream_failed_user，
+	// 也不清除其他会话健康的粘性绑定。模型缺失仍由上面的账号-模型冷却承接。
+	if !IsUpstreamFinancialError(resp.StatusCode, body) &&
+		(clientFailure || modelUnavailable ||
+			isOpenAIContextWindowError(upstreamMsg, body) ||
+			isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body)) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 	}
 	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 		ProxyID:              opsUpstreamProxyID(account),
@@ -1576,6 +1747,7 @@ type openaiNonStreamingResultPassthrough struct {
 	imageCount               int
 	imageOutputSizes         []string
 	searchCount              int
+	fixedToolBilling         bool
 	nonBillableUpstreamError bool
 	evictStickySession       bool
 	incompleteOutputTokens   int
@@ -2002,7 +2174,7 @@ func openAIStreamFailedEventErrorCode(payload []byte) string {
 // （code=server_is_overloaded / slow_down）并以 response.failed 收尾。
 func isOpenAIUpstreamCapacityShedEvent(payload []byte) bool {
 	switch openAIStreamFailedEventErrorCode(payload) {
-	case "server_is_overloaded", "slow_down":
+	case "server_is_overloaded", "slow_down", "policy_capacity_unavailable":
 		return true
 	}
 	for _, path := range []string{"response.error.message", "error.message", "message"} {
@@ -2075,7 +2247,7 @@ func sanitizeOpenAICapacityShedErrorCodeForClient(payload []byte) ([]byte, bool)
 			continue
 		}
 		code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(updated, path).String()))
-		if code != "" && code != "server_is_overloaded" && code != "slow_down" && code != openAICapacityShedRetryableClientCode {
+		if code != "" && code != "server_is_overloaded" && code != "slow_down" && code != "policy_capacity_unavailable" && code != openAICapacityShedRetryableClientCode {
 			continue
 		}
 		if code != openAICapacityShedRetryableClientCode {
@@ -2162,6 +2334,8 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		return http.StatusBadGateway
 	}
 	switch {
+	case isOpenAIStrongSessionRequiredError(payload):
+		return http.StatusForbidden
 	case strings.Contains(combined, "rate_limit"):
 		return http.StatusTooManyRequests
 	case strings.Contains(errType, "invalid_request"):
@@ -2203,6 +2377,10 @@ func openAIStreamFailureStatus(payload []byte, message string) int {
 	}
 	if len(bytes.TrimSpace(payload)) == 0 || !gjson.ValidBytes(payload) {
 		return http.StatusBadGateway
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+		return http.StatusBadRequest
 	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
 	if semanticStatus >= http.StatusInternalServerError {
@@ -2250,7 +2428,9 @@ func openAIStreamCredentialAuthFailure(payload []byte) bool {
 }
 
 func openAIStream403AccountFailure(payload []byte, message string) bool {
-	return isOpenAIUpstreamAccessStateError(message, payload) || openAIStreamCredentialAuthFailure(payload)
+	return isOpenAIUpstreamAccessStateError(message, payload) ||
+		isOpenAIStrongSessionRequiredError(payload) ||
+		openAIStreamCredentialAuthFailure(payload)
 }
 
 func openAIStreamFailedEventPassthroughBody(payload []byte, failedMessage string) []byte {
@@ -2343,7 +2523,11 @@ func openAIStreamFailedEventShouldFailover(payload []byte, message string) bool 
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}
-	if isOpenAIUpstreamAccessStateError(message, payload) {
+	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
+		return true
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return true
 	}
 	semanticStatus := openAIStreamFailureStatus(payload, message)
@@ -2403,7 +2587,11 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 	if isOpenAIUpstreamCapacityShedEvent(payload) {
 		return true
 	}
-	if isOpenAIUpstreamAccessStateError(message, payload) {
+	if isOpenAIUpstreamAccessStateError(message, payload) || isOpenAIStrongSessionRequiredError(payload) {
+		return true
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return true
 	}
 	relayErrorType := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, "response.error.type").String()))
@@ -2426,8 +2614,13 @@ func openAIStreamErrorEventShouldFailover(payload []byte, message string) bool {
 		return false
 	}
 	for _, path := range []string{"error.code", "response.error.code", "code"} {
-		if code := strings.TrimSpace(gjson.GetBytes(payload, path).String()); code != "" {
-			if code == "request_timeout" {
+		if code := strings.ToLower(strings.TrimSpace(gjson.GetBytes(payload, path).String())); code != "" {
+			switch code {
+			case "request_timeout",
+				OpenAIUpstreamStreamReadErrorCode,
+				OpenAIUpstreamHTTP2StreamErrorCode,
+				OpenAIUpstreamStreamTruncatedCode,
+				"upstream_stream_break":
 				return true
 			}
 			break
@@ -2458,6 +2651,19 @@ func (s *OpenAIGatewayService) handleOpenAIStreamTerminalAccountSideEffects(
 			s.excelBPSChannel.grants.Invalidate(account.ID)
 		}
 		return statusCode, false
+	}
+	if account != nil && account.Platform == PlatformOpenAI {
+		if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) {
+			ctx := context.Background()
+			if c != nil && c.Request != nil {
+				ctx = c.Request.Context()
+			}
+			s.RecordOpenAISIWCUnsupportedCapability(ctx, account, http.StatusBadRequest, payload)
+			return http.StatusBadRequest, false
+		}
+		if isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
+			return http.StatusBadRequest, false
+		}
 	}
 	switch statusCode {
 	case http.StatusForbidden:
@@ -2503,7 +2709,14 @@ func openAIStreamFailedEventRetryableOnSameAccountWithHeaders(account *Account, 
 			return true
 		}
 	}
+	if isOpenAIStrongSessionRequiredError(payload) {
+		return false
+	}
 	if !account.IsPoolMode() {
+		return false
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return false
 	}
 	semanticStatus := openAIStreamFailedEventSemanticStatus(payload, message)
@@ -2629,7 +2842,10 @@ func (s *OpenAIGatewayService) newOpenAIStreamFailoverErrorWithModel(
 		classificationHeaders = nil
 	}
 	failoverErr := s.newOpenAIAccountFailoverErrorWithClassificationHeaders(account, statusCode, headers, classificationHeaders, payload, message, shouldDisable, retryableOnSameAccount)
-	if failoverErr.IsCredentialFailure() || failoverErr.RequestScopedTransient {
+	if failoverErr.IsCredentialFailure() ||
+		failoverErr.RequestScopedTransient ||
+		failoverErr.Reason == OpenAISubscriptionSharingUnsupportedCapabilityReason ||
+		failoverErr.Reason == OpenAICodexUpstreamRouteUnavailableReason {
 		return failoverErr
 	}
 	// Preserve the existing generic envelope for unclassified stream failures;
@@ -2732,6 +2948,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 ) (*openaiStreamingResultPassthrough, error) {
 	nativeReasoning := s.newDeepSeekNativeReasoningRecorder(c, account)
 	requestCtx := openAIRequestContext(c)
+	// clientClosedUpstream records that the gateway itself closed the upstream
+	// body because the client left. Read errors after this close must not be
+	// blamed on the upstream account.
+	var clientClosedUpstream atomic.Bool
 	// The upstream request is detached from the client, so nothing cancels a quiet
 	// upstream when the client leaves (owner decision 2026-11-06: the upstream is
 	// closed at once). Close the body then: the blocked read fails immediately, and
@@ -2740,7 +2960,10 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	if resp.Body != nil {
 		for _, watched := range []context.Context{ctx, requestCtx} {
 			if watched != nil && watched.Done() != nil {
-				stop := context.AfterFunc(watched, func() { _ = resp.Body.Close() })
+				stop := context.AfterFunc(watched, func() {
+					clientClosedUpstream.Store(true)
+					_ = resp.Body.Close()
+				})
 				defer stop()
 			}
 		}
@@ -2750,6 +2973,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 
 	// SSE headers
 	streamengine.WriteSSEHeaders(c.Writer.Header())
@@ -2790,6 +3014,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return
 		}
 		clientDisconnected = true
+		clientClosedUpstream.Store(true)
 		if resp.Body != nil {
 			_ = resp.Body.Close()
 		}
@@ -2994,8 +3219,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		s.deepSeekResponseCompatEnabled()
 
 	needModelReplace := strings.TrimSpace(originalModel) != "" && strings.TrimSpace(mappedModel) != "" && strings.TrimSpace(originalModel) != strings.TrimSpace(mappedModel)
-	// 内置检索工具按次计费（issue #491）：透传分支同样要数，否则开了透传的账号
-	// 会整体漏收 web_search 一类的按次费用。计数口径与 Forward 分支一致。
+	// 内置检索工具按次计费（issue #491）：透传分支同样要数（DeepSeek 原生内置
+	// 搜索/读网页免工具费，由 openAINativeSearchBillingApplies 统一排除）。
+	isNativeSearchBilled := openAINativeSearchBillingApplies(account)
 	searchSkipFunctionTools := openAINativeSearchSkipFunctionTools(c)
 	searchCounter := 0
 	var streamSearchSeen map[string]struct{}
@@ -3061,7 +3287,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if frame.eventType == "" && openAIExplicitUpstreamError(frame.root, "") {
 				frame.eventType = "error"
 			}
-			if openAISSEFrameMayContainGrokSearch(frame) {
+			if isNativeSearchBilled && openAISSEFrameMayContainGrokSearch(frame) {
 				if streamSearchSeen == nil {
 					streamSearchSeen = make(map[string]struct{}, 4)
 				}
@@ -3300,6 +3526,15 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				line = "data: " + string(normalizedData)
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 			}
+			if !nonBillableUpstreamError {
+				s.observeOpenAICompactionSSEFrame(ctx, account, originalModel, mappedModel, eventType, dataBytes)
+			}
+			if sanitizedData, sanitized := sanitizeOpenAICompactionSSEDataForClient(dataBytes, eventType); sanitized {
+				dataBytes = sanitizedData
+				trimmedData = strings.TrimSpace(string(sanitizedData))
+				line = "data: " + string(sanitizedData)
+				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+			}
 			if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClientWithContext(
 				c,
 				dataBytes,
@@ -3515,6 +3750,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			failureDelivered = true
 		}
 	}
+	clientClosedBeforeEnd := clientClosedUpstream.Load()
 	if openAIClientGone(ctx, requestCtx) {
 		markClientDisconnected()
 	}
@@ -3552,7 +3788,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 				err = normalizeNonClientCancelError(err)
 			}
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
+			disconnectErr := fmt.Errorf("stream usage incomplete: %w", err)
+			if clientGone {
+				return resultWithUsage(), markClientStreamDisconnectedError(disconnectErr)
+			}
+			return resultWithUsage(), disconnectErr
 		}
 		if errors.Is(err, bufio.ErrTooLong) {
 			if !clientDisconnected {
@@ -3566,7 +3806,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			return resultWithUsage(), err
 		}
 		if clientDisconnected {
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
+			disconnectErr := fmt.Errorf("stream usage incomplete after disconnect: %w", err)
+			if clientClosedBeforeEnd && isClientCloseInducedReadError(err) {
+				return resultWithUsage(), markClientStreamDisconnectedError(disconnectErr)
+			}
+			return resultWithUsage(), disconnectErr
 		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 			msg := "OpenAI stream disconnected before completion"
@@ -3621,7 +3865,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 		// The client left and the upstream was closed before any terminal frame: the
 		// stream ended cleanly from the reader's side but no usage was ever reported.
 		// Say so, so the estimate is billed instead of a zero-usage "success".
-		return resultWithUsage(), errors.New("stream usage incomplete after disconnect: missing terminal event")
+		return resultWithUsage(), markClientStreamDisconnectedError(errors.New("stream usage incomplete after disconnect: missing terminal event"))
 	}
 	if (sawDone || sawTerminalEvent) && !sawFailedEvent {
 		s.clearOpenAIProxyStreamDisconnect(account)
@@ -3751,6 +3995,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 
 	body = InjectResponsesCacheCreation(body, resp.Header)
 	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+	s.reconcileOpenAIOutboundResponseHeaders(c.Writer.Header(), c, originalModel, mappedModel)
 	if account != nil && account.Platform == PlatformKimi {
 		if five, one, ok := parseCacheCreationBucketsFromJSONBytes(body); ok {
 			writeSyntheticMSHCacheWriteHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter, five, one)
@@ -3773,14 +4018,17 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	if err != nil {
 		return nil, fmt.Errorf("restore OpenAI Responses client tools: %w", err)
 	}
+	executedSearchCalls := 0
 	if account != nil && account.Platform == PlatformDeepseek && s.deepSeekResponseCompatEnabled() {
 		body = rewriteDeepSeekResponseBody(c, body)
 		// 模型的 web_search tool_call 由网关执行一次，把结果直接交给客户端。
 		// 不回填上游，所以这一轮不会再有第二次上游请求。
 		if group, enabled := deepSeekSearchGroupEnabled(c, account); enabled {
-			if executed, ok := s.applyDeepSeekSearchResults(c, account, group, body); ok {
+			executed, calls, ok := s.applyDeepSeekSearchResults(c, account, group, body)
+			if ok {
 				body = executed
 			}
+			executedSearchCalls += calls
 		}
 	}
 	if normalized, changed := normalizeFractionalCreatedAtForClient(body); changed {
@@ -3790,8 +4038,19 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// chat.completion. Restore it before the client sees it.
 	body = repairChatCompletionMessageRole(body)
 	body = sanitizeChatCompletionUsageJSONIfChatObject(body)
+	if !nonBillableUpstreamError {
+		s.observeOpenAICompactionResponseJSON(ctx, account, originalModel, mappedModel, body)
+	}
+	if sanitized, changed := sanitizeOpenAICompactionResponseJSONForClient(body); changed {
+		body = sanitized
+	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
+	}
+	searchCount := executedSearchCalls
+	fixedToolBilling := executedSearchCalls > 0
+	if !fixedToolBilling && openAINativeSearchBillingApplies(account) {
+		searchCount = countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c))
 	}
 	return &openaiNonStreamingResultPassthrough{
 		OpenAIUsage:              usage,
@@ -3801,7 +4060,8 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 		responseID:               extractOpenAIResponseIDFromJSONBytes(body),
 		imageCount:               countOpenAIResponseImageOutputsFromJSONBytes(body),
 		imageOutputSizes:         collectOpenAIResponseImageOutputSizesFromJSONBytes(body),
-		searchCount:              countNativeSearchCallsFromJSONBytes(body, openAINativeSearchSkipFunctionTools(c)),
+		searchCount:              searchCount,
+		fixedToolBilling:         fixedToolBilling,
 	}, nil
 }
 

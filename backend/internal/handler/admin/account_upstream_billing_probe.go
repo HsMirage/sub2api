@@ -1,15 +1,27 @@
 package admin
 
 import (
+	"errors"
+	"io"
+	"net/http"
 	"strconv"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
 type upstreamBillingProbeEnabledRequest struct {
-	Enabled *bool `json:"enabled" binding:"required"`
+	Enabled                *bool `json:"enabled" binding:"required"`
+	RateSyncEnabled        *bool `json:"rate_sync_enabled"`
+	IntervalMinutes        *int  `json:"interval_minutes"`
+	BalanceIntervalMinutes *int  `json:"balance_interval_minutes"`
+}
+
+type upstreamBillingProbeTriggerRequest struct {
+	ConfirmRateAnomaly     bool     `json:"confirm_rate_anomaly"`
+	ExpectedRateMultiplier *float64 `json:"expected_rate_multiplier,omitempty"`
 }
 
 type upstreamBillingProbeBatchRequest struct {
@@ -66,11 +78,28 @@ func (h *AccountHandler) SetUpstreamBillingProbeEnabled(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if err := h.upstreamBillingProbe.SetAccountEnabled(c.Request.Context(), accountID, *req.Enabled); err != nil {
+	if err := h.upstreamBillingProbe.SetAccountProbeSettingsWithIntervals(
+		c.Request.Context(),
+		accountID,
+		*req.Enabled,
+		req.RateSyncEnabled,
+		req.IntervalMinutes,
+		req.BalanceIntervalMinutes,
+	); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"account_id": accountID, "enabled": *req.Enabled})
+	out := gin.H{"account_id": accountID, "enabled": *req.Enabled}
+	if req.RateSyncEnabled != nil {
+		out["rate_sync_enabled"] = *req.RateSyncEnabled
+	}
+	if req.IntervalMinutes != nil {
+		out["interval_minutes"] = *req.IntervalMinutes
+	}
+	if req.BalanceIntervalMinutes != nil {
+		out["balance_interval_minutes"] = *req.BalanceIntervalMinutes
+	}
+	response.Success(c, out)
 }
 
 func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
@@ -83,7 +112,31 @@ func (h *AccountHandler) ProbeUpstreamBilling(c *gin.Context) {
 		response.BadRequest(c, "Invalid account ID")
 		return
 	}
-	snapshot, err := h.upstreamBillingProbe.ProbeAccount(c.Request.Context(), accountID)
+	var req upstreamBillingProbeTriggerRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if bindErr := c.ShouldBindJSON(&req); bindErr != nil && !errors.Is(bindErr, io.EOF) {
+			response.BadRequest(c, "Invalid request: "+bindErr.Error())
+			return
+		}
+	}
+	var snapshot *service.UpstreamBillingProbeSnapshot
+	if req.ConfirmRateAnomaly {
+		// confirm_rate_anomaly=true bypasses the anomaly guard and writes the probed
+		// upstream multiplier directly to accounts.rate_multiplier; require step-up 2FA.
+		if h.totpService == nil || h.userService == nil {
+			middleware.AbortWithError(c, http.StatusServiceUnavailable, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")
+			return
+		}
+		if !middleware.EnforceStepUp(c, h.totpService, h.userService, h.settingService) {
+			return
+		}
+		snapshot, err = h.upstreamBillingProbe.ProbeAccountWithOptions(c.Request.Context(), accountID, service.UpstreamBillingProbeOptions{
+			ConfirmRateAnomaly:     true,
+			ExpectedRateMultiplier: req.ExpectedRateMultiplier,
+		})
+	} else {
+		snapshot, err = h.upstreamBillingProbe.ProbeAccount(c.Request.Context(), accountID)
+	}
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

@@ -417,6 +417,9 @@ export interface SystemSettings {
   registration_email_suffix_whitelist: string[];
   registration_email_domain_quota_enabled: boolean;
   registration_email_alias_block_enabled: boolean;
+  registration_ip_limit_enabled: boolean;
+  registration_ip_limit_count: number;
+  registration_ip_limit_window_hours: number;
   promo_code_enabled: boolean;
   password_reset_enabled: boolean;
   frontend_url: string;
@@ -442,8 +445,12 @@ export interface SystemSettings {
   affiliate_rebate_duration_days: number;
   affiliate_rebate_per_invitee_cap: number;
   affiliate_admin_recharge_enabled: boolean;
+  affiliate_withdrawal_enabled?: boolean;
+  affiliate_min_withdrawal_amount?: number;
   default_concurrency: number;
   default_user_rpm_limit: number;
+  ticket_min_balance?: number;
+  ticket_daily_limit?: number;
   default_subscriptions: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;
   auth_source_default_email_concurrency?: number;
@@ -713,6 +720,8 @@ export interface SystemSettings {
   payment_cancel_rate_limit_window_mode: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  payment_auto_refund_enabled?: boolean;
+  payment_auto_refund_max_amount?: number;
   invoice_enabled?: boolean;
   invoice_api_base_url?: string;
   invoice_api_key_configured?: boolean;
@@ -761,6 +770,9 @@ export interface SystemSettings {
   balance_low_notify_enabled: boolean;
   balance_low_notify_threshold: number;
   balance_low_notify_recharge_url: string;
+  balance_low_notify_cooldown_minutes?: number;
+  balance_low_notify_runway_enabled?: boolean;
+  balance_low_notify_runway_tiers?: string;
   subscription_expiry_notify_enabled: boolean;
   account_quota_notify_enabled: boolean;
   account_quota_notify_emails: NotifyEmailEntry[];
@@ -810,6 +822,9 @@ export interface UpdateSettingsRequest {
   registration_email_suffix_whitelist?: string[];
   registration_email_domain_quota_enabled?: boolean;
   registration_email_alias_block_enabled?: boolean;
+  registration_ip_limit_enabled?: boolean;
+  registration_ip_limit_count?: number;
+  registration_ip_limit_window_hours?: number;
   promo_code_enabled?: boolean;
   password_reset_enabled?: boolean;
   frontend_url?: string;
@@ -830,8 +845,12 @@ export interface UpdateSettingsRequest {
   affiliate_rebate_duration_days?: number;
   affiliate_rebate_per_invitee_cap?: number;
   affiliate_admin_recharge_enabled?: boolean;
+  affiliate_withdrawal_enabled?: boolean;
+  affiliate_min_withdrawal_amount?: number;
   default_concurrency?: number;
   default_user_rpm_limit?: number;
+  ticket_min_balance?: number;
+  ticket_daily_limit?: number;
   default_subscriptions?: DefaultSubscriptionSetting[];
   auth_source_default_email_balance?: number;
   auth_source_default_email_concurrency?: number;
@@ -1076,6 +1095,8 @@ export interface UpdateSettingsRequest {
   payment_cancel_rate_limit_window_mode?: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  payment_auto_refund_enabled?: boolean;
+  payment_auto_refund_max_amount?: number;
   invoice_enabled?: boolean;
   invoice_api_base_url?: string;
   invoice_api_key?: string;
@@ -1112,6 +1133,9 @@ export interface UpdateSettingsRequest {
   balance_low_notify_enabled?: boolean;
   balance_low_notify_threshold?: number;
   balance_low_notify_recharge_url?: string;
+  balance_low_notify_cooldown_minutes?: number;
+  balance_low_notify_runway_enabled?: boolean;
+  balance_low_notify_runway_tiers?: string;
   subscription_expiry_notify_enabled?: boolean;
   account_quota_notify_enabled?: boolean;
   account_quota_notify_emails?: NotifyEmailEntry[];

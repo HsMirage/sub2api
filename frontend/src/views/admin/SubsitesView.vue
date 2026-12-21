@@ -169,7 +169,7 @@
           >
             <UFormField
               :label="t('admin.subsites.wildcardConfig.baseDomainsLabel')"
-              :hint="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              :description="t('admin.subsites.wildcardConfig.baseDomainsHint')"
             >
               <UTextarea
                 v-model="wildcardBaseDomainsInput"
@@ -201,6 +201,80 @@
               data-testid="admin-wildcard-config-save"
             />
           </form>
+
+          <div
+            v-if="parsedWildcardBaseDomains.length > 0"
+            class="space-y-2.5 rounded-xl border border-default bg-elevated/30 p-3"
+            data-testid="admin-wildcard-reserved-prefixes-section"
+          >
+            <div>
+              <p class="text-xs font-semibold text-highlighted">
+                {{ t('admin.subsites.wildcardConfig.reservedPrefixesTitle') }}
+              </p>
+              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
+                {{ t('admin.subsites.wildcardConfig.reservedPrefixesHint') }}
+              </p>
+            </div>
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <UFormField
+                v-for="domain in parsedWildcardBaseDomains"
+                :key="domain"
+                :label="`*.${domain}`"
+              >
+                <UTextarea
+                  v-model="wildcardReservedPrefixInputs[domain]"
+                  :rows="3"
+                  class="w-full font-mono text-xs"
+                  :placeholder="t('admin.subsites.wildcardConfig.reservedPrefixesPlaceholder')"
+                  :data-testid="`admin-wildcard-reserved-input-${domain}`"
+                />
+              </UFormField>
+            </div>
+          </div>
+
+          <UAlert
+            v-if="cnameConfig.wildcard_reserved_conflicts?.length"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :title="t('admin.subsites.wildcardConfig.conflictsTitle')"
+            :description="t('admin.subsites.wildcardConfig.conflictsDesc')"
+            data-testid="admin-wildcard-reserved-conflicts"
+          >
+            <template #description>
+              <div class="mt-2 space-y-2">
+                <p class="text-xs">{{ t('admin.subsites.wildcardConfig.conflictsDesc') }}</p>
+                <div class="divide-y divide-warning/20 overflow-hidden rounded-lg border border-warning/25 bg-default/70">
+                  <div
+                    v-for="conflict in cnameConfig.wildcard_reserved_conflicts"
+                    :key="conflict.domain_id"
+                    class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    :data-testid="`admin-wildcard-conflict-row-${conflict.domain_id}`"
+                  >
+                    <div class="flex min-w-0 flex-wrap items-center gap-2">
+                      <code class="font-mono font-semibold text-highlighted">{{ conflict.domain }}</code>
+                      <span class="text-muted">
+                        {{ t('admin.subsites.wildcardConfig.conflictSubsiteLabel', { id: conflict.subsite_id }) }}
+                        <template v-if="conflict.site_name">· {{ conflict.site_name }}</template>
+                      </span>
+                      <UBadge color="neutral" variant="subtle" size="xs">{{ conflict.status }}</UBadge>
+                      <UBadge v-if="conflict.is_primary" color="primary" variant="subtle" size="xs">
+                        {{ t('admin.subsites.wildcardConfig.conflictPrimaryBadge') }}
+                      </UBadge>
+                    </div>
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      :label="t('admin.subsites.wildcardConfig.conflictManageDomains')"
+                      :data-testid="`admin-wildcard-conflict-manage-${conflict.domain_id}`"
+                      @click="handleOpenConflictSubsiteDomains(conflict.subsite_id)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </template>
+          </UAlert>
 
           <div
             v-if="cnameConfig.wildcard_base_domains?.length"
@@ -267,65 +341,96 @@
           <p class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.description') }}</p>
 
           <form
-            class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1fr_auto] lg:items-end"
+            class="space-y-3"
             @submit.prevent="handleSaveSelfApplyConfig"
           >
-            <UFormField :label="t('admin.subsites.selfApplyConfig.minTotalRechargedLabel')">
-              <UInput
-                v-model="selfApplyForm.min_total_recharged"
-                type="number"
-                min="0"
-                step="any"
-                class="w-full"
-                data-testid="admin-self-apply-min-recharged-input"
-              >
-                <template #leading>
-                  <span class="text-xs text-muted">$</span>
-                </template>
-              </UInput>
-            </UFormField>
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <UFormField :label="t('admin.subsites.selfApplyConfig.minTotalRechargedLabel')">
+                <UInput
+                  v-model="selfApplyForm.min_total_recharged"
+                  type="number"
+                  min="0"
+                  step="any"
+                  class="w-full"
+                  data-testid="admin-self-apply-min-recharged-input"
+                >
+                  <template #leading>
+                    <span class="text-xs text-muted">$</span>
+                  </template>
+                </UInput>
+              </UFormField>
 
-            <UFormField :label="t('admin.subsites.selfApplyConfig.balanceFeeLabel')">
-              <UInput
-                v-model="selfApplyForm.balance_fee"
-                type="number"
-                min="0"
-                step="any"
-                class="w-full"
-                data-testid="admin-self-apply-balance-fee-input"
-              >
-                <template #leading>
-                  <span class="text-xs text-muted">$</span>
-                </template>
-              </UInput>
-            </UFormField>
+              <UFormField :label="t('admin.subsites.selfApplyConfig.balanceFeeLabel')">
+                <UInput
+                  v-model="selfApplyForm.balance_fee"
+                  type="number"
+                  min="0"
+                  step="any"
+                  class="w-full"
+                  data-testid="admin-self-apply-balance-fee-input"
+                >
+                  <template #leading>
+                    <span class="text-xs text-muted">$</span>
+                  </template>
+                </UInput>
+              </UFormField>
 
-            <UFormField :label="t('admin.subsites.selfApplyConfig.minWithdrawalAmountLabel')">
-              <UInput
-                v-model="selfApplyForm.min_withdrawal_amount"
-                type="number"
-                min="1"
-                max="100000"
-                step="0.01"
-                class="w-full"
-                data-testid="admin-self-apply-min-withdrawal-input"
-                @update:model-value="minWithdrawalDirty = true"
-              >
-                <template #leading>
-                  <span class="text-xs text-muted">$</span>
-                </template>
-              </UInput>
-            </UFormField>
+              <UFormField :label="t('admin.subsites.selfApplyConfig.minWithdrawalAmountLabel')">
+                <UInput
+                  v-model="selfApplyForm.min_withdrawal_amount"
+                  type="number"
+                  min="1"
+                  max="100000"
+                  step="0.01"
+                  class="w-full"
+                  data-testid="admin-self-apply-min-withdrawal-input"
+                  @update:model-value="minWithdrawalDirty = true"
+                >
+                  <template #leading>
+                    <span class="text-xs text-muted">$</span>
+                  </template>
+                </UInput>
+              </UFormField>
+            </div>
 
-            <UButton
-              type="submit"
-              color="primary"
-              class="shrink-0 justify-center"
-              :loading="savingSelfApplyConfig"
-              :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
-              :label="t('admin.subsites.selfApplyConfig.save')"
-              data-testid="admin-self-apply-config-save"
-            />
+            <div class="grid grid-cols-1 gap-3 border-t border-default/60 pt-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
+              <UFormField :label="t('admin.subsites.selfApplyConfig.defaultRebateModeLabel')">
+                <Select
+                  v-model="selfApplyForm.default_rebate_mode"
+                  :options="rebateModeOptions"
+                  :searchable="false"
+                  data-testid="admin-self-apply-default-rebate-mode-select"
+                  @update:model-value="defaultRebateModeDirty = true"
+                />
+              </UFormField>
+
+              <UFormField :label="t('admin.subsites.selfApplyConfig.defaultFreezeDaysLabel')">
+                <UInput
+                  v-model="selfApplyForm.default_commission_freeze_days"
+                  type="number"
+                  min="0"
+                  max="365"
+                  step="1"
+                  class="w-full"
+                  data-testid="admin-self-apply-default-freeze-days-input"
+                  @update:model-value="defaultFreezeDaysDirty = true"
+                />
+              </UFormField>
+
+              <UButton
+                type="submit"
+                color="primary"
+                class="shrink-0 justify-center"
+                :loading="savingSelfApplyConfig"
+                :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
+                :label="t('admin.subsites.selfApplyConfig.save')"
+                data-testid="admin-self-apply-config-save"
+              />
+            </div>
+
+            <p class="text-xs leading-relaxed text-muted" data-testid="admin-self-apply-defaults-hint">
+              {{ t('admin.subsites.selfApplyConfig.newSubsiteDefaultsHint') }}
+            </p>
           </form>
         </div>
 
@@ -474,16 +579,26 @@
                   <div class="max-w-28 truncate" :title="rebateModeLabel(row.rebate_mode)">
                     {{ rebateModeShortLabel(row.rebate_mode) }}
                   </div>
-                  <UBadge
-                    v-if="row.main_site_aff_policy === 'auto_bind_subsite'"
-                    color="primary"
-                    variant="subtle"
-                    size="xs"
-                    class="mt-1"
-                    :data-testid="`subsite-auto-bind-badge-${row.id}`"
-                  >
-                    {{ t('admin.subsites.policyDialog.autoBindBadge') }}
-                  </UBadge>
+                  <div class="mt-1 flex flex-wrap gap-1">
+                    <UBadge
+                      v-if="row.main_site_aff_policy === 'auto_bind_subsite'"
+                      color="primary"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`subsite-auto-bind-badge-${row.id}`"
+                    >
+                      {{ t('admin.subsites.policyDialog.autoBindBadge') }}
+                    </UBadge>
+                    <UBadge
+                      v-if="row.allow_online_balance_clawback"
+                      color="warning"
+                      variant="subtle"
+                      size="xs"
+                      :data-testid="`subsite-online-clawback-badge-${row.id}`"
+                    >
+                      {{ t('admin.subsites.policyDialog.allowOnlineClawbackBadge') }}
+                    </UBadge>
+                  </div>
                 </div>
               </template>
 
@@ -761,9 +876,10 @@
 
       <!-- ==================== TAB 2B: WITHDRAWAL REVIEWS & MANUAL PAYOUT ==================== -->
       <section v-show="activeTab === 'withdrawals'" data-testid="admin-panel-withdrawals">
-        <AdminSubsiteWithdrawalsPanel
+        <AdminWithdrawalsPanel
           ref="adminWithdrawalsPanelRef"
           :visible="activeTab === 'withdrawals'"
+          default-source-type=""
           @pending-count-change="pendingWithdrawalsCount = $event"
         />
       </section>
@@ -1154,7 +1270,7 @@
       <!-- ==================== TAB 3: GLOBAL COMMISSION LEDGER ==================== -->
       <section v-show="activeTab === 'ledger'" class="space-y-4" data-testid="admin-panel-ledger">
         <div class="surface-card overflow-hidden">
-          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center">
+          <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
             <UInput
               v-model.number="ledgerQuery.subsite_id"
               type="number"
@@ -1169,6 +1285,17 @@
                 size="sm"
                 :options="ledgerStatusFilterOptions"
                 :searchable="false"
+                data-testid="admin-ledger-status-filter"
+                @update:model-value="handleLedgerSearch"
+              />
+            </div>
+            <div class="w-full sm:w-52">
+              <Select
+                v-model="ledgerQuery.source_type"
+                size="sm"
+                :options="ledgerSourceTypeFilterOptions"
+                :searchable="false"
+                data-testid="admin-ledger-source-type-filter"
                 @update:model-value="handleLedgerSearch"
               />
             </div>
@@ -1200,6 +1327,17 @@
 
               <template #cell-subsite="{ row }">
                 <span class="block max-w-44 whitespace-normal break-words text-xs font-medium text-highlighted wrap-anywhere">{{ row.subsite_name || `#${row.subsite_id}` }}</span>
+              </template>
+
+              <template #cell-source_type="{ row }">
+                <UBadge
+                  :color="subsiteCommissionSourceTypeColor(row.source_type)"
+                  variant="subtle"
+                  size="xs"
+                  :data-testid="`admin-ledger-source-badge-${row.id}`"
+                >
+                  {{ ledgerSourceTypeLabel(row.source_type) }}
+                </UBadge>
               </template>
 
               <template #cell-source_ref_id="{ row }">
@@ -1451,14 +1589,29 @@
           />
         </UFormField>
         <UFormField :label="t('admin.subsites.createDialog.rebateModeLabel')">
-          <Select v-model="createForm.rebate_mode" :options="rebateModeOptions" :searchable="false" />
+          <Select
+            v-model="createForm.rebate_mode"
+            :options="rebateModeOptions"
+            :searchable="false"
+            data-testid="create-subsite-rebate-mode-select"
+            @update:model-value="createRebateModeDirty = true"
+          />
         </UFormField>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('admin.subsites.createDialog.maxMarkupLabel')" required>
             <UInput v-model.number="createForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" />
           </UFormField>
           <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
-            <UInput v-model.number="createForm.commission_freeze_days" type="number" min="0" max="90" step="1" class="w-full" />
+            <UInput
+              v-model.number="createForm.commission_freeze_days"
+              type="number"
+              min="0"
+              max="365"
+              step="1"
+              class="w-full"
+              data-testid="create-subsite-freeze-days-input"
+              @update:model-value="createFreezeDaysDirty = true"
+            />
           </UFormField>
         </div>
       </form>
@@ -1513,8 +1666,32 @@
             <UInput v-model.number="policyForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" data-testid="policy-max-markup-input" />
           </UFormField>
           <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
-            <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="90" step="1" class="w-full" data-testid="policy-freeze-days-input" />
+            <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
           </UFormField>
+        </div>
+        <div
+          class="rounded-xl border border-default bg-elevated/45 p-3.5"
+          data-testid="policy-allow-online-clawback-card"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+              <label
+                for="policy-allow-online-clawback-switch"
+                class="block text-sm font-medium text-highlighted"
+              >
+                {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
+              </label>
+              <p class="text-xs leading-5 text-muted">
+                {{ t('admin.subsites.policyDialog.allowOnlineClawbackHint') }}
+              </p>
+            </div>
+            <USwitch
+              id="policy-allow-online-clawback-switch"
+              v-model="policyForm.allow_online_balance_clawback"
+              class="shrink-0 pt-0.5"
+              data-testid="policy-allow-online-clawback-switch"
+            />
+          </div>
         </div>
       </form>
       <template #footer>
@@ -2238,7 +2415,7 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import AdminSelfOperatedPanel from '@/components/admin/subsites/AdminSelfOperatedPanel.vue'
-import AdminSubsiteWithdrawalsPanel from '@/components/admin/subsite/AdminSubsiteWithdrawalsPanel.vue'
+import AdminWithdrawalsPanel from '@/components/admin/withdrawals/AdminWithdrawalsPanel.vue'
 import SubsiteUserMigrationModal from '@/components/admin/SubsiteUserMigrationModal.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -2282,10 +2459,12 @@ import {
   normalizeAndValidateSubsiteDomain,
   subsiteApplicationStatusColor,
   subsiteCertStatusColor,
+  subsiteCommissionSourceTypeColor,
   subsiteCommissionStatusColor,
   subsiteDomainStatusColor,
   subsiteLedgerAmountTone,
   subsiteStatusColor,
+  SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES,
   summarizeAuditDetail,
   toGroupPlatform,
 } from '@/utils/subsiteFormat'
@@ -2320,7 +2499,7 @@ function auditTargetLabel(targetType: string | null | undefined): string {
 const activeTab = ref<AdminTab>('subsites')
 const refreshing = ref(false)
 const adminSelfOperatedPanelRef = ref<InstanceType<typeof AdminSelfOperatedPanel> | null>(null)
-const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminSubsiteWithdrawalsPanel> | null>(null)
+const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminWithdrawalsPanel> | null>(null)
 const pendingWithdrawalsCount = ref(0)
 
 const tabItems = computed(() => [
@@ -2396,6 +2575,22 @@ const ledgerStatusFilterOptions = computed(() => [
   { value: 'reversed', label: t('subsiteAdmin.finance.ledgerStatus.reversed') },
 ])
 
+const ledgerSourceTypeFilterOptions = computed(() => [
+  { value: '', label: t('subsiteAdmin.finance.ledgerSourceTypes.all') },
+  ...SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES.map((sourceType) => ({
+    value: sourceType,
+    label: t(`subsiteAdmin.finance.ledgerSourceTypes.${sourceType}`),
+  })),
+])
+
+function ledgerSourceTypeLabel(sourceType: string | null | undefined): string {
+  const key = (sourceType || '').trim()
+  if (!key) return '—'
+  const i18nKey = `subsiteAdmin.finance.ledgerSourceTypes.${key}`
+  const translated = t(i18nKey)
+  return translated === i18nKey ? key : translated
+}
+
 // ==================== Table Columns ====================
 const subsitesColumns = computed<Column[]>(() => [
   { key: 'subsite', label: t('admin.subsites.columns.subsite') },
@@ -2431,6 +2626,7 @@ const distributableGroupColumns = computed<Column[]>(() => [
 const ledgerColumns = computed<Column[]>(() => [
   { key: 'created_at', label: t('admin.subsites.ledger.columns.time') },
   { key: 'subsite', label: t('admin.subsites.ledger.columns.subsite') },
+  { key: 'source_type', label: t('admin.subsites.ledger.columns.sourceType') },
   { key: 'source_ref_id', label: t('admin.subsites.ledger.columns.ref') },
   { key: 'user', label: t('admin.subsites.ledger.columns.user') },
   { key: 'billed_amount', label: t('admin.subsites.ledger.columns.billed'), class: 'text-right' },
@@ -2460,6 +2656,23 @@ const savingSelfApplyConfig = ref(false)
 const cnameTargetInput = ref('')
 const wildcardBaseDomainsInput = ref('')
 const wildcardMaxPerSubsiteInput = ref('1')
+const wildcardReservedPrefixInputs = reactive<Record<string, string>>({})
+const WILDCARD_RESERVED_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const parsedWildcardBaseDomains = computed(() => {
+  const entries = wildcardBaseDomainsInput.value
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const clean = normalizeAndValidateSubsiteDomain(entry)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
+})
 const cnameConfig = reactive<AdminSubsiteConfig>({
   cname_target: '',
   db_cname_target: '',
@@ -2471,12 +2684,23 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   min_total_recharged: 1000,
   balance_fee: 188,
   min_withdrawal_amount: 10,
+  default_rebate_mode: 'hybrid',
+  default_commission_freeze_days: 7,
   wildcard_base_domains: [],
   wildcard_max_per_subsite: 1,
+  wildcard_reserved_prefixes: {},
+  wildcard_reserved_conflicts: [],
 })
 
 const minWithdrawalInConfig = ref(false)
 const minWithdrawalDirty = ref(false)
+const defaultRebateModeInConfig = ref(false)
+const defaultRebateModeDirty = ref(false)
+const defaultFreezeDaysInConfig = ref(false)
+const defaultFreezeDaysDirty = ref(false)
+const createRebateModeDirty = ref(false)
+const createFreezeDaysDirty = ref(false)
+let subsiteConfigLoadSeq = 0
 
 const selfApplyForm = reactive({
   self_apply_enabled: true,
@@ -2484,9 +2708,12 @@ const selfApplyForm = reactive({
   min_total_recharged: '1000',
   balance_fee: '188',
   min_withdrawal_amount: '10',
+  default_rebate_mode: 'hybrid' as SubsiteRebateMode,
+  default_commission_freeze_days: '7',
 })
 
-function syncSelfApplyState(cfg: AdminSubsiteConfig) {
+function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDefaults?: boolean }) {
+  const preserveDirtyDefaults = Boolean(options?.preserveDirtyDefaults)
   const enabled = typeof cfg.self_apply_enabled === 'boolean' ? cfg.self_apply_enabled : true
   const autoApprove = typeof cfg.auto_approve === 'boolean' ? cfg.auto_approve : true
   const minRecharged = typeof cfg.min_total_recharged === 'number' && Number.isFinite(cfg.min_total_recharged)
@@ -2497,18 +2724,43 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig) {
     : 188
   const hasMinWithdrawal = typeof cfg.min_withdrawal_amount === 'number' && Number.isFinite(cfg.min_withdrawal_amount)
   const minWithdrawal = hasMinWithdrawal ? cfg.min_withdrawal_amount! : 10
+  const hasDefaultRebateMode =
+    cfg.default_rebate_mode === 'spread_only' || cfg.default_rebate_mode === 'hybrid'
+  const defaultRebateMode: SubsiteRebateMode = hasDefaultRebateMode ? cfg.default_rebate_mode! : 'hybrid'
+  const hasDefaultFreezeDays =
+    typeof cfg.default_commission_freeze_days === 'number' &&
+    Number.isInteger(cfg.default_commission_freeze_days) &&
+    cfg.default_commission_freeze_days >= 0 &&
+    cfg.default_commission_freeze_days <= 365
+  const defaultFreezeDays = hasDefaultFreezeDays ? cfg.default_commission_freeze_days! : 7
   minWithdrawalInConfig.value = hasMinWithdrawal
   minWithdrawalDirty.value = false
+  defaultRebateModeInConfig.value = hasDefaultRebateMode
+  if (!preserveDirtyDefaults) {
+    defaultRebateModeDirty.value = false
+  }
+  defaultFreezeDaysInConfig.value = hasDefaultFreezeDays
+  if (!preserveDirtyDefaults) {
+    defaultFreezeDaysDirty.value = false
+  }
   cnameConfig.self_apply_enabled = enabled
   cnameConfig.auto_approve = autoApprove
   cnameConfig.min_total_recharged = minRecharged
   cnameConfig.balance_fee = fee
   cnameConfig.min_withdrawal_amount = minWithdrawal
+  cnameConfig.default_rebate_mode = defaultRebateMode
+  cnameConfig.default_commission_freeze_days = defaultFreezeDays
   selfApplyForm.self_apply_enabled = enabled
   selfApplyForm.auto_approve = autoApprove
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
   selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
+  if (!preserveDirtyDefaults || !defaultRebateModeDirty.value) {
+    selfApplyForm.default_rebate_mode = defaultRebateMode
+  }
+  if (!preserveDirtyDefaults || !defaultFreezeDaysDirty.value) {
+    selfApplyForm.default_commission_freeze_days = String(defaultFreezeDays)
+  }
 }
 
 function syncWildcardConfigState(cfg: AdminSubsiteConfig) {
@@ -2519,10 +2771,49 @@ function syncWildcardConfigState(cfg: AdminSubsiteConfig) {
     typeof cfg.wildcard_max_per_subsite === 'number' && Number.isFinite(cfg.wildcard_max_per_subsite) && cfg.wildcard_max_per_subsite >= 1
       ? Math.trunc(cfg.wildcard_max_per_subsite)
       : 1
+  const reservedMap: Record<string, string[]> = {}
+  if (cfg.wildcard_reserved_prefixes && typeof cfg.wildcard_reserved_prefixes === 'object') {
+    for (const [rawBase, prefixes] of Object.entries(cfg.wildcard_reserved_prefixes)) {
+      const base = rawBase.trim().toLowerCase()
+      if (!base || !Array.isArray(prefixes)) continue
+      reservedMap[base] = prefixes.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
+    }
+  }
   cnameConfig.wildcard_base_domains = list
   cnameConfig.wildcard_max_per_subsite = maxPer
+  cnameConfig.wildcard_reserved_prefixes = reservedMap
+  cnameConfig.wildcard_reserved_conflicts = Array.isArray(cfg.wildcard_reserved_conflicts)
+    ? cfg.wildcard_reserved_conflicts
+    : []
   wildcardBaseDomainsInput.value = list.join('\n')
   wildcardMaxPerSubsiteInput.value = String(maxPer)
+  for (const key of Object.keys(wildcardReservedPrefixInputs)) {
+    if (!list.includes(key)) {
+      delete wildcardReservedPrefixInputs[key]
+    }
+  }
+  for (const base of list) {
+    wildcardReservedPrefixInputs[base] = (reservedMap[base] ?? []).join('\n')
+  }
+}
+
+async function handleOpenConflictSubsiteDomains(subsiteId: number) {
+  const existing = subsites.value.find((s) => s.id === subsiteId)
+  if (existing) {
+    openDomainsDialog(existing)
+    return
+  }
+  if (typeof subsitesAPI.getById === 'function') {
+    try {
+      const fetched = await subsitesAPI.getById(subsiteId)
+      if (fetched) {
+        openDomainsDialog(fetched)
+      }
+    } catch (error) {
+      if (isStepUpCancelled(error)) return
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
+  }
 }
 
 async function handleSaveWildcardConfig() {
@@ -2549,12 +2840,38 @@ async function handleSaveWildcardConfig() {
     appStore.showError(t('admin.subsites.wildcardConfig.invalidMaxPerSubsite'))
     return
   }
+  const reservedPrefixes: Record<string, string[]> = {}
+  for (const base of normalized) {
+    const lines = String(wildcardReservedPrefixInputs[base] ?? '')
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const cleanPrefixes: string[] = []
+    const prefixSeen = new Set<string>()
+    for (const line of lines) {
+      const lower = line.toLowerCase()
+      if (!WILDCARD_RESERVED_LABEL_RE.test(lower)) {
+        appStore.showError(
+          t('admin.subsites.wildcardConfig.invalidReservedPrefix', { domain: base, prefix: line }),
+        )
+        return
+      }
+      if (!prefixSeen.has(lower)) {
+        prefixSeen.add(lower)
+        cleanPrefixes.push(lower)
+      }
+    }
+    if (cleanPrefixes.length > 0) {
+      reservedPrefixes[base] = cleanPrefixes
+    }
+  }
 
   savingWildcardConfig.value = true
   try {
     const cfg = await subsitesAPI.updateConfig({
       wildcard_base_domains: normalized,
       wildcard_max_per_subsite: parsedMax,
+      wildcard_reserved_prefixes: reservedPrefixes,
     })
     syncWildcardConfigState(cfg)
     appStore.showSuccess(t('admin.subsites.wildcardConfig.saveSuccess'))
@@ -2567,8 +2884,10 @@ async function handleSaveWildcardConfig() {
 }
 
 async function loadSubsiteConfig() {
+  const seq = ++subsiteConfigLoadSeq
   try {
     const cfg = await subsitesAPI.getConfig()
+    if (seq !== subsiteConfigLoadSeq) return
     cnameConfig.cname_target = cfg.cname_target || ''
     cnameConfig.db_cname_target = cfg.db_cname_target || ''
     cnameConfig.env_cname_target = cfg.env_cname_target || ''
@@ -2577,10 +2896,28 @@ async function loadSubsiteConfig() {
     cnameConfig.edge_secret_configured =
       typeof cfg.edge_secret_configured === 'boolean' ? cfg.edge_secret_configured : undefined
     cnameTargetInput.value = cfg.db_cname_target || cfg.cname_target || ''
-    syncSelfApplyState(cfg)
+    syncSelfApplyState(cfg, { preserveDirtyDefaults: true })
     syncWildcardConfigState(cfg)
+    if (createDialogOpen.value) {
+      if (!createRebateModeDirty.value) {
+        createForm.rebate_mode =
+          cnameConfig.default_rebate_mode === 'spread_only' || cnameConfig.default_rebate_mode === 'hybrid'
+            ? cnameConfig.default_rebate_mode
+            : 'hybrid'
+      }
+      if (!createFreezeDaysDirty.value) {
+        createForm.commission_freeze_days =
+          typeof cnameConfig.default_commission_freeze_days === 'number' &&
+          Number.isInteger(cnameConfig.default_commission_freeze_days) &&
+          cnameConfig.default_commission_freeze_days >= 0 &&
+          cnameConfig.default_commission_freeze_days <= 365
+            ? cnameConfig.default_commission_freeze_days
+            : 7
+      }
+    }
     cnameConfigLoaded.value = true
   } catch (error) {
+    if (seq !== subsiteConfigLoadSeq) return
     // Do NOT mark cnameConfigLoaded = true on failure; avoids flashing a false-positive unset warning banner.
     appStore.showError(extractSubsiteErrorMessage(error, t('admin.subsites.cnameConfig.loadError'), t))
   }
@@ -2630,6 +2967,30 @@ async function handleSaveSelfApplyConfig() {
     }
     minWithdrawal = parsedMinWithdrawal
   }
+  const includeDefaultRebateMode = defaultRebateModeInConfig.value || defaultRebateModeDirty.value
+  let defaultRebateMode: SubsiteRebateMode | undefined
+  if (includeDefaultRebateMode) {
+    if (selfApplyForm.default_rebate_mode !== 'hybrid' && selfApplyForm.default_rebate_mode !== 'spread_only') {
+      appStore.showError(t('admin.subsites.selfApplyConfig.defaultRebateModeValidationError'))
+      return
+    }
+    defaultRebateMode = selfApplyForm.default_rebate_mode
+  }
+  const includeDefaultFreezeDays = defaultFreezeDaysInConfig.value || defaultFreezeDaysDirty.value
+  let defaultFreezeDays: number | undefined
+  if (includeDefaultFreezeDays) {
+    const rawDefaultFreezeDays = String(selfApplyForm.default_commission_freeze_days ?? '').trim()
+    if (rawDefaultFreezeDays === '' || !/^\d+$/.test(rawDefaultFreezeDays)) {
+      appStore.showError(t('admin.subsites.selfApplyConfig.defaultFreezeDaysValidationError'))
+      return
+    }
+    const parsedDefaultFreezeDays = Number(rawDefaultFreezeDays)
+    if (!Number.isInteger(parsedDefaultFreezeDays) || parsedDefaultFreezeDays < 0 || parsedDefaultFreezeDays > 365) {
+      appStore.showError(t('admin.subsites.selfApplyConfig.defaultFreezeDaysValidationError'))
+      return
+    }
+    defaultFreezeDays = parsedDefaultFreezeDays
+  }
   savingSelfApplyConfig.value = true
   try {
     const payload: UpdateAdminSubsiteConfigRequest = {
@@ -2638,8 +2999,11 @@ async function handleSaveSelfApplyConfig() {
       min_total_recharged: minRecharged,
       balance_fee: fee,
       ...(minWithdrawal !== undefined ? { min_withdrawal_amount: minWithdrawal } : {}),
+      ...(defaultRebateMode !== undefined ? { default_rebate_mode: defaultRebateMode } : {}),
+      ...(defaultFreezeDays !== undefined ? { default_commission_freeze_days: defaultFreezeDays } : {}),
     }
     const cfg = await subsitesAPI.updateConfig(payload)
+    subsiteConfigLoadSeq += 1
     syncSelfApplyState(cfg)
     appStore.showSuccess(t('admin.subsites.selfApplyConfig.saveSuccess'))
   } catch (error) {
@@ -2900,17 +3264,30 @@ function closeCreateDialog() {
 
 function openCreateDialog() {
   clearSelectedOwner()
+  createRebateModeDirty.value = false
+  createFreezeDaysDirty.value = false
   createForm.site_name = ''
   createForm.initial_domain = ''
-  createForm.rebate_mode = 'hybrid'
+  createForm.rebate_mode =
+    cnameConfig.default_rebate_mode === 'spread_only' || cnameConfig.default_rebate_mode === 'hybrid'
+      ? cnameConfig.default_rebate_mode
+      : 'hybrid'
   createForm.max_markup_ratio = 3
-  createForm.commission_freeze_days = 7
+  createForm.commission_freeze_days =
+    typeof cnameConfig.default_commission_freeze_days === 'number' &&
+    Number.isInteger(cnameConfig.default_commission_freeze_days) &&
+    cnameConfig.default_commission_freeze_days >= 0 &&
+    cnameConfig.default_commission_freeze_days <= 365
+      ? cnameConfig.default_commission_freeze_days
+      : 7
   createDialogOpen.value = true
 }
 
 async function handleCreateSubsite() {
   const ownerId = Number(createForm.owner_user_id)
   const maxMarkup = Number(createForm.max_markup_ratio)
+  const includeCreateRebateMode = cnameConfigLoaded.value || createRebateModeDirty.value
+  const includeCreateFreezeDays = cnameConfigLoaded.value || createFreezeDaysDirty.value
   const freezeDays = Number(createForm.commission_freeze_days)
   if (
     !Number.isSafeInteger(ownerId) ||
@@ -2919,9 +3296,7 @@ async function handleCreateSubsite() {
     !Number.isFinite(maxMarkup) ||
     maxMarkup < 1 ||
     maxMarkup > 20 ||
-    !Number.isInteger(freezeDays) ||
-    freezeDays < 0 ||
-    freezeDays > 90
+    (includeCreateFreezeDays && (!Number.isInteger(freezeDays) || freezeDays < 0 || freezeDays > 365))
   ) {
     appStore.showError(t('admin.subsites.createDialog.validationError'))
     return
@@ -2942,9 +3317,9 @@ async function handleCreateSubsite() {
       owner_user_id: ownerId,
       site_name: createForm.site_name.trim(),
       ...(normalizedDomain ? { initial_domain: normalizedDomain } : {}),
-      rebate_mode: createForm.rebate_mode,
+      ...(includeCreateRebateMode ? { rebate_mode: createForm.rebate_mode } : {}),
       max_markup_ratio: maxMarkup,
-      commission_freeze_days: freezeDays,
+      ...(includeCreateFreezeDays ? { commission_freeze_days: freezeDays } : {}),
     })
     closeCreateDialog()
     appStore.showSuccess(t('admin.subsites.createDialog.success'))
@@ -2980,6 +3355,7 @@ const policyForm = reactive({
   main_site_aff_policy: 'keep_main_site' as SubsiteMainSiteAffPolicy,
   max_markup_ratio: 3,
   commission_freeze_days: 7,
+  allow_online_balance_clawback: false,
 })
 
 function openPolicyDialog(item: AdminSubsiteItem) {
@@ -2990,6 +3366,7 @@ function openPolicyDialog(item: AdminSubsiteItem) {
     item.main_site_aff_policy === 'auto_bind_subsite' ? 'auto_bind_subsite' : 'keep_main_site'
   policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
+  policyForm.allow_online_balance_clawback = Boolean(item.allow_online_balance_clawback)
 }
 
 // Batch User Migration Modal
@@ -3010,7 +3387,7 @@ async function handleSavePolicy() {
     maxMarkup > 20 ||
     !Number.isInteger(freezeDays) ||
     freezeDays < 0 ||
-    freezeDays > 90
+    freezeDays > 365
   ) {
     appStore.showError(t('admin.subsites.policyDialog.validationError'))
     return
@@ -3023,6 +3400,7 @@ async function handleSavePolicy() {
       main_site_aff_policy: policyForm.main_site_aff_policy,
       max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
+      allow_online_balance_clawback: Boolean(policyForm.allow_online_balance_clawback),
     })
     policyTarget.value = null
     appStore.showSuccess(t('admin.subsites.policyDialog.success'))
@@ -3629,6 +4007,7 @@ const ledgerQuery = reactive({
   page_size: 20,
   subsite_id: undefined as number | undefined,
   status: '',
+  source_type: '',
   search: '',
 })
 
@@ -3643,6 +4022,7 @@ async function loadLedger() {
       page_size: ledgerQuery.page_size,
       ...(hasValidSubsiteId ? { subsite_id: subsiteId } : {}),
       ...(ledgerQuery.status ? { status: ledgerQuery.status } : {}),
+      ...(ledgerQuery.source_type ? { source_type: ledgerQuery.source_type } : {}),
       ...(search ? { search } : {}),
     })
     ledgerItems.value = res.items || []

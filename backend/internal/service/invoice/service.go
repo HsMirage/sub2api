@@ -289,6 +289,25 @@ func normalizeAndValidateTaxSelection(opts *upstreaminvoice.OptionsResponse, cat
 	return category, seller, taxRate, upstreamRate, nil
 }
 
+// normalizeInvoiceTaxID strips control characters and all Unicode/ASCII whitespace
+// (e.g. spaces inserted while copying a tax ID), uppercases, and bounds to 64 runes.
+func normalizeInvoiceTaxID(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	count := 0
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			continue
+		}
+		if count >= 64 {
+			break
+		}
+		_, _ = b.WriteRune(r)
+		count++
+	}
+	return strings.ToUpper(b.String())
+}
+
 func sanitizeInvoicePlainText(raw string, maxRunes int) string {
 	var b strings.Builder
 	trimmed := strings.TrimSpace(raw)
@@ -415,7 +434,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 		if o.Status != OrderStatusCompleted {
 			return nil, infraerrors.BadRequest("ORDER_NOT_COMPLETED", "only completed orders are eligible for invoicing")
 		}
-		if !o.RefundAmount.IsZero() {
+		if !o.RefundAmount.IsZero() || o.OnlineClawedBack.IsPositive() {
 			return nil, infraerrors.BadRequest("ORDER_REFUNDED", "refunded orders are not eligible for invoicing")
 		}
 		if o.OrderType != payment.OrderTypeBalance && o.OrderType != payment.OrderTypeSubscription {
@@ -463,11 +482,12 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	allItems = append(allItems, orders...)
 	allItems = append(allItems, redeemOrders...)
 
-	calc, err := ComputeInvoiceFee(
+	calc, err := ComputeInvoiceFeeWithOptions(
 		allItems,
 		upstreamRate,
 		decimal.NewFromFloat(cfg.FeeSurchargePercent),
 		decimal.NewFromFloat(cfg.CNYToBalanceRate),
+		req.IncludeFee,
 	)
 	if err != nil {
 		return nil, err
@@ -491,6 +511,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	remaining := avail.Sub(calc.FeeBalanceAmount).Truncate(8)
 	sufficient := !avail.LessThan(calc.FeeBalanceAmount) && !userBal.LessThan(calc.FeeBalanceAmount)
 
+	baseAmtF, _ := calc.BaseAmountCNY.Float64()
 	invAmtF, _ := calc.InvoiceAmountCNY.Float64()
 	credTotF, _ := calc.CreditedAmountTotal.Float64()
 	upRateF, _ := calc.UpstreamFeeRate.Float64()
@@ -506,8 +527,10 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 
 	return &InvoicePreviewResponse{
 		OrderCount:          calc.OrderCount,
+		BaseAmountCNY:       baseAmtF,
 		InvoiceAmountCNY:    invAmtF,
 		CreditedAmountTotal: credTotF,
+		IncludeFee:          calc.IncludeFee,
 		UpstreamFeeRate:     upRateF,
 		SurchargeFeeRate:    surRateF,
 		UserFeeRate:         usrRateF,
@@ -589,7 +612,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	if buyerName == "" {
 		return nil, false, infraerrors.BadRequest("BUYER_NAME_REQUIRED", "buyer name is required")
 	}
-	buyerTaxID := strings.ToUpper(sanitizeInvoicePlainText(input.BuyerTaxID, 64))
+	buyerTaxID := normalizeInvoiceTaxID(input.BuyerTaxID)
 	itemName := sanitizeInvoicePlainText(input.ItemName, 200)
 	itemNameOmitted := itemName == ""
 	if itemNameOmitted {
@@ -629,9 +652,10 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 			if normTaxRate == "" && normCat == upstreaminvoice.CategoryNormal {
 				normTaxRate = "EXEMPT"
 			}
-			if !SameInvoiceIdempotencyPayloadItems(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
+			if !SameInvoiceIdempotencyPayloadItemsWithOptions(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark, input.IncludeFee) {
 				return nil, false, ErrInvoiceIdempConflict
 			}
+			existing.PopulateDerivedFeeInclusion()
 			stripInvoiceSubsiteAttribution(existing)
 			return existing, true, nil
 		}
@@ -680,6 +704,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 		Specification:       spec,
 		Unit:                unit,
 		Remark:              remark,
+		IncludeFee:          input.IncludeFee,
 	})
 	if err != nil {
 		return nil, false, err
@@ -888,7 +913,7 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 		OrderID: claimed.InvoiceNo,
 		Buyer: upstreaminvoice.Buyer{
 			Name:  claimed.BuyerName,
-			TaxID: claimed.BuyerTaxID,
+			TaxID: normalizeInvoiceTaxID(claimed.BuyerTaxID),
 		},
 		Amount:        decimal.NewFromFloat(claimed.InvoiceAmountCNY).Round(2).StringFixed(2),
 		Item:          claimed.ItemName,
@@ -1458,7 +1483,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	candidateIDs := make([]int64, 0, len(codes))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) > 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
@@ -1491,7 +1516,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	out := make(map[int64]RedeemInvoiceEnrichment, len(candidateIDs))
 	for i := range codes {
 		rc := &codes[i]
-		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
+		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) > 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
 			continue
 		}
 		if IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {

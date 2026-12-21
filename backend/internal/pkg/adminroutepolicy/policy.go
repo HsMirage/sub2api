@@ -92,47 +92,51 @@ const (
 	ReasonChannelPricingWrite  Reason = "channel_pricing_and_operations_writes"
 	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
 	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
+	ReasonWithdrawalAdminWrite Reason = "withdrawal_settlement_and_config_writes"
 	ReasonTeamAdminWrite       Reason = "team_admin_mutations_and_wallet_adjustments"
+	ReasonUsageDataLifecycle   Reason = "usage_data_cleanup_and_bulk_export"
+	ReasonOpsSystemLogCleanup  Reason = "ops_system_log_cleanup"
 
 	// secret_free reasons
-	ReasonUsageAnalytics           Reason = "usage_analytics_no_secrets"
-	ReasonUserAdministration       Reason = "user_administration_no_secret_material"
-	ReasonGroupRoutingConfig       Reason = "group_routing_config_no_secret_material"
-	ReasonPublicContent            Reason = "announcements_and_public_content"
-	ReasonComplianceState          Reason = "compliance_acknowledgement_state"
-	ReasonHostLifecycleInfo        Reason = "host_lifecycle_status_no_secret_material"
-	ReasonPublicModelCatalog       Reason = "public_model_catalog"
-	ReasonModelRegistryMeta        Reason = "model_registry_metadata_no_secret"
-	ReasonUpstreamQuotaSummary     Reason = "upstream_quota_summary_no_credentials"
-	ReasonSupportTickets           Reason = "support_ticket_content_no_credentials"
-	ReasonAuditTrail               Reason = "audit_trail_no_secret_material"
-	ReasonModerationConfig         Reason = "content_moderation_config_no_secret_material"
-	ReasonChannelMonitorConfig     Reason = "channel_monitor_telemetry_no_secret_material"
-	ReasonTestPlanning             Reason = "scheduled_test_plan_config"
-	ReasonQualityCheckResults      Reason = "group_quality_check_results"
-	ReasonPenaltyState             Reason = "security_penalty_state"
-	ReasonUserAttributeCatalog     Reason = "user_attribute_catalog"
-	ReasonErrorPassthrough         Reason = "error_passthrough_rules"
-	ReasonTLSProfile               Reason = "tls_fingerprint_profiles"
-	ReasonServerlessConfig         Reason = "serverless_runtime_config"
-	ReasonOpsAutomationConfig      Reason = "ops_automation_config"
-	ReasonAffiliateAccounting      Reason = "affiliate_accounting_reads"
-	ReasonSubscriptionState        Reason = "subscription_state_reads"
-	ReasonProviderOAuthStatus      Reason = "provider_oauth_status_reads"
-	ReasonAuthMetadata             Reason = "auth_metadata_no_secret_material"
-	ReasonAccountReadsRedacted     Reason = "account_reads_redact_credentials"
-	ReasonSettingsReadNoSecret     Reason = "settings_read_returns_no_secret_material"
-	ReasonPaymentReadsReadOnly     Reason = "payment_reads_expose_no_provider_secret"
-	ReasonBackupReadsMetadataOnly  Reason = "backup_reads_expose_job_metadata_only"
-	ReasonCaptureReadsHandlerGate  Reason = "capture_reads_use_dedicated_sensitive_access_gate"
-	ReasonChannelPricingConfig     Reason = "channel_pricing_config_no_credentials"
-	ReasonUpstreamMonitorTelemetry Reason = "upstream_monitor_telemetry_no_credentials"
-	ReasonPromptAuditNoCredential  Reason = "prompt_audit_content_has_no_credential_secret"
-	ReasonCryptoDedicatedGate      Reason = "crypto_wallet_has_dedicated_totp_risk_gate"
-	ReasonOpsReadOnlyConfig        Reason = "ops_read_only_runtime_config"
-	ReasonProxyReadsRedacted       Reason = "proxy_reads_redact_passwords"
-	ReasonChannelReadsRedacted     Reason = "channel_reads_redact_upstream_keys"
-	ReasonAccountUsageAggregate    Reason = "read_only_account_usage_aggregate"
+	ReasonUsageAnalytics              Reason = "usage_analytics_no_secrets"
+	ReasonUserAdministration          Reason = "user_administration_no_secret_material"
+	ReasonGroupRoutingConfig          Reason = "group_routing_config_no_secret_material"
+	ReasonPublicContent               Reason = "announcements_and_public_content"
+	ReasonComplianceState             Reason = "compliance_acknowledgement_state"
+	ReasonHostLifecycleInfo           Reason = "host_lifecycle_status_no_secret_material"
+	ReasonPublicModelCatalog          Reason = "public_model_catalog"
+	ReasonModelRegistryMeta           Reason = "model_registry_metadata_no_secret"
+	ReasonUpstreamQuotaSummary        Reason = "upstream_quota_summary_no_credentials"
+	ReasonSupportTickets              Reason = "support_ticket_content_no_credentials"
+	ReasonAuditTrail                  Reason = "audit_trail_no_secret_material"
+	ReasonModerationConfig            Reason = "content_moderation_config_no_secret_material"
+	ReasonChannelMonitorConfig        Reason = "channel_monitor_telemetry_no_secret_material"
+	ReasonTestPlanning                Reason = "scheduled_test_plan_config"
+	ReasonQualityCheckResults         Reason = "group_quality_check_results"
+	ReasonPenaltyState                Reason = "security_penalty_state"
+	ReasonUserAttributeCatalog        Reason = "user_attribute_catalog"
+	ReasonErrorPassthrough            Reason = "error_passthrough_rules"
+	ReasonTLSProfile                  Reason = "tls_fingerprint_profiles"
+	ReasonServerlessConfig            Reason = "serverless_runtime_config"
+	ReasonOpsAutomationConfig         Reason = "ops_automation_config"
+	ReasonAffiliateAccounting         Reason = "affiliate_accounting_reads"
+	ReasonSubscriptionState           Reason = "subscription_state_reads"
+	ReasonProviderOAuthStatus         Reason = "provider_oauth_status_reads"
+	ReasonAuthMetadata                Reason = "auth_metadata_no_secret_material"
+	ReasonAccountReadsRedacted        Reason = "account_reads_redact_credentials"
+	ReasonSettingsReadNoSecret        Reason = "settings_read_returns_no_secret_material"
+	ReasonPaymentReadsReadOnly        Reason = "payment_reads_expose_no_provider_secret"
+	ReasonBackupReadsMetadataOnly     Reason = "backup_reads_expose_job_metadata_only"
+	ReasonCaptureReadsHandlerGate     Reason = "capture_reads_use_dedicated_sensitive_access_gate"
+	ReasonCustomUsageQueryHandlerGate Reason = "custom_usage_query_saved_read_inline_config_step_up_gated"
+	ReasonChannelPricingConfig        Reason = "channel_pricing_config_no_credentials"
+	ReasonUpstreamMonitorTelemetry    Reason = "upstream_monitor_telemetry_no_credentials"
+	ReasonPromptAuditNoCredential     Reason = "prompt_audit_content_has_no_credential_secret"
+	ReasonCryptoDedicatedGate         Reason = "crypto_wallet_has_dedicated_totp_risk_gate"
+	ReasonOpsReadOnlyConfig           Reason = "ops_read_only_runtime_config"
+	ReasonProxyReadsRedacted          Reason = "proxy_reads_redact_passwords"
+	ReasonChannelReadsRedacted        Reason = "channel_reads_redact_upstream_keys"
+	ReasonAccountUsageAggregate       Reason = "read_only_account_usage_aggregate"
 	// ReasonAccountConnectivityTest covers the admin "test" action on an
 	// upstream account: it dials the upstream with the stored credential and
 	// streams back connectivity / model-availability results. It never returns
@@ -184,6 +188,7 @@ const (
 	ReasonRedeemCodeReadsMasked    Reason = "redeem_code_reads_return_masked_values_only"
 	ReasonPromoUsageReadsNoCode    Reason = "promo_usage_reads_exclude_grant_code"
 	ReasonSubsiteAdminRead         Reason = "subsite_management_reads_no_secret_material"
+	ReasonWithdrawalAdminRead      Reason = "withdrawal_management_reads_no_secret_material"
 	ReasonTeamAdministration       Reason = "team_administration_no_secret_material"
 )
 
@@ -214,7 +219,10 @@ const (
 	ResourcePromptAudit       Resource = "prompt_audit"
 	ResourceSecurityPenalties Resource = "security_penalties"
 	ResourceSubsites          Resource = "subsites"
+	ResourceWithdrawals       Resource = "withdrawals"
 	ResourceTeams             Resource = "teams"
+	ResourceUsageData         Resource = "usage_data"
+	ResourceOpsSystemLogs     Resource = "ops_system_logs"
 )
 
 // Resolved is the classification of one route.
@@ -271,6 +279,7 @@ var machineAllowlisted = []exactRule{
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/openai-token-stats", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.openai-token-stats"}},
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/snapshot-v2", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.snapshot-v2"}},
 	{method: "GET", path: "/api/v1/admin/ops/dashboard/throughput-trend", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.throughput-trend"}},
+	{method: "GET", path: "/api/v1/admin/ops/dashboard/system-metrics-trend", res: Resolved{ClassMachineAllowlisted, ReasonOpsAggregate, ResourceNone, "machine:ops.dashboard.system-metrics-trend"}},
 	{method: "GET", path: "/api/v1/admin/ops/account-availability", res: Resolved{ClassMachineAllowlisted, ReasonAccountAvailability, ResourceNone, "machine:ops.account-availability"}},
 
 	{method: "GET", path: "/api/v1/admin/ops/auth-cache-invalidation/health", res: Resolved{ClassMachineAllowlisted, ReasonOpsHealthProbe, ResourceNone, "machine:ops.auth-cache-invalidation.health"}},
@@ -329,9 +338,15 @@ var stepUpExact = []exactRule{
 	{method: "DELETE", path: "/api/v1/admin/subscriptions/:id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:subscriptions.delete"}},
 	// 返利金额与用户费率
 	{method: "POST", path: "/api/v1/admin/affiliates/users/:user_id/codes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.codes"}},
+	{method: "DELETE", path: "/api/v1/admin/affiliates/users/:user_id/codes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.codes.delete"}},
 	{method: "POST", path: "/api/v1/admin/affiliates/users/batch-rate", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.batch-rate"}},
 	{method: "PUT", path: "/api/v1/admin/affiliates/users/:user_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.update"}},
 	{method: "DELETE", path: "/api/v1/admin/affiliates/users/:user_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:affiliates.delete"}},
+	// 用量清理、系统日志清理与全站用量导出（破坏性删除 / 批量导出）
+	{method: "POST", path: "/api/v1/admin/usage/cleanup-tasks", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.cleanup-tasks.create"}},
+	{method: "POST", path: "/api/v1/admin/ops/system-logs/cleanup", res: Resolved{ClassStepUpRequired, ReasonOpsSystemLogCleanup, ResourceOpsSystemLogs, "exact:ops.system-logs.cleanup"}},
+	{method: "POST", path: "/api/v1/admin/usage/exports", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.exports.create"}},
+	{method: "GET", path: "/api/v1/admin/usage/exports/:id/download", res: Resolved{ClassStepUpRequired, ReasonUsageDataLifecycle, ResourceUsageData, "exact:usage.exports.download"}},
 	// 批量权限/配额变更与改价（与 #499 的路由级门控双保险）
 	{method: "POST", path: "/api/v1/admin/users/:id/replace-group", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.replace-group"}},
 	{method: "POST", path: "/api/v1/admin/users/batch-concurrency", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.batch-concurrency"}},
@@ -339,8 +354,15 @@ var stepUpExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/users/batch-disable", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.batch-disable"}},
 	{method: "PUT", path: "/api/v1/admin/users/:id/platform-quotas", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.platform-quotas"}},
 	{method: "POST", path: "/api/v1/admin/users/:id/platform-quotas/reset", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:users.platform-quotas-reset"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.delete"}},
+	{method: "POST", path: "/api/v1/admin/groups/:id/duplicate", res: Resolved{ClassStepUpRequired, ReasonUpstreamCredentials, ResourceUpstreamAccounts, "exact:groups.duplicate"}},
+	{method: "POST", path: "/api/v1/admin/groups/:id/composite-routes", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.create"}},
+	{method: "PUT", path: "/api/v1/admin/groups/:id/composite-routes/:route_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.update"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id/composite-routes/:route_id", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.composite-routes.delete"}},
 	{method: "PUT", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers"}},
 	{method: "DELETE", path: "/api/v1/admin/groups/:id/rate-multipliers", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rate-multipliers.clear"}},
+	{method: "PUT", path: "/api/v1/admin/groups/:id/rpm-overrides", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rpm-overrides"}},
+	{method: "DELETE", path: "/api/v1/admin/groups/:id/rpm-overrides", res: Resolved{ClassStepUpRequired, ReasonRevenueOperations, ResourceRevenueOperations, "exact:groups.rpm-overrides.clear"}},
 	// 按倍率批量重写同组上游账号优先级：涉及多账号调度权重变更，要求 step-up 2FA（只读预览 GET /:id/auto-priority/preview 走 free:groups 免弹码）。
 	{method: "POST", path: "/api/v1/admin/groups/:id/auto-priority", res: Resolved{ClassStepUpRequired, ReasonUpstreamCredentials, ResourceUpstreamAccounts, "exact:groups.auto-priority"}},
 	// 破玻璃重置 2FA：管理员可清空任意用户（含管理员自己）的 TOTP，是一次
@@ -366,8 +388,9 @@ var secretFreeExact = []exactRule{
 	{method: "POST", path: "/api/v1/admin/accounts/today-stats/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.today-stats-batch"}},
 	{method: "POST", path: "/api/v1/admin/accounts/usage/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.usage-batch"}},
 	{method: "POST", path: "/api/v1/admin/accounts/cache-stats/batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.cache-stats-batch"}},
-	// 自定义用量读取：账号列表滚动时自动查询/批量拉缓存，只回用量数字，不含上游凭证。
-	{method: "POST", path: "/api/v1/admin/accounts/:id/custom-usage-query", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.custom-usage-query"}},
+	// 自定义用量读取：账号列表滚动时自动查询已保存配置/批量拉缓存，只回用量数字，不含上游凭证；
+	// 当请求携带内联草稿 config 时，由 CustomUsageHandler.Query 强制触发 step-up 2FA 门控。
+	{method: "POST", path: "/api/v1/admin/accounts/:id/custom-usage-query", res: Resolved{ClassSecretFree, ReasonCustomUsageQueryHandlerGate, ResourceNone, "exact:accounts.custom-usage-query"}},
 	{method: "POST", path: "/api/v1/admin/accounts/custom-usage-batch", res: Resolved{ClassSecretFree, ReasonAccountUsageAggregate, ResourceNone, "exact:accounts.custom-usage-batch"}},
 	// 上游声明倍率刷新：只返回公开的倍率数字，不返回上游凭证；账号列表每行一个
 	// 刷新按钮，要求 2FA 会让正常运营点一次弹一次。
@@ -530,6 +553,7 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/channels", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonChannelPricingWrite, ResourceChannels, "mutating:channels"}},
 	{prefix: "/api/v1/admin/security-penalties", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSecurityPenaltyWrite, ResourceSecurityPenalties, "mutating:security-penalties"}},
 	{prefix: "/api/v1/admin/subsites", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSubsiteAdminWrite, ResourceSubsites, "mutating:subsites"}},
+	{prefix: "/api/v1/admin/withdrawals", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonWithdrawalAdminWrite, ResourceWithdrawals, "mutating:withdrawals"}},
 	{prefix: "/api/v1/admin/teams", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonTeamAdminWrite, ResourceTeams, "mutating:teams"}},
 }
 
@@ -586,6 +610,7 @@ var secretFreeFamilies = []prefixRule{
 	{prefix: "/api/v1/admin/excel-grants", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonExcelGrantSecrets, ResourceNone, "free:excel-grants"}},
 	{prefix: "/api/v1/admin/debug-dumps", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonDebugDumps, ResourceNone, "free:debug-dumps"}},
 	{prefix: "/api/v1/admin/subsites", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonSubsiteAdminRead, ResourceNone, "free:subsites"}},
+	{prefix: "/api/v1/admin/withdrawals", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonWithdrawalAdminRead, ResourceNone, "free:withdrawals"}},
 	{prefix: "/api/v1/admin/teams", methods: anyMethod(), res: Resolved{ClassSecretFree, ReasonTeamAdministration, ResourceNone, "free:teams"}},
 	{prefix: "/api/v1/admin/phone", methods: map[string]struct{}{"GET": {}}, res: Resolved{ClassSecretFree, ReasonUsageAnalytics, ResourceNone, "free:phone"}},
 }
@@ -605,6 +630,7 @@ var stepUpReadRuleJustifications = map[string]string{
 	"exact:backups.s3-config":            "GET returns the S3 object-storage credentials",
 	"exact:debug-dumps.payload":          "GET returns captured request/response bodies",
 	"exact:usage.zero-output-diagnostic": "GET returns captured raw upstream response headers and body snippets for zero-output requests",
+	"exact:usage.exports.download":       "GET streams bulk usage export archives containing full tenant usage and billing records",
 	"exact:proxies.data":                 "GET exports proxy username/password in plaintext",
 	"exact:redeem-codes.export":          "GET streams up to 10000 business records as CSV (masked, but bulk)",
 	"prefix:promo-codes":                 "read model returns promo grant values",

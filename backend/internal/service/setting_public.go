@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -408,6 +409,9 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyBalanceLowNotifyEnabled,
 		SettingKeyBalanceLowNotifyThreshold,
 		SettingKeyBalanceLowNotifyRechargeURL,
+		SettingKeyBalanceLowNotifyCooldownMinutes,
+		SettingKeyBalanceLowNotifyRunwayEnabled,
+		SettingKeyBalanceLowNotifyRunwayTiers,
 		SettingKeyAccountQuotaNotifyEnabled,
 		SettingKeyChannelMonitorEnabled,
 		SettingKeyChannelMonitorHideThroughput,
@@ -416,6 +420,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaRequireAuth,
 		SettingKeyAffiliateEnabled,
+		SettingKeyAffiliateWithdrawalEnabled,
 		SettingKeyRiskControlEnabled,
 		SettingKeyAllowUserViewErrorRequests,
 		SettingKeyUsageUserRankingEnabled,
@@ -496,9 +501,17 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 	}
 
 	var balanceLowNotifyThreshold float64
-	if v, err := strconv.ParseFloat(settings[SettingKeyBalanceLowNotifyThreshold], 64); err == nil && v >= 0 {
+	if v, err := strconv.ParseFloat(settings[SettingKeyBalanceLowNotifyThreshold], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
 		balanceLowNotifyThreshold = v
 	}
+	balanceLowNotifyCooldownMinutes := DefaultBalanceLowCooldownMinutes
+	if rawCooldown := strings.TrimSpace(settings[SettingKeyBalanceLowNotifyCooldownMinutes]); rawCooldown != "" {
+		if parsed, err := strconv.Atoi(rawCooldown); err == nil {
+			balanceLowNotifyCooldownMinutes = ClampBalanceLowCooldownMinutes(parsed)
+		}
+	}
+	balanceLowNotifyRunwayEnabled := !isFalseSettingValue(settings[SettingKeyBalanceLowNotifyRunwayEnabled])
+	balanceLowNotifyRunwayTiers := FormatRunwayTiersCSV(ParseRunwayTiersCSV(settings[SettingKeyBalanceLowNotifyRunwayTiers]))
 
 	pub := &PublicSettings{
 		RegistrationEnabled:                 settings[SettingKeyRegistrationEnabled] == "true",
@@ -556,15 +569,18 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		// scan-delegation switch (CRYPTO_INSTANCE_ENABLED) deliberately stays
 		// out of this expression: a frontend that does not scan must still show
 		// a channel that is enabled and locally serviceable.
-		CryptoEnabled:               cryptoConfigEnabled(settings[SettingKeyCryptoConfig]) && CryptoUserAPIReady(s.cfg),
-		OIDCOAuthEnabled:            oidcEnabled,
-		OIDCOAuthProviderName:       oidcProviderName,
-		GitHubOAuthEnabled:          gitHubEnabled,
-		GoogleOAuthEnabled:          googleEnabled,
-		BalanceLowNotifyEnabled:     settings[SettingKeyBalanceLowNotifyEnabled] == "true",
-		AccountQuotaNotifyEnabled:   settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
-		BalanceLowNotifyThreshold:   balanceLowNotifyThreshold,
-		BalanceLowNotifyRechargeURL: settings[SettingKeyBalanceLowNotifyRechargeURL],
+		CryptoEnabled:                   cryptoConfigEnabled(settings[SettingKeyCryptoConfig]) && CryptoUserAPIReady(s.cfg),
+		OIDCOAuthEnabled:                oidcEnabled,
+		OIDCOAuthProviderName:           oidcProviderName,
+		GitHubOAuthEnabled:              gitHubEnabled,
+		GoogleOAuthEnabled:              googleEnabled,
+		BalanceLowNotifyEnabled:         settings[SettingKeyBalanceLowNotifyEnabled] == "true",
+		AccountQuotaNotifyEnabled:       settings[SettingKeyAccountQuotaNotifyEnabled] == "true",
+		BalanceLowNotifyThreshold:       balanceLowNotifyThreshold,
+		BalanceLowNotifyRechargeURL:     settings[SettingKeyBalanceLowNotifyRechargeURL],
+		BalanceLowNotifyCooldownMinutes: balanceLowNotifyCooldownMinutes,
+		BalanceLowNotifyRunwayEnabled:   balanceLowNotifyRunwayEnabled,
+		BalanceLowNotifyRunwayTiers:     balanceLowNotifyRunwayTiers,
 
 		ChannelMonitorEnabled:         !isFalseSettingValue(settings[SettingKeyChannelMonitorEnabled]),
 		ChannelMonitorHideThroughput:  !isFalseSettingValue(settings[SettingKeyChannelMonitorHideThroughput]),
@@ -575,7 +591,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		ModelPlazaEnabled:     settings[SettingKeyModelPlazaEnabled] == "true",
 		ModelPlazaRequireAuth: settings[SettingKeyModelPlazaRequireAuth] == "true",
 
-		AffiliateEnabled: settings[SettingKeyAffiliateEnabled] == "true",
+		AffiliateEnabled:           settings[SettingKeyAffiliateEnabled] == "true",
+		AffiliateWithdrawalEnabled: settings[SettingKeyAffiliateWithdrawalEnabled] == "true" || settings[SettingKeyAffiliateWithdrawalEnabled] == "1",
 
 		RiskControlEnabled: settings[SettingKeyRiskControlEnabled] == "true",
 
@@ -611,6 +628,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.Version = ""
 		// H-7: WebAuthn Passkey RPID is bound to the main domain; disable Passkey UI on custom subsite domains.
 		pub.PasskeyEnabled = false
+		// V-02: Promo codes are main-site-only; disable promo UI on active subsite hosts.
+		pub.PromoCodeEnabled = false
 		// Isolate main-site legal agreements from subsites (they contain main-site brand/entity/URLs).
 		pub.LoginAgreementEnabled = false
 		pub.LoginAgreementDocuments = []LoginAgreementDocument{}
@@ -623,6 +642,7 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
 		pub.AffiliateEnabled = pub.AffiliateEnabled && tenant.InviteRebateEnabled
+		pub.AffiliateWithdrawalEnabled = false
 		pub.SubsiteEnabled = false
 		pub.SubsiteSelfApplyEnabled = false
 		pub.DocURL = ""
@@ -1022,12 +1042,15 @@ type PublicSettingsInjectionPayload struct {
 	Version                             string                   `json:"version,omitempty"`
 	CodexClientVersion                  string                   `json:"codex_client_version"`
 	// 服务器全局时区（IANA 名称与当前 UTC 偏移），高峰时段等服务端本地时间窗口的展示标注用
-	ServerTimezone              string  `json:"server_timezone"`
-	ServerUTCOffset             string  `json:"server_utc_offset"`
-	BalanceLowNotifyEnabled     bool    `json:"balance_low_notify_enabled"`
-	AccountQuotaNotifyEnabled   bool    `json:"account_quota_notify_enabled"`
-	BalanceLowNotifyThreshold   float64 `json:"balance_low_notify_threshold"`
-	BalanceLowNotifyRechargeURL string  `json:"balance_low_notify_recharge_url"`
+	ServerTimezone                  string  `json:"server_timezone"`
+	ServerUTCOffset                 string  `json:"server_utc_offset"`
+	BalanceLowNotifyEnabled         bool    `json:"balance_low_notify_enabled"`
+	AccountQuotaNotifyEnabled       bool    `json:"account_quota_notify_enabled"`
+	BalanceLowNotifyThreshold       float64 `json:"balance_low_notify_threshold"`
+	BalanceLowNotifyRechargeURL     string  `json:"balance_low_notify_recharge_url"`
+	BalanceLowNotifyCooldownMinutes int     `json:"balance_low_notify_cooldown_minutes"`
+	BalanceLowNotifyRunwayEnabled   bool    `json:"balance_low_notify_runway_enabled"`
+	BalanceLowNotifyRunwayTiers     string  `json:"balance_low_notify_runway_tiers"`
 
 	// Feature flags — MUST match the opt-in/opt-out registry in
 	// frontend/src/utils/featureFlags.ts. Missing a field here is the bug
@@ -1043,6 +1066,7 @@ type PublicSettingsInjectionPayload struct {
 	ModelPlazaEnabled               bool `json:"model_plaza_enabled"`
 	ModelPlazaRequireAuth           bool `json:"model_plaza_require_auth"`
 	AffiliateEnabled                bool `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled      bool `json:"affiliate_withdrawal_enabled"`
 	RiskControlEnabled              bool `json:"risk_control_enabled"`
 	AllowUserViewErrorRequests      bool `json:"allow_user_view_error_requests"`
 	UsageUserRankingEnabled         bool `json:"usage_user_ranking_enabled"`
@@ -1159,6 +1183,9 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AccountQuotaNotifyEnabled:           settings.AccountQuotaNotifyEnabled,
 		BalanceLowNotifyThreshold:           settings.BalanceLowNotifyThreshold,
 		BalanceLowNotifyRechargeURL:         settings.BalanceLowNotifyRechargeURL,
+		BalanceLowNotifyCooldownMinutes:     settings.BalanceLowNotifyCooldownMinutes,
+		BalanceLowNotifyRunwayEnabled:       settings.BalanceLowNotifyRunwayEnabled,
+		BalanceLowNotifyRunwayTiers:         settings.BalanceLowNotifyRunwayTiers,
 
 		ChannelMonitorEnabled:           settings.ChannelMonitorEnabled,
 		ChannelMonitorHideThroughput:    settings.ChannelMonitorHideThroughput,
@@ -1167,6 +1194,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		ModelPlazaEnabled:               settings.ModelPlazaEnabled,
 		ModelPlazaRequireAuth:           settings.ModelPlazaRequireAuth,
 		AffiliateEnabled:                settings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled:      settings.AffiliateWithdrawalEnabled,
 		RiskControlEnabled:              settings.RiskControlEnabled,
 		AllowUserViewErrorRequests:      settings.AllowUserViewErrorRequests,
 		UsageUserRankingEnabled:         settings.UsageUserRankingEnabled,

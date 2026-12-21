@@ -12,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -1523,6 +1524,12 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	clampNonNegativeClaudeUsage(&result.Usage)
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
+	if isDeepSeekUnbilledNativeSearch(account, apiKeyGroup(apiKey), result.FixedToolBilling) && (result.SearchCount > 0 || result.FetchCount > 0) {
+		localResult := *result
+		localResult.SearchCount = 0
+		localResult.FetchCount = 0
+		result = &localResult
+	}
 
 	// 强制缓存计费：将 input_tokens 转为 cache_read_input_tokens
 	// 用于粘性会话切换时的特殊计费处理
@@ -1885,6 +1892,13 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	var extraPricingFlags int16
 	if !nonBillableUpstreamError {
 		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
+		if result.ImageCount > 0 && result.Usage.ImageOutputTokens == 0 &&
+			!billingRes.ExplicitFree && multiplier > 0 &&
+			cost != nil && (cost.BillingMode == string(BillingModeToken) || cost.BillingMode == "") &&
+			s.hasConfiguredImageOutputTokenPrice(billingCtx, billingModel, apiKey) {
+			extraPricingFlags |= DiagFlagPricingIncomplete
+			logBillingImageOutputTokensMissing("service.gateway", effGroupID, account.ID, apiKey.ID, billingModel, result.RequestID, result.ImageCount)
+		}
 	}
 	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
 		UsageLog:            usageLog,
@@ -2438,42 +2452,44 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 	}
 	if searchCount > 0 || result.FetchCount > 0 {
 		group := apiKeyGroup(apiKey)
-		isDeepSeekHosted := result.FixedToolBilling || (group != nil && group.Platform == PlatformDeepseek)
-		var surchargeTotal, surchargeActual float64
-		if searchCount > 0 {
-			var sc *CostBreakdown
-			if isDeepSeekHosted {
-				sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(searchCount), toolMultiplier)
-				if searchPrice != nil && *searchPrice == 0 && (sc == nil || sc.TotalCost == 0) {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+		if !isDeepSeekUnbilledNativeSearch(nil, group, result.FixedToolBilling) {
+			isDeepSeekHosted := result.FixedToolBilling
+			var surchargeTotal, surchargeActual float64
+			if searchCount > 0 {
+				var sc *CostBreakdown
+				if isDeepSeekHosted {
+					sc = CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelSearch, float64(searchCount), toolMultiplier)
+					if searchPrice != nil && *searchPrice == 0 && (sc == nil || sc.TotalCost == 0) {
+						logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+					}
+				} else if s.billingService != nil {
+					if searchPrice != nil && *searchPrice == 0 {
+						logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+					}
+					sc = s.billingService.CalculateSearchCost(searchCount, searchPrice, multiplier)
 				}
-			} else if s.billingService != nil {
-				if searchPrice != nil && *searchPrice == 0 {
-					logger.LegacyPrintf("service.gateway", "[Billing] search_price_per_1k explicit 0; search free group_model=%s count=%d", billingModel, searchCount)
+				if sc != nil {
+					surchargeTotal += sc.TotalCost
+					surchargeActual += sc.ActualCost
 				}
-				sc = s.billingService.CalculateSearchCost(searchCount, searchPrice, multiplier)
 			}
-			if sc != nil {
-				surchargeTotal += sc.TotalCost
-				surchargeActual += sc.ActualCost
+			if result.FetchCount > 0 {
+				if fc := CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelFetch, float64(result.FetchCount), toolMultiplier); fc != nil {
+					surchargeTotal += fc.TotalCost
+					surchargeActual += fc.ActualCost
+				}
 			}
-		}
-		if result.FetchCount > 0 {
-			if fc := CalculateDeepSeekToolCost(ctx, s.resolver, group, DeepSeekToolsLabelFetch, float64(result.FetchCount), toolMultiplier); fc != nil {
-				surchargeTotal += fc.TotalCost
-				surchargeActual += fc.ActualCost
+			if surchargeTotal > 0 || surchargeActual > 0 {
+				if tokenCost == nil {
+					return &CostBreakdown{
+						TotalCost:   surchargeTotal,
+						ActualCost:  surchargeActual,
+						BillingMode: string(BillingModePerRequest),
+					}, tokenErr
+				}
+				tokenCost.TotalCost += surchargeTotal
+				tokenCost.ActualCost += surchargeActual
 			}
-		}
-		if surchargeTotal > 0 || surchargeActual > 0 {
-			if tokenCost == nil {
-				return &CostBreakdown{
-					TotalCost:   surchargeTotal,
-					ActualCost:  surchargeActual,
-					BillingMode: string(BillingModePerRequest),
-				}, tokenErr
-			}
-			tokenCost.TotalCost += surchargeTotal
-			tokenCost.ActualCost += surchargeActual
 		}
 	}
 	if storageCost := s.cacheStorageCost(result, billingModel); storageCost > 0 {
@@ -2638,6 +2654,89 @@ func (s *GatewayService) calculateTokenCostWithErr(
 		return &CostBreakdown{ActualCost: 0}, err
 	}
 	return cost, nil
+}
+
+var (
+	imageOutputTokensMissingLogMu      sync.Mutex
+	imageOutputTokensMissingLogEntries = make(map[pricingMissingLogKey]int64)
+)
+
+func (s *GatewayService) hasConfiguredImageOutputTokenPrice(ctx context.Context, billingModel string, apiKey *APIKey) bool {
+	if s == nil || strings.TrimSpace(billingModel) == "" {
+		return false
+	}
+	if s.resolver != nil {
+		var gid *int64
+		var group *Group
+		if apiKey != nil && apiKey.Group != nil {
+			id := apiKey.Group.ID
+			gid = &id
+			group = apiKey.Group
+		}
+		if resolved := s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: gid, Group: group}); resolved != nil {
+			if resolved.Mode != "" && resolved.Mode != BillingModeToken {
+				return false
+			}
+			if resolved.BasePricing != nil && resolved.BasePricing.ImageOutputPricePerToken > 0 {
+				return true
+			}
+			return resolved.channelPricing != nil &&
+				resolved.channelPricing.ImageOutputPrice != nil &&
+				*resolved.channelPricing.ImageOutputPrice > 0
+		}
+	}
+	if s.billingService != nil {
+		if pricing, err := s.billingService.GetModelPricing(billingModel); err == nil && pricing != nil && pricing.ImageOutputPricePerToken > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// logBillingImageOutputTokensMissing emits a throttled slog.Warn when a
+// token-billed image generation model produces observed image output(s) while
+// reporting 0 image output tokens (issue #9455), avoiding silent under-billing.
+func logBillingImageOutputTokensMissing(component string, groupID, accountID, apiKeyID int64, model, requestID string, imageCount int) {
+	clampedModel := clampBillingLogModel(model)
+	key := pricingMissingLogKey{
+		groupID: groupID,
+		model:   strings.ToLower(clampedModel),
+	}
+	now := time.Now().UnixNano()
+	throttleNs := int64(billingPricingMissingLogThrottle)
+
+	imageOutputTokensMissingLogMu.Lock()
+	if lastNs, exists := imageOutputTokensMissingLogEntries[key]; exists {
+		if now-lastNs < throttleNs {
+			imageOutputTokensMissingLogMu.Unlock()
+			return
+		}
+		imageOutputTokensMissingLogEntries[key] = now
+	} else {
+		if len(imageOutputTokensMissingLogEntries) >= billingPricingMissingLogMaxKeys {
+			for k, ts := range imageOutputTokensMissingLogEntries {
+				if now-ts >= throttleNs {
+					delete(imageOutputTokensMissingLogEntries, k)
+				}
+			}
+		}
+		if len(imageOutputTokensMissingLogEntries) >= billingPricingMissingLogMaxKeys {
+			imageOutputTokensMissingLogMu.Unlock()
+			return
+		}
+		imageOutputTokensMissingLogEntries[key] = now
+	}
+	imageOutputTokensMissingLogMu.Unlock()
+
+	slog.Warn("billing.image_output_tokens_missing",
+		"component", component,
+		"group_id", groupID,
+		"account_id", accountID,
+		"api_key_id", apiKeyID,
+		"model", clampedModel,
+		"request_id", requestID,
+		"image_count", imageCount,
+	)
 }
 
 // CheckPreRequestPricingGuard evaluates the opt-in missing-price guard for

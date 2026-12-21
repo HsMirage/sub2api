@@ -20,6 +20,9 @@ type SystemSettings struct {
 	RegistrationEmailSuffixWhitelist    []string
 	RegistrationEmailDomainQuotaEnabled bool // 白名单非空时放行非白名单域名限量注册（默认关闭）
 	RegistrationEmailAliasBlockEnabled  bool // 拒绝邮箱别名注册（默认关闭，不影响已有账号登录）
+	RegistrationIPLimitEnabled          bool // 同 IP 限制注册数量开关（默认关闭）
+	RegistrationIPLimitCount            int  // 同 IP 允许注册上限（默认 3，范围 1..1000）
+	RegistrationIPLimitWindowHours      int  // 同 IP 注册统计窗口（小时，0=永久，默认 24，范围 0..8760）
 	PromoCodeEnabled                    bool
 	PasswordResetEnabled                bool
 	FrontendURL                         string
@@ -170,9 +173,11 @@ type SystemSettings struct {
 	PurchaseSubscriptionURL     string
 	TableDefaultPageSize        int
 	TablePageSizeOptions        []int
-	CustomMenuItems             string // JSON array of custom menu items
-	CustomEndpoints             string // JSON array of custom endpoints
-	TicketAdminEmail            string // support inbox for new ticket notifications
+	CustomMenuItems             string  // JSON array of custom menu items
+	CustomEndpoints             string  // JSON array of custom endpoints
+	TicketAdminEmail            string  // support inbox for new ticket notifications
+	TicketMinBalance            float64 // minimum RMB balance required to create a support ticket (0 = disabled)
+	TicketDailyLimit            int     // max tickets per user per day in Asia/Shanghai (0 = unlimited)
 
 	DefaultConcurrency           int
 	DefaultBalance               float64
@@ -180,6 +185,8 @@ type SystemSettings struct {
 	CyberSessionBlockEnabled     bool
 	CyberSessionBlockTTLSeconds  int
 	AffiliateEnabled             bool
+	AffiliateWithdrawalEnabled   bool
+	AffiliateMinWithdrawalAmount float64
 	AffiliateRebateRate          float64
 	AffiliateRebateFreezeHours   int
 	AffiliateRebateDurationDays  int
@@ -306,9 +313,12 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string
 
 	// 余额不足提醒
-	BalanceLowNotifyEnabled     bool
-	BalanceLowNotifyThreshold   float64
-	BalanceLowNotifyRechargeURL string
+	BalanceLowNotifyEnabled         bool
+	BalanceLowNotifyThreshold       float64
+	BalanceLowNotifyRechargeURL     string
+	BalanceLowNotifyCooldownMinutes int
+	BalanceLowNotifyRunwayEnabled   bool
+	BalanceLowNotifyRunwayTiers     string
 
 	// 订阅到期提醒
 	SubscriptionExpiryNotifyEnabled bool
@@ -434,10 +444,13 @@ type PublicSettings struct {
 	GoogleOAuthEnabled    bool
 	Version               string
 
-	BalanceLowNotifyEnabled     bool
-	AccountQuotaNotifyEnabled   bool
-	BalanceLowNotifyThreshold   float64
-	BalanceLowNotifyRechargeURL string
+	BalanceLowNotifyEnabled         bool
+	AccountQuotaNotifyEnabled       bool
+	BalanceLowNotifyThreshold       float64
+	BalanceLowNotifyRechargeURL     string
+	BalanceLowNotifyCooldownMinutes int
+	BalanceLowNotifyRunwayEnabled   bool
+	BalanceLowNotifyRunwayTiers     string
 
 	// Channel Monitor feature
 	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`
@@ -457,7 +470,8 @@ type PublicSettings struct {
 	ModelPlazaRequireAuth bool `json:"model_plaza_require_auth"`
 
 	// Affiliate (邀请返利) feature toggle
-	AffiliateEnabled bool `json:"affiliate_enabled"`
+	AffiliateEnabled           bool `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled bool `json:"affiliate_withdrawal_enabled"`
 
 	// 风控中心功能开关
 	RiskControlEnabled bool `json:"risk_control_enabled"`
