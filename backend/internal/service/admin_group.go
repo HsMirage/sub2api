@@ -181,6 +181,25 @@ func collectActiveGroupAccountModelCandidates(
 	accountRepo AccountRepository,
 	platform string,
 ) ([]groupModelCandidate, error) {
+	return collectActiveGroupAccountModelsWithOptions(ctx, group, accountRepo, platform, false)
+}
+
+func collectActiveGroupAccountConfiguredModels(
+	ctx context.Context,
+	group *Group,
+	accountRepo AccountRepository,
+	platform string,
+) ([]groupModelCandidate, error) {
+	return collectActiveGroupAccountModelsWithOptions(ctx, group, accountRepo, platform, true)
+}
+
+func collectActiveGroupAccountModelsWithOptions(
+	ctx context.Context,
+	group *Group,
+	accountRepo AccountRepository,
+	platform string,
+	preferMappingOnly bool,
+) ([]groupModelCandidate, error) {
 	platform = strings.TrimSpace(platform)
 	var groupID int64
 	if group != nil {
@@ -247,14 +266,18 @@ func collectActiveGroupAccountModelCandidates(
 				addAccountModel(model)
 			}
 		}
-		if snapshot := acc.GetUpstreamModelMetadataSnapshot(); snapshot != nil && len(snapshot.Models) > 0 {
-			metaKeys := make([]string, 0, len(snapshot.Models))
-			for model := range snapshot.Models {
-				metaKeys = append(metaKeys, model)
-			}
-			sort.Strings(metaKeys)
-			for _, model := range metaKeys {
-				addAccountModel(model)
+		// Pricing candidate mode only falls back to upstream_model_metadata when
+		// the account has no concrete model_mapping keys selected.
+		if !preferMappingOnly || len(keySet) == 0 {
+			if snapshot := acc.GetUpstreamModelMetadataSnapshot(); snapshot != nil && len(snapshot.Models) > 0 {
+				metaKeys := make([]string, 0, len(snapshot.Models))
+				for model := range snapshot.Models {
+					metaKeys = append(metaKeys, model)
+				}
+				sort.Strings(metaKeys)
+				for _, model := range metaKeys {
+					addAccountModel(model)
+				}
 			}
 		}
 
@@ -340,6 +363,32 @@ func collectGroupModelCandidates(
 		addCandidate(item.Platform, item.Model)
 	}
 	return candidates, nil
+}
+
+func (s *adminServiceImpl) GetGroupAccountModels(ctx context.Context, id int64, platform string) ([]string, error) {
+	if id <= 0 {
+		return []string{}, nil
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := collectActiveGroupAccountConfiguredModels(ctx, group, s.accountRepo, platform)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	models := make([]string, 0, len(candidates))
+	for _, item := range candidates {
+		lower := strings.ToLower(item.Model)
+		if _, dup := seen[lower]; dup {
+			continue
+		}
+		seen[lower] = struct{}{}
+		models = append(models, item.Model)
+	}
+	sort.Strings(models)
+	return models, nil
 }
 
 func (s *adminServiceImpl) GetGroupModelsListCandidates(ctx context.Context, id int64, platform string) ([]string, error) {

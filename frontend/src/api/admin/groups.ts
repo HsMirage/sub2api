@@ -122,6 +122,26 @@ export async function getModelAllowlistCandidates(
 }
 
 /**
+ * Get concrete model IDs configured or synced on active upstream accounts bound to the group.
+ * Excludes hardcoded platform defaults and global pricing catalogs.
+ */
+export async function getAccountModelCandidates(
+  id: number,
+  platform?: GroupPlatform
+): Promise<string[]> {
+  const { data } = await apiClient.get<{ models: string[] }>(
+    `/admin/groups/${id}/model-allowlist-candidates`,
+    {
+      params: {
+        ...(platform ? { platform } : {}),
+        source: 'accounts'
+      }
+    }
+  )
+  return data.models || []
+}
+
+/**
  * Create new group
  * @param groupData - Group data
  * @returns Created group
@@ -581,6 +601,7 @@ export const groupsAPI = {
   getLiveCapability,
   getById,
   getModelAllowlistCandidates,
+  getAccountModelCandidates,
   create,
   duplicate,
   update,

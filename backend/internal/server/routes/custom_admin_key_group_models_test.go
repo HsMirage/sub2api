@@ -38,6 +38,10 @@ func (*scopedRouteGroupModels) GetGroupModelsListCandidates(context.Context, int
 	return []string{"gpt-test", "gpt-default"}, nil
 }
 
+func (*scopedRouteGroupModels) GetGroupAccountModels(context.Context, int64, string) ([]string, error) {
+	return []string{"gpt-test"}, nil
+}
+
 func (s *scopedRouteGroupModels) ScopedAdminListGroupModels(ctx context.Context, _ pagination.PaginationParams, _ bool, _, _, _ string) ([]service.Group, int64, error) {
 	g, err := s.GetGroup(ctx, 2)
 	return []service.Group{*g}, 1, err
@@ -80,6 +84,7 @@ func TestScopedAdminRegisteredGroupModelInterfaces(t *testing.T) {
 				{"GET", "/api/v1/admin/groups/all", "", "groups.models.read"},
 				{"GET", "/api/v1/admin/groups/2", "", "groups.models.read"},
 				{"GET", "/api/v1/admin/groups/2/model-allowlist-candidates", "", "groups.models.read"},
+				{"GET", "/api/v1/admin/groups/2/model-allowlist-candidates?platform=openai&source=accounts", "", "groups.models.read"},
 				{"GET", "/api/v1/admin/groups/0/model-allowlist-candidates?platform=openai", "", "models.defaults.read"},
 				{"PUT", "/api/v1/admin/groups/2", `{"model_allowlist":{"enabled":true,"models":["gpt-test"]}}`, "groups.models.write"},
 			} {
@@ -127,8 +132,10 @@ func TestScopedAdminGroupModelsRejectUnauthorizedGroupsAndMixedFields(t *testing
 		{"GET", "/api/v1/admin/groups/4", "", 404},
 		{"GET", "/api/v1/admin/groups/99", "", 404},
 		{"GET", "/api/v1/admin/groups/3/model-allowlist-candidates", "", 404},
+		{"GET", "/api/v1/admin/groups/3/model-allowlist-candidates?source=accounts", "", 404},
 		{"GET", "/api/v1/admin/groups/0/model-allowlist-candidates", "", 403},
 		{"GET", "/api/v1/admin/groups/2/model-allowlist-candidates?platform=anthropic", "", 400},
+		{"GET", "/api/v1/admin/groups/2/model-allowlist-candidates?platform=anthropic&source=accounts", "", 400},
 		{"PUT", "/api/v1/admin/groups/3", `{"model_allowlist":{"models":["x"]}}`, 404},
 		{"PUT", "/api/v1/admin/groups/4", `{"model_allowlist":{"models":["x"]}}`, 404},
 		{"PUT", "/api/v1/admin/groups/2", `{"rate_multiplier":1,"model_allowlist":{"models":["x"]}}`, 400},

@@ -317,6 +317,16 @@ func (s *stubAdminService) GetGroupModelsListCandidates(ctx context.Context, id 
 	return []string{"claude-sonnet-4-6"}, nil
 }
 
+func (s *stubAdminService) GetGroupAccountModels(ctx context.Context, id int64, platform string) ([]string, error) {
+	if id <= 0 {
+		return []string{}, nil
+	}
+	if platform == service.PlatformOpenAI {
+		return []string{"gpt-account-only"}, nil
+	}
+	return []string{"claude-account-only"}, nil
+}
+
 func (s *stubAdminService) ListCompositeRoutes(ctx context.Context, groupID int64) ([]service.CompositeModelRoute, error) {
 	s.advancedGroupOperationCalls++
 	return []service.CompositeModelRoute{

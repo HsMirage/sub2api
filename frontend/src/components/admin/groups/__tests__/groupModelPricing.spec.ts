@@ -10,25 +10,17 @@ import {
   hasConfiguredGroupEntryPrices,
   hydrateDefaultPricingForEntries,
   mergeGroupPricingModelCandidates,
-  supportsPricingCatalogSync,
 } from '../groupModelPricing'
 
 describe('groupModelPricing helpers', () => {
-  it('merges candidates in priority order while filtering wildcards and deduplicating case-insensitively', () => {
-    const merged = mergeGroupPricingModelCandidates({
-      groupCandidates: ['  gpt-5.4 ', 'gpt-5*', 'claude-sonnet-4'],
-      allowlistModels: ['GPT-5.4', 'custom-relay-model', 'gemini-*', ''],
-      catalogModels: ['claude-sonnet-4', 'gpt-4o', 'custom-relay-model'],
-    })
+  it('merges candidate lists while filtering wildcards and deduplicating case-insensitively', () => {
+    const merged = mergeGroupPricingModelCandidates([
+      ['  gpt-5.4 ', 'gpt-5*', 'claude-sonnet-4'],
+      ['GPT-5.4', 'custom-relay-model', 'gemini-*', ''],
+      ['claude-sonnet-4', 'gpt-4o', 'custom-relay-model'],
+    ])
 
     expect(merged).toEqual(['gpt-5.4', 'claude-sonnet-4', 'custom-relay-model', 'gpt-4o'])
-  })
-
-  it('identifies platforms supported by pricing catalog sync', () => {
-    expect(supportsPricingCatalogSync('openai')).toBe(true)
-    expect(supportsPricingCatalogSync('deepseek')).toBe(true)
-    expect(supportsPricingCatalogSync('composite')).toBe(false)
-    expect(supportsPricingCatalogSync('cline')).toBe(false)
   })
 
   it('collects configured pricing models case-insensitively', () => {
@@ -79,61 +71,59 @@ describe('groupModelPricing helpers', () => {
     expect(hasConfiguredGroupEntryPrices({ ...empty, per_request_price: 0.05 })).toBe(true)
   })
 
-  it('merges group candidates and catalog models and tolerates partial source failure', async () => {
-    const fetchGroupCandidates = vi.fn().mockRejectedValue(new Error('allowlist unavailable'))
-    const fetchCatalogModels = vi.fn().mockResolvedValue({ models: ['deepseek-chat', 'deepseek-reasoner'] })
+  it('fetches models only from specified groupIds and tolerates partial multi-group failure', async () => {
+    const fetchGroupAccountModels = vi.fn().mockImplementation(async (id: number) => {
+      if (id === 10) {
+        throw new Error('group 10 failed')
+      }
+      return ['deepseek-custom', 'deepseek-chat', 'deepseek-*', 'DEEPSEEK-CHAT']
+    })
 
     const models = await fetchGroupPricingModelCandidates({
-      groupId: 9,
+      groupIds: [10, 12, 12, 0, -1],
       platform: 'deepseek',
       isSimpleMode: false,
-      allowlistModels: ['deepseek-custom'],
-      fetchGroupCandidates,
-      fetchCatalogModels,
+      fetchGroupAccountModels,
     })
 
-    expect(fetchGroupCandidates).toHaveBeenCalledWith(9, 'deepseek')
-    expect(fetchCatalogModels).toHaveBeenCalledWith('deepseek')
-    expect(models).toEqual(['deepseek-custom', 'deepseek-chat', 'deepseek-reasoner'])
+    expect(fetchGroupAccountModels).toHaveBeenCalledTimes(2)
+    expect(fetchGroupAccountModels).toHaveBeenCalledWith(10, 'deepseek')
+    expect(fetchGroupAccountModels).toHaveBeenCalledWith(12, 'deepseek')
+    expect(models).toEqual(['deepseek-custom', 'deepseek-chat'])
   })
 
-  it('skips catalog sync for composite groups and skips group candidates in simple mode', async () => {
-    const fetchGroupCandidates = vi.fn().mockResolvedValue(['gpt-5.4', 'claude-opus-4'])
-    const fetchCatalogModels = vi.fn().mockResolvedValue({ models: ['should-not-run'] })
+  it('returns empty list without calling fetcher when groupIds is empty or in simple mode', async () => {
+    const fetchGroupAccountModels = vi.fn().mockResolvedValue(['gpt-5.4'])
 
-    const compositeModels = await fetchGroupPricingModelCandidates({
-      groupId: 3,
-      platform: 'composite',
-      isSimpleMode: false,
-      fetchGroupCandidates,
-      fetchCatalogModels,
-    })
-    expect(compositeModels).toEqual(['gpt-5.4', 'claude-opus-4'])
-    expect(fetchCatalogModels).not.toHaveBeenCalled()
+    await expect(
+      fetchGroupPricingModelCandidates({
+        groupIds: [],
+        platform: 'openai',
+        isSimpleMode: false,
+        fetchGroupAccountModels,
+      }),
+    ).resolves.toEqual([])
 
-    fetchGroupCandidates.mockClear()
-    fetchCatalogModels.mockResolvedValue({ models: ['gpt-5.4'] })
-    const simpleModels = await fetchGroupPricingModelCandidates({
-      groupId: 3,
-      platform: 'openai',
-      isSimpleMode: true,
-      fetchGroupCandidates,
-      fetchCatalogModels,
-    })
-    expect(simpleModels).toEqual(['gpt-5.4'])
-    expect(fetchGroupCandidates).not.toHaveBeenCalled()
+    await expect(
+      fetchGroupPricingModelCandidates({
+        groupIds: [3],
+        platform: 'openai',
+        isSimpleMode: true,
+        fetchGroupAccountModels,
+      }),
+    ).resolves.toEqual([])
+
+    expect(fetchGroupAccountModels).not.toHaveBeenCalled()
   })
 
-  it('throws when all remote sources fail and no local allowlist models exist', async () => {
+  it('throws when all group account model fetches fail', async () => {
     const err = new Error('network down')
     await expect(
       fetchGroupPricingModelCandidates({
-        groupId: 1,
+        groupIds: [1, 2],
         platform: 'openai',
         isSimpleMode: false,
-        allowlistModels: [],
-        fetchGroupCandidates: vi.fn().mockRejectedValue(err),
-        fetchCatalogModels: vi.fn().mockRejectedValue(new Error('catalog down')),
+        fetchGroupAccountModels: vi.fn().mockRejectedValue(err),
       }),
     ).rejects.toThrow('network down')
   })

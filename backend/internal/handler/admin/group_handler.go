@@ -692,13 +692,30 @@ func (h *GroupHandler) GetGroupModelAllowlistCandidates(c *gin.Context) {
 		return
 	}
 
-	models, err := h.adminService.GetGroupModelsListCandidates(
-		c.Request.Context(),
-		groupID,
-		c.Query("platform"),
+	source := strings.ToLower(strings.TrimSpace(c.Query("source")))
+	var (
+		models []string
+		svcErr error
 	)
-	if err != nil {
-		response.ErrorFrom(c, err)
+	switch source {
+	case "", "all":
+		models, svcErr = h.adminService.GetGroupModelsListCandidates(
+			c.Request.Context(),
+			groupID,
+			c.Query("platform"),
+		)
+	case "accounts":
+		models, svcErr = h.adminService.GetGroupAccountModels(
+			c.Request.Context(),
+			groupID,
+			c.Query("platform"),
+		)
+	default:
+		response.BadRequest(c, "Invalid source parameter")
+		return
+	}
+	if svcErr != nil {
+		response.ErrorFrom(c, svcErr)
 		return
 	}
 

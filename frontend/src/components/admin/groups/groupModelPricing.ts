@@ -15,19 +15,6 @@ import {
 } from '@/components/admin/channel/types'
 import type { GroupPlatform } from '@/types'
 
-const PRICING_CATALOG_PLATFORMS = new Set<string>([
-  'anthropic',
-  'openai',
-  'gemini',
-  'antigravity',
-  'grok',
-  'kimi',
-  'zhipu',
-  'deepseek',
-  'minimax',
-  'typesafe',
-])
-
 let groupPricingUidSeq = 0
 
 export function nextGroupPricingUid(): string {
@@ -57,24 +44,11 @@ export function createGroupPricingEntry(models: string[] = []): PricingFormEntry
   }
 }
 
-export function supportsPricingCatalogSync(platform: string): boolean {
-  return PRICING_CATALOG_PLATFORMS.has(platform.trim().toLowerCase())
-}
-
-export function mergeGroupPricingModelCandidates(sources: {
-  groupCandidates?: string[]
-  allowlistModels?: string[]
-  catalogModels?: string[]
-}): string[] {
+export function mergeGroupPricingModelCandidates(lists: string[][]): string[] {
   const seen = new Set<string>()
   const merged: string[] = []
-  const orderedLists = [
-    sources.groupCandidates ?? [],
-    sources.allowlistModels ?? [],
-    sources.catalogModels ?? [],
-  ]
 
-  for (const list of orderedLists) {
+  for (const list of lists) {
     for (const raw of list) {
       const model = raw.trim()
       if (!model || model.includes('*')) continue
@@ -200,72 +174,47 @@ export function applyModelDefaultPricingToEntry(
 }
 
 export interface FetchGroupPricingModelCandidatesParams {
-  groupId: number
+  groupIds: number[]
   platform: GroupPlatform
   isSimpleMode: boolean
-  allowlistModels?: string[]
-  fetchGroupCandidates?: (id: number, platform: GroupPlatform) => Promise<string[]>
-  fetchCatalogModels?: (platform: string) => Promise<{ models: string[] }>
+  fetchGroupAccountModels?: (id: number, platform: GroupPlatform) => Promise<string[]>
 }
 
 export async function fetchGroupPricingModelCandidates(
   params: FetchGroupPricingModelCandidatesParams,
 ): Promise<string[]> {
-  const fetchGroupCandidates =
-    params.fetchGroupCandidates ?? adminAPI.groups.getModelAllowlistCandidates
-  const fetchCatalogModels =
-    params.fetchCatalogModels ??
-    adminAPI.channels?.syncPricingModels ??
-    channelsAPI.syncPricingModels
-
-  type RemoteSource = 'group' | 'catalog'
-  const tasks: Array<{ source: RemoteSource; promise: Promise<string[]> }> = []
-
-  if (!params.isSimpleMode && typeof fetchGroupCandidates === 'function') {
-    tasks.push({
-      source: 'group',
-      promise: fetchGroupCandidates(params.groupId, params.platform),
-    })
-  }
-  if (supportsPricingCatalogSync(params.platform) && typeof fetchCatalogModels === 'function') {
-    tasks.push({
-      source: 'catalog',
-      promise: fetchCatalogModels(params.platform).then((res) => res?.models ?? []),
-    })
+  const validGroupIds = Array.from(
+    new Set(params.groupIds.filter((id) => Number.isInteger(id) && id > 0)),
+  )
+  if (params.isSimpleMode || validGroupIds.length === 0) {
+    return []
   }
 
-  const settled = await Promise.allSettled(tasks.map((task) => task.promise))
+  const fetchGroupAccountModels =
+    params.fetchGroupAccountModels ?? adminAPI.groups.getAccountModelCandidates
 
-  let groupCandidates: string[] = []
-  let catalogModels: string[] = []
+  const settled = await Promise.allSettled(
+    validGroupIds.map((id) => fetchGroupAccountModels(id, params.platform)),
+  )
+
+  const lists: string[][] = []
   let succeededCount = 0
   let firstError: unknown = null
 
-  settled.forEach((outcome, index) => {
-    const source = tasks[index].source
+  for (const outcome of settled) {
     if (outcome.status === 'fulfilled') {
       succeededCount += 1
-      if (source === 'group') {
-        groupCandidates = outcome.value ?? []
-      } else {
-        catalogModels = outcome.value ?? []
-      }
+      lists.push(outcome.value ?? [])
     } else if (firstError === null) {
       firstError = outcome.reason
     }
-  })
+  }
 
-  const merged = mergeGroupPricingModelCandidates({
-    groupCandidates,
-    allowlistModels: params.allowlistModels,
-    catalogModels,
-  })
-
-  if (tasks.length > 0 && succeededCount === 0 && merged.length === 0) {
+  if (succeededCount === 0) {
     throw firstError
   }
 
-  return merged
+  return mergeGroupPricingModelCandidates(lists)
 }
 
 export interface HydrateDefaultPricingOptions {
