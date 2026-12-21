@@ -528,6 +528,7 @@
                   class="min-w-[12rem] flex-1"
                   data-testid="group-pricing-model-search"
                   :placeholder="t('admin.groups.modelPricing.searchPlaceholder')"
+                  @keydown.enter.prevent
                 />
                 <div class="flex items-center gap-1">
                   <UButton

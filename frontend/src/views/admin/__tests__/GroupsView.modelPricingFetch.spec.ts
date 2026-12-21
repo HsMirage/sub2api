@@ -264,8 +264,12 @@ describe('GroupsView per-model pricing model fetching', () => {
     const configuredCheckbox = wrapper.get('[data-pricing-model="gpt-5.4"] [role="checkbox"]')
     expect(configuredCheckbox.attributes('disabled')).toBeDefined()
 
-    // Filter to gpt-4 models and select all visible unconfigured (gpt-4o, gpt-4.1-mini).
-    await wrapper.get('input[data-testid="group-pricing-model-search"]').setValue('gpt-4')
+    // Filter to gpt-4 models; pressing Enter in the search input must not submit the group form.
+    const searchInput = wrapper.get('input[data-testid="group-pricing-model-search"]')
+    await searchInput.setValue('gpt-4')
+    await searchInput.trigger('keydown', { key: 'Enter' })
+    await flushPromises()
+    expect(mocks.update).not.toHaveBeenCalled()
     await wrapper.get('[data-testid="group-pricing-select-all-btn"]').trigger('click')
     await flushPromises()
 
