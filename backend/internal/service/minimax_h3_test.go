@@ -452,4 +452,32 @@ func TestMiniMaxH3MultipartMediaFieldValidationAndParsing(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, VideoModeTextToVideo, info.VideoMode)
 	})
+
+	t.Run("allows multibyte utf8 whitespace crossing probe boundary", func(t *testing.T) {
+		// 342 * U+3000 = 1026 bytes, splitting a 3-byte UTF-8 whitespace rune across the 1024-byte buffer boundary.
+		wideSpaces := strings.Repeat("\u3000", 342)
+		for _, field := range []string{"image_url", "content", "inputs"} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {field, wideSpaces}}, nil)
+			info, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.NoError(t, err, field)
+			require.Equal(t, VideoModeTextToVideo, info.VideoMode, field)
+		}
+	})
+
+	t.Run("rejects non-whitespace after multibyte utf8 whitespace crossing probe boundary", func(t *testing.T) {
+		wideSpacesThenText := strings.Repeat("\u3000", 342) + "x"
+		for _, tc := range []struct {
+			field      string
+			wantSubstr string
+		}{
+			{"image_url", `unsupported field "image_url"`},
+			{"content", `top-level "content"`},
+			{"inputs", `top-level "inputs"`},
+		} {
+			ct, body := buildMP([][2]string{{"model", "video"}, {"prompt", "x"}, {"seconds", "5"}, {tc.field, wideSpacesThenText}}, nil)
+			_, err := ParseMiniMaxH3RequestWithOptions(ct, body, 60, 50000, true)
+			require.Error(t, err, tc.field)
+			require.Contains(t, err.Error(), tc.wantSubstr, tc.field)
+		}
+	})
 }

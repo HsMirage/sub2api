@@ -2,6 +2,7 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
@@ -115,11 +117,11 @@ func validateMiniMaxH3JSONMediaFields(body []byte) error {
 }
 
 func multipartPartHasNonWhitespace(part *multipart.Part) (bool, error) {
-	var buf [miniMaxH3MultipartProbeBytes]byte
+	reader := bufio.NewReaderSize(part, miniMaxH3MultipartProbeBytes)
 	for {
-		n, err := part.Read(buf[:])
-		if n > 0 && len(bytes.TrimSpace(buf[:n])) > 0 {
-			_, _ = io.Copy(io.Discard, part)
+		r, size, err := reader.ReadRune()
+		if size > 0 && !unicode.IsSpace(r) {
+			_, _ = io.Copy(io.Discard, reader)
 			return true, nil
 		}
 		if err == io.EOF {
