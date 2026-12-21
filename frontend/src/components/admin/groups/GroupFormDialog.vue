@@ -1870,11 +1870,13 @@ import PricingEntryCard from "@/components/admin/channel/PricingEntryCard.vue";
 import type { PricingFormEntry } from "@/components/admin/channel/types";
 import {
   applyModelDefaultPricingToEntry,
+  canHydrateGroupPricingEntry,
   collectConfiguredPricingModelSet,
   createGroupPricingEntry,
+  createGroupPricingHydrationSnapshot,
   fetchGroupPricingModelCandidates,
-  hasConfiguredGroupEntryPrices,
   hydrateDefaultPricingForEntries,
+  type GroupPricingHydrationSnapshot,
 } from "./groupModelPricing";
 import type { AdminGroup, CodexModelsManifestConfig } from "@/types";
 import {
@@ -2192,13 +2194,21 @@ const importSelectedPricingModels = (mode: "separate" | "merged") => {
   appStore.showSuccess(t("admin.groups.modelPricing.importSuccess", { count: chosen.length }));
 
   const hydrationSession = pricingDialogSessionId;
+  const snapshots = new Map<string, GroupPricingHydrationSnapshot>();
+  for (const entry of newEntries) {
+    if (entry._uid) {
+      snapshots.set(entry._uid, createGroupPricingHydrationSnapshot(entry));
+    }
+  }
   void hydrateDefaultPricingForEntries(newEntries, {
     isCancelled: () => hydrationSession !== pricingDialogSessionId || !props.show,
     onEntryHydrated: (uid, result) => {
+      const snapshot = snapshots.get(uid);
+      if (!snapshot) return;
       const idx = formState.value.model_pricing.findIndex((item) => item._uid === uid);
       if (idx === -1) return;
       const current = formState.value.model_pricing[idx];
-      if (hasConfiguredGroupEntryPrices(current)) return;
+      if (!canHydrateGroupPricingEntry(current, snapshot)) return;
       formState.value.model_pricing[idx] = applyModelDefaultPricingToEntry(current, result);
     },
   });

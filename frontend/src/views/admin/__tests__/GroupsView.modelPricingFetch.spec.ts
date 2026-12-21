@@ -175,6 +175,8 @@ const PricingEntryCardStub = defineComponent({
       h('div', {
         'data-testid': 'pricing-entry-card-stub',
         'data-models': (props.entry.models || []).join(','),
+        'data-billing-mode': String(props.entry.billing_mode ?? ''),
+        'data-currency': String(props.entry.pricing_currency ?? ''),
         'data-input-price': String(props.entry.input_price ?? ''),
         'data-output-price': String(props.entry.output_price ?? ''),
       })
@@ -314,6 +316,49 @@ describe('GroupsView per-model pricing model fetching', () => {
     const cards = wrapper.findAll('[data-testid="pricing-entry-card-stub"]')
     expect(cards).toHaveLength(1)
     expect(cards[0].attributes('data-models')).toBe('gpt-5.4,gpt-4o,o3-mini,gpt-4.1-mini')
+  })
+
+  it('discards stale default pricing responses when user edits model, currency, or billing mode mid-flight', async () => {
+    let resolvePricing!: (value: { found: boolean; input_price?: number; output_price?: number }) => void
+    mocks.getModelDefaultPricing.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePricing = resolve
+        }),
+    )
+    mocks.candidates.mockResolvedValue(['gpt-4o'])
+    mocks.syncPricingModels.mockResolvedValue({ models: [] })
+
+    const wrapper = await renderView()
+    await wrapper.get('[data-tour="groups-create-btn"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="group-pricing-fetch-models-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="group-pricing-select-all-btn"]').trigger('click')
+    await wrapper.get('[data-testid="group-pricing-import-separate-btn"]').trigger('click')
+    await flushPromises()
+
+    const card = wrapper.findComponent(PricingEntryCardStub)
+    expect(card.exists()).toBe(true)
+    // Simulate user editing the imported card's model and currency while default pricing is still pending.
+    card.vm.$emit('update', {
+      ...card.props('entry'),
+      models: ['gpt-4.1-mini'],
+      pricing_currency: 'CNY',
+      billing_mode: 'per_request',
+    })
+    await flushPromises()
+
+    resolvePricing({ found: true, input_price: 2.5e-6, output_price: 10e-6 })
+    await flushPromises()
+
+    const updatedCard = wrapper.get('[data-testid="pricing-entry-card-stub"]')
+    expect(updatedCard.attributes('data-models')).toBe('gpt-4.1-mini')
+    expect(updatedCard.attributes('data-currency')).toBe('CNY')
+    expect(updatedCard.attributes('data-billing-mode')).toBe('per_request')
+    expect(updatedCard.attributes('data-input-price')).toBe('')
+    expect(updatedCard.attributes('data-output-price')).toBe('')
   })
 
   it('shows inline error when all fetch sources fail and resets picker on platform change', async () => {

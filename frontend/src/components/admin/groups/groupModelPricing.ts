@@ -1,5 +1,9 @@
 import { adminAPI } from '@/api/admin'
-import channelsAPI, { type ModelDefaultPricing } from '@/api/admin/channels'
+import channelsAPI, {
+  type BillingMode,
+  type ModelDefaultPricing,
+  type PricingCurrency,
+} from '@/api/admin/channels'
 import {
   apiIntervalsToForm,
   apiVideoPricingToForm,
@@ -115,6 +119,34 @@ export function hasConfiguredGroupEntryPrices(entry: PricingFormEntry): boolean 
     (entry.intervals?.length ?? 0) > 0 ||
     formVideoPricingToAPI(entry.billing_mode, entry.video_pricing) !== null
   )
+}
+
+export interface GroupPricingHydrationSnapshot {
+  models: string[]
+  billing_mode: BillingMode
+  pricing_currency: PricingCurrency
+}
+
+export function createGroupPricingHydrationSnapshot(
+  entry: PricingFormEntry,
+): GroupPricingHydrationSnapshot {
+  return {
+    models: [...entry.models],
+    billing_mode: entry.billing_mode,
+    pricing_currency: entry.pricing_currency === 'CNY' ? 'CNY' : 'USD',
+  }
+}
+
+export function canHydrateGroupPricingEntry(
+  current: PricingFormEntry,
+  snapshot: GroupPricingHydrationSnapshot,
+): boolean {
+  if (hasConfiguredGroupEntryPrices(current)) return false
+  if (current.billing_mode !== snapshot.billing_mode) return false
+  const currentCurrency: PricingCurrency = current.pricing_currency === 'CNY' ? 'CNY' : 'USD'
+  if (currentCurrency !== snapshot.pricing_currency) return false
+  if (current.models.length !== snapshot.models.length) return false
+  return current.models.every((model, index) => model === snapshot.models[index])
 }
 
 export function applyModelDefaultPricingToEntry(

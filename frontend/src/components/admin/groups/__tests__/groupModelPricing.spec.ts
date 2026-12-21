@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ModelDefaultPricing } from '@/api/admin/channels'
 import {
   applyModelDefaultPricingToEntry,
+  canHydrateGroupPricingEntry,
   collectConfiguredPricingModelSet,
   createGroupPricingEntry,
+  createGroupPricingHydrationSnapshot,
   fetchGroupPricingModelCandidates,
   hasConfiguredGroupEntryPrices,
   hydrateDefaultPricingForEntries,
@@ -134,6 +136,17 @@ describe('groupModelPricing helpers', () => {
         fetchCatalogModels: vi.fn().mockRejectedValue(new Error('catalog down')),
       }),
     ).rejects.toThrow('network down')
+  })
+
+  it('rejects stale hydration when models, billing_mode, pricing_currency, or prices changed', () => {
+    const entry = createGroupPricingEntry(['gpt-4o'])
+    const snapshot = createGroupPricingHydrationSnapshot(entry)
+
+    expect(canHydrateGroupPricingEntry(entry, snapshot)).toBe(true)
+    expect(canHydrateGroupPricingEntry({ ...entry, models: ['gpt-4.1-mini'] }, snapshot)).toBe(false)
+    expect(canHydrateGroupPricingEntry({ ...entry, billing_mode: 'per_request' }, snapshot)).toBe(false)
+    expect(canHydrateGroupPricingEntry({ ...entry, pricing_currency: 'CNY' }, snapshot)).toBe(false)
+    expect(canHydrateGroupPricingEntry({ ...entry, input_price: 1 }, snapshot)).toBe(false)
   })
 
   it('hydrates default pricing with cancellation guard', async () => {
