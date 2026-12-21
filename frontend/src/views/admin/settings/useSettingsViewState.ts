@@ -983,6 +983,9 @@ export function useSettingsViewState() {
     registration_email_suffix_whitelist: [],
     registration_email_domain_quota_enabled: false,
     registration_email_alias_block_enabled: false,
+    registration_ip_limit_enabled: false,
+    registration_ip_limit_count: 3,
+    registration_ip_limit_window_hours: 24,
     promo_code_enabled: true,
     invitation_code_enabled: false,
     password_reset_enabled: false,
@@ -1007,11 +1010,15 @@ export function useSettingsViewState() {
     affiliate_rebate_freeze_hours: 0,
     affiliate_rebate_duration_days: 0,
     affiliate_rebate_per_invitee_cap: 0,
-    affiliate_admin_recharge_enabled: false,
+    affiliate_admin_recharge_enabled: true,
+    affiliate_withdrawal_enabled: false,
+    affiliate_min_withdrawal_amount: 10,
     default_concurrency: 1,
     default_subscriptions: [],
     force_email_on_third_party_signup: false,
     default_user_rpm_limit: 0,
+    ticket_min_balance: 20,
+    ticket_daily_limit: 1,
     site_name: "Sub2API",
     site_logo: "",
     site_subtitle: "Subscription to API Conversion Platform",
@@ -1049,6 +1056,8 @@ export function useSettingsViewState() {
     payment_cancel_rate_limit_window_mode: "rolling",
     payment_alipay_force_qrcode: false,
     payment_alipay_mobile_precreate_deep_link: false,
+    payment_auto_refund_enabled: false,
+    payment_auto_refund_max_amount: 0,
     invoice_enabled: false,
     invoice_api_base_url: "",
     invoice_api_key: "",
@@ -1283,6 +1292,9 @@ export function useSettingsViewState() {
     balance_low_notify_enabled: false,
     balance_low_notify_threshold: 0,
     balance_low_notify_recharge_url: "",
+    balance_low_notify_cooldown_minutes: 30,
+    balance_low_notify_runway_enabled: true,
+    balance_low_notify_runway_tiers: "60,30,20,10,5",
     subscription_expiry_notify_enabled: true,
     account_quota_notify_enabled: false,
     account_quota_notify_emails: [] as NotifyEmailEntry[],
@@ -1794,14 +1806,47 @@ export function useSettingsViewState() {
     ];
   }
 
-  function commitRegistrationEmailSuffixWhitelistDraft() {
-    if (!registrationEmailSuffixWhitelistDraft.value) {
-      return;
+  function getEffectiveRegistrationEmailSuffixWhitelistTags(): string[] {
+    const merged = [...registrationEmailSuffixWhitelistTags.value];
+    const draft = registrationEmailSuffixWhitelistDraft.value;
+    if (!draft) {
+      return merged;
     }
-    addRegistrationEmailSuffixWhitelistTag(
-      registrationEmailSuffixWhitelistDraft.value,
-    );
+    const tokens = parseRegistrationEmailSuffixWhitelistInput(draft);
+    const candidates =
+      tokens.length > 0
+        ? tokens
+        : [normalizeRegistrationEmailSuffixDomain(draft)];
+    for (const suffix of candidates) {
+      if (isRegistrationEmailSuffixDomainValid(suffix) && !merged.includes(suffix)) {
+        merged.push(suffix);
+      }
+    }
+    return merged;
+  }
+
+  function commitRegistrationEmailSuffixWhitelistDraft(): boolean {
+    const rawDraft = registrationEmailSuffixWhitelistDraft.value.trim();
+    if (!rawDraft) {
+      registrationEmailSuffixWhitelistDraft.value = "";
+      return true;
+    }
+    const parts = rawDraft.split(/[\s,，]+/).filter(Boolean);
+    const invalidTokens: string[] = [];
+    for (const part of parts) {
+      const parsed = parseRegistrationEmailSuffixWhitelistInput(part);
+      if (parsed.length === 1) {
+        addRegistrationEmailSuffixWhitelistTag(parsed[0]);
+      } else {
+        invalidTokens.push(part);
+      }
+    }
+    if (invalidTokens.length > 0) {
+      registrationEmailSuffixWhitelistDraft.value = invalidTokens.join(", ");
+      return false;
+    }
     registrationEmailSuffixWhitelistDraft.value = "";
+    return true;
   }
 
   function handleRegistrationEmailSuffixWhitelistDraftInput() {
@@ -2431,6 +2476,14 @@ export function useSettingsViewState() {
       settings.account_scheduling_thresholds,
     );
     form.backend_mode_enabled = settings.backend_mode_enabled;
+    form.payment_auto_refund_enabled =
+      settings.payment_auto_refund_enabled === true;
+    form.payment_auto_refund_max_amount =
+      typeof settings.payment_auto_refund_max_amount === "number" &&
+      Number.isFinite(settings.payment_auto_refund_max_amount) &&
+      settings.payment_auto_refund_max_amount >= 0
+        ? settings.payment_auto_refund_max_amount
+        : 0;
     form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy(
       settings.zero_output_client_cancel_default_policy,
       "bill_after_accepted",
@@ -2450,6 +2503,13 @@ export function useSettingsViewState() {
         : 0.6;
     form.max_output_tokens_cap_enabled =
       settings.max_output_tokens_cap_enabled !== false;
+    form.affiliate_withdrawal_enabled = Boolean(settings.affiliate_withdrawal_enabled);
+    form.affiliate_min_withdrawal_amount =
+      typeof settings.affiliate_min_withdrawal_amount === "number" &&
+      Number.isFinite(settings.affiliate_min_withdrawal_amount) &&
+      settings.affiliate_min_withdrawal_amount >= 1
+        ? Math.min(100000, settings.affiliate_min_withdrawal_amount)
+        : 10;
     const rawPricingGuard = settings.billing_pricing_guard_settings;
     form.billing_pricing_guard_settings = {
       mode:
@@ -2481,6 +2541,20 @@ export function useSettingsViewState() {
       normalizeRegistrationEmailSuffixDomains(
         settings.registration_email_suffix_whitelist,
       );
+    form.registration_ip_limit_enabled =
+      settings.registration_ip_limit_enabled === true;
+    form.registration_ip_limit_count =
+      typeof settings.registration_ip_limit_count === "number" &&
+      Number.isFinite(settings.registration_ip_limit_count) &&
+      settings.registration_ip_limit_count >= 1
+        ? Math.min(1000, Math.trunc(settings.registration_ip_limit_count))
+        : 3;
+    form.registration_ip_limit_window_hours =
+      typeof settings.registration_ip_limit_window_hours === "number" &&
+      Number.isFinite(settings.registration_ip_limit_window_hours) &&
+      settings.registration_ip_limit_window_hours >= 0
+        ? Math.min(8760, Math.trunc(settings.registration_ip_limit_window_hours))
+        : 24;
     form.forwarded_client_ip_headers = normalizeForwardedClientIpHeaders(
       settings.forwarded_client_ip_headers,
     );
@@ -2598,6 +2672,9 @@ export function useSettingsViewState() {
 
   function hasUnsavedSettingsEdits(): boolean {
     if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
+      return true;
+    }
+    if (registrationEmailSuffixWhitelistDraft.value.trim() !== "") {
       return true;
     }
     const currentPayload = buildSettingsPayload();
@@ -2728,12 +2805,23 @@ export function useSettingsViewState() {
         registration_enabled: form.registration_enabled,
         email_verify_enabled: form.email_verify_enabled,
         registration_email_suffix_whitelist:
-          registrationEmailSuffixWhitelistTags.value.map((suffix) =>
+          getEffectiveRegistrationEmailSuffixWhitelistTags().map((suffix) =>
             suffix.startsWith("*.") ? suffix : `@${suffix}`,
           ),
         registration_email_domain_quota_enabled:
           form.registration_email_domain_quota_enabled,
         registration_email_alias_block_enabled: form.registration_email_alias_block_enabled,
+        registration_ip_limit_enabled: form.registration_ip_limit_enabled,
+        registration_ip_limit_count:
+          typeof form.registration_ip_limit_count === "number" &&
+          Number.isFinite(form.registration_ip_limit_count)
+            ? Math.min(1000, Math.max(1, Math.trunc(form.registration_ip_limit_count)))
+            : 3,
+        registration_ip_limit_window_hours:
+          typeof form.registration_ip_limit_window_hours === "number" &&
+          Number.isFinite(form.registration_ip_limit_window_hours)
+            ? Math.min(8760, Math.max(0, Math.trunc(form.registration_ip_limit_window_hours)))
+            : 24,
         promo_code_enabled: form.promo_code_enabled,
         invitation_code_enabled: form.invitation_code_enabled,
         password_reset_enabled: form.password_reset_enabled,
@@ -2760,10 +2848,25 @@ export function useSettingsViewState() {
         affiliate_rebate_duration_days: Math.max(0, Math.min(3650, Math.floor(Number(form.affiliate_rebate_duration_days) || 0))),
         affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
         affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
+        affiliate_withdrawal_enabled: Boolean(form.affiliate_withdrawal_enabled),
+        affiliate_min_withdrawal_amount: Math.min(
+          100000,
+          Math.max(1, Number(form.affiliate_min_withdrawal_amount) || 10),
+        ),
         default_concurrency: form.default_concurrency,
         default_subscriptions: normalizedDefaultSubscriptions,
         force_email_on_third_party_signup: form.force_email_on_third_party_signup,
         default_user_rpm_limit: form.default_user_rpm_limit,
+        ticket_min_balance:
+          typeof form.ticket_min_balance === "number" &&
+          Number.isFinite(form.ticket_min_balance)
+            ? Math.min(100000, Math.max(0, form.ticket_min_balance))
+            : 20,
+        ticket_daily_limit:
+          typeof form.ticket_daily_limit === "number" &&
+          Number.isFinite(form.ticket_daily_limit)
+            ? Math.min(100, Math.max(0, Math.trunc(form.ticket_daily_limit)))
+            : 1,
         site_name: form.site_name,
         site_logo: form.site_logo,
         site_subtitle: form.site_subtitle,
@@ -3034,6 +3137,12 @@ export function useSettingsViewState() {
         payment_alipay_force_qrcode: form.payment_alipay_force_qrcode,
         payment_alipay_mobile_precreate_deep_link:
           form.payment_alipay_mobile_precreate_deep_link,
+        payment_auto_refund_enabled: Boolean(form.payment_auto_refund_enabled),
+        payment_auto_refund_max_amount:
+          Number.isFinite(Number(form.payment_auto_refund_max_amount)) &&
+          Number(form.payment_auto_refund_max_amount) >= 0
+            ? Number(form.payment_auto_refund_max_amount)
+            : 0,
         // Invoice integration configuration
         invoice_enabled: form.invoice_enabled,
         invoice_api_base_url: form.invoice_api_base_url.trim(),
@@ -3091,10 +3200,16 @@ export function useSettingsViewState() {
           form.openai_advanced_scheduler_weight_session_sticky.trim(),
         // 余额、订阅到期与账号限额通知
         balance_low_notify_enabled: form.balance_low_notify_enabled,
-        balance_low_notify_threshold:
-          Number(form.balance_low_notify_threshold) || 0,
-        balance_low_notify_recharge_url: (form.balance_low_notify_recharge_url =
-          form.balance_low_notify_recharge_url || currentOrigin),
+        balance_low_notify_threshold: Math.max(0, Number(form.balance_low_notify_threshold) || 0),
+        balance_low_notify_recharge_url:
+          (form.balance_low_notify_recharge_url || "").trim() || currentOrigin,
+        balance_low_notify_cooldown_minutes: Math.min(
+          1440,
+          Math.max(30, Math.round(Number(form.balance_low_notify_cooldown_minutes) || 30)),
+        ),
+        balance_low_notify_runway_enabled: form.balance_low_notify_runway_enabled !== false,
+        balance_low_notify_runway_tiers:
+          (form.balance_low_notify_runway_tiers || "").trim() || "60,30,20,10,5",
         subscription_expiry_notify_enabled:
           form.subscription_expiry_notify_enabled,
         account_quota_notify_enabled: form.account_quota_notify_enabled,
@@ -3304,6 +3419,54 @@ export function useSettingsViewState() {
       form.claude_oauth_system_prompt_blocks =
         claudeOAuthSystemPromptBlocksJSON;
 
+      if (form.registration_ip_limit_enabled) {
+        const countVal: unknown = form.registration_ip_limit_count;
+        const countEmpty =
+          countVal === null ||
+          countVal === undefined ||
+          (typeof countVal === "string" && countVal.trim() === "");
+        const rawCount = countEmpty ? Number.NaN : Number(countVal);
+        if (!Number.isFinite(rawCount) || !Number.isInteger(rawCount) || rawCount < 1 || rawCount > 1000) {
+          appStore.showError(t("admin.settings.registration.ipLimitCountRangeError"));
+          return;
+        }
+        form.registration_ip_limit_count = rawCount;
+
+        const windowVal: unknown = form.registration_ip_limit_window_hours;
+        const windowEmpty =
+          windowVal === null ||
+          windowVal === undefined ||
+          (typeof windowVal === "string" && windowVal.trim() === "");
+        const rawWindowHours = windowEmpty ? Number.NaN : Number(windowVal);
+        if (!Number.isFinite(rawWindowHours) || !Number.isInteger(rawWindowHours) || rawWindowHours < 0 || rawWindowHours > 8760) {
+          appStore.showError(t("admin.settings.registration.ipLimitWindowRangeError"));
+          return;
+        }
+        form.registration_ip_limit_window_hours = rawWindowHours;
+      }
+      // Auto-commit any uncommitted domain whitelist draft after IP-limit validation
+      // so typing a domain and immediately clicking Save never silently drops it,
+      // while invalid tokens remain in the input with an explicit validation error.
+      if (!commitRegistrationEmailSuffixWhitelistDraft()) {
+        appStore.showError(t("admin.settings.registration.emailSuffixWhitelistInvalidError"));
+        return;
+      }
+      const rawAutoRefundMaxAmount: unknown = form.payment_auto_refund_max_amount;
+      const autoRefundMaxAmountEmpty =
+        rawAutoRefundMaxAmount === null ||
+        rawAutoRefundMaxAmount === undefined ||
+        (typeof rawAutoRefundMaxAmount === "string" && rawAutoRefundMaxAmount.trim() === "");
+      const normalizedAutoRefundMaxAmount = autoRefundMaxAmountEmpty
+        ? 0
+        : Number(rawAutoRefundMaxAmount);
+      if (
+        !Number.isFinite(normalizedAutoRefundMaxAmount) ||
+        normalizedAutoRefundMaxAmount < 0
+      ) {
+        appStore.showError(t("payment.errors.INVALID_AUTO_REFUND_MAX_AMOUNT"));
+        return;
+      }
+      form.payment_auto_refund_max_amount = normalizedAutoRefundMaxAmount;
       const payload = buildSettingsPayload();
 
       const changedPayload = Object.fromEntries(
@@ -3452,6 +3615,12 @@ export function useSettingsViewState() {
         (error as { reason?: string })?.reason === "STEP_UP_ENABLE_REQUIRES_TOTP"
       ) {
         appStore.showError(t("admin.settings.security.stepUpEnableRequiresTotp"));
+        return;
+      }
+      if (
+        (error as { reason?: string })?.reason === "INVALID_AUTO_REFUND_MAX_AMOUNT"
+      ) {
+        appStore.showError(t("payment.errors.INVALID_AUTO_REFUND_MAX_AMOUNT"));
         return;
       }
       appStore.showError(

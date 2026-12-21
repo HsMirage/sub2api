@@ -86,6 +86,14 @@ func (h *AuthHandler) PersonalAPIKeyRevoker() service.PersonalAPIKeyRevoker {
 	return h.authService.PersonalAPIKeyRevoker()
 }
 
+// ActiveSessionFamilyIDs 列举目标用户全部活跃会话族 ID，供路由层同步给 TotpHandler/TotpService。
+func (h *AuthHandler) ActiveSessionFamilyIDs(ctx context.Context, userID int64) []string {
+	if h == nil || h.authService == nil {
+		return nil
+	}
+	return h.authService.ActiveSessionFamilyIDs(ctx, userID)
+}
+
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
 	Email                 string `json:"email" binding:"required,email"`
@@ -378,8 +386,9 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		return
 	}
 
+	regCtx := service.WithRegistrationClientIP(c.Request.Context(), ip.GetTrustedClientIP(c))
 	_, user, err := h.authService.RegisterWithVerification(
-		c.Request.Context(),
+		regCtx,
 		req.Email,
 		req.Password,
 		req.VerifyCode,
@@ -1315,10 +1324,14 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	reqCtx := c.Request.Context()
 	isolatedHost := isActiveSubsiteHost(reqCtx)
+	var hostSubsiteID int64
+	if tenant, hasTenant := service.SubsiteTenantFromContext(reqCtx); hasTenant && tenant != nil && tenant.IsActive() {
+		hostSubsiteID = tenant.ID
+	}
 
 	bypassCache := shouldBypassCurrentUserCache(c)
 	if !bypassCache {
-		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
+		if cached, ok := h.currentUserCache.getForHost(subject.UserID, hostSubsiteID); ok {
 			var freshBonus *float64
 			if cached.cachedSubsiteID > 0 && h.subsiteService != nil {
 				if h.subsiteService.BonusRepository() != nil {
@@ -1339,6 +1352,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 		}
 	}
 
+	cacheVer := globalAuthCurrentUserVersions.version(subject.UserID)
 	user, err := h.userService.GetByID(reqCtx, subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -1443,7 +1457,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 			payload.OwnedSubsiteID = &idCopy
 		}
 	}
-	h.currentUserCache.put(subject.UserID, payload)
+	h.currentUserCache.putForHostWithVersion(subject.UserID, hostSubsiteID, payload, cacheVer)
 	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
 }
 

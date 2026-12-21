@@ -89,6 +89,7 @@ type userSupportedModelPricing struct {
 	VideoPricing                 *service.ChannelVideoPricing `json:"video_pricing,omitempty"`
 	AudioPricing                 *service.ChannelAudioPricing `json:"audio_pricing,omitempty"`
 	BillingMode                  string                       `json:"billing_mode"`
+	PricingCurrency              string                       `json:"pricing_currency,omitempty"`
 	InputPrice                   *float64                     `json:"input_price"`
 	OutputPrice                  *float64                     `json:"output_price"`
 	CacheWritePrice              *float64                     `json:"cache_write_price"`
@@ -379,6 +380,7 @@ func toUserPricing(p *service.ChannelModelPricing) *userSupportedModelPricing {
 		VideoPricing:                 p.VideoPricing.Clone(),
 		AudioPricing:                 p.AudioPricing.Clone(),
 		BillingMode:                  billingMode,
+		PricingCurrency:              p.DisplayPricingCurrency(),
 		InputPrice:                   p.InputPrice,
 		OutputPrice:                  p.OutputPrice,
 		CacheWritePrice:              p.CacheWritePrice,

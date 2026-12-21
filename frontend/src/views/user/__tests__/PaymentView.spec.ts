@@ -969,6 +969,45 @@ describe('PaymentView subscription confirmation amounts', () => {
     expect(text).toContain(total)
     expect(wrapper.findAll('button').some(button => button.text().includes(total))).toBe(true)
   })
+
+  it('does not multiply CNY plan price on CNY gateway when subscription FX rate is enabled', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+      },
+      method: {
+        currency: 'CNY',
+      },
+      plan: {
+        price: 99,
+        currency: 'CNY',
+      },
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain(formatPaymentAmount(99, 'CNY'))
+    expect(text).not.toContain(formatPaymentAmount(707.85, 'CNY'))
+    const submitBtn = wrapper.findAll('button').find(button => button.text().includes('payment.createOrder'))
+    expect(submitBtn?.attributes('disabled')).toBeUndefined()
+  })
+
+  it('marks incompatible currency payment methods unavailable and disables submit', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: {
+        subscription_usd_to_cny_rate: 7.15,
+      },
+      method: {
+        currency: 'JPY',
+      },
+      plan: {
+        price: 29,
+        currency: 'USD',
+      },
+    })
+
+    const submitBtn = wrapper.findAll('button').find(button => button.text().includes('payment.createOrder'))
+    expect(submitBtn?.attributes('disabled')).toBeDefined()
+  })
 })
 
 describe('PaymentView payment recovery', () => {
@@ -1452,6 +1491,33 @@ describe('PaymentView key rotation gate', () => {
     expect(nav.exists()).toBe(true)
     expect(nav.attributes('active')).toBe('payment')
     expect(nav.attributes('redeemenabled')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('redirects /purchase?tab=redeem directly to /redeem without fetching checkout info', async () => {
+    vi.useRealTimers()
+    routeState.path = '/purchase'
+    routeState.query = { tab: 'redeem' }
+    getCheckoutInfo.mockReset()
+    routerReplace.mockReset()
+
+    const wrapper = shallowMount(PaymentView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          UButton: { template: '<button type="button"><slot /></button>' },
+          Button: { template: '<button type="button"><slot /></button>' },
+          BaseDialog: { props: ['show'], template: '<div v-if="show"><slot /><slot name="footer" /></div>' },
+          Teleport: true,
+          Transition: false,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(routerReplace).toHaveBeenCalledWith('/redeem')
+    expect(getCheckoutInfo).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('keeps header/method nav visible on cold load, delays skeleton 180ms, and hydrates warm revisits at 0ms', async () => {

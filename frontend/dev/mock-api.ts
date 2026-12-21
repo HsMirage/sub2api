@@ -11,6 +11,7 @@ import type {
 import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelMonitorV2'
 import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
 import { parsePositiveSearchId } from '../src/utils/searchId'
+import { isSolanaChain, isValidDepositTxHash, normalizeDepositTxHash } from '../src/utils/cryptoValidation'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
 import type { PenaltyConfig, PenaltySummary } from '../src/api/securityPenalties'
@@ -43,6 +44,147 @@ import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
 import type { OpsErrorDetail } from '../src/api/admin/ops'
 import { operationsPreviewRead } from './operations-fixtures'
+
+const DEMO_RELEASE_CHANGELOG = {
+  published_at: '2026-12-16',
+  summary_zh: '全面强化安全防护、支付计费一致性与渠道监控准确度，并支持查看完整历史更新日志。',
+  summary_en: 'Hardened gateway security, billing consistency, and channel monitoring accuracy, plus full historical release notes.',
+  items: [
+    {
+      category: 'feature',
+      title_zh: '更新日志支持历史版本时间线查看',
+      title_en: 'Historical release notes timeline',
+      detail_zh: '点击侧边栏「更新日志」或版本号即可浏览最近 20 个版本的详细更新说明。',
+      detail_en: 'Click Changelog in the sidebar or the version badge anytime to browse recent releases.',
+    },
+    {
+      category: 'security',
+      title_zh: '网关与鉴权安全防护全面加固',
+      title_en: 'Hardened gateway and authentication security',
+      detail_zh: '强化深层 JSON 防过载、内容审核校验与全路径两步验证防重放保护。',
+      detail_en: 'Strengthened deep JSON payload limits, moderation checks, and replay-resistant two-factor verification.',
+    },
+    {
+      category: 'fix',
+      title_zh: '统一分组倍率与上游倍率保护四位小数精度',
+      title_en: 'Unified 4-decimal rate multiplier precision',
+      detail_zh: '分组售价倍率与上游自定义倍率上限均支持精确输入四位小数（如 0.1875、0.168）。',
+      detail_en: 'Both group rate multipliers and upstream custom rate guard ceilings accept 4-decimal precision.',
+    },
+  ],
+  releases: [
+    {
+      version: '2.5.10',
+      published_at: '2026-12-16',
+      summary_zh: '全面强化安全防护、支付计费一致性与渠道监控准确度，并支持查看完整历史更新日志。',
+      summary_en: 'Hardened gateway security, billing consistency, and channel monitoring accuracy, plus full historical release notes.',
+      items: [
+        {
+          category: 'feature',
+          title_zh: '更新日志支持历史版本时间线查看',
+          title_en: 'Historical release notes timeline',
+          detail_zh: '点击侧边栏「更新日志」或版本号即可浏览最近 20 个版本的详细更新说明。',
+          detail_en: 'Click Changelog in the sidebar or the version badge anytime to browse recent releases.',
+        },
+        {
+          category: 'security',
+          title_zh: '网关与鉴权安全防护全面加固',
+          title_en: 'Hardened gateway and authentication security',
+          detail_zh: '强化深层 JSON 防过载、内容审核校验与全路径两步验证防重放保护。',
+          detail_en: 'Strengthened deep JSON payload limits, moderation checks, and replay-resistant two-factor verification.',
+        },
+        {
+          category: 'fix',
+          title_zh: '统一分组倍率与上游倍率保护四位小数精度',
+          title_en: 'Unified 4-decimal rate multiplier precision',
+          detail_zh: '分组售价倍率与上游自定义倍率上限均支持精确输入四位小数（如 0.1875、0.168）。',
+          detail_en: 'Both group rate multipliers and upstream custom rate guard ceilings accept 4-decimal precision.',
+        },
+      ],
+    },
+    {
+      version: '2.5.9',
+      published_at: '2026-12-16',
+      summary_zh: '新增注册安全策略开关，优化邮箱白名单配置体验。',
+      summary_en: 'Added registration safety controls and improved email whitelist behavior.',
+      items: [
+        {
+          category: 'feature',
+          title_zh: '支持同 IP 注册限制与邮箱白名单策略',
+          title_en: 'Same-IP registration guard and email whitelist controls',
+          detail_zh: '支持独立开关同 IP 注册频率限制，并在关闭邮箱验证时仍可生效邮箱后缀白名单。',
+          detail_en: 'Added a toggle for per-IP registration limits and enforced email suffix whitelists even when email verification is off.',
+        },
+      ],
+    },
+    {
+      version: '2.5.8',
+      published_at: '2026-12-15',
+      summary_zh: '优化账单与侧边栏深浅色视觉层次，完善上游状态监控与工具调用切换。',
+      summary_en: 'Refined billing and sidebar light/dark contrast, plus monitoring and tool failover polish.',
+      items: [
+        {
+          category: 'improvement',
+          title_zh: '优化账单页卡片层次与浅色侧边栏选中态',
+          title_en: 'Elevated billing cards and light-mode sidebar active contrast',
+          detail_zh: '提升充值记录、发票与流水卡片的边缘层次感，并优化浅色模式下当前导航项的可辨识度。',
+          detail_en: 'Improved visual depth on billing lists and light-mode active navigation pills.',
+        },
+        {
+          category: 'fix',
+          title_zh: '修复视频读取工具遇上游不支持时的自动切换',
+          title_en: 'Improved tool fallback when upstream lacks capability',
+          detail_zh: '遇到不支持对应工具能力的上游报错时自动切换至可用线路，降低请求中断率。',
+          detail_en: 'Automatically fails over to capable accounts when an upstream reports unsupported tool calls.',
+        },
+      ],
+    },
+    {
+      version: '2.5.7',
+      published_at: '2026-12-15',
+      summary_zh: '整合侧边栏充值入口，修复 DeepSeek 输出上限参数兼容与更新日志加载问题。',
+      summary_en: 'Unified recharge navigation, fixed DeepSeek output token limits, and stabilized changelog loading.',
+      items: [
+        {
+          category: 'improvement',
+          title_zh: '侧边栏充值入口合而为一',
+          title_en: 'Unified recharge navigation',
+          detail_zh: '侧边栏精简为单个「在线充值」入口，进入后可在页面顶部自由切换充值方式。',
+          detail_en: 'Merged recharge links into a single Online Top-up entry with instant in-page method switching.',
+        },
+        {
+          category: 'fix',
+          title_zh: '修复版本更新日志弹窗加载失败',
+          title_en: 'Fixed in-app changelog loading',
+          detail_zh: '修复打开版本更新日志时加载失败的问题，确保更新说明稳定展示。',
+          detail_en: 'Resolved an authentication and fallback issue preventing release notes from loading.',
+        },
+      ],
+    },
+    {
+      version: '2.5.6',
+      published_at: '2026-12-15',
+      summary_zh: '上线应用内更新日志与异常空响应零扣费保护。',
+      summary_en: 'Introduced in-app release notes and zero-charge protection for incomplete empty responses.',
+      items: [
+        {
+          category: 'feature',
+          title_zh: '工作台新增应用内版本更新日志',
+          title_en: 'Added in-app release changelog',
+          detail_zh: '无需跳转外部页面，即可在工作台内直接查看每次版本的功能更新与修复说明。',
+          detail_en: 'Review new features, improvements, and bug fixes directly inside the console.',
+        },
+        {
+          category: 'fix',
+          title_zh: '修复上游异常空响应误扣费问题',
+          title_en: 'Waived billing on upstream empty/unavailable stream failures',
+          detail_zh: '遇到上游伪成功空响应或任务不可用中断时自动免单并切换可用线路。',
+          detail_en: 'Zeroes out billing and rotates routing when upstream streams terminate with empty or unavailable responses.',
+        },
+      ],
+    },
+  ],
+} as const
 import { createSubsiteMock } from './subsite-mock'
 import { createTeamsMock } from './teams-mock'
 import { createFixtures, makeKey, settings } from './fixtures'
@@ -72,6 +214,10 @@ export { PreviewError } from './mock-kit'
 // address per user, exactly like production.
 const demoDepositAddress = '0x' + '12'.repeat(20)
 const demoSharedReceiveAddress = '0x' + 'ab'.repeat(20)
+// Preview-only Base58 fixtures (syntactically valid Solana Base58, never real wallets).
+const demoSolanaDepositAddress = 'So1anaDemoDepositAddr11111111111111111111111'
+const demoSolanaHotAddress = 'So1anaDemoHotWa11etAddr111111111111111111111'
+const demoSolanaSeededSig = '5xDemoSo1anaTxSigAbCdEfGhJkMnPqRsTuVwXyZ123456789aBcDeFgHjKmNpQrStUvWxYz23456789AbCdEfGh'
 
 // Minimal static preview fixture for quality artwork endpoints (replaces removed legacy animated HTML).
 const qualityDemoArtwork = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><text x="8" y="24">quality-preview</text></svg>'
@@ -115,7 +261,6 @@ const qualityDemoEvents = [
 const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/affiliates/users',
   '/api/v1/admin/affiliates/invites',
-  '/api/v1/admin/affiliates/rebates',
   '/api/v1/admin/affiliates/transfers',
   '/api/v1/admin/security-penalties/events',
   '/api/v1/admin/prompt-audit/events',
@@ -129,7 +274,6 @@ const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/upstream-monitor/alerts',
   '/api/v1/admin/ops/system-logs',
   '/api/v1/user/security/events',
-  '/api/v1/usage/errors',
 ])
 
 const EMPTY_ITEMS_ROUTES = new Set([
@@ -162,7 +306,7 @@ const EMPTY_ARRAY_ROUTES = new Set([
 export function createMockApi(now = new Date()) {
   const clock = createClock(now)
   const data = createFixtures(now)
-  const subsiteMock = createSubsiteMock(now, data.user, data.groups)
+  const subsiteMock = createSubsiteMock(now, data.user, data.groups, data.affiliateDetail)
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
@@ -257,12 +401,12 @@ export function createMockApi(now = new Date()) {
     plasma: { conf: 5, eta: 45 }, arbitrum: { conf: 5, eta: 40 }, base: { conf: 5, eta: 40 }, xlayer: { conf: 5, eta: 45 },
   }
   const demoCryptoConfig: CryptoConfig = {
-    enabled: true, chains: ['ethereum', 'bsc', 'polygon'], rpc: {}, rpc_configured: ['ethereum', 'bsc', 'polygon'],
-    sweep_global_threshold: 50, sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5 },
-    gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: '',
+    enabled: true, chains: ['ethereum', 'bsc', 'polygon', 'solana'], rpc: {}, rpc_configured: ['ethereum', 'bsc', 'polygon', 'solana'],
+    sweep_global_threshold: 50, sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5, solana: 5 },
+    gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: demoSolanaHotAddress,
     hot_index: 0, sweep_auto: false, auto_gas_on_deposit: true, sweep_concurrency: 4,
-    confirmations: { ethereum: 12, bsc: 3, polygon: 30 }, scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
-    scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
+    confirmations: { ethereum: 12, bsc: 3, polygon: 30, solana: 1 }, scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
+    scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2, solana: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
     observe_head_enabled: true, observe_head_interval_seconds: 5, recent_replay_interval_seconds: 20,
     recent_replay_window: 2000, recent_replay_batch_blocks: 500, get_logs_address_batch_size: 200,
     credited_recheck_interval_seconds: 60, provisional_recheck_interval_seconds: 10, credited_recheck_window_minutes: 60,
@@ -305,6 +449,34 @@ export function createMockApi(now = new Date()) {
     const { user_email: _e, manual_confirm_note: _n, ...rest } = copy(order)
     return { ...rest, server_time: new Date().toISOString() }
   }
+  interface DemoDepositHistoryRecord {
+    chain: string
+    tx_hash: string
+    token: string
+    amount: string
+    status: string
+    credited: number
+    credited_known: boolean
+    provisional?: boolean
+    confirmations?: number
+    required_confirmations?: number
+    block_number?: number
+    created_at: string
+  }
+  const demoVerifiedDepositHistory: DemoDepositHistoryRecord[] = []
+  const buildDemoSeededDepositHistory = (): DemoDepositHistoryRecord[] => [
+    // 0.5 ETH at the quoted $3210.12, credited at the settlement
+    // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
+    { chain: 'ethereum', tx_hash: '0x' + 'a1'.repeat(32), token: 'ETH', amount: '0.5', status: 'credited',
+      credited: 10753.902, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
+    { chain: 'bsc', tx_hash: '0x' + 'b2'.repeat(32), token: 'BNB', amount: '1.25', status: 'pending',
+      credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
+      created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
+    { chain: 'ethereum', tx_hash: '0x' + 'c3'.repeat(32), token: 'USDT', amount: '100', status: 'credited',
+      credited: 670, credited_known: true, confirmations: 12, required_confirmations: 12, created_at: new Date(Date.now() - 55 * 60_000).toISOString() },
+    { chain: 'solana', tx_hash: demoSolanaSeededSig, token: 'USDT', amount: '50', status: 'credited',
+      credited: 335, credited_known: true, confirmations: 1, required_confirmations: 1, created_at: new Date(Date.now() - 95 * 60_000).toISOString() }
+  ]
   const customUsageAccount = (id: number) => {
     const account = data.adminAccounts.find(item => item.id === id)
     if (!account) throw new PreviewError(404, '本地演示账号不存在')
@@ -357,6 +529,215 @@ export function createMockApi(now = new Date()) {
     customUsageConfigs.set(account.id, config)
     customUsageCache.set(account.id, previewUsageResult(config))
   })
+  // Enrich page-1 admin demo accounts with realistic upstream billing/balance scenarios so QA covers:
+  // duplicate wallet mirror, key-vs-wallet diff, 2-day stale cache, failed-retaining-last-value,
+  // upside loss-risk & downside rate drift, per-model time pricing, unlimited+wallet, low-balance alert, and CNY/USD.
+  {
+    const atIso = (offsetMs: number) => new Date(now.getTime() + offsetMs).toISOString()
+    const makeDeclared = (
+      rate: number,
+      opts?: { peak?: boolean; models?: Record<string, { timezone: string; periods: Array<{ start_time: string; end_time: string; multiplier: number }> }> }
+    ) => ({
+      object: 'sub2api.key_billing' as const,
+      schema_version: 1 as const,
+      billing_scope: 'token' as const,
+      group_rate_multiplier: rate,
+      resolved_rate_multiplier: rate,
+      peak_rate_enabled: Boolean(opts?.peak),
+      ...(opts?.peak ? { peak_start: '00:00', peak_end: '23:59', peak_rate_multiplier: 1.25, applied_peak_multiplier: 1.25, timezone: 'Asia/Shanghai' } : {}),
+      effective_rate_multiplier: opts?.peak ? Number((rate * 1.25).toPrecision(6)) : rate,
+      observed_at: atIso(-15 * 60_000),
+      ...(opts?.models ? { model_time_pricing: opts.models } : {}),
+    })
+    const applyScenario = (id: number, patch: { rateMultiplier?: number; extra: Record<string, unknown> }) => {
+      const target = data.adminAccounts.find(item => item.id === id)
+      if (!target) return
+      if (patch.rateMultiplier !== undefined) target.rate_multiplier = patch.rateMultiplier
+      target.extra = { ...(target.extra ?? {}), ...patch.extra }
+    }
+    // 920001: Sub2API unrestricted wallet mirror ($4,780.34 == wallet_balance) -> single clean line, zero duplicate
+    applyScenario(920001, {
+      rateMultiplier: 0.144,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.144),
+          received_at: atIso(-12 * 60_000),
+          fresh_until: atIso(90 * 60_000),
+          last_attempt_at: atIso(-12 * 60_000),
+          next_probe_at: atIso(18 * 60_000),
+          synced_rate_multiplier: 0.144,
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-12 * 60_000),
+            fresh_until: atIso(90 * 60_000),
+            last_attempt_at: atIso(-12 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 4780.34, wallet_balance: 4780.34 },
+          },
+        },
+      },
+    })
+    // 920002: Upside loss-risk rate drift (0.25x declared vs 0.15x configured, +67%) + low-balance alert + per-model pricing
+    applyScenario(920002, {
+      rateMultiplier: 0.15,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.25, {
+            models: {
+              'gpt-5': { timezone: 'Asia/Shanghai', periods: [{ start_time: '09:00', end_time: '23:00', multiplier: 1.2 }, { start_time: '23:00', end_time: '09:00', multiplier: 0.8 }] },
+              'gpt-5-mini': { timezone: 'Asia/Shanghai', periods: [{ start_time: '00:00', end_time: '24:00', multiplier: 0.6 }] },
+            },
+          }),
+          received_at: atIso(-8 * 60_000),
+          fresh_until: atIso(90 * 60_000),
+          last_attempt_at: atIso(-8 * 60_000),
+          next_probe_at: atIso(22 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-8 * 60_000),
+            fresh_until: atIso(90 * 60_000),
+            last_attempt_at: atIso(-8 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'quota_limited', balance_scope: 'key_quota', unit: 'USD', remaining: 12.5, quota_limit: 200, quota_used: 187.5 },
+          },
+        },
+      },
+    })
+    // 920003: Failed retaining 2-day-old value ($4,110.88, HTTP 502, 18 retries) + failed rate probe (timeout)
+    applyScenario(920003, {
+      rateMultiplier: 0.13,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'failed',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.13),
+          received_at: atIso(-50 * 60 * 60_000),
+          fresh_until: atIso(-48 * 60 * 60_000),
+          last_attempt_at: atIso(-4 * 60_000),
+          next_probe_at: atIso(16 * 60_000),
+          http_status: 504,
+          error_code: 'timeout',
+          last_error: 'timeout',
+          balance: {
+            status: 'failed',
+            source: 'sub2api_usage',
+            received_at: atIso(-50 * 60 * 60_000),
+            fresh_until: atIso(-48 * 60 * 60_000),
+            last_attempt_at: atIso(-4 * 60_000),
+            next_probe_at: atIso(16 * 60_000),
+            http_status: 502,
+            last_error: 'http_error',
+            retry_count: 18,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 4110.88, wallet_balance: 4110.88 },
+          },
+        },
+      },
+    })
+    // 920004: Stale pending update (2 days old, auto-probe off, no error) + CNY currency + downside rate drift (-35%)
+    applyScenario(920004, {
+      rateMultiplier: 0.2,
+      extra: {
+        upstream_billing_probe_enabled: false,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.13),
+          received_at: atIso(-49 * 60 * 60_000),
+          fresh_until: atIso(-47 * 60 * 60_000),
+          last_attempt_at: atIso(-49 * 60 * 60_000),
+          next_probe_at: atIso(-48 * 60 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-49 * 60 * 60_000),
+            fresh_until: atIso(-47 * 60 * 60_000),
+            last_attempt_at: atIso(-49 * 60 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'CNY', remaining: 6840.5, wallet_balance: 6840.5 },
+          },
+        },
+      },
+    })
+    // 920007: New API distinct Key quota ($37.50) vs Account wallet ($412.09)
+    applyScenario(920007, {
+      rateMultiplier: 0.8,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'unsupported',
+          upstream_kind: 'newapi',
+          last_attempt_at: atIso(-15 * 60_000),
+          next_probe_at: atIso(15 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'newapi_token_usage',
+            received_at: atIso(-15 * 60_000),
+            fresh_until: atIso(75 * 60_000),
+            last_attempt_at: atIso(-15 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, balance_scope: 'key_and_wallet', unit: 'USD', unit_assumed: true, plan_name: 'team-shared', remaining: 37.5, quota_limit: 50, quota_used: 12.5, wallet_balance: 412.09, wallet_used: 87.91, wallet_status: 'available' },
+          },
+        },
+      },
+    })
+    // 920008: CNY quota-limited with peak active & mild upward drift (+12%)
+    applyScenario(920008, {
+      rateMultiplier: 0.45,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'ok',
+          upstream_kind: 'sub2api',
+          data: makeDeclared(0.4, { peak: true }),
+          received_at: atIso(-10 * 60_000),
+          fresh_until: atIso(80 * 60_000),
+          last_attempt_at: atIso(-10 * 60_000),
+          next_probe_at: atIso(20 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'sub2api_usage',
+            received_at: atIso(-10 * 60_000),
+            fresh_until: atIso(80 * 60_000),
+            last_attempt_at: atIso(-10 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, mode: 'quota_limited', balance_scope: 'key_quota', unit: 'CNY', remaining: 680.4, quota_limit: 1000, quota_used: 319.6 },
+          },
+        },
+      },
+    })
+    // 920009: New API unlimited key with binding account wallet ($209.88) -> clean single wallet headline
+    applyScenario(920009, {
+      rateMultiplier: 0.5,
+      extra: {
+        upstream_billing_probe_enabled: true,
+        upstream_billing_probe: {
+          status: 'unsupported',
+          upstream_kind: 'newapi',
+          last_attempt_at: atIso(-20 * 60_000),
+          next_probe_at: atIso(25 * 60_000),
+          balance: {
+            status: 'ok',
+            source: 'newapi_token_usage',
+            received_at: atIso(-20 * 60_000),
+            fresh_until: atIso(70 * 60_000),
+            last_attempt_at: atIso(-20 * 60_000),
+            http_status: 200,
+            data: { is_valid: true, balance_scope: 'wallet', unit: 'USD', unit_assumed: true, unlimited: true, wallet_balance: 209.88, wallet_used: 104.32, wallet_status: 'available' },
+          },
+        },
+      },
+    })
+  }
   const demoInvoiceConfig = {
     invoice_enabled: true,
     invoice_api_base_url: 'https://invoice.example.com',
@@ -378,6 +759,11 @@ export function createMockApi(now = new Date()) {
     max_output_tokens_cap_enabled: true,
     max_output_tokens_global_cap: 1100000,
   }
+  const demoRegistrationIPLimitSettings = {
+    registration_ip_limit_enabled: false,
+    registration_ip_limit_count: 3,
+    registration_ip_limit_window_hours: 24,
+  }
   const demoBillingPricingGuardSettings: {
     mode: 'legacy' | 'allow_warn' | 'reject'
     fallback_policy: 'default' | 'strict' | 'mapping_chain'
@@ -397,6 +783,9 @@ export function createMockApi(now = new Date()) {
     ...demoInvoiceConfig,
     ...demoZeroOutputSettings,
     ...demoMaxOutputTokensCapSettings,
+    ...demoRegistrationIPLimitSettings,
+    affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+    affiliate_min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
     billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
   const demoInvoiceRates: Record<string, number> = { EXEMPT: 3, '6%': 10, '13%': 17 }
@@ -1300,11 +1689,40 @@ export function createMockApi(now = new Date()) {
       }),
       messages: [makeTicketMsg(2003, 1002, false, '问题已解决，感谢支持。', clock.daysAgo(2))],
     },
+    {
+      ticket: makeTicketRecord({
+        id: 1484, user_id: 13402, subsite_id: 12, subsite_name: '星辰中转站', subsite_domain: 'star.example.test',
+        user_name: 'sub_customer_13402', user_email: 'sub13402@example.test',
+        subject: '如何联系站长', category: 'api', status: 'resolved',
+        created_at: clock.hoursAgo(6), updated_at: clock.hoursAgo(4), last_message_at: clock.hoursAgo(4),
+        last_message_preview: '请联系分站客服邮箱 support@star.example.test。', last_message_id: 2485, unread_count: 1,
+      }),
+      messages: [
+        makeTicketMsg(2484, 1484, false, '咨询一下分站充值与大额采购怎么联系站长？', clock.hoursAgo(6)),
+        makeTicketMsg(2485, 1484, true, '您好，请联系分站专属客服邮箱 support@star.example.test 处理。', clock.hoursAgo(4)),
+      ],
+    },
   ]
   const TICKET_MIN_CREATE_BALANCE = 20
-  function ticketStatsSnapshot(admin = false) {
+  function filterDemoTicketsForScope(admin: boolean, query?: URLSearchParams) {
+    if (!admin) {
+      return demoTickets.filter(entry => !entry.ticket.subsite_id)
+    }
+    const rawScope = (query?.get('scope') || query?.get('source') || '').trim().toLowerCase()
+    const rawSubsiteID = Number(query?.get('subsite_id') || 0)
+    const effectiveScope = rawScope || (rawSubsiteID > 0 ? 'subsite' : 'main')
+    return demoTickets.filter((entry) => {
+      const sid = Number(entry.ticket.subsite_id || 0)
+      if (rawSubsiteID > 0) return sid === rawSubsiteID
+      if (effectiveScope === 'main') return sid <= 0
+      if (effectiveScope === 'subsite') return sid > 0
+      return true
+    })
+  }
+  function ticketStatsSnapshot(admin = false, query?: URLSearchParams) {
+    const scoped = filterDemoTicketsForScope(admin, query)
     const counts: Record<string, number> = {
-      total: demoTickets.length,
+      total: scoped.length,
       unread: 0,
       open: 0,
       in_progress: 0,
@@ -1312,7 +1730,7 @@ export function createMockApi(now = new Date()) {
       resolved: 0,
       closed: 0,
     }
-    for (const entry of demoTickets) {
+    for (const entry of scoped) {
       const st = String(entry.ticket.status)
       if (st in counts) counts[st] += 1
       if (Number(entry.ticket.unread_count || 0) > 0) counts.unread += 1
@@ -1407,8 +1825,8 @@ export function createMockApi(now = new Date()) {
     '/api/v1/admin/crypto/signer/risk-notice': { points: { zh: [], en: [] }, phrases: { zh: '', en: '' }, display_once: false, schemes: [] } satisfies SignerRiskNotice,
     '/api/v1/admin/crypto/sweep/readiness': { data: { ready: true, reason: '', channel_enabled: true, wallet_ok: true, wallet_ready: true, signer_locked: false, security_locked: false, destination_configured: true, destination_locked: false } satisfies SweepGate },
     '/api/v1/admin/crypto/deposits': { data: { items: [], summary: { total: 0, credited: 0, pending: 0, ignored: 0, amount: 0, provisional: 0, revoked: 0 } satisfies DepositSummary } },
-    '/api/v1/admin/crypto/pool': { data: { free: { evm: 20 }, low_watermark: 5 } satisfies PoolStatus },
-    '/api/v1/admin/crypto/hot-wallet/address': { data: { index: 0, evm: demoDepositAddress, solana: '' } satisfies HotWalletAddress },
+    '/api/v1/admin/crypto/pool': { data: { free: { evm: 20, solana: 20 }, low_watermark: 5 } satisfies PoolStatus },
+    '/api/v1/admin/crypto/hot-wallet/address': { data: { index: 0, evm: demoDepositAddress, solana: demoSolanaHotAddress } satisfies HotWalletAddress },
     '/api/v1/admin/dashboard/realtime': { active_requests: 7, requests_per_minute: 42, average_response_time: 1380, error_rate: 0.018 },
     '/api/v1/admin/accounts/upstream-billing-probe/settings': { enabled: false, interval_minutes: 60 },
     '/api/v1/admin/groups/live-capability': { supported: true },
@@ -1530,8 +1948,26 @@ export function createMockApi(now = new Date()) {
     getSubsitePayoutAlipayQRKey() {
       return subsiteMock.getOwnerPayoutAlipayQRKey()
     },
+    uploadAffiliatePayoutAlipayQR(input: {
+      mime: string
+      sha256: string
+      width: number
+      height: number
+      alipay_account_name?: string
+      verify_method: string
+      verify_code?: string
+      blobKey: string
+    }) {
+      return subsiteMock.uploadAffiliatePayoutAlipayQR(input)
+    },
+    getAffiliatePayoutAlipayQRKey() {
+      return subsiteMock.getAffiliatePayoutAlipayQRKey()
+    },
     getSubsiteWithdrawalAlipayQRKey(id: number, isAdmin: boolean) {
       return subsiteMock.getWithdrawalAlipayQRKey(id, isAdmin)
+    },
+    getWithdrawalAlipayQRKey(id: number, scope: 'admin' | 'subsite' | 'affiliate') {
+      return subsiteMock.getWithdrawalAlipayQRKey(id, scope)
     },
     downloadInvoice(id: number, admin = false, _format = 'pdf') {
       const found = demoInvoices.find(
@@ -1906,6 +2342,9 @@ export function createMockApi(now = new Date()) {
       }
       const subsiteResult = subsiteMock.handle(method, path, query, body, headers)
       if (subsiteResult !== undefined) return subsiteResult
+      if (method === 'GET' && path === '/api/v1/subsite-admin/self-operated/proxies/all') {
+        return []
+      }
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
       if (method === 'GET') {
@@ -1917,22 +2356,30 @@ export function createMockApi(now = new Date()) {
         if (EMPTY_ARRAY_ROUTES.has(path)) return []
         if (path in staticGetRoutes) return copy(staticGetRoutes[path])
         if (path === '/api/v1/settings/public') {
+          if (query.get('changelog') === '1') {
+            return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
+          }
           return {
             ...settings,
             usage_user_ranking_enabled: true,
             affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
+            affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
             subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
           }
         }
+        if (path === '/api/v1/settings/release-changelog') {
+          return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
+        }
         if (path === '/api/v1/tickets/stats' || path === '/api/v1/admin/tickets/stats') {
-          return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'))
+          return ticketStatsSnapshot(path.startsWith('/api/v1/admin/'), query)
         }
         if (path === '/api/v1/tickets' || path === '/api/v1/admin/tickets') {
+          const isAdminTicketPath = path.startsWith('/api/v1/admin/')
           const status = query.get('status') || ''
           const search = (query.get('search') || '').trim().toLowerCase()
           const category = query.get('category') || ''
           const priority = query.get('priority') || ''
-          const rows = demoTickets
+          const rows = filterDemoTicketsForScope(isAdminTicketPath, query)
             .map(entry => entry.ticket)
             .filter((t) => {
               if (status === 'unread' && Number(t.unread_count || 0) <= 0) return false
@@ -1940,7 +2387,7 @@ export function createMockApi(now = new Date()) {
               if (status && status !== 'unread' && status !== 'active' && t.status !== status) return false
               if (category && t.category !== category) return false
               if (priority && t.priority !== priority) return false
-              if (search && !`${t.subject} ${t.last_message_preview} ${t.id}`.toLowerCase().includes(search)) return false
+              if (search && !`${t.subject} ${t.last_message_preview} ${t.id} ${t.user_name || ''} ${t.user_email || ''}`.toLowerCase().includes(search)) return false
               return true
             })
           return page(copy(rows), query)
@@ -2166,10 +2613,11 @@ export function createMockApi(now = new Date()) {
             { chain: 'ethereum', state: 'synced' as const, conf: 12, scanRange: 500, head: 21_480_120, cursor: 21_480_108, unscanned: 0, pct: 100, scanBpm: 18, headBpm: 5, eta: 0, stalled: 4, pending: 0, label: 'eth-primary#1', host: 'rpc-eth.example.test', latency: 42 },
             { chain: 'bsc', state: 'synced' as const, conf: 3, scanRange: 1000, head: 49_812_010, cursor: 49_812_007, unscanned: 0, pct: 100, scanBpm: 45, headBpm: 20, eta: 0, stalled: 2, pending: 1, label: 'bsc-primary#1', host: 'rpc-bsc.example.test', latency: 28 },
             { chain: 'polygon', state: 'catching_up' as const, conf: 30, scanRange: 1000, head: 64_120_500, cursor: 64_120_350, unscanned: 120, pct: 99.2, scanBpm: 60, headBpm: 30, eta: 180, stalled: 6, pending: 0, label: 'polygon-primary#1', host: 'rpc-polygon.example.test', latency: 65 },
+            { chain: 'solana', state: 'synced' as const, conf: 1, scanRange: 0, head: 320_450_120, cursor: 320_450_119, unscanned: 0, pct: 100, scanBpm: 150, headBpm: 150, eta: 0, stalled: 3, pending: 0, label: 'solana-primary#1', host: 'rpc-solana.example.test', latency: 54 },
           ]
           const report: ChainStatusReport = {
             generated_at: data.now,
-            summary: { enabled: 3, lagging: 0, stalled: 0, error: 0 },
+            summary: { enabled: 4, lagging: 0, stalled: 0, error: 0 },
             chains: specs.map((s) => ({
               chain: s.chain, enabled: true, state: s.state, confirmations: s.conf, scan_range: s.scanRange,
               head: s.head, confirmed_head: s.head - s.conf, cursor: s.cursor, unscanned: s.unscanned,
@@ -2294,7 +2742,12 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           return page(data.adminAccounts.map(account => ({
-            account_id: account.id, enabled: false, rate: account.rate_multiplier ?? 1, observed_at: data.now,
+            account_id: account.id,
+            schedulable: Boolean(account.schedulable),
+            snapshot: account.extra?.upstream_billing_probe ?? null,
+            balance_alert_state: account.extra?.upstream_balance_alert_state ?? null,
+            ...(account.extra?.upstream_balance_pause ? { balance_pause: account.extra.upstream_balance_pause } : {}),
+            ...(account.extra?.upstream_rate_guard_pause ? { rate_guard_pause: account.extra.upstream_rate_guard_pause } : {}),
           })), query)
         }
         const accountZeroOutputProfile = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/zero-output-profile$/)
@@ -2806,8 +3259,8 @@ export function createMockApi(now = new Date()) {
               redis_conn_idle: 10, db_conn_active: 3, db_conn_idle: 8, db_conn_waiting: 0, goroutine_count: 142, concurrency_queue_depth: 0, account_switch_count: 2,
             },
             job_heartbeats: [], success_count: 1420, error_count_total: 3, business_limited_count: 1, error_count_sla: 2,
-            request_count_total: 1423, request_count_sla: 1422, token_consumed: 284600, sla: 99.86, error_rate: 0.21,
-            upstream_error_rate: 0.14, upstream_error_count_excl_429_529: 2, upstream_429_count: 1, upstream_529_count: 0,
+            request_count_total: 1423, request_count_sla: 1422, token_consumed: 284600, sla: 0.9986, error_rate: 0.0021,
+            upstream_error_rate: 0.0014, upstream_error_count_excl_429_529: 2, upstream_429_count: 1, upstream_529_count: 0,
             qps: { current: 1.8, peak: 4.2, avg: 1.5 }, tps: { current: 820, peak: 1940, avg: 680 },
             duration: { p50_ms: 420, p90_ms: 980, p95_ms: 1240, p99_ms: 1850, avg_ms: 510, max_ms: 2300 },
             ttft: { p50_ms: 210, p90_ms: 480, p95_ms: 620, p99_ms: 910, avg_ms: 260, max_ms: 1120 },
@@ -2838,6 +3291,33 @@ export function createMockApi(now = new Date()) {
           const sub = path.slice('/api/v1/admin/ops/dashboard/'.length)
           if (sub === 'overview') return overview
           if (sub === 'throughput-trend') return throughputTrend
+          if (sub === 'system-metrics-trend') {
+            return {
+              bucket: '5m',
+              points: [
+                [45, 28.4, 34.1, 44.2, 45.0, 7240, 16384, 312, 8, 12, 0, 14, 11, 0],
+                [30, 41.8, 53.6, 48.9, 50.1, 8012, 16384, 428, 13, 7, 0, 18, 12, 1],
+                [15, 36.2, 42.0, 47.5, 48.2, 7782, 16384, 390, 10, 10, 0, 16, 13, 0],
+                [0, 32.5, 36.9, 46.8, 47.4, 7668, 16384, 356, 9, 11, 0, 15, 12, 0],
+              ].map(([m, cpu_usage_percent, cpu_usage_peak_percent, memory_usage_percent, memory_usage_peak_percent, memory_used_mb, memory_total_mb, goroutine_count, db_conn_active, db_conn_idle, db_conn_waiting, redis_conn_total, redis_conn_idle, concurrency_queue_depth]) => ({
+                bucket_start: m ? clock.minsAgo(m) : endIso,
+                cpu_usage_percent,
+                cpu_usage_peak_percent,
+                memory_usage_percent,
+                memory_usage_peak_percent,
+                memory_used_mb,
+                memory_total_mb,
+                goroutine_count,
+                db_conn_active,
+                db_conn_idle,
+                db_conn_waiting,
+                redis_conn_total,
+                redis_conn_idle,
+                concurrency_queue_depth,
+                sample_count: 5,
+              })),
+            }
+          }
           if (sub === 'error-trend') return errorTrend
           if (sub === 'snapshot-v2') return { generated_at: endIso, overview, throughput_trend: throughputTrend, error_trend: errorTrend }
           if (sub === 'latency-histogram') {
@@ -3022,7 +3502,8 @@ export function createMockApi(now = new Date()) {
             chains: hdActive ? [
               { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
-              { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
+              { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'solana', address: demoSolanaDepositAddress, tokens: ['USDT', 'USDC', 'SOL'], assets: [{ symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
             ] : [],
             shared_address: {
               enabled: sharedActive, min_amount: sharedCfg?.min_amount ?? 10, max_amount: sharedCfg?.max_amount ?? 5000,
@@ -3052,25 +3533,14 @@ export function createMockApi(now = new Date()) {
           return { data: toUserSharedOrder(found) }
         }
         if (path === '/api/v1/crypto/deposit-history') {
-          const hash = (seed: string) => '0x' + seed.repeat(64).slice(0, 64)
-          return { data: [
-            // 0.5 ETH at the quoted $3210.12, credited at the settlement
-            // multiplier: (0.5 × 3210.12) × 6.7 = 10753.902.
-            { chain: 'ethereum', tx_hash: hash('a1'), token: 'ETH', amount: '0.5', status: 'credited',
-              credited: 10753.902, credited_known: true, created_at: new Date(Date.now() - 8 * 60_000).toISOString() },
-            { chain: 'bsc', tx_hash: hash('b2'), token: 'BNB', amount: '1.25', status: 'pending',
-              credited: 0, credited_known: true, confirmations: 1, required_confirmations: 3, block_number: 49_812_004,
-              created_at: new Date(Date.now() - 2 * 60_000).toISOString() },
-            { chain: 'ethereum', tx_hash: hash('c3'), token: 'USDT', amount: '100', status: 'credited',
-              credited: 670, credited_known: true, created_at: new Date(Date.now() - 55 * 60_000).toISOString() }
-          ] }
+          return { data: [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()] }
         }
         if (path === '/api/v1/crypto/deposit-network-status') {
           const baseMs = Math.max(now.getTime(), Date.now())
           const observed_at = new Date(baseMs - 30_000).toISOString()
           const expires_at = new Date(baseMs + 5 * MIN_MS).toISOString()
           const networks: DepositNetworkStatus[] = (
-            [['ethereum', 'available', 90, 12, 12], ['bsc', 'available', 35, 3, 3], ['polygon', 'slow', 180, 48, 30]] as const
+            [['ethereum', 'available', 90, 12, 12], ['bsc', 'available', 35, 3, 3], ['polygon', 'slow', 180, 48, 30], ['solana', 'available', 15, 2, 1]] as const
           ).map(([chain, status, eta_seconds, backlog_seconds, required_confirmations]) => ({
             chain, status, observed_at, expires_at, eta_seconds, backlog_seconds, required_confirmations,
           }))
@@ -3147,10 +3617,227 @@ export function createMockApi(now = new Date()) {
             .map(enrichRedeemHistoryItem)
           return query.has('page') || query.has('page_size') ? page(filtered, query) : filtered
         }
+        if (path === '/api/v1/admin/affiliates/rebates') {
+          const actionRaw = (query.get('action') || '').trim()
+          const sourceRaw = (query.get('source_type') || '').trim()
+          const statusRaw = (query.get('status') || '').trim()
+          const action = actionRaw === 'all' ? '' : actionRaw
+          const sourceType = sourceRaw === 'all' ? '' : sourceRaw
+          const status = statusRaw === 'all' ? '' : statusRaw
+          if (action && !['accrue', 'refund_reversal'].includes(action)) {
+            throw new PreviewError(400, 'Invalid action', 'INVALID_ACTION')
+          }
+          if (sourceType && !['payment_order', 'redeem_code', 'sub_user_transfer', 'adjustment'].includes(sourceType)) {
+            throw new PreviewError(400, 'Invalid source_type', 'INVALID_SOURCE_TYPE')
+          }
+          if (status && !['frozen', 'available', 'reversed'].includes(status)) {
+            throw new PreviewError(400, 'Invalid status', 'INVALID_STATUS')
+          }
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const startAt = (query.get('start_at') || '').trim()
+          const endAt = (query.get('end_at') || '').trim()
+          const startMs = startAt ? Date.parse(startAt.includes('T') ? startAt : `${startAt}T00:00:00Z`) : Number.NaN
+          const endMs = endAt ? Date.parse(endAt.includes('T') ? endAt : `${endAt}T23:59:59.999Z`) : Number.NaN
+          const filtered = data.adminAffiliateRebates.filter((item) => {
+            if (action && item.action !== action) return false
+            if (sourceType && item.source_type !== sourceType) return false
+            if (status && item.status !== status) return false
+            if (search) {
+              const hay = `${item.inviter_email} ${item.inviter_username} ${item.inviter_id} ${item.invitee_email} ${item.invitee_username} ${item.invitee_id} ${item.out_trade_no} ${item.order_id}`.toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            const ts = Date.parse(item.created_at)
+            if (Number.isFinite(startMs) && ts < startMs) return false
+            if (Number.isFinite(endMs) && ts > endMs) return false
+            return true
+          })
+          const sortAliasMap: Record<string, string> = {
+            order: 'order_id',
+            inviter: 'inviter_id',
+            invitee: 'invitee_id',
+          }
+          const rawSortBy = (query.get('sort_by') || '').trim()
+          const sortQuery = rawSortBy && sortAliasMap[rawSortBy]
+            ? (() => {
+                const next = new URLSearchParams(query)
+                next.set('sort_by', sortAliasMap[rawSortBy])
+                return next
+              })()
+            : query
+          return page(
+            sort(
+              filtered,
+              sortQuery,
+              ['created_at', 'order_id', 'inviter_id', 'invitee_id', 'order_amount', 'pay_amount', 'rebate_amount', 'payment_type', 'order_status', 'frozen_until', 'platform_amount', 'subsite_owner_excess_amount'],
+              'created_at',
+            ),
+            query,
+          )
+        }
         if (path === '/api/v1/user/aff') {
           return {
             ...data.affiliateDetail,
             effective_rebate_rate_percent: subsiteMock.getEffectiveAffiliateRate(),
+            withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+            min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
+          }
+        }
+        if (path === '/api/v1/user/aff/records') {
+          const actionRaw = (query.get('action') || '').trim()
+          const sourceRaw = (query.get('source_type') || '').trim()
+          const statusRaw = (query.get('status') || '').trim()
+          const action = actionRaw === 'all' ? '' : actionRaw
+          const sourceType = sourceRaw === 'all' ? '' : sourceRaw
+          const status = statusRaw === 'all' ? '' : statusRaw
+          if (action && !['accrue', 'transfer', 'refund_reversal'].includes(action)) {
+            throw new PreviewError(400, 'Invalid action', 'INVALID_ACTION')
+          }
+          if (sourceType && !['payment_order', 'redeem_code', 'sub_user_transfer', 'adjustment', 'transfer'].includes(sourceType)) {
+            throw new PreviewError(400, 'Invalid source_type', 'INVALID_SOURCE_TYPE')
+          }
+          if (status && !['frozen', 'available', 'reversed', 'transferred'].includes(status)) {
+            throw new PreviewError(400, 'Invalid status', 'INVALID_STATUS')
+          }
+          const rawSourceUserId = (query.get('source_user_id') || '').trim()
+          let sourceUserId: number | null = null
+          if (rawSourceUserId) {
+            const parsed = Number(rawSourceUserId)
+            if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+              throw new PreviewError(400, 'Invalid source_user_id', 'INVALID_SOURCE_USER_ID')
+            }
+            sourceUserId = parsed
+          }
+          const search = (query.get('search') || '').trim().toLowerCase()
+          const startAt = (query.get('start_at') || '').trim()
+          const endAt = (query.get('end_at') || '').trim()
+          const startMs = startAt ? Date.parse(startAt.includes('T') ? startAt : `${startAt}T00:00:00Z`) : Number.NaN
+          const endMs = endAt ? Date.parse(endAt.includes('T') ? endAt : `${endAt}T23:59:59.999Z`) : Number.NaN
+          const filtered = data.affiliateRecords.filter((item) => {
+            if (action && item.action !== action) return false
+            if (sourceType && item.source_type !== sourceType) return false
+            if (status && item.status !== status) return false
+            if (sourceUserId !== null && item.source_user_id !== sourceUserId) return false
+            if (search) {
+              const hay = `${item.invitee_email} ${item.invitee_username}`.toLowerCase()
+              if (!hay.includes(search)) return false
+            }
+            const ts = Date.parse(item.created_at)
+            if (Number.isFinite(startMs) && ts < startMs) return false
+            if (Number.isFinite(endMs) && ts > endMs) return false
+            return true
+          })
+          const paged = page(
+            sort(filtered, query, ['created_at', 'amount', 'order_amount', 'frozen_until'], 'created_at'),
+            query,
+          )
+          const totalAccrued = data.affiliateRecords
+            .filter(r => r.action === 'accrue')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          const totalTransferred = data.affiliateRecords
+            .filter(r => r.action === 'transfer')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          const totalReversed = data.affiliateRecords
+            .filter(r => r.action === 'refund_reversal')
+            .reduce((sum, r) => sum + Math.abs(r.amount), 0)
+          return {
+            ...paged,
+            summary: {
+              total_accrued: Math.round(totalAccrued * 100) / 100,
+              total_transferred: Math.round(totalTransferred * 100) / 100,
+              total_reversed: Math.round(totalReversed * 100) / 100,
+              frozen_amount: data.affiliateDetail.aff_frozen_quota,
+              available_amount: data.affiliateDetail.aff_quota,
+            },
+          }
+        }
+        if (path === '/api/v1/user/balance-notify/status') {
+          const demoState = (query.get('demo_state') || 'tracking').trim()
+          const tiers = [60, 30, 20, 10, 5]
+          const totalRecharged = Number(data.user.total_recharged ?? 320)
+          const thresholdType = data.user.balance_notify_threshold_type === 'percentage' ? 'percentage' : 'fixed'
+          const sysDefault = Number(settings.balance_low_notify_threshold ?? 20)
+          const customThreshold = data.user.balance_notify_threshold ?? null
+          const rawThr = customThreshold && customThreshold > 0 ? customThreshold : sysDefault
+          const effectiveThreshold = thresholdType === 'percentage' && totalRecharged > 0
+            ? Math.round((totalRecharged * rawThr) / 100 * 100) / 100
+            : rawThr
+          const nowMs = Date.now()
+          const presets: Record<string, {
+            balance: number
+            burn: number
+            s10: number
+            s60: number
+            buckets: number
+            eta: number | null
+            cooldownSec: number
+            status: string
+            sent: number[]
+            skipped: number[]
+          }> = {
+            idle: { balance: data.user.balance, burn: 0, s10: 0, s60: 0.12, buckets: 2, eta: null, cooldownSec: 0, status: 'idle', sent: [], skipped: [] },
+            warming_up: { balance: data.user.balance, burn: 0, s10: 0.03, s60: 0.03, buckets: 1, eta: null, cooldownSec: 0, status: 'warming_up', sent: [], skipped: [] },
+            tracking: { balance: data.user.balance, burn: 28.4, s10: 5.1, s60: 26.8, buckets: 41, eta: 44.5, cooldownSec: 0, status: 'tracking', sent: [60], skipped: [] },
+            critical: { balance: 3.65, burn: 27.2, s10: 4.8, s60: 24.5, buckets: 38, eta: 8.1, cooldownSec: 1120, status: 'critical', sent: [10], skipped: [60, 30, 20] },
+            below_threshold: { balance: 14.2, burn: 6.4, s10: 1.2, s60: 6.1, buckets: 19, eta: 133, cooldownSec: 1460, status: 'below_threshold', sent: [], skipped: [] },
+            exhausted: { balance: 0, burn: 18.5, s10: 2.9, s60: 17.6, buckets: 33, eta: 0, cooldownSec: 1620, status: 'exhausted', sent: [], skipped: [] },
+          }
+          const preset = presets[demoState] || presets.tracking!
+          return {
+            enabled: Boolean(data.user.balance_notify_enabled ?? true),
+            global_enabled: Boolean(settings.balance_low_notify_enabled ?? true),
+            balance: preset.balance,
+            total_recharged: totalRecharged,
+            threshold_type: thresholdType,
+            custom_threshold: customThreshold,
+            system_default_threshold: sysDefault,
+            effective_threshold: effectiveThreshold,
+            cooldown_minutes: Math.max(30, Number(settings.balance_low_notify_cooldown_minutes ?? 30)),
+            cooldown_until: preset.cooldownSec > 0 ? new Date(nowMs + preset.cooldownSec * 1000).toISOString() : null,
+            cooldown_remaining_seconds: preset.cooldownSec,
+            runway_enabled: settings.balance_low_notify_runway_enabled !== false,
+            runway_tiers: tiers,
+            burn_rate_per_hour: preset.burn,
+            spend_10m: preset.s10,
+            spend_60m: preset.s60,
+            active_buckets_60m: preset.buckets,
+            eta_minutes: preset.eta,
+            status: preset.status,
+            active_tiers: tiers.map((tier) => ({
+              tier_minutes: tier,
+              status: preset.sent.includes(tier)
+                ? 'sent'
+                : preset.skipped.includes(tier)
+                  ? 'superseded'
+                  : 'pending',
+              sent_at: preset.sent.includes(tier) ? new Date(nowMs - 4 * 60_000).toISOString() : null,
+            })),
+            channels: {
+              email: {
+                global_enabled: true,
+                configured: Boolean(data.user.email),
+                enabled: Boolean(data.user.balance_notify_enabled ?? true) && Boolean(data.user.email),
+                ready: Boolean(data.user.balance_notify_enabled ?? true) && Boolean(data.user.email),
+              },
+              bark: {
+                global_enabled: settings.bark_notify_enabled !== false,
+                configured: demoBarkSettings.configured,
+                enabled: demoBarkSettings.enabled,
+                ready: settings.bark_notify_enabled !== false && demoBarkSettings.configured && demoBarkSettings.enabled,
+              },
+              feishu: {
+                global_enabled: settings.feishu_notify_enabled !== false,
+                configured: demoNotifyChannels.feishu.configured,
+                enabled: demoNotifyChannels.feishu.enabled,
+                ready: settings.feishu_notify_enabled !== false && demoNotifyChannels.feishu.configured && demoNotifyChannels.feishu.enabled,
+              },
+              wecom: {
+                global_enabled: settings.wecom_notify_enabled !== false,
+                configured: demoNotifyChannels.wecom.configured,
+                enabled: demoNotifyChannels.wecom.enabled,
+                ready: settings.wecom_notify_enabled !== false && demoNotifyChannels.wecom.configured && demoNotifyChannels.wecom.enabled,
+              },
+            },
+            updated_at: new Date(nowMs).toISOString(),
           }
         }
         if (path === '/api/v1/user/bark') return { data: { ...demoBarkSettings } }
@@ -3240,6 +3927,224 @@ export function createMockApi(now = new Date()) {
         }
         if (path === '/api/v1/usage/exports') {
           return { items: copy(demoUsageExportJobs.filter(item => item.scope === 'user')) }
+        }
+        if (path === '/api/v1/usage/errors') {
+          const baseTime = now.getTime() - 4 * MIN_MS
+          const demoKey = data.keys[0]
+          const demoGroup = data.groups[0]
+          const retryId = 9001
+          const sharedRequestId = '2026121814552091846273915a7c9e2f'
+          const retryAttemptsDesc = [
+            {
+              id: retryId,
+              row_key: `${retryId}:2`,
+              request_id: sharedRequestId,
+              created_at: new Date(baseTime + 1000).toISOString(),
+              model: 'claude-sonnet-4-5',
+              inbound_endpoint: '/v1/messages',
+              status_code: 400,
+              category: 'invalid_request',
+              platform: 'anthropic',
+              message: 'invalid request',
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: demoGroup?.name || 'Claude Pro',
+              request_type: 2,
+              stream: true,
+              user_agent: 'claude-cli/2.1.0',
+              duration_ms: 1000,
+              attempt_index: 2,
+              attempt_total: 2,
+            },
+            {
+              id: retryId,
+              row_key: `${retryId}:1`,
+              request_id: sharedRequestId,
+              created_at: new Date(baseTime + 420).toISOString(),
+              model: 'claude-sonnet-4-5',
+              inbound_endpoint: '/v1/messages',
+              status_code: 429,
+              category: 'rate_limit',
+              platform: 'anthropic',
+              message: 'Number of request tokens has exceeded your rate limit',
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: demoGroup?.name || 'Claude Pro',
+              request_type: 2,
+              stream: true,
+              user_agent: 'claude-cli/2.1.0',
+              duration_ms: 420,
+              attempt_index: 1,
+              attempt_total: 2,
+            },
+          ]
+          const singleRow = {
+            id: 9002,
+            row_key: '9002',
+            request_id: '2026121814481041209834128b3d1a4c',
+            created_at: new Date(baseTime - 7 * MIN_MS).toISOString(),
+            model: 'gpt-5',
+            inbound_endpoint: '/v1/responses',
+            status_code: 502,
+            category: 'upstream',
+            platform: 'openai',
+            message: 'Upstream service temporarily unavailable',
+            key_name: demoKey?.name || 'Production Key',
+            key_deleted: false,
+            client_ip: '203.0.113.42',
+            group_name: data.groups[1]?.name || demoGroup?.name || 'OpenAI Plus',
+            request_type: 1,
+            stream: false,
+            user_agent: 'codex-cli/0.18.0',
+            duration_ms: 680,
+          }
+          const sortOrder = (query.get('sort_order') || 'desc').toLowerCase()
+          const expanded = sortOrder === 'asc'
+            ? [singleRow, retryAttemptsDesc[1], retryAttemptsDesc[0]]
+            : [retryAttemptsDesc[0], retryAttemptsDesc[1], singleRow]
+          const modelQ = (query.get('model') || '').trim().toLowerCase()
+          const statusQ = query.get('status_code')?.trim() || ''
+          const categoryQ = query.get('category')?.trim() || ''
+          const reqIdQ = (query.get('request_id') || '').trim().toLowerCase()
+          const filtered = expanded.filter((item) => {
+            if (modelQ && !item.model.toLowerCase().includes(modelQ)) return false
+            if (statusQ && String(item.status_code) !== statusQ) return false
+            if (categoryQ && item.category !== categoryQ) return false
+            if (reqIdQ && !item.request_id.toLowerCase().includes(reqIdQ)) return false
+            return true
+          })
+          const uniqueRequests = new Set(filtered.map(item => item.id)).size
+          const size = integer(query.get('page_size'), 20, 100)
+          const currentPage = integer(query.get('page'), 1, 10_000)
+          return {
+            items: filtered,
+            total: uniqueRequests,
+            page: currentPage,
+            page_size: size,
+            pages: Math.max(1, Math.ceil(uniqueRequests / size)),
+          }
+        }
+        const userErrorDetailMatch = path.match(/^\/api\/v1\/usage\/errors\/(\d+)$/)
+        if (userErrorDetailMatch) {
+          const id = Number(userErrorDetailMatch[1])
+          const rawAttempt = query.get('attempt')?.trim() || ''
+          let attempt = 0
+          if (rawAttempt !== '') {
+            const parsed = Number(rawAttempt)
+            if (!Number.isInteger(parsed) || parsed <= 0) {
+              throw new PreviewError(400, 'Invalid attempt')
+            }
+            if (parsed > 100) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            attempt = parsed
+          }
+          const baseTime = now.getTime() - 4 * MIN_MS
+          const demoKey = data.keys[0]
+          const demoGroup = data.groups[0]
+          if (id === 9001) {
+            const attempts = [
+              {
+                id: 9001,
+                row_key: '9001:1',
+                request_id: '2026121814552091846273915a7c9e2f',
+                created_at: new Date(baseTime + 420).toISOString(),
+                model: 'claude-sonnet-4-5',
+                inbound_endpoint: '/v1/messages',
+                status_code: 429,
+                upstream_status_code: 429,
+                category: 'rate_limit',
+                platform: 'anthropic',
+                message: 'Number of request tokens has exceeded your rate limit',
+                error_body: JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'rate_limit_error',
+                    message: 'Number of request tokens has exceeded your rate limit',
+                  },
+                }),
+                key_name: demoKey?.name || 'Production Key',
+                key_deleted: false,
+                client_ip: '203.0.113.42',
+                group_name: demoGroup?.name || 'Claude Pro',
+                request_type: 2,
+                stream: true,
+                user_agent: 'claude-cli/2.1.0',
+                duration_ms: 420,
+                attempt_index: 1,
+                attempt_total: 2,
+              },
+              {
+                id: 9001,
+                row_key: '9001:2',
+                request_id: '2026121814552091846273915a7c9e2f',
+                created_at: new Date(baseTime + 1000).toISOString(),
+                model: 'claude-sonnet-4-5',
+                inbound_endpoint: '/v1/messages',
+                status_code: 400,
+                upstream_status_code: 400,
+                category: 'invalid_request',
+                platform: 'anthropic',
+                message: 'invalid request',
+                error_body: JSON.stringify({
+                  type: 'error',
+                  error: {
+                    type: 'invalid_request_error',
+                    message: 'invalid request',
+                  },
+                }),
+                key_name: demoKey?.name || 'Production Key',
+                key_deleted: false,
+                client_ip: '203.0.113.42',
+                group_name: demoGroup?.name || 'Claude Pro',
+                request_type: 2,
+                stream: true,
+                user_agent: 'claude-cli/2.1.0',
+                duration_ms: 1000,
+                attempt_index: 2,
+                attempt_total: 2,
+              },
+            ]
+            if (attempt > attempts.length) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            return attempts[attempt === 0 ? attempts.length - 1 : attempt - 1]
+          }
+          if (id === 9002) {
+            if (attempt > 1) {
+              throw new PreviewError(404, '错误记录不存在')
+            }
+            return {
+              id: 9002,
+              row_key: '9002',
+              request_id: '2026121814481041209834128b3d1a4c',
+              created_at: new Date(baseTime - 7 * MIN_MS).toISOString(),
+              model: 'gpt-5',
+              inbound_endpoint: '/v1/responses',
+              status_code: 502,
+              upstream_status_code: 502,
+              category: 'upstream',
+              platform: 'openai',
+              message: 'Upstream service temporarily unavailable',
+              error_body: JSON.stringify({
+                error: {
+                  type: 'upstream_error',
+                  message: 'Upstream service temporarily unavailable',
+                },
+              }),
+              key_name: demoKey?.name || 'Production Key',
+              key_deleted: false,
+              client_ip: '203.0.113.42',
+              group_name: data.groups[1]?.name || demoGroup?.name || 'OpenAI Plus',
+              request_type: 1,
+              stream: false,
+              user_agent: 'codex-cli/0.18.0',
+              duration_ms: 680,
+            }
+          }
+          throw new PreviewError(404, '错误记录不存在')
         }
         if (path === '/api/v1/usage') {
           const sorted = sort(filteredUsage(query), query,
@@ -3432,6 +4337,92 @@ export function createMockApi(now = new Date()) {
         }))
         return { window_minutes: windowMinutes, group_id: groupId, stats, computed_at: data.now }
       }
+      if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-billing-probe/batch') {
+        const ids = Array.isArray(body.account_ids) ? body.account_ids.filter((id): id is number => Number.isSafeInteger(id)) : []
+        const nowIso = new Date().toISOString()
+        const freshIso = new Date(Date.now() + 90 * 60_000).toISOString()
+        const nextIso = new Date(Date.now() + 30 * 60_000).toISOString()
+        const results = ids.map(id => {
+          const acc = data.adminAccounts.find(item => item.id === id)
+          if (!acc || acc.type !== 'apikey') return { account_id: id, error: 'account is not an API key account' }
+          const prev = acc.extra?.upstream_billing_probe as Record<string, unknown> | undefined
+          const prevBal = (prev?.balance ?? {}) as Record<string, unknown>
+          const nextSnap = {
+            ...(prev ?? {}),
+            status: prev?.status === 'unsupported' ? 'unsupported' : 'ok',
+            received_at: nowIso,
+            fresh_until: freshIso,
+            last_attempt_at: nowIso,
+            next_probe_at: nextIso,
+            error_code: undefined,
+            last_error: undefined,
+            ...(prevBal && Object.keys(prevBal).length > 0 ? {
+              balance: {
+                ...prevBal,
+                status: prevBal.status === 'unsupported' ? 'unsupported' : 'ok',
+                received_at: nowIso,
+                fresh_until: freshIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                http_status: 200,
+                last_error: undefined,
+                retry_count: 0,
+              },
+            } : {}),
+          }
+          acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: nextSnap as never }
+          return { account_id: id, snapshot: copy(nextSnap) }
+        })
+        return { results }
+      }
+      const probeAdminMatch = method === 'POST' ? path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/upstream-billing-probe$/) : null
+      if (probeAdminMatch) {
+        const accountId = Number(probeAdminMatch[1])
+        const acc = data.adminAccounts.find(item => item.id === accountId)
+        if (!acc) throw new PreviewError(404, '本地演示账号不存在')
+        if (acc.type !== 'apikey') throw new PreviewError(400, '仅 API Key 账号支持上游计费探测')
+        const nowIso = new Date().toISOString()
+        const freshIso = new Date(Date.now() + 90 * 60_000).toISOString()
+        const nextIso = new Date(Date.now() + 30 * 60_000).toISOString()
+        const prev = acc.extra?.upstream_billing_probe as Record<string, unknown> | undefined
+        const prevBal = (prev?.balance ?? {}) as Record<string, unknown>
+        const nextSnap = {
+          ...(prev ?? {
+            upstream_kind: 'sub2api',
+            data: {
+              object: 'sub2api.key_billing', schema_version: 1, billing_scope: 'token',
+              group_rate_multiplier: acc.rate_multiplier ?? 1, resolved_rate_multiplier: acc.rate_multiplier ?? 1,
+              peak_rate_enabled: false, effective_rate_multiplier: acc.rate_multiplier ?? 1, observed_at: nowIso,
+            },
+          }),
+          status: prev?.status === 'unsupported' ? 'unsupported' : 'ok',
+          received_at: nowIso,
+          fresh_until: freshIso,
+          last_attempt_at: nowIso,
+          next_probe_at: nextIso,
+          error_code: undefined,
+          last_error: undefined,
+          balance: Object.keys(prevBal).length > 0
+            ? {
+                ...prevBal,
+                status: prevBal.status === 'unsupported' ? 'unsupported' : 'ok',
+                received_at: nowIso,
+                fresh_until: freshIso,
+                last_attempt_at: nowIso,
+                next_probe_at: nextIso,
+                http_status: 200,
+                last_error: undefined,
+                retry_count: 0,
+              }
+            : {
+                status: 'ok', source: 'sub2api_usage', received_at: nowIso, fresh_until: freshIso,
+                last_attempt_at: nowIso, next_probe_at: nextIso, http_status: 200,
+                data: { is_valid: true, mode: 'unrestricted', balance_scope: 'wallet', unit: 'USD', remaining: 520.0, wallet_balance: 520.0 },
+              },
+        }
+        acc.extra = { ...(acc.extra ?? {}), upstream_billing_probe: nextSnap as never }
+        return { account_id: accountId, snapshot: copy(nextSnap) }
+      }
       if (method === 'POST' && path === '/api/v1/admin/accounts/upstream-request-id-header/detect-preview') {
         const baseUrl = typeof body.base_url === 'string' ? body.base_url.trim().toLowerCase() : ''
         if (baseUrl.includes('oneapi') || baseUrl.includes('newapi')) {
@@ -3506,6 +4497,93 @@ export function createMockApi(now = new Date()) {
         })
         if (order.user_id === data.user.id) data.user.balance = Number((data.user.balance + (Number(order.expected_credit) || 0)).toFixed(4))
         return { data: copy(order) }
+      }
+      if (method === 'POST' && path === '/api/v1/crypto/deposits/verify-tx') {
+        if (!demoCryptoConfig.enabled) throw new PreviewError(403, '链上充值通道未开启')
+        const chain = String(body.chain || '').trim().toLowerCase()
+        const rawHash = String(body.tx_hash || '').trim()
+        const enabledChains = new Set(demoCryptoConfig.chains)
+        if (!enabledChains.has(chain)) {
+          throw new PreviewError(400, '不支持或未启用的充值网络')
+        }
+        if (!isValidDepositTxHash(chain, rawHash)) {
+          throw new PreviewError(
+            400,
+            isSolanaChain(chain)
+              ? 'Solana 交易签名格式无效，请输入 80–96 位区分大小写的 Base58 签名'
+              : '交易哈希格式无效，请输入 0x 开头的 64 位十六进制哈希'
+          )
+        }
+        // Preserve original Base58 case for Solana; lowercase only EVM hashes.
+        const txHash = normalizeDepositTxHash(chain, rawHash)
+        const existingDeposit = [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()].find(
+          row => row.chain === chain && (isSolanaChain(chain) ? row.tx_hash === txHash : row.tx_hash.toLowerCase() === txHash)
+        )
+        const defaultRequiredConfs = isSolanaChain(chain) ? 1 : chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3
+        if (existingDeposit) {
+          const reqConfs = existingDeposit.required_confirmations ?? defaultRequiredConfs
+          if (existingDeposit.status === 'pending') {
+            return {
+              status: 'pending',
+              chain,
+              tx_hash: txHash,
+              token: existingDeposit.token,
+              amount: existingDeposit.amount,
+              confirmations: existingDeposit.confirmations ?? 1,
+              required_confirmations: reqConfs,
+            }
+          }
+          return {
+            status: 'already_credited',
+            chain,
+            tx_hash: txHash,
+            token: existingDeposit.token,
+            amount: existingDeposit.amount,
+            credited: existingDeposit.credited,
+            provisional: Boolean(existingDeposit.provisional),
+            confirmations: existingDeposit.confirmations ?? reqConfs,
+            required_confirmations: reqConfs,
+          }
+        }
+        if (txHash.endsWith('0000') || (isSolanaChain(chain) && txHash.endsWith('NotFound'))) {
+          return { status: 'not_found_yet', chain, tx_hash: txHash }
+        }
+        if (txHash.endsWith('1111')) {
+          return { status: 'below_min', chain, tx_hash: txHash, token: 'USDT', amount: '0.1', min_amount: demoCryptoConfig.credit_min_amount, reason: 'below_min' }
+        }
+        const requiredConfs = defaultRequiredConfs
+        if (txHash.endsWith('2222')) {
+          return { status: 'pending', chain, tx_hash: txHash, token: 'USDT', amount: '25', confirmations: 1, required_confirmations: requiredConfs }
+        }
+        const baseRate = demoCryptoConfig.credit_rate_mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+        const effectiveRate = Number((baseRate * (1 + (demoCryptoConfig.credit_bonus_percent ?? 0) / 100)).toFixed(5))
+        const credited = Number((20 * effectiveRate).toFixed(3))
+        const isProvisional = chain === 'bsc'
+        demoVerifiedDepositHistory.unshift({
+          chain,
+          tx_hash: txHash,
+          token: 'USDT',
+          amount: '20',
+          status: isProvisional ? 'provisional' : 'credited',
+          credited,
+          credited_known: true,
+          provisional: isProvisional,
+          confirmations: isProvisional ? 1 : requiredConfs,
+          required_confirmations: requiredConfs,
+          created_at: new Date().toISOString(),
+        })
+        data.user.balance = Number((data.user.balance + credited).toFixed(3))
+        return {
+          status: isProvisional ? 'provisional' : 'credited',
+          chain,
+          tx_hash: txHash,
+          token: 'USDT',
+          amount: '20',
+          credited,
+          provisional: isProvisional,
+          confirmations: isProvisional ? 1 : requiredConfs,
+          required_confirmations: requiredConfs,
+        }
       }
       if (method === 'POST' && path === '/api/v1/crypto/shared-orders') {
         expireDemoSharedOrders()
@@ -3799,6 +4877,25 @@ export function createMockApi(now = new Date()) {
         data.affiliateDetail.aff_quota = 0
         data.affiliateDetail.aff_history_quota += amount
         data.user.balance = Math.round((data.user.balance + amount) * 100) / 100
+        const nextId = (data.affiliateRecords[0]?.id ?? 970100) + 1
+        data.affiliateRecords.unshift({
+          id: nextId,
+          action: 'transfer',
+          source_type: 'transfer',
+          status: 'transferred',
+          amount: -Math.abs(amount),
+          order_amount: null,
+          source_user_id: null,
+          invitee_email: '',
+          invitee_username: '',
+          frozen_until: null,
+          balance_after: data.user.balance,
+          available_quota_after: data.affiliateDetail.aff_quota,
+          frozen_quota_after: data.affiliateDetail.aff_frozen_quota,
+          history_quota_after: data.affiliateDetail.aff_history_quota,
+          snapshot_available: true,
+          created_at: now.toISOString(),
+        })
         return { transferred_quota: amount, balance: data.user.balance }
       }
       if (method === 'PUT' && path === '/api/v1/admin/backups/github-config') {
@@ -4071,8 +5168,36 @@ export function createMockApi(now = new Date()) {
         const hasFeatureTogglePatch = featureToggleKeys.some(k => k in body)
         const hasZeroOutputPatch = Object.keys(body).some(k => k.startsWith('zero_output_'))
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
+        const hasRegistrationIPLimitPatch = Object.keys(body).some(k => k.startsWith('registration_ip_limit_'))
+        const hasAffiliateWithdrawalPatch =
+          'affiliate_withdrawal_enabled' in body || 'affiliate_min_withdrawal_amount' in body
         const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
-        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasAffiliateWithdrawalPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
+        if (hasAffiliateWithdrawalPatch) {
+          if ('affiliate_withdrawal_enabled' in body) {
+            if (typeof body.affiliate_withdrawal_enabled !== 'boolean') {
+              throw new PreviewError(422, 'affiliate_withdrawal_enabled 必须是布尔值')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ enabled: body.affiliate_withdrawal_enabled })
+            settings.affiliate_withdrawal_enabled = body.affiliate_withdrawal_enabled
+          }
+          if ('affiliate_min_withdrawal_amount' in body) {
+            const minAmt = Number(body.affiliate_min_withdrawal_amount)
+            if (!Number.isFinite(minAmt) || minAmt < 1 || minAmt > 100000) {
+              throw new PreviewError(422, '最低提现门槛须为 1 至 100000 之间的数字')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ minAmount: minAmt })
+          }
+        }
+        if (typeof body.registration_ip_limit_enabled === 'boolean') {
+          demoRegistrationIPLimitSettings.registration_ip_limit_enabled = body.registration_ip_limit_enabled
+        }
+        if (typeof body.registration_ip_limit_count === 'number' && Number.isFinite(body.registration_ip_limit_count)) {
+          demoRegistrationIPLimitSettings.registration_ip_limit_count = Math.min(1000, Math.max(1, Math.trunc(body.registration_ip_limit_count)))
+        }
+        if (typeof body.registration_ip_limit_window_hours === 'number' && Number.isFinite(body.registration_ip_limit_window_hours)) {
+          demoRegistrationIPLimitSettings.registration_ip_limit_window_hours = Math.min(8760, Math.max(0, Math.trunc(body.registration_ip_limit_window_hours)))
+        }
         if (hasPricingGuardPatch && body.billing_pricing_guard_settings && typeof body.billing_pricing_guard_settings === 'object') {
           const next = body.billing_pricing_guard_settings as Record<string, unknown>
           if (next.mode === 'legacy' || next.mode === 'allow_warn' || next.mode === 'reject') {
@@ -4153,10 +5278,22 @@ export function createMockApi(now = new Date()) {
         }
         if ('avatar_url' in body) data.user.avatar_url = typeof body.avatar_url === 'string' && body.avatar_url ? body.avatar_url : null
         if ('balance_notify_enabled' in body) data.user.balance_notify_enabled = body.balance_notify_enabled === true
+        if ('balance_notify_threshold_type' in body) {
+          const tType = typeof body.balance_notify_threshold_type === 'string' ? body.balance_notify_threshold_type.trim().toLowerCase() : ''
+          if (tType !== '' && tType !== 'fixed' && tType !== 'percentage') {
+            throw new PreviewError(400, 'balance_notify_threshold_type must be fixed or percentage')
+          }
+          data.user.balance_notify_threshold_type = (tType || 'fixed') as 'fixed' | 'percentage'
+        }
         if ('balance_notify_threshold' in body) {
           const threshold = body.balance_notify_threshold
-          if (threshold !== null && (typeof threshold !== 'number' || threshold < 0)) throw new PreviewError(422, '演示提醒阈值无效')
-          data.user.balance_notify_threshold = threshold as number | null
+          if (threshold !== null && (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0)) {
+            throw new PreviewError(400, '演示提醒阈值无效')
+          }
+          if (threshold !== null && data.user.balance_notify_threshold_type === 'percentage' && threshold > 100) {
+            throw new PreviewError(400, '百分比阈值须在 0 至 100 之间')
+          }
+          data.user.balance_notify_threshold = (threshold === 0 ? null : threshold) as number | null
         }
         data.user.updated_at = now.toISOString()
         return data.user

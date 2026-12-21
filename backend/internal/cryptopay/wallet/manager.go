@@ -16,6 +16,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/gagliardetto/solana-go"
 )
 
 // Manager owns seed residency and serializes every operation that uses seeds.
@@ -26,6 +27,7 @@ type Manager struct {
 	mu                 sync.Mutex
 	deposit, hot       *Deriver
 	destination        string
+	solanaDestination  string
 	enabled            bool
 	vaultFingerprint   [32]byte
 	securityKey        []byte
@@ -67,6 +69,22 @@ type Manager struct {
 
 	// clock is an optional test seam; nil falls back to time.Now.
 	clock func() time.Time
+
+	// forwarderAddressValidator optionally validates deterministic CREATE2
+	// forwarder EVM addresses during security snapshot & assignment checks so
+	// forwarder rows are cryptographically verified without false-locking HD checks.
+	forwarderAddressValidator func(index int64, address string) bool
+}
+
+// SetForwarderAddressValidator registers a callback that verifies whether an
+// EVM (index, address) pair matches the configured CREATE2 forwarder formula.
+func (m *Manager) SetForwarderAddressValidator(fn func(index int64, address string) bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forwarderAddressValidator = fn
 }
 
 // New uses only the supplied persistent installation key. A missing or invalid
@@ -102,6 +120,34 @@ func (m *Manager) SetDestination(address string) error {
 	}
 	m.destination = common.HexToAddress(address).Hex()
 	return nil
+}
+
+// SetSolanaDestination configures the sole permitted Solana sweep destination.
+// Empty clears it; invalid input clears it as well so a previous recipient can
+// never survive bad config. Revokes active signing grants on any change.
+func (m *Manager) SetSolanaDestination(address string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.revokeSigningGrants()
+	m.solanaDestination = ""
+	address = strings.TrimSpace(address)
+	if address == "" {
+		return nil
+	}
+	pub, err := solana.PublicKeyFromBase58(address)
+	if err != nil || pub.IsZero() || pub.String() != address {
+		return errors.New("invalid Solana sweep destination")
+	}
+	m.solanaDestination = pub.String()
+	return nil
+}
+
+// SolanaDestination returns the currently locked Solana sweep destination
+// (empty if unset).
+func (m *Manager) SolanaDestination() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.solanaDestination
 }
 
 // SetEnabled controls signing without preventing address queries or exports.
@@ -163,7 +209,7 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	st := &Status{OK: m.db != nil && m.cipher != nil, Enabled: m.enabled && m.destination != ""}
+	st := &Status{OK: m.db != nil && m.cipher != nil, Enabled: m.enabled && (m.destination != "" || m.solanaDestination != "")}
 	if m.db == nil {
 		return st, nil
 	}

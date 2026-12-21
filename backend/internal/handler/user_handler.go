@@ -27,7 +27,9 @@ type UserHandler struct {
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
 	// totpService 用于「校验当前密码」类入口的 5 分钟 2FA 凭证门控。
 	// 由 wire 装配（ProvideUserHandler）；为 nil 时保持门控引入前的行为。
-	totpService *service.TotpService
+	totpService          *service.TotpService
+	subsiteConsoleSvc    *service.SubsiteConsoleService
+	balanceNotifyService *service.BalanceNotifyService
 }
 
 // NewUserHandler creates a new UserHandler
@@ -55,6 +57,52 @@ func (h *UserHandler) SetTotpService(totpService *service.TotpService) {
 		return
 	}
 	h.totpService = totpService
+}
+
+// SetSubsiteConsoleService attaches the shared payout/withdrawal service for
+// main-site user affiliate payout account & withdrawal endpoints.
+func (h *UserHandler) SetSubsiteConsoleService(consoleSvc *service.SubsiteConsoleService) {
+	if h == nil {
+		return
+	}
+	h.subsiteConsoleSvc = consoleSvc
+}
+
+// SetBalanceNotifyService attaches BalanceNotifyService for GET /api/v1/user/balance-notify/status.
+func (h *UserHandler) SetBalanceNotifyService(svc *service.BalanceNotifyService) {
+	if h == nil {
+		return
+	}
+	h.balanceNotifyService = svc
+}
+
+// GetBalanceNotifyStatus returns real-time balance alert & exhaustion countdown status.
+// GET /api/v1/user/balance-notify/status
+func (h *UserHandler) GetBalanceNotifyStatus(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.balanceNotifyService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	status, err := h.balanceNotifyService.GetUserBalanceNotifyStatus(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, status)
+}
+
+// SubsiteService exposes the attached SubsiteService for route middleware guards.
+func (h *UserHandler) SubsiteService() *service.SubsiteService {
+	if h == nil || h.subsiteConsoleSvc == nil {
+		return nil
+	}
+	return h.subsiteConsoleSvc.SubsiteService()
 }
 
 // requirePasswordVerificationTwoFactor 对「校验当前密码」类入口做 5 分钟 2FA
@@ -106,10 +154,11 @@ type ChangePasswordRequest struct {
 
 // UpdateProfileRequest represents the update profile request payload
 type UpdateProfileRequest struct {
-	Username               *string  `json:"username"`
-	AvatarURL              *string  `json:"avatar_url"`
-	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
-	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold"`
+	Username                   *string  `json:"username"`
+	AvatarURL                  *string  `json:"avatar_url"`
+	BalanceNotifyEnabled       *bool    `json:"balance_notify_enabled"`
+	BalanceNotifyThreshold     *float64 `json:"balance_notify_threshold"`
+	BalanceNotifyThresholdType *string  `json:"balance_notify_threshold_type"`
 }
 
 type userProfileResponse struct {
@@ -234,11 +283,29 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	if req.BalanceNotifyThreshold != nil {
+		if err := service.ValidateBalanceLowNotifyThreshold(*req.BalanceNotifyThreshold); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if req.BalanceNotifyThresholdType != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*req.BalanceNotifyThresholdType))
+		if normalized != "" && normalized != "fixed" && normalized != "percentage" {
+			response.BadRequest(c, "balance_notify_threshold_type must be 'fixed' or 'percentage'")
+			return
+		}
+		if normalized == "percentage" && req.BalanceNotifyThreshold != nil && *req.BalanceNotifyThreshold > 100 {
+			response.BadRequest(c, "Percentage balance notify threshold must be between 0 and 100")
+			return
+		}
+	}
 	svcReq := service.UpdateProfileRequest{
-		Username:               req.Username,
-		AvatarURL:              req.AvatarURL,
-		BalanceNotifyEnabled:   req.BalanceNotifyEnabled,
-		BalanceNotifyThreshold: req.BalanceNotifyThreshold,
+		Username:                   req.Username,
+		AvatarURL:                  req.AvatarURL,
+		BalanceNotifyEnabled:       req.BalanceNotifyEnabled,
+		BalanceNotifyThreshold:     req.BalanceNotifyThreshold,
+		BalanceNotifyThresholdType: req.BalanceNotifyThresholdType,
 	}
 	updatedUser, err := h.userService.UpdateProfile(c.Request.Context(), subject.UserID, svcReq)
 	if err != nil {
@@ -270,6 +337,88 @@ func (h *UserHandler) GetAffiliate(c *gin.Context) {
 		return
 	}
 	response.Success(c, detail)
+}
+
+type affiliatePaginatedWithSummary struct {
+	Items    any   `json:"items"`
+	Total    int64 `json:"total"`
+	Page     int   `json:"page"`
+	PageSize int   `json:"page_size"`
+	Pages    int   `json:"pages"`
+	Summary  any   `json:"summary"`
+}
+
+func computeAffiliatePaginatedPages(total int64, pageSize int) int {
+	if total <= 0 || pageSize <= 0 {
+		return 1
+	}
+	return int((total-1)/int64(pageSize) + 1)
+}
+
+// ListAffiliateRecords returns paginated affiliate ledger records strictly
+// scoped to the authenticated user along with account-wide summary totals.
+// GET /api/v1/user/aff/records
+func (h *UserHandler) ListAffiliateRecords(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+
+	page, pageSize := response.ParsePagination(c)
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	var sourceUserID *int64
+	if rawSourceUserID := strings.TrimSpace(c.Query("source_user_id")); rawSourceUserID != "" {
+		parsed, err := strconv.ParseInt(rawSourceUserID, 10, 64)
+		if err != nil || parsed <= 0 {
+			response.ErrorFrom(c, service.ErrAffiliateInvalidSourceUserID)
+			return
+		}
+		sourceUserID = &parsed
+	}
+
+	userTZ := c.Query("timezone")
+	startAt, err := service.ParseAffiliateRecordStartTime(c.Query("start_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	endAt, endExclusive, err := service.ParseAffiliateRecordEndTime(c.Query("end_at"), userTZ)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	filter := service.UserAffiliateRecordFilter{
+		Action:       c.Query("action"),
+		SourceType:   c.Query("source_type"),
+		Status:       c.Query("status"),
+		SourceUserID: sourceUserID,
+		Search:       c.Query("search"),
+		StartAt:      startAt,
+		EndAt:        endAt,
+		EndExclusive: endExclusive,
+		SortBy:       c.Query("sort_by"),
+		SortDesc:     c.Query("sort_order") != "asc",
+		Page:         page,
+		PageSize:     pageSize,
+	}
+
+	items, total, summary, err := h.affiliateService.ListUserAffiliateRecords(c.Request.Context(), subject.UserID, filter)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, affiliatePaginatedWithSummary{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+		Pages:    computeAffiliatePaginatedPages(total, pageSize),
+		Summary:  summary,
+	})
 }
 
 // TransferAffiliateQuota transfers all available affiliate quota into current balance.

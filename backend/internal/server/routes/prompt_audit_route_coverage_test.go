@@ -59,15 +59,15 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/audio/tasks":                {"seed_audio.go"},
 	}
 	excluded := map[string]string{
-		"/messages/count_tokens":     "tokenization only; it does not execute a model request",
-		"/images/batches/:id/cancel": "control-plane cancellation with no user prompt",
+		"/messages/count_tokens":       "tokenization only; it does not execute a model request",
+		"/images/batches/:id/cancel":   "control-plane cancellation with no user prompt",
 		"/audio/tasks/:task_id/cancel": "control-plane cancellation with no user prompt",
-		"/media":                     "binary reference media upload has no text-generation prompt",
-		"/media/import":              "reference media URL import has no text-generation prompt",
-		"/stt":                       "speech transcription is not a text-generation prompt",
-		"/custom-voices":             "voice profile management has no model prompt",
-		"/tools/asr":                 "speech transcription uploads audio; there is no text-generation prompt",
-		"/tools/ocr":                 "document recognition uploads a file; there is no text-generation prompt",
+		"/media":                       "binary reference media upload has no text-generation prompt",
+		"/media/import":                "reference media URL import has no text-generation prompt",
+		"/stt":                         "speech transcription is not a text-generation prompt",
+		"/custom-voices":               "voice profile management has no model prompt",
+		"/tools/asr":                   "speech transcription uploads audio; there is no text-generation prompt",
+		"/tools/ocr":                   "document recognition uploads a file; there is no text-generation prompt",
 	}
 
 	unclassified := make([]string, 0)

@@ -41,7 +41,7 @@
         <UDashboardSearchButton
           :collapsed="false"
           tooltip
-          class="console-search-trigger h-9 w-full bg-transparent ring-default"
+          class="console-search-trigger h-9 w-full rounded-xl bg-default text-muted ring-default hover:bg-default hover:ring-accented focus-visible:ring-primary"
         />
       </div>
       <UDashboardSearchButton
@@ -120,7 +120,7 @@
             :data-active="String(isActive('/usage'))"
             class="flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             :class="isActive('/usage')
-              ? 'border-accented bg-elevated text-highlighted'
+              ? 'border-accented bg-white font-semibold text-highlighted shadow-xs dark:bg-elevated dark:shadow-none'
               : 'border-default bg-default/70 text-toned hover:border-accented hover:bg-elevated/80 hover:text-highlighted'"
             @click="closeMobile"
           >
@@ -282,6 +282,7 @@ import { useSubsiteOwnerAccess } from '@/composables/useSubsiteOwnerAccess'
 import { useSubsiteApplicationAccess } from '@/composables/useSubsiteApplicationAccess'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { FLASH_CYCLE_MS, useBalanceSyncIndicator } from '@/composables/useBalanceSyncIndicator'
+import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
@@ -335,6 +336,7 @@ const { canUseBatchImage, refreshBatchImageAccess } = useBatchImageAccess()
 const { ownsSubsite, refreshSubsiteOwnerAccess } = useSubsiteOwnerAccess()
 const { subsiteAppPending, subsiteAppOwns, refreshSubsiteApplicationAccess } = useSubsiteApplicationAccess()
 const { todayCost, todayCostUserId, refreshTodaySpend } = useTodaySpendSummary()
+const { openChangelog } = useReleaseChangelog()
 const balanceSync = useBalanceSyncIndicator(() => authStore.userSyncState ?? 'fresh')
 
 // The store stays the source of truth (UDashboardGroup persists the collapsed state too).
@@ -423,15 +425,26 @@ const sidebarFormattedTodayUsed = computed(() => {
   }
   return formatSidebarMoney(todayCost.value ?? 0)
 })
-const sidebarRechargePath = computed(() => {
-  if (authStore.isSimpleMode) return ''
-  if (isFeatureFlagEnabled(FeatureFlags.payment)) return '/purchase'
-  if (isFeatureFlagEnabled(FeatureFlags.crypto)) return '/deposit'
-  return '/redeem'
+const unifiedRechargePath = computed(() => {
+  if (!authStore.isSimpleMode && flagPayment()) return '/purchase'
+  if (flagCrypto()) return '/deposit'
+  if (!authStore.isSimpleMode) return '/redeem'
+  return ''
 })
+const sidebarRechargePath = computed(() => (authStore.isSimpleMode ? '' : unifiedRechargePath.value))
 const isRechargeRouteActive = computed(
   () => isActive('/purchase') || isActive('/deposit') || isActive('/redeem'),
 )
+
+function buildRechargeNavItem(): NavItem[] {
+  if (!unifiedRechargePath.value) return []
+  return [{
+    path: unifiedRechargePath.value,
+    label: t('billing.rechargeChannels.onlineTitle'),
+    icon: 'i-lucide-credit-card',
+    active: isRechargeRouteActive.value,
+  }]
+}
 const showSidebarBalanceCard = computed(
   () => Boolean(authStore.user) && !isAdmin.value && !authStore.isSimpleMode && !appStore.backendModeEnabled,
 )
@@ -497,25 +510,7 @@ function buildUserNavItems(): NavItem[] {
     { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
   ]
   const billingItems: NavItem[] = [
-    {
-      path: '/purchase',
-      label: t('billing.rechargeChannels.onlineTitle'),
-      icon: 'i-lucide-credit-card',
-      hideInSimpleMode: true,
-      featureFlag: flagPayment,
-    },
-    {
-      path: '/deposit',
-      label: t('billing.rechargeChannels.usdtTitle'),
-      icon: 'i-lucide-wallet',
-      featureFlag: flagCrypto,
-    },
-    {
-      path: '/redeem',
-      label: t('billing.rechargeChannels.redeemTitle'),
-      icon: 'i-lucide-gift',
-      hideInSimpleMode: true,
-    },
+    ...buildRechargeNavItem(),
     {
       path: '/billing',
       label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
@@ -591,9 +586,7 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-billing',
       label: t('nav.sectionBilling'),
       items: [
-        { path: '/purchase', label: t('billing.rechargeChannels.onlineTitle'), icon: 'i-lucide-credit-card', hideInSimpleMode: true, featureFlag: flagPayment },
-        { path: '/deposit', label: t('billing.rechargeChannels.usdtTitle'), icon: 'i-lucide-wallet', featureFlag: flagCrypto },
-        { path: '/redeem', label: t('billing.rechargeChannels.redeemTitle'), icon: 'i-lucide-gift', hideInSimpleMode: true },
+        ...buildRechargeNavItem(),
         {
           path: '/billing',
           label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
@@ -764,6 +757,7 @@ const adminCommerceSubPanelItems = computed<NavItem[]>(() =>
         { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
         { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-coins', hideInSimpleMode: true, featureFlag: flagAffiliate },
         { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-arrow-left-right', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/withdrawals', label: t('nav.affiliateWithdrawals'), icon: 'i-lucide-banknote-arrow-up', hideInSimpleMode: true, featureFlag: flagAffiliate },
       ],
     },
   ]),
@@ -1132,6 +1126,17 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
       'aria-label': ownsSubsiteResolved.value ? t('nav.subsiteAdmin') : t('nav.openSubsite')
     })
   }
+  if (authStore.user) {
+    items.push({
+      label: t('nav.changelog'),
+      icon: 'i-lucide-history',
+      onSelect: () => {
+        closeMobile()
+        void openChangelog()
+      },
+      'aria-label': t('nav.changelog')
+    })
+  }
   return items
 })
 
@@ -1275,7 +1280,7 @@ onBeforeUnmount(() => {
   flex: 1 1 auto;
   flex-direction: column;
   align-items: flex-start;
-  gap: 1px;
+  gap: 3px;
 }
 
 .sidebar-brand-link {
@@ -1299,6 +1304,10 @@ onBeforeUnmount(() => {
 
 .sidebar-brand-title-link {
   border-radius: 4px;
+}
+
+.sidebar-brand-title-link:focus-visible {
+  outline-offset: 1px;
 }
 
 .sidebar-brand-home-link {
@@ -1576,8 +1585,10 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   }
 }
 
-/* Nav density & Studio quiet active pill (aiforui / Antigravity style):
-   clean neutral active surface + hairline edge + crisp highlighted text + primary leading icon.
+/* Nav density & three-step depth hierarchy:
+   - Light mode: recessed sidebar rail -> clear hover tint -> elevated #ffffff active pill
+     with crisp border + soft drop shadow + 3px theme-primary accent bar + primary leading icon.
+   - Dark mode: calm matte-carbon #1e1e21 raised pill with subtle top light rim on #0c0c0c rail.
    Mirror every rule onto `.console-sidebar-drawer` because UDashboardSidebar teleports the
    mobile slideover outside `.console-sidebar`. */
 .console-sidebar:not([data-collapsed='true']) [data-slot='link'],
@@ -1588,7 +1599,7 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   border-radius: 0.625rem;
   font-size: 0.875rem;
   font-weight: 500;
-  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .console-sidebar [data-slot='link']:active,
@@ -1598,22 +1609,73 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   transform: scale(0.985);
 }
 
-.console-sidebar [data-slot='link'][aria-current='page'],
-.console-sidebar [data-slot='link'][data-active],
-.console-sidebar-drawer [data-slot='link'][aria-current='page'],
-.console-sidebar-drawer [data-slot='link'][data-active] {
-  background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
-  color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
-  box-shadow: inset 0 0 0 1px var(--ui-border-muted);
+/* Middle depth layer: clear hover feedback on unselected rows (mouse pointers only). */
+@media (hover: hover) and (pointer: fine) {
+  html:not(.dark) .console-sidebar [data-slot='link']:not([aria-current='page']):not([data-active]):hover,
+  html:not(.dark) .console-sidebar [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover,
+  html:not(.dark) .console-sidebar-drawer [data-slot='link']:not([aria-current='page']):not([data-active]):hover,
+  html:not(.dark) .console-sidebar-drawer [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover {
+    background-color: var(--signal-nav-hover, color-mix(in oklab, var(--ui-color-neutral-200) 70%, transparent)) !important;
+    color: var(--ui-text-highlighted);
+  }
+
+  html.dark .console-sidebar [data-slot='link']:not([aria-current='page']):not([data-active]):hover,
+  html.dark .console-sidebar [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover,
+  html.dark .console-sidebar-drawer [data-slot='link']:not([aria-current='page']):not([data-active]):hover,
+  html.dark .console-sidebar-drawer [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover {
+    background-color: var(--signal-nav-hover, #17171a) !important;
+    color: var(--ui-text-highlighted);
+  }
+
+  .console-sidebar [data-slot='link']:not([aria-current='page']):not([data-active]):hover::before,
+  .console-sidebar [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover::before,
+  .console-sidebar-drawer [data-slot='link']:not([aria-current='page']):not([data-active]):hover::before,
+  .console-sidebar-drawer [data-slot='childLink']:not([aria-current='page']):not([data-active]):hover::before {
+    background-color: transparent !important;
+  }
 }
 
+/* Top depth layer (Light): crisp lifted white capsule + hairline border + subtle shadow + primary accent. */
+html:not(.dark) .console-sidebar [data-slot='link'][aria-current='page'],
+html:not(.dark) .console-sidebar [data-slot='link'][data-active],
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][aria-current='page'],
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][data-active] {
+  position: relative;
+  background-color: var(--signal-nav-active, #ffffff) !important;
+  color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
+  font-weight: 600;
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 0.08),
+    0 1px 1px rgb(15 23 42 / 0.04),
+    0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 90%, transparent);
+}
+
+html:not(.dark) .console-sidebar:not([data-collapsed='true']) [data-slot='link'][aria-current='page']::after,
+html:not(.dark) .console-sidebar:not([data-collapsed='true']) [data-slot='link'][data-active]::after,
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][aria-current='page']::after,
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][data-active]::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 3px;
+  height: 18px;
+  transform: translateY(-50%);
+  border-radius: 0 9999px 9999px 0;
+  corner-shape: round;
+  background-color: var(--ui-primary);
+  pointer-events: none;
+}
+
+/* Top depth layer (Dark): preserve matte-carbon #1e1e21 raised capsule + top hairline rim. */
 html.dark .console-sidebar [data-slot='link'][aria-current='page'],
 html.dark .console-sidebar [data-slot='link'][data-active],
 html.dark .console-sidebar-drawer [data-slot='link'][aria-current='page'],
 html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
   color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045), inset 0 0 0 1px rgb(255 255 255 / 0.04);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.055), inset 0 0 0 1px rgb(255 255 255 / 0.05);
 }
 
 .console-sidebar [data-slot='link'][aria-current='page']::before,
@@ -1623,18 +1685,48 @@ html.dark .console-sidebar-drawer [data-slot='link'][data-active] {
   background-color: transparent !important;
 }
 
-.console-sidebar [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
-.console-sidebar [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
-.console-sidebar-drawer [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
-.console-sidebar-drawer [data-slot='link'][data-active] [data-slot='linkLeadingIcon'] {
+html:not(.dark) .console-sidebar [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
+html:not(.dark) .console-sidebar [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
+html:not(.dark) .console-sidebar-drawer [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
+html:not(.dark) .console-sidebar [data-slot='childLink'][aria-current='page'] [data-slot='childLinkIcon'],
+html:not(.dark) .console-sidebar [data-slot='childLink'][data-active] [data-slot='childLinkIcon'],
+html:not(.dark) .console-sidebar-drawer [data-slot='childLink'][aria-current='page'] [data-slot='childLinkIcon'],
+html:not(.dark) .console-sidebar-drawer [data-slot='childLink'][data-active] [data-slot='childLinkIcon'] {
+  color: var(--ui-primary) !important;
+}
+
+html.dark .console-sidebar [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
+html.dark .console-sidebar [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
+html.dark .console-sidebar-drawer [data-slot='link'][aria-current='page'] [data-slot='linkLeadingIcon'],
+html.dark .console-sidebar-drawer [data-slot='link'][data-active] [data-slot='linkLeadingIcon'],
+html.dark .console-sidebar [data-slot='childLink'][aria-current='page'] [data-slot='childLinkIcon'],
+html.dark .console-sidebar [data-slot='childLink'][data-active] [data-slot='childLinkIcon'],
+html.dark .console-sidebar-drawer [data-slot='childLink'][aria-current='page'] [data-slot='childLinkIcon'],
+html.dark .console-sidebar-drawer [data-slot='childLink'][data-active] [data-slot='childLinkIcon'] {
   color: var(--ui-text-highlighted) !important;
 }
 
-.console-sidebar [data-slot='childLink'][aria-current='page'],
-.console-sidebar-drawer [data-slot='childLink'][aria-current='page'] {
+html:not(.dark) .console-sidebar [data-slot='childLink'][aria-current='page'],
+html:not(.dark) .console-sidebar [data-slot='childLink'][data-active],
+html:not(.dark) .console-sidebar-drawer [data-slot='childLink'][aria-current='page'],
+html:not(.dark) .console-sidebar-drawer [data-slot='childLink'][data-active] {
+  background-color: var(--signal-nav-active, #ffffff) !important;
+  color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
+  font-weight: 600;
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 0.08),
+    0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 90%, transparent);
+}
+
+html.dark .console-sidebar [data-slot='childLink'][aria-current='page'],
+html.dark .console-sidebar [data-slot='childLink'][data-active],
+html.dark .console-sidebar-drawer [data-slot='childLink'][aria-current='page'],
+html.dark .console-sidebar-drawer [data-slot='childLink'][data-active] {
   background-color: var(--signal-nav-active, var(--ui-bg-elevated)) !important;
   color: var(--signal-nav-active-text, var(--ui-text-highlighted)) !important;
-  font-weight: 500;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.055), inset 0 0 0 1px rgb(255 255 255 / 0.05);
 }
 
 .console-sidebar:not([data-collapsed='true']) [data-slot='childLink'],

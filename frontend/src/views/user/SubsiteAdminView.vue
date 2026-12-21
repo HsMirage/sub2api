@@ -505,6 +505,25 @@
                   <span class="text-muted">{{ t('subsiteAdmin.overview.activeGroups') }}</span>
                   <span class="font-semibold tabular-nums text-highlighted">{{ overview.active_groups_count ?? groups.length }}</span>
                 </div>
+                <div v-if="overview.self_operated_summary" class="flex items-center justify-between gap-2 py-2.5">
+                  <span class="text-muted">{{ t('subsiteAdmin.overview.selfOperatedGroups') }}</span>
+                  <button
+                    type="button"
+                    class="inline-flex cursor-pointer items-center gap-1.5 text-sm font-semibold tabular-nums text-highlighted hover:text-primary"
+                    data-testid="overview-quick-self-operated-groups"
+                    @click="jumpToSelfOperatedGroups"
+                  >
+                    <span>{{ overview.self_operated_summary.total_groups }}</span>
+                    <UBadge
+                      v-if="overview.self_operated_summary.anomalous_accounts > 0"
+                      color="error"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      {{ t('subsiteAdmin.overview.selfOperated.groupAnomalyBadge', { count: overview.self_operated_summary.anomalous_accounts }) }}
+                    </UBadge>
+                  </button>
+                </div>
                 <div class="flex items-center justify-between gap-2 py-2.5">
                   <span class="text-muted">{{ t('subsiteAdmin.overview.openTickets') }}</span>
                   <UBadge :color="(overview.open_tickets_count ?? 0) > 0 ? 'warning' : 'neutral'" variant="subtle" size="sm">
@@ -520,6 +539,13 @@
               </div>
             </div>
           </div>
+
+          <SubsiteOverviewSelfOperatedCard
+            v-if="overview.self_operated_summary && (overview.self_operated_summary.total_groups > 0 || overview.self_operated_summary.total_accounts > 0)"
+            :summary="overview.self_operated_summary"
+            @inspect-accounts="jumpToSelfOperatedAccounts"
+            @manage-groups="jumpToSelfOperatedGroups"
+          />
 
           <SubsiteOverviewCharts
             ref="overviewChartsRef"
@@ -571,7 +597,9 @@
             :max-per-subsite="wildcardMaxPerSubsite"
             :used-count="wildcardUsedCount"
             :claiming="claimingWildcardDomain"
+            :server-error="wildcardClaimError"
             @claim="handleClaimWildcardDomain"
+            @clear-error="wildcardClaimError = ''"
           />
 
           <!-- Inline Step-by-Step Domain Binding & Troubleshooting Wizard -->
@@ -1921,11 +1949,15 @@
                   />
                 </UFormField>
 
-                <UFormField :label="t('subsiteAdmin.brand.contactUrl')" class="md:col-span-2">
+                <UFormField
+                  :label="t('subsiteAdmin.brand.contactUrl')"
+                  :hint="t('subsiteAdmin.brand.contactUrlHint')"
+                  class="md:col-span-2"
+                >
                   <UInput
                     v-model.trim="brandForm.contact_url"
                     class="w-full"
-                    maxlength="300"
+                    maxlength="512"
                     :placeholder="t('subsiteAdmin.brand.contactUrlPlaceholder')"
                     data-testid="brand-contact-url"
                   />
@@ -2126,15 +2158,29 @@
 
         <!-- ==================== TAB 4: GROUP PRICING ==================== -->
         <section v-show="activeTab === 'pricing'" class="space-y-5" data-testid="subsite-panel-pricing">
-          <UAlert
-            color="primary"
-            variant="subtle"
-            icon="i-lucide-shield-check"
-            :title="t('subsiteAdmin.pricing.guardrailTitle')"
-            :description="t('subsiteAdmin.pricing.guardrailDescription', {
-              freezeDays: overview.subsite.commission_freeze_days
-            })"
-          />
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <UAlert
+              class="min-w-0 flex-1"
+              color="primary"
+              variant="subtle"
+              icon="i-lucide-shield-check"
+              :title="t('subsiteAdmin.pricing.guardrailTitle')"
+              :description="t('subsiteAdmin.pricing.guardrailDescription', {
+                freezeDays: overview.subsite.commission_freeze_days
+              })"
+            />
+            <UButton
+              type="button"
+              size="sm"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-history"
+              class="w-full justify-center sm:w-auto"
+              :label="t('subsiteAdmin.pricing.toggleHistory.button')"
+              data-testid="open-subsite-group-toggle-history-btn"
+              @click="toggleHistoryModalOpen = true"
+            />
+          </div>
 
           <div class="surface-card overflow-hidden">
             <div
@@ -2808,6 +2854,7 @@
           <SubsiteSelfOperatedPanel
             ref="selfOperatedPanelRef"
             :read-only="isSubsiteReadOnly"
+            @updated="handleSelfOperatedUpdated"
           />
         </section>
 
@@ -2948,6 +2995,34 @@
 
             <!-- Mobile-First User Cards (390px touch-friendly labeled controls) -->
             <div class="space-y-3 bg-elevated/35 p-3 md:hidden" data-testid="mobile-user-cards">
+              <div
+                class="flex items-center gap-2 rounded-xl border border-default bg-default px-2.5 py-2"
+                data-testid="mobile-users-sort-bar"
+              >
+                <span class="shrink-0 text-xs font-medium text-muted">{{ t('common.sortBy') }}</span>
+                <div class="min-w-0 flex-1">
+                  <Select
+                    :model-value="usersQuery.sort_by"
+                    size="sm"
+                    :options="userSortOptions"
+                    :searchable="false"
+                    data-testid="mobile-users-sort-select"
+                    @update:model-value="(val) => handleMobileUsersSortChange(val)"
+                  />
+                </div>
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  square
+                  class="shrink-0 justify-center"
+                  :icon="usersQuery.sort_order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'"
+                  :title="usersQuery.sort_order === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
+                  :aria-label="usersQuery.sort_order === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
+                  data-testid="mobile-users-sort-order-btn"
+                  @click="() => toggleUsersSortOrder()"
+                />
+              </div>
               <div v-if="usersLoading" class="space-y-3">
                 <Skeleton v-for="n in 3" :key="n" class="h-40 w-full rounded-2xl" />
               </div>
@@ -3006,6 +3081,12 @@
                           #{{ row.id }}
                         </button>
                       </div>
+                      <p
+                        class="mt-1 max-w-full whitespace-normal break-words text-xs text-muted"
+                        :data-testid="`mobile-subsite-user-note-${row.id}`"
+                      >
+                        <span class="text-[11px]">{{ t('subsiteAdmin.users.columns.note') }}: </span>{{ row.note?.trim() || '-' }}
+                      </p>
                     </div>
                   </div>
                   <div class="flex shrink-0 flex-col items-end gap-1">
@@ -3110,7 +3191,11 @@
                 :loading="usersLoading"
                 :selectable="!isSubsiteReadOnly"
                 :selected-keys="userSelection.selectedIds.value"
+                :server-side-sort="true"
+                :default-sort-key="usersTableSortKey"
+                :default-sort-order="usersQuery.sort_order"
                 row-key="id"
+                @sort="(key, order) => handleUsersTableSort(key, order)"
                 @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
@@ -3158,6 +3243,16 @@
                   </div>
                 </template>
 
+                <template #cell-note="{ row }">
+                  <span
+                    class="block max-w-[180px] whitespace-normal break-words text-xs text-toned"
+                    :title="row.note?.trim() || undefined"
+                    :data-testid="`subsite-user-note-${row.id}`"
+                  >
+                    {{ row.note?.trim() || '-' }}
+                  </span>
+                </template>
+
                 <template #cell-status="{ row }">
                   <div class="flex flex-wrap items-center gap-1">
                     <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="sm">
@@ -3176,11 +3271,11 @@
                 </template>
 
                 <template #cell-balance="{ row }">
-                  <div class="space-y-0.5">
+                  <div class="flex flex-col items-end space-y-0.5 text-right">
                     <button
                       type="button"
                       :class="[
-                        'amount block cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline',
+                        'amount block cursor-pointer rounded text-right transition-colors hover:text-primary hover:underline',
                         row.balance > 0 ? 'amount-positive' : 'text-highlighted',
                       ]"
                       :title="t('subsiteAdmin.users.viewOrdersTip')"
@@ -3189,7 +3284,7 @@
                     >
                       {{ formatSubsiteUsd(row.balance) }}
                     </button>
-                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted">
+                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center justify-end gap-1.5 text-[11px] tabular-nums text-muted">
                       <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="text-primary">
                         {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
                       </span>
@@ -3366,13 +3461,24 @@
 
           <!-- Sub-panel B: Commission Ledger -->
           <div v-else-if="financeSubtab === 'ledger'" class="surface-card overflow-hidden">
-            <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center">
+            <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
               <div class="w-full sm:w-44">
                 <Select
                   v-model="ledgerQuery.status"
                   size="sm"
                   :options="ledgerStatusOptions"
                   :searchable="false"
+                  data-testid="subsite-ledger-status-filter"
+                  @update:model-value="handleLedgerSearch"
+                />
+              </div>
+              <div class="w-full sm:w-52">
+                <Select
+                  v-model="ledgerQuery.source_type"
+                  size="sm"
+                  :options="ledgerSourceTypeOptions"
+                  :searchable="false"
+                  data-testid="subsite-ledger-source-type-filter"
                   @update:model-value="handleLedgerSearch"
                 />
               </div>
@@ -3393,6 +3499,17 @@
               >
                 <template #cell-created_at="{ row }">
                   <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                </template>
+
+                <template #cell-source_type="{ row }">
+                  <UBadge
+                    :color="subsiteCommissionSourceTypeColor(row.source_type)"
+                    variant="subtle"
+                    size="xs"
+                    :data-testid="`subsite-ledger-source-badge-${row.id}`"
+                  >
+                    {{ ledgerSourceTypeLabel(row.source_type) }}
+                  </UBadge>
                 </template>
 
                 <template #cell-source_ref_id="{ row }">
@@ -4074,6 +4191,11 @@
       @saved="handleGroupSortSaved"
     />
 
+    <SubsiteGroupToggleHistoryModal
+      :show="toggleHistoryModalOpen"
+      @close="toggleHistoryModalOpen = false"
+    />
+
     <!-- Manage Downstream User Dialog (Status, Groups, Per-User Discounts, 2FA Password Reset & API Keys) -->
     <BaseDialog
       :show="Boolean(managingUser)"
@@ -4130,6 +4252,37 @@
                 />
               </div>
             </UFormField>
+          </div>
+        </div>
+
+        <!-- Section 1B: Subsite Owner Note -->
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <div>
+            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.noteSection') }}</h3>
+            <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.users.noteHint') }}</p>
+          </div>
+          <UFormField :label="t('subsiteAdmin.users.noteLabel')">
+            <UTextarea
+              v-model="managingUserNote"
+              class="w-full"
+              :rows="2"
+              maxlength="500"
+              :disabled="isSubsiteReadOnly || savingUserNote"
+              :placeholder="t('subsiteAdmin.users.notePlaceholder')"
+              data-testid="manage-user-note-input"
+              @update:model-value="managingUserNoteDirty = true"
+              @input="managingUserNoteDirty = true"
+            />
+          </UFormField>
+          <div class="flex justify-end">
+            <UButton
+              color="primary"
+              :loading="savingUserNote"
+              :disabled="isSubsiteReadOnly"
+              :label="t('subsiteAdmin.users.noteSave')"
+              data-testid="manage-user-note-save-btn"
+              @click="handleSaveUserNote"
+            />
           </div>
         </div>
 
@@ -4640,6 +4793,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useMediaQuery } from '@vueuse/core'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -4649,6 +4803,10 @@ import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
 import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
+import SubsiteGroupToggleHistoryModal from '@/components/user/subsite/SubsiteGroupToggleHistoryModal.vue'
+import SubsiteOverviewSelfOperatedCard, {
+  type SubsiteSelfOperatedAccountJumpPreset,
+} from '@/components/user/subsite/SubsiteOverviewSelfOperatedCard.vue'
 import type { SubsiteClawbackCompletedEvent } from '@/components/user/subsite/SubsiteClawbackDialog.vue'
 import type SubsiteAffiliatePanelType from '@/components/user/subsite/SubsiteAffiliatePanel.vue'
 import type SubsiteAnnouncementsPanelType from '@/components/user/subsite/SubsiteAnnouncementsPanel.vue'
@@ -4769,6 +4927,7 @@ import {
   type SubsiteGroupConfig,
   type SubsiteOverview,
   type SubsiteRedeemCode,
+  type SubsiteUserSortBy,
   type UpdateSubsiteGroupAutoSyncRuleRequest,
   type UpdateSubsiteGroupRequest,
 } from '@/api/subsiteAdmin'
@@ -4787,13 +4946,15 @@ import {
   isSubsiteApexDomain,
   localizeSubsiteDomainError,
   normalizeAndValidateSubsiteDomain,
-  sanitizeSubsiteContactUrl,
   sanitizeSubsiteLogoUrl,
+  validateSubsiteContactInput,
   subsiteCertStatusColor,
+  subsiteCommissionSourceTypeColor,
   subsiteCommissionStatusColor,
   subsiteDomainStatusColor,
   subsiteLedgerAmountTone,
   subsiteStatusColor,
+  SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES,
   suggestSubsiteSubdomain,
   summarizeAuditDetail,
   toGroupPlatform,
@@ -4814,6 +4975,12 @@ const { t, te } = useI18n()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const { copyToClipboard } = useClipboard()
+let route: ReturnType<typeof useRoute> | null = null
+try {
+  route = useRoute()
+} catch {
+  route = null
+}
 
 function translateOptional(key: string, fallback: string): string {
   if (typeof te === 'function' && !te(key)) {
@@ -4908,7 +5075,11 @@ const mountedTabs = reactive<Record<MainTab, boolean>>({
   finance: false,
   security: false,
 })
-const pendingUsageFilterUserId = ref<number | null>(null)
+const pendingUsageFilterUser = ref<{ id: number; label?: string } | null>(null)
+const pendingSelfOperatedTarget = ref<{
+  subtab: 'groups' | 'accounts'
+  filter?: SubsiteSelfOperatedAccountJumpPreset
+} | null>(null)
 const pendingOrdersSearch = ref<string | null>(null)
 const pendingRedeemCodesReload = ref(false)
 const pendingAnnouncementsLoadMode = ref<'ensure' | 'force' | null>(null)
@@ -4969,13 +5140,14 @@ const groupColumns = computed<Column[]>(() => [
 ])
 
 const userColumns = computed<Column[]>(() => [
-  { key: 'user', label: t('subsiteAdmin.users.columns.user') },
-  { key: 'status', label: t('subsiteAdmin.users.columns.status') },
-  { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right' },
-  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right' },
-  { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right' },
+  { key: 'user', label: t('subsiteAdmin.users.columns.user'), sortable: true },
+  { key: 'status', label: t('subsiteAdmin.users.columns.status'), sortable: true },
+  { key: 'note', label: t('subsiteAdmin.users.columns.note') },
+  { key: 'balance', label: t('subsiteAdmin.users.columns.balance'), class: 'text-right', sortable: true },
+  { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right', sortable: true },
+  { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right', sortable: true },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
-  { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt') },
+  { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt'), sortable: true },
   { key: 'actions', label: t('subsiteAdmin.users.columns.actions'), class: 'text-right' },
 ])
 
@@ -4987,6 +5159,7 @@ const userApiKeyColumns = computed<Column[]>(() => [
 
 const ledgerColumns = computed<Column[]>(() => [
   { key: 'created_at', label: t('subsiteAdmin.finance.ledgerColumns.time') },
+  { key: 'source_type', label: t('subsiteAdmin.finance.ledgerColumns.sourceType') },
   { key: 'source_ref_id', label: t('subsiteAdmin.finance.ledgerColumns.ref') },
   { key: 'user', label: t('subsiteAdmin.finance.ledgerColumns.user') },
   { key: 'billed_amount', label: t('subsiteAdmin.finance.ledgerColumns.billed'), class: 'text-right' },
@@ -5169,6 +5342,7 @@ const wildcardBaseDomains = ref<string[]>([])
 const wildcardMaxPerSubsite = ref(1)
 const wildcardUsedCount = ref(0)
 const claimingWildcardDomain = ref(false)
+const wildcardClaimError = ref('')
 const settingPrimaryDomainId = ref<number | null>(null)
 const wildcardCardRef = ref<{ resetPrefix: () => void } | null>(null)
 const newDomainInput = ref('')
@@ -5729,6 +5903,7 @@ async function handleAddDomain() {
 
 async function handleClaimWildcardDomain(payload: { prefix: string; base_domain: string; is_primary: boolean }) {
   claimingWildcardDomain.value = true
+  wildcardClaimError.value = ''
   try {
     const created = await subsiteAdminAPI.claimWildcardDomain(payload)
     wildcardCardRef.value?.resetPrefix()
@@ -5737,7 +5912,9 @@ async function handleClaimWildcardDomain(payload: { prefix: string; base_domain:
     await loadOverview()
   } catch (error) {
     if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    const message = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
+    wildcardClaimError.value = message
+    appStore.showError(message)
   } finally {
     claimingWildcardDomain.value = false
   }
@@ -5965,7 +6142,7 @@ const brandLogoError = computed(() => {
 const brandContactError = computed(() => {
   const raw = brandForm.contact_url.trim()
   if (!raw) return ''
-  return sanitizeSubsiteContactUrl(raw) ? '' : t('subsiteAdmin.brand.invalidContactUrl')
+  return validateSubsiteContactInput(raw) ? '' : t('subsiteAdmin.brand.invalidContactUrl')
 })
 const safeBrandLogoPreview = computed(() => sanitizeSubsiteLogoUrl(brandForm.logo_url))
 
@@ -6070,6 +6247,7 @@ const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const groupSortModalOpen = ref(false)
+const toggleHistoryModalOpen = ref(false)
 const savingGroup = ref(false)
 const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)
@@ -7119,7 +7297,72 @@ const usersQuery = reactive({
   status: '',
   hide_disabled: loadSubsiteUsersHideDisabled(),
   balance_disabled: '',
+  sort_by: 'created_at' as SubsiteUserSortBy,
+  sort_order: 'desc' as 'asc' | 'desc',
 })
+
+const SUBSITE_USER_SORT_KEYS = new Set<SubsiteUserSortBy>([
+  'id',
+  'email',
+  'username',
+  'status',
+  'balance',
+  'total_recharged',
+  'total_funded',
+  'total_spent',
+  'created_at',
+])
+
+const userSortOptions = computed(() => [
+  { value: 'created_at', label: t('subsiteAdmin.users.sort.createdAt') },
+  { value: 'id', label: t('subsiteAdmin.users.sort.id') },
+  { value: 'balance', label: t('subsiteAdmin.users.sort.balance') },
+  { value: 'total_funded', label: t('subsiteAdmin.users.sort.totalFunded') },
+  { value: 'total_recharged', label: t('subsiteAdmin.users.sort.totalRecharged') },
+  { value: 'total_spent', label: t('subsiteAdmin.users.sort.totalSpent') },
+  { value: 'status', label: t('subsiteAdmin.users.sort.status') },
+  { value: 'email', label: t('subsiteAdmin.users.sort.email') },
+])
+
+const usersTableSortKey = computed(() => {
+  if (usersQuery.sort_by === 'email' || usersQuery.sort_by === 'id' || usersQuery.sort_by === 'username') {
+    return 'user'
+  }
+  if (usersQuery.sort_by === 'total_funded' || usersQuery.sort_by === 'total_recharged') {
+    return 'funding_breakdown'
+  }
+  return usersQuery.sort_by
+})
+
+function mapUsersTableSortKey(key: string): SubsiteUserSortBy {
+  if (key === 'user') return 'email'
+  if (key === 'funding_breakdown') return 'total_funded'
+  if (SUBSITE_USER_SORT_KEYS.has(key as SubsiteUserSortBy)) {
+    return key as SubsiteUserSortBy
+  }
+  return 'created_at'
+}
+
+function handleUsersTableSort(key: string, order: 'asc' | 'desc') {
+  usersQuery.sort_by = mapUsersTableSortKey(key)
+  usersQuery.sort_order = order
+  usersQuery.page = 1
+  void loadUsers()
+}
+
+function handleMobileUsersSortChange(value: string | number | boolean | null) {
+  const next = typeof value === 'string' ? value : ''
+  if (!SUBSITE_USER_SORT_KEYS.has(next as SubsiteUserSortBy)) return
+  usersQuery.sort_by = next as SubsiteUserSortBy
+  usersQuery.page = 1
+  void loadUsers()
+}
+
+function toggleUsersSortOrder() {
+  usersQuery.sort_order = usersQuery.sort_order === 'asc' ? 'desc' : 'asc'
+  usersQuery.page = 1
+  void loadUsers()
+}
 const createUserModalOpen = ref(false)
 
 function openCreateUserModal() {
@@ -7171,10 +7414,14 @@ const managingUserKeys = ref<SubsiteDownstreamUserApiKey[]>([])
 const managingUserKeysLoading = ref(false)
 let manageUserRequestSeq = 0
 let manageUserBalanceMutationSeq = 0
+let manageUserNoteMutationSeq = 0
 const managingUserBalanceOverride = { userId: 0, seq: 0, value: false }
 const updatingUserStatus = ref(false)
 const confirmDisableUserOpen = ref(false)
 const savingAllowedGroups = ref(false)
+const managingUserNote = ref('')
+let managingUserNoteDirty = false
+const savingUserNote = ref(false)
 const newUserRateGroupId = ref<number | null>(null)
 const newUserRateValue = ref<string>('1')
 let newUserRateManuallyEdited = false
@@ -7255,25 +7502,34 @@ watch(newUserRateGroupId, (gid) => {
   newUserRateValue.value = String(defaultUserRateForGroup(gid, managingUser.value?.group_rates))
 })
 
+let usersLoadSeq = 0
+
 async function loadUsers() {
+  const seq = ++usersLoadSeq
   usersLoading.value = true
   try {
     const search = usersQuery.search.trim()
     const res = await subsiteAdminAPI.listUsers({
       page: usersQuery.page,
       page_size: usersQuery.page_size,
+      sort_by: usersQuery.sort_by,
+      sort_order: usersQuery.sort_order,
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
       ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),
       ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
+    if (seq !== usersLoadSeq) return
     users.value = res.items || []
     usersTotal.value = res.total ?? users.value.length
     usersLoaded.value = true
   } catch (error) {
+    if (seq !== usersLoadSeq) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
   } finally {
-    usersLoading.value = false
+    if (seq === usersLoadSeq) {
+      usersLoading.value = false
+    }
   }
 }
 
@@ -7332,9 +7588,12 @@ function handleUsersPageSizeChange(pageSize: number) {
 async function openManageUserModal(user: SubsiteDownstreamUser) {
   const reqSeq = ++manageUserRequestSeq
   const balanceOverrideAtStart = manageUserBalanceMutationSeq
+  const noteMutationAtStart = manageUserNoteMutationSeq
   managingUser.value = { ...user, group_rates: { ...(user.group_rates || {}) } }
   managingRestrictGroups.value = Array.isArray(user.allowed_groups)
   managingAllowedGroups.value = Array.isArray(user.allowed_groups) ? [...user.allowed_groups] : []
+  managingUserNoteDirty = false
+  managingUserNote.value = user.note || ''
   managingUserKeys.value = []
   managingUserKeysLoading.value = true
   resetPasswordForm.reason = ''
@@ -7371,13 +7630,19 @@ async function openManageUserModal(user: SubsiteDownstreamUser) {
     if (reqSeq !== manageUserRequestSeq || managingUser.value?.id !== user.id) return
     const preserveBalanceDisabled =
       managingUserBalanceOverride.userId === user.id && managingUserBalanceOverride.seq > balanceOverrideAtStart
+    const preserveSavedNote = manageUserNoteMutationSeq > noteMutationAtStart
+    const currentNote = managingUser.value.note
     managingUser.value = {
       ...detail,
       ...(preserveBalanceDisabled ? { balance_disabled: managingUserBalanceOverride.value } : {}),
+      ...(preserveSavedNote ? { note: currentNote } : {}),
       group_rates: { ...(detail.group_rates || {}) },
     }
     managingRestrictGroups.value = Array.isArray(detail.allowed_groups)
     managingAllowedGroups.value = Array.isArray(detail.allowed_groups) ? [...detail.allowed_groups] : []
+    if (!managingUserNoteDirty && !preserveSavedNote) {
+      managingUserNote.value = detail.note || ''
+    }
     managingUserKeys.value = keys
     if (
       !newUserRateManuallyEdited &&
@@ -7482,6 +7747,9 @@ function closeManageUserModal() {
   managingUser.value = null
   managingRestrictGroups.value = false
   managingAllowedGroups.value = []
+  managingUserNoteDirty = false
+  managingUserNote.value = ''
+  savingUserNote.value = false
   managingUserKeys.value = []
   managingUserKeysLoading.value = false
   userApiKeySelection.clear()
@@ -7664,6 +7932,31 @@ async function handleSaveAllowedGroups() {
   }
 }
 
+async function handleSaveUserNote() {
+  if (!managingUser.value || isSubsiteReadOnly.value) return
+  const targetUserId = managingUser.value.id
+  const note = String(managingUserNote.value ?? '').trim()
+  savingUserNote.value = true
+  try {
+    const updated = await subsiteAdminAPI.updateUserNote(targetUserId, note)
+    const savedNote = updated.note ?? note
+    manageUserNoteMutationSeq += 1
+    if (managingUser.value?.id === targetUserId) {
+      managingUser.value.note = savedNote
+      managingUserNote.value = savedNote
+      managingUserNoteDirty = false
+    }
+    const row = users.value.find((u) => u.id === targetUserId)
+    if (row) row.note = savedNote
+    appStore.showSuccess(t('subsiteAdmin.users.noteSaved'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingUserNote.value = false
+  }
+}
+
 async function handleSetUserGroupRate() {
   if (!managingUser.value || !newUserRateGroupId.value) return
   const targetUserId = managingUser.value.id
@@ -7788,10 +8081,24 @@ const ledgerStatusOptions = computed(() => [
   { value: 'reversed', label: t('subsiteAdmin.finance.ledgerStatus.reversed') },
 ])
 
+const ledgerSourceTypeOptions = computed(() => [
+  { value: '', label: t('subsiteAdmin.finance.ledgerSourceTypes.all') },
+  ...SUBSITE_COMMISSION_LEDGER_SOURCE_TYPES.map((sourceType) => ({
+    value: sourceType,
+    label: t(`subsiteAdmin.finance.ledgerSourceTypes.${sourceType}`),
+  })),
+])
+
+function ledgerSourceTypeLabel(sourceType: string | null | undefined): string {
+  const key = (sourceType || '').trim()
+  if (!key) return '—'
+  return translateOptional(`subsiteAdmin.finance.ledgerSourceTypes.${key}`, key)
+}
+
 const ledgerItems = ref<SubsiteCommissionLedgerItem[]>([])
 const ledgerTotal = ref(0)
 const ledgerLoading = ref(false)
-const ledgerQuery = reactive({ page: 1, page_size: 20, status: '', search: '' })
+const ledgerQuery = reactive({ page: 1, page_size: 20, status: '', source_type: '', search: '' })
 
 const auditLogs = ref<SubsiteAuditLogItem[]>([])
 const auditTotal = ref(0)
@@ -7806,6 +8113,7 @@ async function loadLedger() {
       page: ledgerQuery.page,
       page_size: ledgerQuery.page_size,
       ...(ledgerQuery.status ? { status: ledgerQuery.status } : {}),
+      ...(ledgerQuery.source_type ? { source_type: ledgerQuery.source_type } : {}),
       ...(search ? { search } : {}),
     })
     ledgerItems.value = res.items || []
@@ -7875,7 +8183,9 @@ async function switchFinanceSubtab(next: FinanceSubtab): Promise<void> {
       pendingRedeemCodesReload.value = true
     }
   } else if (next === 'withdrawals') {
-    await withdrawalsPanelRef.value?.ensureLoaded()
+    if (typeof withdrawalsPanelRef.value?.ensureLoaded === 'function') {
+      await withdrawalsPanelRef.value.ensureLoaded()
+    }
   } else if (next === 'bonusCodes') {
     await bonusCodesPanelRef.value?.ensureLoaded()
   } else if (next === 'ledger') {
@@ -8088,13 +8398,39 @@ async function confirmBatchDisableUserApiKeys() {
 
 async function handleUserJumpToUsage(user: SubsiteDownstreamUser) {
   if (!user?.id) return
+  const label = (user.email || user.username || '').trim() || undefined
   mountedTabs.usage = true
   activeTab.value = 'usage'
-  pendingUsageFilterUserId.value = user.id
+  pendingUsageFilterUser.value = { id: user.id, label }
   await nextTick()
-  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUserId.value === user.id) {
-    pendingUsageFilterUserId.value = null
-    usagePanelRef.value.filterByUser(user.id)
+  if (typeof usagePanelRef.value?.filterByUser === 'function' && pendingUsageFilterUser.value?.id === user.id) {
+    pendingUsageFilterUser.value = null
+    usagePanelRef.value.filterByUser(user.id, label)
+  }
+}
+
+async function jumpToSelfOperatedGroups() {
+  mountedTabs.selfOperated = true
+  activeTab.value = 'selfOperated'
+  pendingSelfOperatedTarget.value = { subtab: 'groups' }
+  await nextTick()
+  if (typeof selfOperatedPanelRef.value?.switchSubtab === 'function' && pendingSelfOperatedTarget.value?.subtab === 'groups') {
+    pendingSelfOperatedTarget.value = null
+    await selfOperatedPanelRef.value.switchSubtab('groups')
+  }
+}
+
+async function jumpToSelfOperatedAccounts(preset: SubsiteSelfOperatedAccountJumpPreset) {
+  mountedTabs.selfOperated = true
+  activeTab.value = 'selfOperated'
+  pendingSelfOperatedTarget.value = { subtab: 'accounts', filter: preset }
+  await nextTick()
+  if (
+    typeof selfOperatedPanelRef.value?.openAccountsWithFilter === 'function' &&
+    pendingSelfOperatedTarget.value?.subtab === 'accounts'
+  ) {
+    pendingSelfOperatedTarget.value = null
+    await selfOperatedPanelRef.value.openAccountsWithFilter(preset)
   }
 }
 
@@ -8133,18 +8469,40 @@ async function handleUsageViewUser(userId: number) {
 }
 
 // ==================== Overview & Tab Orchestration ====================
+const overviewDirty = ref(false)
+let overviewDirtyVersion = 0
+let overviewLoadSeq = 0
+
+function handleSelfOperatedUpdated() {
+  overviewDirtyVersion += 1
+  overviewDirty.value = true
+  invalidateViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY)
+  if (activeTab.value === 'overview') {
+    void loadOverview()
+  }
+}
+
 async function loadOverview() {
+  const reqSeq = ++overviewLoadSeq
+  const dirtyVersionAtStart = overviewDirtyVersion
   loadError.value = ''
   notOwnerError.value = false
   const cacheGen = getViewCacheGeneration()
   try {
     const data = await subsiteAdminAPI.getOverview()
-    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    if (!isViewCacheGenerationCurrent(cacheGen) || reqSeq !== overviewLoadSeq) return
+    const hadOverviewBefore = overview.value !== null
     overview.value = data
-    setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
+    if (overviewDirtyVersion === dirtyVersionAtStart) {
+      overviewDirty.value = false
+      setViewCache(SUBSITE_ADMIN_OVERVIEW_CACHE_KEY, data, { generation: cacheGen })
+    }
     erroredCountSource.value = 'overview'
     if (data.cname_target) domainCnameTarget.value = data.cname_target
     if (data.subsite?.id) hydrateOnboardingFlags(data.subsite.id)
+    if (!hadOverviewBefore && activeTab.value !== 'overview') {
+      ensureTabDataLoaded(activeTab.value)
+    }
   } catch (error) {
     if (!isViewCacheGenerationCurrent(cacheGen)) return
     const code = extractApiErrorCode(error)
@@ -8192,10 +8550,10 @@ function copyValue(value: string) {
 
 watch(usagePanelRef, (panel) => {
   if (!panel || typeof panel.filterByUser !== 'function') return
-  if (pendingUsageFilterUserId.value != null) {
-    const uid = pendingUsageFilterUserId.value
-    pendingUsageFilterUserId.value = null
-    panel.filterByUser(uid)
+  if (pendingUsageFilterUser.value != null) {
+    const pending = pendingUsageFilterUser.value
+    pendingUsageFilterUser.value = null
+    panel.filterByUser(pending.id, pending.label)
   }
 })
 
@@ -8226,7 +8584,20 @@ watch(announcementsPanelRef, (panel) => {
 })
 
 watch(selfOperatedPanelRef, (panel) => {
-  if (panel && typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
+  if (!panel) return
+  if (pendingSelfOperatedTarget.value) {
+    const target = pendingSelfOperatedTarget.value
+    pendingSelfOperatedTarget.value = null
+    if (target.subtab === 'accounts' && typeof panel.openAccountsWithFilter === 'function') {
+      void panel.openAccountsWithFilter(target.filter ?? {})
+      return
+    }
+    if (target.subtab === 'groups' && typeof panel.switchSubtab === 'function') {
+      void panel.switchSubtab('groups')
+      return
+    }
+  }
+  if (typeof panel.ensureLoaded === 'function' && activeTab.value === 'selfOperated') {
     void panel.ensureLoaded()
   }
 })
@@ -8255,13 +8626,12 @@ watch(ticketsPanelRef, (panel) => {
   }
 })
 
-watch(activeTab, (tab) => {
+function ensureTabDataLoaded(tab: MainTab) {
   mountedTabs[tab] = true
-  void nextTick(() => {
-    const activeEl = tabsScrollRef.value?.querySelector?.<HTMLElement>('[role="tab"][aria-selected="true"]')
-    activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
-  })
-  if (!overview.value) return
+  if (tab === 'overview') {
+    if (overviewDirty.value) void loadOverview()
+    return
+  }
   if (tab === 'domains' && !domainsLoaded.value && !domainsLoading.value) void loadDomains()
   else if (tab === 'brand' && (!brandLoaded.value || !announcementsLoaded.value)) void loadBrandAndAnnouncements()
   else if (tab === 'pricing' && (!groupsLoaded.value || autoSyncRuleLoadFailed.value)) void loadGroups()
@@ -8274,12 +8644,78 @@ watch(activeTab, (tab) => {
   else if (tab === 'tickets') void ticketsPanelRef.value?.ensureLoaded()
   else if (tab === 'finance') void switchFinanceSubtab(financeSubtab.value)
   else if (tab === 'security') void securityPanelRef.value?.ensureLoaded()
+}
+
+watch(activeTab, (tab) => {
+  mountedTabs[tab] = true
+  void nextTick(() => {
+    const activeEl = tabsScrollRef.value?.querySelector?.<HTMLElement>('[role="tab"][aria-selected="true"]')
+    activeEl?.scrollIntoView?.({ behavior: 'smooth', inline: 'center', block: 'nearest' })
+  })
+  if (!overview.value) return
+  ensureTabDataLoaded(tab)
 })
+
+const VALID_MAIN_TABS = new Set<MainTab>([
+  'overview',
+  'domains',
+  'brand',
+  'pricing',
+  'selfOperated',
+  'affiliate',
+  'users',
+  'usage',
+  'tickets',
+  'finance',
+  'security',
+])
+
+const VALID_FINANCE_SUBTABS = new Set<FinanceSubtab>([
+  'codesAndTransfer',
+  'withdrawals',
+  'bonusCodes',
+  'ledger',
+  'orders',
+  'audit',
+])
+
+function applyRouteTabQuery(tabRaw: unknown, subtabRaw: unknown) {
+  const tabStr = Array.isArray(tabRaw) ? String(tabRaw[0] ?? '') : String(tabRaw ?? '')
+  const subtabStr = Array.isArray(subtabRaw) ? String(subtabRaw[0] ?? '') : String(subtabRaw ?? '')
+  const validTab = VALID_MAIN_TABS.has(tabStr as MainTab) ? (tabStr as MainTab) : null
+  const validSubtab = VALID_FINANCE_SUBTABS.has(subtabStr as FinanceSubtab) ? (subtabStr as FinanceSubtab) : null
+  if (validSubtab && (!validTab || validTab === 'finance')) {
+    if (activeTab.value === 'finance') {
+      if (financeSubtab.value !== validSubtab) {
+        void switchFinanceSubtab(validSubtab)
+      }
+    } else {
+      financeSubtab.value = validSubtab
+      activeTab.value = 'finance'
+    }
+    return
+  }
+  if (validTab && activeTab.value !== validTab) {
+    activeTab.value = validTab
+  }
+}
+
+if (route) {
+  watch(
+    [() => route.query.tab, () => route.query.subtab],
+    ([tabQ, subtabQ]) => {
+      applyRouteTabQuery(tabQ, subtabQ)
+    },
+  )
+}
 
 onMounted(() => {
   if (cachedOverview) {
     if (cachedOverview.cname_target) domainCnameTarget.value = cachedOverview.cname_target
     if (cachedOverview.subsite?.id) hydrateOnboardingFlags(cachedOverview.subsite.id)
+  }
+  if (route) {
+    applyRouteTabQuery(route.query.tab, route.query.subtab)
   }
   void loadOverview()
   idleSubsiteUserModalsPrewarm.start()

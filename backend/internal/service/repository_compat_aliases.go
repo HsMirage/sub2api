@@ -49,15 +49,23 @@ const (
 	TicketMessagePageSize              = ticket.TicketMessagePageSize
 	TicketMaxPendingAttachmentsPerUser = ticket.TicketMaxPendingAttachmentsPerUser
 	TicketImageOnlyContent             = ticket.TicketImageOnlyContent
+	DefaultTicketMinCreateBalance      = ticket.DefaultTicketMinCreateBalance
+	MaxTicketMinCreateBalance          = ticket.MaxTicketMinCreateBalance
+	DefaultTicketDailyLimit            = ticket.DefaultTicketDailyLimit
+	MaxTicketDailyLimit                = ticket.MaxTicketDailyLimit
 )
 
 var (
+	TicketDailyLimitError       = ticket.DailyLimitError
+	TicketDailyLimitFromContext = ticket.TicketDailyLimitFromContext
+	WithTicketDailyLimit        = ticket.WithTicketDailyLimit
 	ErrTicketNotFound           = ticket.ErrTicketNotFound
 	ErrTicketClosed             = ticket.ErrTicketClosed
 	ErrTicketClientConflict     = ticket.ErrTicketClientConflict
 	ErrTicketDailyLimit         = ticket.ErrTicketDailyLimit
 	ErrTicketRateLimit          = ticket.ErrTicketRateLimit
 	ErrTicketReadCursor         = ticket.ErrTicketReadCursor
+	ErrTicketMessageNotFound    = ticket.ErrTicketMessageNotFound
 	ErrTicketAttachmentNotFound = ticket.ErrTicketAttachmentNotFound
 	ErrTicketAttachmentInvalid  = ticket.ErrTicketAttachmentInvalid
 )
@@ -70,6 +78,8 @@ type (
 	TicketStats                 = ticket.TicketStats
 	TicketActor                 = ticket.TicketActor
 	TicketFilter                = ticket.TicketFilter
+	TicketStatsFilter           = ticket.TicketStatsFilter
+	ScopedTicketStatsRepository = ticket.ScopedTicketStatsRepository
 	CreateTicketInput           = ticket.CreateTicketInput
 	AdminCreateTicketInput      = ticket.AdminCreateTicketInput
 	ReplyTicketInput            = ticket.ReplyTicketInput
@@ -116,15 +126,17 @@ const (
 )
 
 var (
-	ErrInvoiceDisabled                 = subinvoice.ErrInvoiceDisabled
-	ErrInvoiceOrderAlreadyUsed         = subinvoice.ErrInvoiceOrderAlreadyUsed
-	ErrInvoiceIdempConflict            = subinvoice.ErrInvoiceIdempConflict
-	ErrRedeemTypeUnsupported           = subinvoice.ErrRedeemTypeUnsupported
-	ComputeInvoiceFee                  = subinvoice.ComputeInvoiceFee
-	InvoiceCurrencyFromSnapshotJSON    = subinvoice.InvoiceCurrencyFromSnapshotJSON
-	IsInvoiceEligiblePaymentChannel    = subinvoice.IsInvoiceEligiblePaymentChannel
-	SameInvoiceIdempotencyPayloadItems = subinvoice.SameInvoiceIdempotencyPayloadItems
-	ValidateRedeemCodeForInvoice       = subinvoice.ValidateRedeemCodeForInvoice
+	ErrInvoiceDisabled                            = subinvoice.ErrInvoiceDisabled
+	ErrInvoiceOrderAlreadyUsed                    = subinvoice.ErrInvoiceOrderAlreadyUsed
+	ErrInvoiceIdempConflict                       = subinvoice.ErrInvoiceIdempConflict
+	ErrRedeemTypeUnsupported                      = subinvoice.ErrRedeemTypeUnsupported
+	ComputeInvoiceFee                             = subinvoice.ComputeInvoiceFee
+	ComputeInvoiceFeeWithOptions                  = subinvoice.ComputeInvoiceFeeWithOptions
+	InvoiceCurrencyFromSnapshotJSON               = subinvoice.InvoiceCurrencyFromSnapshotJSON
+	IsInvoiceEligiblePaymentChannel               = subinvoice.IsInvoiceEligiblePaymentChannel
+	SameInvoiceIdempotencyPayloadItems            = subinvoice.SameInvoiceIdempotencyPayloadItems
+	SameInvoiceIdempotencyPayloadItemsWithOptions = subinvoice.SameInvoiceIdempotencyPayloadItemsWithOptions
+	ValidateRedeemCodeForInvoice                  = subinvoice.ValidateRedeemCodeForInvoice
 )
 
 type (

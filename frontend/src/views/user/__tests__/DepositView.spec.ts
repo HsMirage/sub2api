@@ -5,7 +5,7 @@ import DepositView from '../DepositView.vue'
 import { getViewCache, setViewCacheScope } from '@/utils/viewCache'
 
 const mocks = vi.hoisted(() => ({
-  getDepositInfo: vi.fn(), getDepositHistory: vi.fn(), getDepositNetworkStatus: vi.fn(),
+  getDepositInfo: vi.fn(), getDepositHistory: vi.fn(), getDepositNetworkStatus: vi.fn(), verifyUserDepositTx: vi.fn(),
   apiGet: vi.fn(), copy: vi.fn(), refreshUser: vi.fn(), showSuccess: vi.fn()
 }))
 // Site-wide public settings the page reads (the only source of the support contact).
@@ -13,7 +13,7 @@ const appStoreState = vi.hoisted(() => ({ contactInfo: '' }))
 vi.mock('@/api/client', () => ({ apiClient: { get: mocks.apiGet } }))
 vi.mock('@/api/crypto', () => ({
   getDepositInfo: mocks.getDepositInfo, getDepositHistory: mocks.getDepositHistory,
-  getDepositNetworkStatus: mocks.getDepositNetworkStatus
+  getDepositNetworkStatus: mocks.getDepositNetworkStatus, verifyUserDepositTx: mocks.verifyUserDepositTx
 }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({ copyToClipboard: mocks.copy }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ refreshUser: mocks.refreshUser }) }))
@@ -98,6 +98,7 @@ beforeEach(() => {
   appStoreState.contactInfo = ''
   mocks.getDepositHistory.mockReset()
   mocks.getDepositNetworkStatus.mockReset().mockResolvedValue([])
+  mocks.verifyUserDepositTx.mockReset()
   mocks.refreshUser.mockResolvedValue(undefined)
   mocks.getDepositInfo.mockResolvedValue({
     enabled: true, chains: [{ chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT'] }],
@@ -171,7 +172,8 @@ describe('user deposit availability', () => {
     await flushPromises()
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(true)
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(3)
-    await vi.advanceTimersByTimeAsync(5000)
+    // Default history contains a pending row, so adaptive polling fires at 1.5s.
+    await vi.advanceTimersByTimeAsync(1500)
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(4)
   })
 })
@@ -635,25 +637,40 @@ describe('user deposit confirmation progress', () => {
 describe('user deposit auto refresh', () => {
   const creditedRow = { chain: 'bsc', tx_hash: hash, token: 'USDT', amount: '10', status: 'credited', credited: 67, created_at: '2026-01-01T00:00:00Z' }
 
-  it('keeps manual refresh available when history cannot be read and resumes the timer after success', async () => {
+  it('backs off on transient history errors without killing polling and auto-recovers on success', async () => {
     fakeTimers()
-    mocks.getDepositHistory.mockRejectedValueOnce({ status: 503 }).mockResolvedValue([creditedRow])
+    mocks.getDepositHistory
+      .mockRejectedValueOnce({ status: 503 })
+      .mockRejectedValueOnce({ status: 502 })
+      .mockResolvedValue([creditedRow])
     const wrapper = render()
     await flushPromises()
     expect(wrapper.get('.deposit-view__history-error').text()).toBe('deposit.historyFailed')
     expect(wrapper.get('.deposit-view__history').text()).not.toContain('deposit.autoRefresh')
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(true)
-    setVisibility('visible')
-    await vi.advanceTimersByTimeAsync(15000)
-    expect(mocks.getDepositHistory).toHaveBeenCalledOnce()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
 
-    await wrapper.get('.deposit-view__history-head button').trigger('click')
+    // 1st backoff retry at 5s -> fails again -> next backoff widens to 10s.
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
     await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.deposit-view__history-error').exists()).toBe(true)
+
+    // 2nd backoff retry waits 10s -> succeeds and clears error automatically.
+    await vi.advanceTimersByTimeAsync(9999)
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(3)
     expect(wrapper.get('.deposit-view__history').text()).toContain(hash)
     expect(wrapper.find('.deposit-view__history-error').exists()).toBe(false)
-    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+
+    // After recovery with only credited rows, polling settles back to 5s idle cadence.
     await vi.advanceTimersByTimeAsync(5000)
-    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(3)
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(4)
   })
 
   it('discovers a new deposit within 5 seconds even when the history was empty', async () => {
@@ -676,19 +693,23 @@ describe('user deposit auto refresh', () => {
     expect(wrapper.find('.deposit-view__pending').exists()).toBe(true)
   })
 
-  it('keeps the 5 second cadence after the last pending deposit is credited', async () => {
+  it('polls at 1.5s while pending and settles back to 5s idle cadence after crediting', async () => {
     fakeTimers()
     mocks.getDepositHistory
       .mockResolvedValueOnce([pendingRow({ confirmations: 2, required_confirmations: 3 })])
       .mockResolvedValue([creditedRow])
     const wrapper = render()
     await flushPromises()
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(1499)
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
     await flushPromises()
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
     expect(wrapper.find('.deposit-view__pending').exists()).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
     await flushPromises()
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(3)
 
@@ -713,7 +734,7 @@ describe('user deposit auto refresh', () => {
     await flushPromises()
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(1500)
     await flushPromises()
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(3)
   })
@@ -768,13 +789,14 @@ describe('user deposit auto refresh', () => {
     await flushPromises()
     expect(mocks.refreshUser).not.toHaveBeenCalled()
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(1500)
     await flushPromises()
     expect(mocks.refreshUser).toHaveBeenCalledOnce()
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
     expect(mocks.showSuccess).toHaveBeenCalledWith('deposit.creditedToast {"amount":"67"}')
     expect(wrapper.find('.deposit-view__pending').exists()).toBe(false)
 
-    // Credited rows keep the same 5 second cadence, but the toast must not repeat.
+    // Credited rows settle back to 5 second idle cadence, and the toast must not repeat.
     await vi.advanceTimersByTimeAsync(10000)
     await flushPromises()
     expect(mocks.getDepositHistory).toHaveBeenCalledTimes(4)
@@ -1240,7 +1262,7 @@ describe('user deposit history presentation and smooth updates', () => {
 
     expect(wrapper.get('.deposit-view__progress-fill').attributes('style')).toContain('scaleX(0.33)')
 
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(1500)
     await flushPromises()
     expect(wrapper.find('[data-testid="transaction-list-loading"]').exists()).toBe(false)
     expect(wrapper.get('.deposit-view__progress-fill').attributes('style')).toContain('scaleX(0.67)')
@@ -1714,5 +1736,360 @@ describe('user deposit viewCache cross-session isolation', () => {
     await flushPromises()
     expect(getViewCache('user:deposit:history')).toBeUndefined()
     wrapperHistA.unmount()
+  })
+})
+
+describe('user deposit instant balance refresh, adaptive polling and self-service txHash verification', () => {
+  const newTxHash = '0x' + '9a'.repeat(32)
+  const provisionalRow = {
+    chain: 'bsc',
+    tx_hash: newTxHash,
+    token: 'USDT',
+    amount: '10',
+    status: 'provisional',
+    provisional: true,
+    credited: 67,
+    credited_known: true,
+    confirmations: 1,
+    required_confirmations: 3,
+    created_at: '2026-01-03T00:00:00Z',
+  }
+
+  it('announces 0-conf provisional credit immediately without prior pending state and dedupes when promoted to credited', async () => {
+    fakeTimers()
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([provisionalRow])
+      .mockResolvedValue([{ ...provisionalRow, status: 'credited', provisional: false, confirmations: 3 }])
+
+    render()
+    await flushPromises()
+    expect(mocks.refreshUser).not.toHaveBeenCalled()
+    expect(mocks.showSuccess).not.toHaveBeenCalled()
+
+    // First arrival directly as provisional (0-conf instant credit) must toast + force refresh user balance.
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(mocks.refreshUser).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+    expect(mocks.showSuccess).toHaveBeenCalledWith('deposit.creditedToast {"amount":"67"}')
+
+    // Subsequent promotion provisional -> credited must NOT duplicate toast or balance refresh.
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+    expect(mocks.refreshUser).toHaveBeenCalledTimes(1)
+  })
+
+  it('refreshes history on window focus and triggers forced balance refresh when a direct credited row appears', async () => {
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ ...provisionalRow, status: 'credited', provisional: false, confirmations: 3 }])
+
+    render()
+    await flushPromises()
+    expect(mocks.refreshUser).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    expect(mocks.showSuccess).toHaveBeenCalledWith('deposit.creditedToast {"amount":"67"}')
+  })
+
+  it('boosts polling to 1.5s for 90s after copying deposit address and settles back to 5s afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.setSystemTime(new Date('2026-12-16T12:00:00Z'))
+    mocks.copy.mockResolvedValue(true)
+    mocks.getDepositHistory.mockResolvedValue([])
+
+    const wrapper = render()
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('.deposit-view__copy').trigger('click')
+    await flushPromises()
+
+    // Immediately switches to 1.5s fast polling.
+    await vi.advanceTimersByTimeAsync(1500)
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+
+    // Advance past the 90s boost window, finish one poll, then verify cadence returns to 5s.
+    await vi.advanceTimersByTimeAsync(90_000)
+    await flushPromises()
+    const callsAfterBoost = mocks.getDepositHistory.mock.calls.length
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(callsAfterBoost)
+    await vi.advanceTimersByTimeAsync(2000)
+    await flushPromises()
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(callsAfterBoost + 1)
+  })
+
+  it('submits self-service txHash verification, highlights provisional credit, refreshes balance once without duplicate toast, and handles rate limits', async () => {
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([provisionalRow])
+    mocks.verifyUserDepositTx.mockResolvedValueOnce({
+      status: 'provisional',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      credited: 67,
+      provisional: true,
+      confirmations: 1,
+      required_confirmations: 3,
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="deposit-verify-tx-form"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="deposit-verify-tx-toggle"]').trigger('click')
+    expect(wrapper.find('[data-testid="deposit-verify-tx-form"]').exists()).toBe(true)
+
+    const input = wrapper.get('[data-testid="deposit-verify-tx-input"]')
+    await input.setValue('bad-hash')
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="deposit-verify-tx-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await input.setValue(newTxHash)
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.verifyUserDepositTx).toHaveBeenCalledWith({ chain: 'bsc', tx_hash: newTxHash })
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').attributes('data-status')).toBe('provisional')
+    expect(mocks.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    expect(mocks.getDepositHistory).toHaveBeenCalledTimes(2)
+    // Verify-tx already toasted +67; subsequent history refresh must NOT emit a duplicate toast.
+    expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+
+    // Rate-limit 429 error renders retry_after message cleanly.
+    mocks.verifyUserDepositTx.mockRejectedValueOnce({ status: 429, metadata: { retry_after_seconds: '3' } })
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="deposit-verify-tx-error"]').text()).toContain('deposit.verifyTx.rateLimited {"seconds":3}')
+
+    // Pending result whose confirmations already met required shows security-review wording instead of "awaiting confirmations".
+    mocks.verifyUserDepositTx.mockResolvedValueOnce({
+      status: 'pending',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      confirmations: 3,
+      required_confirmations: 3,
+    })
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').text()).toContain('deposit.verifyTx.statusPendingReviewTitle')
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').text()).toContain('deposit.verifyTx.statusPendingReviewDesc')
+
+    // already_credited with provisional=true retains provisional rollback wording.
+    mocks.verifyUserDepositTx.mockResolvedValueOnce({
+      status: 'already_credited',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      credited: 67,
+      provisional: true,
+      confirmations: 1,
+      required_confirmations: 3,
+    })
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').text()).toContain('deposit.verifyTx.statusAlreadyCreditedProvisionalTitle')
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').text()).toContain('deposit.verifyTx.statusAlreadyCreditedProvisionalDesc')
+  })
+
+  it('drops stale submitVerifyTx responses across viewCache session switch and aborts in-flight history request on unmount', async () => {
+    setViewCacheScope('verifyA:user:https://example.test')
+    let historySignal: AbortSignal | undefined
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce((signal?: AbortSignal) => {
+        historySignal = signal
+        return new Promise(() => undefined)
+      })
+    let resolveVerify!: (value: unknown) => void
+    mocks.verifyUserDepositTx.mockImplementationOnce(() => new Promise(resolve => { resolveVerify = resolve }))
+
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('[data-testid="deposit-verify-tx-toggle"]').trigger('click')
+    await wrapper.get('[data-testid="deposit-verify-tx-input"]').setValue(newTxHash)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+
+    // Switch account scope while verify-tx is in flight -> stale response must not toast or refresh balance.
+    setViewCacheScope('verifyB:user:https://example.test')
+    resolveVerify({
+      status: 'credited',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      credited: 67,
+    })
+    await flushPromises()
+    expect(mocks.showSuccess).not.toHaveBeenCalled()
+    expect(mocks.refreshUser).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
+
+    // Trigger manual history refresh and unmount mid-flight -> AbortSignal must be aborted.
+    await wrapper.get('.deposit-view__history-head button').trigger('click')
+    await flushPromises()
+    expect(historySignal).toBeDefined()
+    expect(historySignal?.aborted).toBe(false)
+    wrapper.unmount()
+    expect(historySignal?.aborted).toBe(true)
+  })
+
+  it('clears previous verifyResult and verifyError when editing txHash or switching chain', async () => {
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT'] },
+        { chain: 'polygon', address: '0x' + '34'.repeat(20), tokens: ['USDT'] },
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0,
+    })
+    mocks.getDepositHistory.mockResolvedValue([])
+    mocks.verifyUserDepositTx.mockResolvedValue({
+      status: 'credited',
+      chain: 'bsc',
+      tx_hash: newTxHash,
+      token: 'USDT',
+      amount: '10',
+      credited: 67,
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="deposit-verify-tx-toggle"]')
+    expect(toggle.classes()).toContain('rounded-xl')
+    await toggle.trigger('click')
+    expect(toggle.classes()).toContain('rounded-t-xl')
+    expect(toggle.classes()).toContain('rounded-b-none')
+
+    const input = wrapper.get('[data-testid="deposit-verify-tx-input"]')
+    await input.setValue(newTxHash)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(true)
+
+    // Editing verifyTxHash to an invalid hash must clear old green verifyResult so error & success never coexist.
+    await input.setValue('0x1234')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
+
+    // Re-submit cleanly, then switch verifyChain -> old verifyResult must be cleared.
+    await input.setValue(newTxHash)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(true)
+
+    const chainSelect = wrapper.getComponent({ name: 'Select' })
+    chainSelect.vm.$emit('update:modelValue', 'polygon')
+    chainSelect.vm.$emit('change', 'polygon')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-verify-tx-result"]').exists()).toBe(false)
+  })
+
+  it('supports Solana HD deposits (USDT/USDC/SOL), Solscan links, and case-preserving Base58 verify-tx', async () => {
+    const solanaAddress = 'So1anaDemoDepositAddr11111111111111111111111'
+    const solanaSig = '5xDemoSo1anaTxSigAbCdEfGhJkMnPqRsTuVwXyZ123456789aBcDeFgHjKmNpQrStUvWxYz23456789AbCdEfGh'
+    mocks.getDepositInfo.mockResolvedValue({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: '0x' + '12'.repeat(20), tokens: ['USDT', 'USDC'] },
+        {
+          chain: 'solana',
+          address: solanaAddress,
+          tokens: ['USDT', 'USDC', 'SOL'],
+          assets: [
+            { symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' },
+            { symbol: 'USDT', native: false, market_priced: false, rate: 6.7 },
+            { symbol: 'USDC', native: false, market_priced: false, rate: 6.7 },
+          ],
+        },
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0,
+    })
+    mocks.getDepositHistory
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          chain: 'solana',
+          tx_hash: solanaSig,
+          token: 'USDT',
+          amount: '20',
+          status: 'credited',
+          credited: 134,
+          credited_known: true,
+          confirmations: 1,
+          required_confirmations: 1,
+          created_at: '2026-12-18T00:00:00Z',
+        },
+      ])
+    mocks.verifyUserDepositTx.mockResolvedValueOnce({
+      status: 'credited',
+      chain: 'solana',
+      tx_hash: solanaSig,
+      token: 'USDT',
+      amount: '20',
+      credited: 134,
+      confirmations: 1,
+      required_confirmations: 1,
+    })
+
+    const wrapper = render()
+    await flushPromises()
+
+    // Select Solana network card
+    const solanaBtn = wrapper.findAll('.deposit-view__chain').find(btn => btn.text().includes('Solana'))
+    expect(solanaBtn).toBeTruthy()
+    await solanaBtn!.trigger('click')
+    await flushPromises()
+
+    // Address, QR, Solscan link, and USDT / USDC / SOL asset tabs render cleanly (stablecoins first)
+    expect(wrapper.get('.deposit-view__address').text()).toBe(solanaAddress)
+    expect(wrapper.get('[data-testid="deposit-address-explorer-link"]').attributes('href')).toBe(`https://solscan.io/account/${solanaAddress}`)
+    const assetTexts = wrapper.findAll('.deposit-view__asset').map(b => b.text())
+    expect(assetTexts).toEqual(['USDT', 'USDC', 'SOL (Solana)'])
+    expect(QRCode.toCanvas).toHaveBeenLastCalledWith(expect.any(HTMLCanvasElement), solanaAddress, { width: 184, margin: 1 })
+
+    // Open verify-tx: Solana is available & auto-selected to match active Solana chain
+    await wrapper.get('[data-testid="deposit-verify-tx-toggle"]').trigger('click')
+    const input = wrapper.get('[data-testid="deposit-verify-tx-input"]')
+    expect(input.attributes('placeholder')).toBe('deposit.verifyTx.solanaHashPlaceholder')
+
+    // EVM 0x hash is rejected on Solana with Solana-specific hint
+    await input.setValue('0x' + 'ab'.repeat(32))
+    expect(wrapper.get('[data-testid="deposit-verify-tx-validation"]').text()).toContain('deposit.verifyTx.invalidSolanaHash')
+    expect((wrapper.get('[data-testid="deposit-verify-tx-submit"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    // Valid mixed-case Base58 signature succeeds and preserves exact case (NEVER lowercased!)
+    await input.setValue(`  ${solanaSig}  `)
+    expect(wrapper.find('[data-testid="deposit-verify-tx-validation"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="deposit-verify-tx-submit"]').trigger('click')
+    await flushPromises()
+
+    expect(mocks.verifyUserDepositTx).toHaveBeenCalledWith({ chain: 'solana', tx_hash: solanaSig })
+    expect(wrapper.get('[data-testid="deposit-verify-tx-result"]').attributes('data-status')).toBe('credited')
+    // History row links directly to Solscan with preserved Base58 signature and does not double-toast
+    expect(wrapper.get('a.deposit-view__hash').attributes('href')).toBe(`https://solscan.io/tx/${solanaSig}`)
+    expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
   })
 })

@@ -394,12 +394,19 @@ func anthropicThinkingToReasoningContent(blocks []AnthropicContentBlock, hasTool
 }
 
 // anthropicToolsToChatTools maps Anthropic tool definitions to Chat Completions
-// function tools. Server-side tools (web_search_*) are dropped — they have no
-// Chat Completions equivalent.
+// function tools. Identify server tools by type: client tools such as
+// computer use can also omit input_schema.
 func anthropicToolsToChatTools(tools []AnthropicTool) []ChatTool {
 	var out []ChatTool
 	for _, t := range tools {
 		if strings.HasPrefix(t.Type, "web_search") {
+			continue
+		}
+		switch t.Type {
+		case "code_execution_20250522", "code_execution_20250825", "code_execution_20260120", "code_execution_20260521",
+			"web_fetch_20250910", "web_fetch_20260209", "web_fetch_20260309", "web_fetch_20260318",
+			"advisor_20260301",
+			"tool_search_tool_regex_20251119", "tool_search_tool_bm25_20251119":
 			continue
 		}
 		out = append(out, ChatTool{
@@ -697,7 +704,7 @@ type ChatCompletionsToAnthropicStreamState struct {
 	toolAnnounced     map[int]bool
 	toolName          map[int]string
 	pendingToolCallID map[int]string
-	pendingToolArgs   map[int]string
+	pendingToolArgs   map[int]*strings.Builder
 
 	// inlineThink peels a leading <think>/<thinking> block out of content.
 	inlineThink InlineThinkSplitter
@@ -732,7 +739,7 @@ func NewChatCompletionsToAnthropicStreamState(model string) *ChatCompletionsToAn
 		toolAnnounced:     make(map[int]bool),
 		toolName:          make(map[int]string),
 		pendingToolCallID: make(map[int]string),
-		pendingToolArgs:   make(map[int]string),
+		pendingToolArgs:   make(map[int]*strings.Builder),
 	}
 }
 
@@ -1036,7 +1043,12 @@ func handleCCAnthropicToolCall(state *ChatCompletionsToAnthropicStreamState, too
 				},
 			})
 		} else {
-			state.pendingToolArgs[idx] += toolCall.Function.Arguments
+			buffer := state.pendingToolArgs[idx]
+			if buffer == nil {
+				buffer = &strings.Builder{}
+				state.pendingToolArgs[idx] = buffer
+			}
+			_, _ = buffer.WriteString(toolCall.Function.Arguments)
 		}
 	}
 
@@ -1067,7 +1079,7 @@ func announceCCAnthropicToolBlock(state *ChatCompletionsToAnthropicStreamState, 
 			Input: json.RawMessage("{}"),
 		},
 	}}
-	if pending := state.pendingToolArgs[idx]; pending != "" {
+	if pending := state.pendingToolArgs[idx]; pending != nil {
 		delete(state.pendingToolArgs, idx)
 		state.CurrentToolHadDelta = true
 		events = append(events, AnthropicStreamEvent{
@@ -1075,7 +1087,7 @@ func announceCCAnthropicToolBlock(state *ChatCompletionsToAnthropicStreamState, 
 			Index: &blockIdx,
 			Delta: &AnthropicDelta{
 				Type:        "input_json_delta",
-				PartialJSON: pending,
+				PartialJSON: pending.String(),
 			},
 		})
 	}

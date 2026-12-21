@@ -1007,7 +1007,10 @@ func resolveOpenAIAccountUpstreamModelForRequest(account *Account, requestedMode
 	// These API-key accounts therefore apply normal account model_mapping and
 	// upstream normalization, but never compact_model_mapping.
 	if shouldForwardOpenAIResponsesViaRawChatCompletions(account) {
-		upstreamModel := resolveOpenAIForwardModel(account, requestedModel, "")
+		upstreamModel := strings.TrimSpace(requestedModel)
+		if !account.IsOpenAIPassthroughModelFilterEnabled() {
+			upstreamModel = resolveOpenAIForwardModel(account, requestedModel, "")
+		}
 		return normalizeOpenAIModelForUpstream(account, upstreamModel)
 	}
 
@@ -1062,7 +1065,7 @@ func ResolveOpenAIAccountUpstreamModelForRequest(account *Account, requestedMode
 // accounting, while upstreamModel is the model the scheduler has admitted.
 func resolveOpenAIForwardMappedModels(account *Account, requestedModel string, requireCompact bool) (billingModel, upstreamModel string) {
 	requestedModel = strings.TrimSpace(requestedModel)
-	if account != nil && account.IsOpenAIPassthroughEnabled() {
+	if account != nil && (account.IsOpenAIPassthroughEnabled() || account.IsOpenAIPassthroughModelFilterEnabled()) {
 		billingModel = requestedModel
 	} else if account != nil {
 		billingModel = strings.TrimSpace(account.GetMappedModel(requestedModel))
@@ -1199,7 +1202,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusions(ctx context.C
 	// 终检否决的账号不得成为新的粘性目标；无门保持既有 eager 绑定与 TTL）
 	// Set sticky session binding (deferred until terminal admission under a profit gate)
 	if sessionHash != "" && !gatewayProfitControlGateActive(ctx) {
-		_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, selected.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
+		_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, selected.ID, openAIStickyReplaceableAccountIDs(ctx, stickyAccountID, excludedIDs), openaiStickySessionTTL)
 	}
 
 	return hydrated, nil
@@ -1353,6 +1356,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 	if preferLowUpstreamRate {
 		rateOrder = newOpenAILegacyUpstreamRateOrder(eligible, time.Now(), s.openAIOAuthSchedulingRateMultiplier(ctx))
 	}
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	sort.SliceStable(eligible, func(i, j int) bool {
 		a, b := eligible[i], eligible[j]
 		aMapped := len(a.GetModelMapping()) > 0
@@ -1373,7 +1377,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 		if rateCmp := rateOrder.compare(a, b); rateCmp != 0 {
 			return rateCmp < 0
 		}
-		return s.isBetterAccount(a, b)
+		return s.isBetterAccount(a, b, schedGroup)
 	})
 	eligible = s.rankAutomationPool(groupID, requestedModel, eligible, requireCompact, openAIPreferNativeResponses(ctx), true)
 	return eligible[0], compactBlocked, filterStats
@@ -1384,14 +1388,13 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 //
 // isBetterAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used > least recently used.
-func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account) bool {
+func (s *OpenAIGatewayService) isBetterAccount(candidate, current *Account, group *Group) bool {
 	// 优先级更高（数值更小）
 	// Higher priority (lower value)
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+	candPrio := schedulingPriorityKeyForGroup(candidate, group)
+	currPrio := schedulingPriorityKeyForGroup(current, group)
+	if candPrio != currPrio {
+		return candPrio.less(currPrio)
 	}
 
 	// 同优先级，比较最后使用时间
@@ -1675,6 +1678,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		})
 	}
 
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	tryAcquireFromLoadMap := func(loadMap map[int64]*AccountLoadInfo) (*AccountSelectionResult, bool, error) {
 		var available []accountWithLoad
 		for _, acc := range candidates {
@@ -1696,8 +1700,10 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 
 		sort.SliceStable(available, func(i, j int) bool {
 			a, b := available[i], available[j]
-			if a.account.Priority != b.account.Priority {
-				return a.account.Priority < b.account.Priority
+			ap := schedulingPriorityKeyForGroup(a.account, schedGroup)
+			bp := schedulingPriorityKeyForGroup(b.account, schedGroup)
+			if ap != bp {
+				return ap.less(bp)
 			}
 			if a.loadInfo.LoadRate != b.loadInfo.LoadRate {
 				return a.loadInfo.LoadRate < b.loadInfo.LoadRate
@@ -1713,7 +1719,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 				return a.account.LastUsedAt.Before(*b.account.LastUsedAt)
 			}
 		})
-		shuffleWithinSortGroups(available)
+		shuffleWithinSortGroupsForGroup(available, schedGroup)
 		if rateOrder.enabled {
 			sort.SliceStable(available, func(i, j int) bool {
 				return rateOrder.compare(available[i].account, available[j].account) < 0
@@ -1765,7 +1771,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					return nil, true, selectErr
 				}
 				if sessionHash != "" && !stickySpillover && !gatewayProfitControlGateActive(ctx) {
-					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
+					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(ctx, stickyAccountID, excludedIDs), openaiStickySessionTTL)
 				}
 				return selection, true, nil
 			}
@@ -1776,7 +1782,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
 		ordered := append([]*Account(nil), candidates...)
-		sortAccountsByPriorityAndLastUsed(ordered, false)
+		sortAccountsByPriorityAndLastUsedForGroup(ordered, schedGroup, false)
 		if rateOrder.enabled {
 			sort.SliceStable(ordered, func(i, j int) bool {
 				return rateOrder.compare(ordered[i], ordered[j]) < 0
@@ -1811,7 +1817,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 					return nil, selectErr
 				}
 				if sessionHash != "" && !stickySpillover && !gatewayProfitControlGateActive(ctx) {
-					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(stickyAccountID, excludedIDs), openaiStickySessionTTL)
+					_ = s.setStickySessionAccountIDUnlessRebound(ctx, groupID, sessionHash, fresh.ID, openAIStickyReplaceableAccountIDs(ctx, stickyAccountID, excludedIDs), openaiStickySessionTTL)
 				}
 				return selection, nil
 			}
@@ -1833,7 +1839,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 	}
 
 	// ============ Layer 3: Fallback wait ============
-	sortAccountsByPriorityAndLastUsed(candidates, false)
+	sortAccountsByPriorityAndLastUsedForGroup(candidates, schedGroup, false)
 	if rateOrder.enabled {
 		sort.SliceStable(candidates, func(i, j int) bool {
 			return rateOrder.compare(candidates[i], candidates[j]) < 0
@@ -1950,6 +1956,58 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 		}
 	}
 	return accounts, nil
+}
+
+// listConfiguredPoolAccounts returns every persistently configured active pool
+// account (status=active && schedulable=true) for (groupID, platform) WITHOUT
+// filtering transient runtime blocks (429 rate-limit, overload,
+// temp_unschedulable, expiry, quota, or scheduling-threshold pauses). Used by
+// video_read fast-reject checks so a transiently cooling capable account never
+// flips a group into a false HTTP 400.
+func (s *OpenAIGatewayService) listConfiguredPoolAccounts(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	platform = NormalizeOpenAICompatiblePlatform(platform)
+	if s.schedulerSnapshot != nil {
+		accounts, _, err := s.schedulerSnapshot.listConfiguredPoolAccountsForRequest(ctx, groupID, platform, false)
+		if err != nil {
+			return nil, err
+		}
+		return accounts, nil
+	}
+	if s.accountRepo == nil {
+		return nil, nil
+	}
+	queryGroupID := groupID
+	includeGrouped := false
+	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		queryGroupID = nil
+		includeGrouped = true
+	}
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, []string{platform}, includeGrouped)
+	if err != nil {
+		return nil, fmt.Errorf("query configured pool accounts failed: %w", err)
+	}
+	if len(accounts) == 0 {
+		// Fall back to the legacy group/platform query when ListModelAvailabilityCandidates
+		// returns no rows (e.g. partial AccountRepository stubs in unit tests); real DB
+		// queries with 0 active configured accounts remain empty on both paths.
+		if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+			accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
+		} else if groupID != nil {
+			accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
+		} else {
+			accounts, err = s.accountRepo.ListSchedulableUngroupedByPlatform(ctx, platform)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("query configured pool fallback accounts failed: %w", err)
+		}
+	}
+	out := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if accounts[i].IsActive() && accounts[i].Schedulable {
+			out = append(out, accounts[i])
+		}
+	}
+	return out, nil
 }
 
 func (s *OpenAIGatewayService) tryAcquireAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {

@@ -291,6 +291,12 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		ApplyOpenAIImageBillingResolution(result)
 	}
 	logServiceTierBillingDowngrade("service.openai_gateway", account, result.RequestID, ApplyOpenAIServiceTierBillingResolution(billingAccount, result))
+	if isDeepSeekUnbilledNativeSearch(account, apiKeyGroup(apiKey), result.FixedToolBilling) && (result.SearchCount > 0 || result.FetchCount > 0) {
+		localResult := *result
+		localResult.SearchCount = 0
+		localResult.FetchCount = 0
+		result = &localResult
+	}
 
 	// OpenAI input_tokens 是总输入，包含缓存读取和缓存写入明细。
 	// 将三类 token 拆成互斥桶，避免缓存写入同时按普通输入和 cache_write 重复计费。
@@ -1200,7 +1206,10 @@ func (s *OpenAIGatewayService) calculateOpenAIHostedToolSurcharge(
 		return nil
 	}
 	group := apiKeyGroup(apiKey)
-	isDeepSeekHosted := result.FixedToolBilling || (group != nil && group.Platform == PlatformDeepseek)
+	if isDeepSeekUnbilledNativeSearch(nil, group, result.FixedToolBilling) {
+		return nil
+	}
+	isDeepSeekHosted := result.FixedToolBilling
 	combined := &CostBreakdown{BillingMode: string(BillingModePerRequest)}
 	if result.SearchCount > 0 {
 		price := groupSearchPricePer1kFromAPIKey(apiKey)
@@ -1651,6 +1660,25 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 	sizeTier string,
 	videoResolution string,
 ) PreRequestPricingGuardDecision {
+	return s.CheckPreRequestPricingGuardWithDefaultModel(
+		ctx, apiKey, subscription, mapping, account, requestedModel, "", requestKind, sizeTier, videoResolution,
+	)
+}
+
+// CheckPreRequestPricingGuardWithDefaultModel evaluates the opt-in missing-price guard
+// with an optional cross-protocol dispatch fallback model used when channel mapping is absent.
+func (s *OpenAIGatewayService) CheckPreRequestPricingGuardWithDefaultModel(
+	ctx context.Context,
+	apiKey *APIKey,
+	subscription *UserSubscription,
+	mapping ChannelMappingResult,
+	account *Account,
+	requestedModel string,
+	defaultMappedModel string,
+	requestKind BillingRequestKind,
+	sizeTier string,
+	videoResolution string,
+) PreRequestPricingGuardDecision {
 	if s == nil {
 		return PreRequestPricingGuardDecision{Allow: true, Action: "legacy_noop"}
 	}
@@ -1660,20 +1688,21 @@ func (s *OpenAIGatewayService) CheckPreRequestPricingGuard(
 		effRatePtr = &effRate
 	}
 	return EvaluatePreRequestPricingGuard(ctx, PreRequestPricingGuardInput{
-		APIKey:          apiKey,
-		Subscription:    subscription,
-		Mapping:         mapping,
-		Account:         account,
-		RequestedModel:  requestedModel,
-		RequestKind:     requestKind,
-		SizeTier:        sizeTier,
-		VideoResolution: videoResolution,
-		Protocol:        PlatformOpenAI,
-		RateMultiplier:  effRatePtr,
-		SettingService:  s.settingService,
-		ChannelService:  s.channelService,
-		BillingService:  s.billingService,
-		PricingResolver: s.resolver,
+		APIKey:             apiKey,
+		Subscription:       subscription,
+		Mapping:            mapping,
+		Account:            account,
+		RequestedModel:     requestedModel,
+		DefaultMappedModel: defaultMappedModel,
+		RequestKind:        requestKind,
+		SizeTier:           sizeTier,
+		VideoResolution:    videoResolution,
+		Protocol:           PlatformOpenAI,
+		RateMultiplier:     effRatePtr,
+		SettingService:     s.settingService,
+		ChannelService:     s.channelService,
+		BillingService:     s.billingService,
+		PricingResolver:    s.resolver,
 	})
 }
 

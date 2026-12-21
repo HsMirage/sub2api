@@ -2239,6 +2239,29 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	models, _ := s.GetAvailableModelsForListing(ctx, groupID, platform)
+	return models
+}
+
+// GetAvailableModelsForListing returns the channel-filtered client catalog and
+// whether restrict_models removed every schedulable-account model. Client
+// catalogs use the flag to keep a filtered-empty catalog empty instead of
+// falling back to static platform defaults the group's accounts may not serve
+// (upstream Wei-Shaw/sub2api#9561). Routing keeps using getRawAvailableModels.
+func (s *GatewayService) GetAvailableModelsForListing(ctx context.Context, groupID *int64, platform string) ([]string, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	platform = strings.TrimSpace(platform)
+	raw := s.getRawAvailableModels(ctx, groupID, platform)
+	models := s.filterListedModelsByChannelRestriction(ctx, groupID, platform, raw)
+	return models, len(raw) > 0 && len(models) == 0
+}
+
+// getRawAvailableModels returns the unfiltered schedulable-account model list
+// for internal routing decisions (such as UpstreamPlatformForModel and smart
+// route catalog admission), preserving nil vs empty-slice semantics.
+func (s *GatewayService) getRawAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -2264,6 +2287,29 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 	s.modelsListCache.Set(cacheKey, storedModelList(models), s.modelsListCacheTTL)
 	modelsListCacheStoreTotal.Add(1)
 	return cloneStringSlice(models)
+}
+
+// FilterListedModelsByChannelRestriction removes models disallowed by the
+// group's active channel restrict_models whitelist. Callers keep any fallback
+// static defaults out of the list when the group's channel restricts models.
+func (s *GatewayService) FilterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, models)
+}
+
+func (s *GatewayService) filterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	if s == nil || s.channelService == nil || groupID == nil || *groupID <= 0 || len(models) == 0 {
+		return models
+	}
+	return s.channelService.FilterModelsAllowedByRestriction(ctx, *groupID, platform, models)
+}
+
+// ChannelRestrictsModels reports whether the group's active channel enforces
+// restrict_models.
+func (s *GatewayService) ChannelRestrictsModels(ctx context.Context, groupID *int64) bool {
+	if s == nil || s.channelService == nil || groupID == nil || *groupID <= 0 {
+		return false
+	}
+	return s.channelService.ChannelRestrictsModels(ctx, *groupID)
 }
 
 // loadAvailableModels computes a model whitelist from the scheduler snapshot

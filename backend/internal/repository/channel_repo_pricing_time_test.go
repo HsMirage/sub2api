@@ -17,7 +17,7 @@ import (
 var channelModelPricingTimePricingColumns = []string{
 	"id", "channel_id", "platform", "models", "billing_mode", "input_price", "output_price",
 	"cache_write_price", "cache_write_1h_price", "cache_write_12h_price", "cache_read_price", "fast_multiplier", "flex_multiplier", "ultrafast_multiplier", "max_reasoning_effort_multiplier", "image_input_price", "image_output_price",
-	"per_request_price", "time_pricing", "pricing_currency", "cny_exchange_rate", "video_pricing", "created_at", "updated_at",
+	"per_request_price", "time_pricing", "pricing_currency", "cny_exchange_rate", "video_pricing", "audio_pricing", "created_at", "updated_at",
 }
 
 const channelModelPricingTimePricingJSON = `{"timezone":"Asia/Shanghai","periods":[{"start_time":"09:00","end_time":"12:00","multiplier":2}]}`
@@ -34,7 +34,7 @@ func modelPricingTimePricingRow(timePricing any) *sqlmock.Rows {
 	return sqlmock.NewRows(channelModelPricingTimePricingColumns).AddRow(
 		int64(11), int64(7), "openai", `["gpt-5"]`, service.BillingModeToken,
 		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, timePricing,
-		service.PricingCurrencyUSD, nil, nil,
+		service.PricingCurrencyUSD, nil, nil, nil,
 		time.Date(2026, 8, 17, 0, 0, 0, 0, time.UTC), time.Date(2026, 8, 17, 1, 0, 0, 0, time.UTC),
 	)
 }
@@ -47,7 +47,7 @@ func expectEmptyModelPricingIntervals(mock sqlmock.Sqlmock) {
 
 func TestChannelModelPricingTimePricingListRoundTrip(t *testing.T) {
 	repo, mock := newChannelModelPricingTimePricingRepo(t)
-	mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
+	mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
 		WithArgs(int64(7)).
 		WillReturnRows(modelPricingTimePricingRow(channelModelPricingTimePricingJSON))
 	expectEmptyModelPricingIntervals(mock)
@@ -65,7 +65,7 @@ func TestChannelModelPricingTimePricingListRoundTrip(t *testing.T) {
 func TestChannelModelPricingTimePricingListNullAndMalformed(t *testing.T) {
 	t.Run("SQL NULL maps to nil", func(t *testing.T) {
 		repo, mock := newChannelModelPricingTimePricingRepo(t)
-		mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
+		mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
 			WithArgs(int64(7)).
 			WillReturnRows(modelPricingTimePricingRow(nil))
 		expectEmptyModelPricingIntervals(mock)
@@ -79,7 +79,7 @@ func TestChannelModelPricingTimePricingListNullAndMalformed(t *testing.T) {
 
 	t.Run("malformed JSON returns repository error", func(t *testing.T) {
 		repo, mock := newChannelModelPricingTimePricingRepo(t)
-		mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
+		mock.ExpectQuery(`(?s)SELECT .*per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing, created_at, updated_at.*FROM channel_model_pricing.*channel_id = \$1`).
 			WithArgs(int64(7)).
 			WillReturnRows(modelPricingTimePricingRow(`{"timezone":`))
 
@@ -106,10 +106,10 @@ func TestChannelModelPricingTimePricingCreateAndUpdateRoundTrip(t *testing.T) {
 
 	t.Run("create writes JSON", func(t *testing.T) {
 		repo, mock := newChannelModelPricingTimePricingRepo(t)
-		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing)")).
 			WithArgs(
 				int64(7), "openai", []byte(`["gpt-5"]`), service.BillingModeToken,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, channelModelPricingTimePricingJSON, service.PricingCurrencyUSD, nil, nil,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, channelModelPricingTimePricingJSON, service.PricingCurrencyUSD, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(11), time.Time{}, time.Time{}))
 
@@ -119,10 +119,10 @@ func TestChannelModelPricingTimePricingCreateAndUpdateRoundTrip(t *testing.T) {
 
 	t.Run("update writes JSON and entry ID", func(t *testing.T) {
 		repo, mock := newChannelModelPricingTimePricingRepo(t)
-		mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*per_request_price = \$15, time_pricing = \$16, platform = \$17, pricing_currency = \$18, cny_exchange_rate = \$19, video_pricing = \$20.*WHERE id = \$21`).
+		mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*per_request_price = \$15, time_pricing = \$16, platform = \$17, pricing_currency = \$18, cny_exchange_rate = \$19, video_pricing = \$20, audio_pricing = \$21.*WHERE id = \$22`).
 			WithArgs(
 				[]byte(`["gpt-5"]`), service.BillingModeToken,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, channelModelPricingTimePricingJSON, "openai", service.PricingCurrencyUSD, nil, nil, int64(11),
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, channelModelPricingTimePricingJSON, "openai", service.PricingCurrencyUSD, nil, nil, nil, int64(11),
 			).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -154,10 +154,10 @@ func TestChannelModelPricingTimePricingCreateAndUpdateWriteNullWhenDisabled(t *t
 
 			t.Run("create writes SQL NULL", func(t *testing.T) {
 				repo, mock := newChannelModelPricingTimePricingRepo(t)
-				mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+				mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing)")).
 					WithArgs(
 						int64(7), "openai", []byte(`["gpt-5"]`), service.BillingModeToken,
-						nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil,
+						nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil, nil,
 					).
 					WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(11), time.Time{}, time.Time{}))
 
@@ -167,10 +167,10 @@ func TestChannelModelPricingTimePricingCreateAndUpdateWriteNullWhenDisabled(t *t
 
 			t.Run("update writes SQL NULL", func(t *testing.T) {
 				repo, mock := newChannelModelPricingTimePricingRepo(t)
-				mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*per_request_price = \$15, time_pricing = \$16, platform = \$17, pricing_currency = \$18, cny_exchange_rate = \$19, video_pricing = \$20.*WHERE id = \$21`).
+				mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*per_request_price = \$15, time_pricing = \$16, platform = \$17, pricing_currency = \$18, cny_exchange_rate = \$19, video_pricing = \$20, audio_pricing = \$21.*WHERE id = \$22`).
 					WithArgs(
 						[]byte(`["gpt-5"]`), service.BillingModeToken,
-						nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "openai", service.PricingCurrencyUSD, nil, nil, int64(11),
+						nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "openai", service.PricingCurrencyUSD, nil, nil, nil, int64(11),
 					).
 					WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -192,10 +192,10 @@ func TestChannelModelPricingNormalizesUnicodeDashesOnWrite(t *testing.T) {
 			Platform:  "openai",
 			Models:    []string{rawUnicodeModel},
 		}
-		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing)")).
 			WithArgs(
 				int64(6), "openai", []byte(asciiJSON), service.BillingModeToken,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(874), time.Time{}, time.Time{}))
 
@@ -212,10 +212,10 @@ func TestChannelModelPricingNormalizesUnicodeDashesOnWrite(t *testing.T) {
 			Platform:  "openai",
 			Models:    []string{rawUnicodeModel},
 		}
-		mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*WHERE id = \$21`).
+		mock.ExpectExec(`(?s)UPDATE channel_model_pricing.*WHERE id = \$22`).
 			WithArgs(
 				[]byte(asciiJSON), service.BillingModeToken,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "openai", service.PricingCurrencyUSD, nil, nil, int64(874),
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "openai", service.PricingCurrencyUSD, nil, nil, nil, int64(874),
 			).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -234,10 +234,10 @@ func TestChannelModelPricingNormalizesUnicodeDashesOnWrite(t *testing.T) {
 		mock.ExpectExec(regexp.QuoteMeta("DELETE FROM channel_model_pricing WHERE channel_id = $1")).
 			WithArgs(int64(6)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing)")).
+		mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO channel_model_pricing (channel_id, platform, models, billing_mode, input_price, output_price, cache_write_price, cache_write_1h_price, cache_write_12h_price, cache_read_price, fast_multiplier, flex_multiplier, ultrafast_multiplier, max_reasoning_effort_multiplier, image_input_price, image_output_price, per_request_price, time_pricing, pricing_currency, cny_exchange_rate, video_pricing, audio_pricing)")).
 			WithArgs(
 				int64(6), "openai", []byte(asciiJSON), service.BillingModeToken,
-				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil,
+				nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, service.PricingCurrencyUSD, nil, nil, nil,
 			).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow(int64(874), time.Time{}, time.Time{}))
 		mock.ExpectCommit()

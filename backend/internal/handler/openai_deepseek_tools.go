@@ -105,7 +105,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Request body is empty")
 		return
 	}
-	if !mediaTool && !gjson.ValidBytes(body) {
+	if !mediaTool && !service.ValidJSONBytes(body) {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
@@ -232,6 +232,7 @@ func (h *OpenAIGatewayHandler) deepSeekTools(c *gin.Context, toolPath string, mo
 	// groups and their current catalog rather than a stale hard-coded alias.
 	toolsKey, routingModels, routingErr := h.gatewayService.PrepareDeepSeekToolsRouting(c.Request.Context(), apiKey, routingModel)
 	if routingErr != nil {
+		logDeepSeekToolsRoutingFailure(reqLog, c.Request.Context(), apiKey, routingModel != "", routingErr)
 		h.errorResponse(c, http.StatusBadGateway, "upstream_error", "No available DeepSeek tool accounts")
 		return
 	}
@@ -429,7 +430,7 @@ func readDeepSeekToolBody(c *gin.Context, path string) ([]byte, error) {
 		return nil, &deepSeekToolBodyError{"Request body is empty"}
 	}
 	if path == service.DeepSeekToolsPathTTS {
-		if !gjson.ValidBytes(body) {
+		if !service.ValidJSONBytes(body) {
 			return nil, &deepSeekToolBodyError{"Invalid JSON request body"}
 		}
 		textFields := 0
@@ -504,4 +505,38 @@ func (h *OpenAIGatewayHandler) recordDeepSeekToolsUsage(
 			)
 		}
 	})
+}
+
+func logDeepSeekToolsRoutingFailure(reqLog *zap.Logger, ctx context.Context, apiKey *service.APIKey, hasExplicitModel bool, routingErr error) {
+	if reqLog == nil || routingErr == nil {
+		return
+	}
+	reason := "routing_failed"
+	ctxCanceled := errors.Is(routingErr, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
+	ctxDeadline := errors.Is(routingErr, context.DeadlineExceeded) || (ctx != nil && errors.Is(ctx.Err(), context.DeadlineExceeded))
+	switch {
+	case ctxCanceled:
+		reason = "context_canceled"
+	case ctxDeadline:
+		reason = "context_deadline_exceeded"
+	case errors.Is(routingErr, service.ErrNoAvailableAccounts):
+		reason = "no_available_accounts"
+	}
+	fields := []zap.Field{
+		zap.String("platform", service.PlatformDeepseek),
+		zap.String("reason", reason),
+		zap.Bool("has_explicit_model", hasExplicitModel),
+		zap.Error(routingErr),
+	}
+	if apiKey != nil {
+		fields = append(fields,
+			zap.Int64p("group_id", apiKey.GroupID),
+			zap.Int64s("candidate_group_ids", apiKey.CandidateGroupIDs()),
+		)
+	}
+	if ctxCanceled {
+		reqLog.Info("deepseek_tools.routing_prepare_failed", fields...)
+		return
+	}
+	reqLog.Warn("deepseek_tools.routing_prepare_failed", fields...)
 }

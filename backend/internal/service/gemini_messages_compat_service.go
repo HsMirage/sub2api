@@ -14,6 +14,7 @@ import (
 	"log"
 	"math"
 	mathrand "math/rand"
+	"mime"
 	"net/http"
 	"regexp"
 	"sort"
@@ -82,6 +83,25 @@ type GeminiMessagesCompatService struct {
 	cfg                       *config.Config
 	responseHeaderFilter      *responseheaders.CompiledHeaderFilter
 	asyncSessionWrites        gatewayAsyncWritePool
+}
+
+func (s *GeminiMessagesCompatService) proxyRepository() ProxyRepository {
+	if s != nil && s.tokenProvider != nil && s.tokenProvider.geminiOAuthService != nil {
+		return s.tokenProvider.geminiOAuthService.proxyRepo
+	}
+	return nil
+}
+
+func resolvePassthroughSSEContentType(headers http.Header) string {
+	if headers != nil {
+		if ct := strings.TrimSpace(headers.Get("Content-Type")); ct != "" && !strings.ContainsAny(ct, "\r\n") {
+			mediaType, _, err := mime.ParseMediaType(ct)
+			if err == nil && mediaType == "text/event-stream" {
+				return ct
+			}
+		}
+	}
+	return "text/event-stream; charset=utf-8"
 }
 
 // EnableAsyncSessionWrites starts the bounded sharded background pool for
@@ -165,7 +185,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
 	// 1. 确定目标平台和调度模式
 	// Determine target platform and scheduling mode
-	platform, useMixedScheduling, hasForcePlatform, err := s.resolvePlatformAndSchedulingMode(ctx, groupID)
+	platform, useMixedScheduling, hasForcePlatform, schedGroup, err := s.resolvePlatformAndSchedulingModeWithGroup(ctx, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -186,15 +206,18 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 	}
 	// 强制平台模式下，分组中找不到账户时回退查询全部
 	if len(accounts) == 0 && groupID != nil && hasForcePlatform {
+		schedGroup = nil
 		accounts, err = s.listSchedulableAccountPtrsOnce(ctx, nil, platform, hasForcePlatform)
 		if err != nil {
 			return nil, fmt.Errorf("query accounts failed: %w", err)
 		}
+	} else if schedGroup == nil && groupID != nil && hasForcePlatform {
+		schedGroup = s.schedulingGroupForRequest(ctx, groupID)
 	}
 	accounts = applySchedulerFreshnessForRequestPtrs(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
 	// 4. 按优先级 + LRU 选择最佳账号
 	// Select best account by priority + LRU
-	selected := s.selectBestGeminiAccount(ctx, accounts, requestedModel, excludedIDs, platform, useMixedScheduling)
+	selected := s.selectBestGeminiAccount(ctx, accounts, requestedModel, excludedIDs, platform, useMixedScheduling, schedGroup)
 
 	if selected == nil {
 		if requestedModel != "" {
@@ -222,10 +245,15 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelWithExclusions(ctx co
 // resolvePlatformAndSchedulingMode resolves target platform and scheduling mode.
 // Returns: platform name, whether to use mixed scheduling, whether force platform, error.
 func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingMode(ctx context.Context, groupID *int64) (platform string, useMixedScheduling bool, hasForcePlatform bool, err error) {
+	platform, useMixedScheduling, hasForcePlatform, _, err = s.resolvePlatformAndSchedulingModeWithGroup(ctx, groupID)
+	return platform, useMixedScheduling, hasForcePlatform, err
+}
+
+func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingModeWithGroup(ctx context.Context, groupID *int64) (platform string, useMixedScheduling bool, hasForcePlatform bool, schedGroup *Group, err error) {
 	// 优先检查 context 中的强制平台（/antigravity 路由）
 	forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
 	if hasForcePlatform && forcePlatform != "" {
-		return forcePlatform, false, true, nil
+		return forcePlatform, false, true, nil, nil
 	}
 
 	if groupID != nil {
@@ -235,27 +263,27 @@ func (s *GeminiMessagesCompatService) resolvePlatformAndSchedulingMode(ctx conte
 			group = ctxGroup
 		} else if schedulerSnapshotOnlyFromContext(ctx) {
 			if s.schedulerSnapshot == nil {
-				return "", false, false, ErrSchedulerCacheNotReady
+				return "", false, false, nil, ErrSchedulerCacheNotReady
 			}
 			group, err = s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID)
 			if err != nil || group == nil {
 				if err == nil {
 					err = ErrSchedulerCacheNotReady
 				}
-				return "", false, false, err
+				return "", false, false, nil, err
 			}
 		} else {
 			group, err = s.groupRepo.GetByIDLite(ctx, *groupID)
 			if err != nil {
-				return "", false, false, fmt.Errorf("get group failed: %w", err)
+				return "", false, false, nil, fmt.Errorf("get group failed: %w", err)
 			}
 		}
 		// gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
-		return group.Platform, group.Platform == PlatformGemini, false, nil
+		return group.Platform, group.Platform == PlatformGemini, false, group, nil
 	}
 
 	// 无分组时只使用原生 gemini 平台
-	return PlatformGemini, true, false, nil
+	return PlatformGemini, true, false, nil, nil
 }
 
 // tryStickySessionHit 尝试从粘性会话获取账号。
@@ -394,6 +422,29 @@ func (s *GeminiMessagesCompatService) passesRateLimitPreCheckWithCache(ctx conte
 	return ok
 }
 
+func (s *GeminiMessagesCompatService) schedulingGroupForRequest(ctx context.Context, groupID *int64) *Group {
+	if s == nil || groupID == nil || *groupID <= 0 {
+		return nil
+	}
+	if ctxGroup, ok := ctx.Value(ctxkey.Group).(*Group); ok && IsGroupContextValid(ctxGroup) && ctxGroup.ID == *groupID {
+		return ctxGroup
+	}
+	if s.schedulerSnapshot != nil {
+		if group, err := s.schedulerSnapshot.GetGroupByIDLite(ctx, *groupID); err == nil && group != nil {
+			return group
+		}
+		return nil
+	}
+	if s.groupRepo == nil || schedulerSnapshotOnlyFromContext(ctx) {
+		return nil
+	}
+	group, err := s.groupRepo.GetByIDLite(ctx, *groupID)
+	if err != nil {
+		return nil
+	}
+	return group
+}
+
 // selectBestGeminiAccount 从候选账号中选择最佳账号（优先级 + LRU + OAuth 优先）。
 // 返回 nil 表示无可用账号。
 //
@@ -406,6 +457,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 	excludedIDs map[int64]struct{},
 	platform string,
 	useMixedScheduling bool,
+	schedGroup *Group,
 ) *Account {
 	var selected *Account
 	precheckResult := s.buildPreCheckUsageResultMap(ctx, accounts, requestedModel)
@@ -431,7 +483,7 @@ func (s *GeminiMessagesCompatService) selectBestGeminiAccount(
 			continue
 		}
 
-		if s.isBetterGeminiAccount(acc, selected) {
+		if s.isBetterGeminiAccount(acc, selected, schedGroup) {
 			selected = acc
 		}
 	}
@@ -456,13 +508,12 @@ func (s *GeminiMessagesCompatService) buildPreCheckUsageResultMap(ctx context.Co
 //
 // isBetterGeminiAccount checks if candidate is better than current.
 // Rules: higher priority (lower value) wins; same priority: never used (OAuth > non-OAuth) > least recently used.
-func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account) bool {
+func (s *GeminiMessagesCompatService) isBetterGeminiAccount(candidate, current *Account, group *Group) bool {
 	// 优先级更高（数值更小）
-	if candidate.Priority < current.Priority {
-		return true
-	}
-	if candidate.Priority > current.Priority {
-		return false
+	candPrio := schedulingPriorityKeyForGroup(candidate, group)
+	currPrio := schedulingPriorityKeyForGroup(current, group)
+	if candPrio != currPrio {
+		return candPrio.less(currPrio)
 	}
 
 	// 同优先级，比较最后使用时间
@@ -690,6 +741,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 		}
 	}
 
+	schedGroup := s.schedulingGroupForRequest(ctx, groupID)
 	var selected *Account
 	for _, acc := range accounts {
 		if acc == nil {
@@ -709,9 +761,11 @@ func (s *GeminiMessagesCompatService) SelectAccountForAIStudioEndpoints(ctx cont
 			continue
 		}
 
-		if acc.Priority < selected.Priority {
+		accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
+		selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
+		if accPrio.less(selPrio) {
 			selected = acc
-		} else if acc.Priority == selected.Priority {
+		} else if accPrio == selPrio {
 			switch {
 			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
 				selected = acc
@@ -765,9 +819,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 	geminiReq = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, geminiReq, incompleteProtocolGemini, mappedModel, originalModel)
 	originalClaudeBody := body
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Account proxy unavailable")
 	}
 
 	var requestIDHeader string
@@ -1487,9 +1541,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, body, incompleteProtocolGemini, mappedModel, originalModel)
 	}
 
-	proxyURL := ""
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, s.writeGoogleError(c, http.StatusBadGateway, "Account proxy unavailable")
 	}
 
 	useUpstreamStream := stream
@@ -1950,8 +2004,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	nonBillableUpstreamError := false
 	incompleteStream := false
 	policyRefusalBilled := false
-	partialOnError := false
-	streamFinished := false
 	// clientGone: the client left after the upstream accepted the request. The upstream
 	// body is closed by the deferred close above, with no drain window, and the request
 	// is billed from what was observed plus the estimates (gemini_family_incomplete_usage.go).
@@ -2001,8 +2053,6 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			nonBillableUpstreamError = streamRes.nonBillableUpstreamError
 			incompleteStream = streamRes.incompleteStream
 			policyRefusalBilled = streamRes.policyRefusalBilled
-			partialOnError = streamRes.partialOnError
-			streamFinished = streamRes.finished
 		}
 	} else {
 		if useUpstreamStream {
@@ -2113,12 +2163,12 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		applyIncompleteGeminiUsageWithCapForProtocol(event, account, mappedModel, usage, goneOutputTokens, body, estimatedInputTokens, hasEstimatedInputTokens, requestedMaxOutputTokens, hasFinalOutput, incompleteProtocolGemini, originalModel)
 	}
 
-	imageCount := resolveGeminiImageCount(c, originalModel, mappedModel)
-	if clientGone || balanceAborted || (partialOnError && !streamFinished) {
-		// The model-name floor of one image only holds for a request that ran to the
-		// end; a client that left or an upstream stream that broke before finishReason
-		// bills only the images it really received.
-		imageCount = observedGeminiImageOutputs(c)
+	// Never infer an image charge from a model name on the native API:
+	// countTokens, explicit text-only requests, NO_IMAGE and empty-image
+	// responses must only bill actually observed non-thought image outputs.
+	imageCount := observedGeminiImageOutputs(c)
+	if action == "countTokens" {
+		imageCount = 0
 	}
 
 	responseModel := observedUpstreamResponseModel(c)
@@ -2314,10 +2364,7 @@ func (s *GeminiMessagesCompatService) writeGeminiNativeUpstreamError(c *gin.Cont
 		}
 		return fmt.Errorf("gemini upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
+	contentType := ResolvePassthroughJSONContentType(resp.Header)
 	MarkResponseCommitted(c)
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 	if upstreamMsg == "" {
@@ -2345,8 +2392,11 @@ func sleepGeminiBackoff(ctx context.Context, attempt int) {
 }
 
 var (
-	retryInRegex = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	retryInRegex           = regexp.MustCompile(`Please retry in ([0-9.]+)s`)
+	geminiSubsecondRetryRE = regexp.MustCompile(`Please retry in ([0-9.]+(?:ms|us|µs|μs|ns))[.,]?(?:\s|$)`)
 )
+
+const geminiRetryInfoMaxDelay = 15 * time.Minute
 
 func sanitizeUpstreamErrorMessage(msg string) string {
 	if msg == "" {
@@ -3212,6 +3262,10 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	var parser openAICompatSSEFrameParser
 	var last map[string]any
 	var lastWithParts map[string]any
+	var lastSeq int
+	var lastWithPartsSeq int
+	var maxImages int
+	var tailMeta geminiCollectTailMeta
 	var collectedTextParts []string
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
@@ -3262,6 +3316,8 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 						stats.errorSignal = signal
 					}
 					last = parsed
+					lastSeq = stats.dataEvents
+					tailMeta.observe(parsed)
 					if u := extractGeminiUsage(rawBytes); u != nil {
 						usage = u
 					}
@@ -3269,7 +3325,12 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 						stats.hasFinalOutput = true
 					}
 					if parts := extractGeminiParts(parsed); len(parts) > 0 {
-						lastWithParts = parsed
+						// A trailing text or usage chunk must not evict an earlier image.
+						if images := countGeminiImageOutputs(rawBytes); images >= maxImages {
+							maxImages = images
+							lastWithParts = parsed
+							lastWithPartsSeq = stats.dataEvents
+						}
 						for _, part := range parts {
 							if text, ok := part["text"].(string); ok && text != "" {
 								collectedTextParts = append(collectedTextParts, text)
@@ -3288,12 +3349,101 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 			break
 		}
 	}
-	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+	return mergeCollectedTextParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts), usage, stats, nil
+}
+
+type geminiCollectTailMeta struct {
+	usageMetadata     any
+	modelVersion      any
+	responseID        any
+	finishReason      any
+	safetyRatings     any
+	groundingMetadata any
+}
+
+func (m *geminiCollectTailMeta) observe(parsed map[string]any) {
+	if v, ok := parsed["usageMetadata"]; ok && v != nil {
+		m.usageMetadata = v
+	}
+	if v, ok := parsed["modelVersion"]; ok && v != nil {
+		m.modelVersion = v
+	}
+	if v, ok := parsed["responseId"]; ok && v != nil {
+		m.responseID = v
+	}
+	candidates, ok := parsed["candidates"].([]any)
+	if !ok || len(candidates) == 0 {
+		return
+	}
+	cand, ok := candidates[0].(map[string]any)
+	if !ok {
+		return
+	}
+	if v, ok := cand["finishReason"]; ok && v != nil {
+		if s, isStr := v.(string); !isStr || strings.TrimSpace(s) != "" {
+			m.finishReason = v
+		}
+	}
+	if v, ok := cand["safetyRatings"]; ok && v != nil {
+		m.safetyRatings = v
+	}
+	if v, ok := cand["groundingMetadata"]; ok && v != nil {
+		m.groundingMetadata = v
+	}
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
 	if lastWithParts != nil {
 		return lastWithParts
+	}
+	if last != nil {
+		return last
+	}
+	return map[string]any{}
+}
+
+func pickGeminiCollectResultWithTailMeta(last map[string]any, lastWithParts map[string]any, preserveTailMeta bool, tailMeta geminiCollectTailMeta) map[string]any {
+	if lastWithParts != nil {
+		if !preserveTailMeta || last == nil {
+			return lastWithParts
+		}
+		result := make(map[string]any, len(lastWithParts)+3)
+		for k, v := range lastWithParts {
+			result[k] = v
+		}
+		if tailMeta.usageMetadata != nil {
+			result["usageMetadata"] = tailMeta.usageMetadata
+		}
+		if tailMeta.modelVersion != nil {
+			result["modelVersion"] = tailMeta.modelVersion
+		}
+		if tailMeta.responseID != nil {
+			result["responseId"] = tailMeta.responseID
+		}
+		if tailMeta.finishReason != nil || tailMeta.safetyRatings != nil || tailMeta.groundingMetadata != nil {
+			if origCandidates, ok := result["candidates"].([]any); ok && len(origCandidates) > 0 {
+				if origCand, ok := origCandidates[0].(map[string]any); ok {
+					candidatesCopy := make([]any, len(origCandidates))
+					copy(candidatesCopy, origCandidates)
+					candCopy := make(map[string]any, len(origCand)+3)
+					for k, v := range origCand {
+						candCopy[k] = v
+					}
+					if tailMeta.finishReason != nil {
+						candCopy["finishReason"] = tailMeta.finishReason
+					}
+					if tailMeta.safetyRatings != nil {
+						candCopy["safetyRatings"] = tailMeta.safetyRatings
+					}
+					if tailMeta.groundingMetadata != nil {
+						candCopy["groundingMetadata"] = tailMeta.groundingMetadata
+					}
+					candidatesCopy[0] = candCopy
+					result["candidates"] = candidatesCopy
+				}
+			}
+		}
+		return result
 	}
 	if last != nil {
 		return last
@@ -3536,10 +3686,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "application/json"
-	}
+	contentType := ResolvePassthroughJSONContentType(resp.Header)
 	c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, respBody))
 
 	if u := extractGeminiUsage(respBody); u != nil {
@@ -3806,10 +3953,7 @@ func (s *GeminiMessagesCompatService) handleNativeStreamingResponseWithIntervals
 	c.Header("Connection", "keep-alive")
 	c.Header("X-Accel-Buffering", "no")
 
-	contentType := resp.Header.Get("Content-Type")
-	if contentType == "" {
-		contentType = "text/event-stream; charset=utf-8"
-	}
+	contentType := resolvePassthroughSSEContentType(resp.Header)
 	c.Header("Content-Type", contentType)
 
 	flusher, ok := c.Writer.(http.Flusher)
@@ -4221,9 +4365,9 @@ func (s *GeminiMessagesCompatService) ForwardAIStudioGET(ctx context.Context, ac
 	}
 	fullURL := strings.TrimRight(normalizedBaseURL, "/") + path
 
-	var proxyURL string
-	if account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	proxyURL, err := ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+	if err != nil {
+		return nil, fmt.Errorf("resolve account proxy: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
@@ -4386,14 +4530,27 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 	cached := usage.Get("cachedContentTokenCount")
 	thoughts := usage.Get("thoughtsTokenCount")
 
-	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
-	var imageTokens gjson.Result
+	// 从 candidatesTokensDetails / candidates_tokens_details 提取并累加全部 IMAGE 模态 token 数
+	var imageOutputTokens int
+	var hasImageTokens bool
 	candidateDetails := usage.Get("candidatesTokensDetails")
+	if !candidateDetails.Exists() {
+		candidateDetails = usage.Get("candidates_tokens_details")
+	}
 	if candidateDetails.Exists() {
 		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
-			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens = detail.Get("tokenCount")
-				return false
+			if !strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
+				return true
+			}
+			tc := detail.Get("tokenCount")
+			if !tc.Exists() || tc.Type == gjson.Null {
+				tc = detail.Get("token_count")
+			}
+			if tc.Exists() && tc.Type != gjson.Null {
+				hasImageTokens = true
+				if v := int(tc.Int()); v > 0 {
+					imageOutputTokens += v
+				}
 			}
 			return true
 		})
@@ -4402,7 +4559,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 	// A frame without usage counters must not replace usage already seen in the stream.
 	// Explicit zeroes are valid counters.
 	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
-		thoughts.Type == gjson.Null && imageTokens.Type == gjson.Null {
+		thoughts.Type == gjson.Null && !hasImageTokens {
 		return nil
 	}
 
@@ -4414,7 +4571,7 @@ func extractGeminiUsage(data []byte) *ClaudeUsage {
 		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
 		OutputTokens:         int(cand.Int() + thoughts.Int()),
 		CacheReadInputTokens: cacheReadTokens,
-		ImageOutputTokens:    int(imageTokens.Int()),
+		ImageOutputTokens:    imageOutputTokens,
 	}
 }
 
@@ -4461,6 +4618,9 @@ func (s *GeminiMessagesCompatService) handleGeminiUpstreamError(ctx context.Cont
 	isCodeAssist := account.IsGeminiCodeAssist()
 
 	resetAt := ParseGeminiRateLimitResetTime(body)
+	if resetAt == nil && account.IsGemini() && account.Type == AccountTypeAPIKey {
+		resetAt = parseGeminiSubsecondRetryResetTime(body)
+	}
 	if resetAt == nil {
 		// 根据账号类型使用不同的默认重置时间
 		var ra time.Time
@@ -4508,24 +4668,41 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 		}
 	}
 
-	// 遍历 error.details 查找 quotaResetDelay
+	// 遍历 error.details 查找 quotaResetDelay 与 google.rpc.RetryInfo.retryDelay。
+	// quotaResetDelay 权威优先于 RetryInfo（后者有 15m 上限）：遇到 RetryInfo 先暂存不早停，
+	// 防止无序 details 数组中前置 RetryInfo 截断后置的 ErrorInfo.metadata.quotaResetDelay。
 	var found *int64
+	var retryInfoFound *int64
 	gjson.GetBytes(body, "error.details").ForEach(func(_, detail gjson.Result) bool {
 		v := detail.Get("metadata.quotaResetDelay").String()
-		if v == "" {
-			return true
+		if v != "" {
+			if dur, err := time.ParseDuration(v); err == nil {
+				// Use ceil to avoid undercounting fractional seconds (e.g. 10.1s should not become 10s),
+				// which can affect scheduling decisions around thresholds (like 10s).
+				ts := time.Now().Unix() + int64(math.Ceil(dur.Seconds()))
+				found = &ts
+				return false
+			}
 		}
-		if dur, err := time.ParseDuration(v); err == nil {
-			// Use ceil to avoid undercounting fractional seconds (e.g. 10.1s should not become 10s),
-			// which can affect scheduling decisions around thresholds (like 10s).
-			ts := time.Now().Unix() + int64(math.Ceil(dur.Seconds()))
-			found = &ts
-			return false
+		if retryInfoFound == nil && detail.Get("@type").String() == googleRPCTypeRetryInfo {
+			if retryDelay := strings.TrimSpace(detail.Get("retryDelay").String()); retryDelay != "" {
+				if dur, err := time.ParseDuration(retryDelay); err == nil && dur > 0 {
+					deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+					ts := deadline.Unix()
+					if deadline.Nanosecond() != 0 {
+						ts++
+					}
+					retryInfoFound = &ts
+				}
+			}
 		}
 		return true
 	})
 	if found != nil {
 		return found
+	}
+	if retryInfoFound != nil {
+		return retryInfoFound
 	}
 
 	// 第二阶段：regex 回退匹配 "Please retry in Xs"
@@ -4538,6 +4715,24 @@ func ParseGeminiRateLimitResetTime(body []byte) *int64 {
 	}
 
 	return nil
+}
+
+func parseGeminiSubsecondRetryResetTime(body []byte) *int64 {
+	msg := gjson.GetBytes(body, "error.message")
+	match := geminiSubsecondRetryRE.FindStringSubmatch(msg.Str)
+	if match == nil {
+		return nil
+	}
+	dur, err := time.ParseDuration(match[1])
+	if err != nil || dur <= 0 {
+		return nil
+	}
+	deadline := time.Now().Add(min(dur, geminiRetryInfoMaxDelay))
+	ts := deadline.Unix()
+	if deadline.Nanosecond() != 0 {
+		ts++
+	}
+	return &ts
 }
 
 func looksLikeGeminiDailyQuota(message string) bool {
@@ -4684,6 +4879,10 @@ func mapGeminiFinishReasonToClaudeStopReason(finishReason string) string {
 }
 
 func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
+	return buildGeminiGenerateContent(body, stripClaudeBillingHeaderLine)
+}
+
+func buildGeminiGenerateContent(body []byte, filterSystemText func(string) string) ([]byte, error) {
 	var req map[string]any
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -4691,7 +4890,7 @@ func convertClaudeMessagesToGeminiGenerateContent(body []byte) ([]byte, error) {
 
 	toolUseIDToName := make(map[string]string)
 
-	systemText := extractClaudeSystemText(req["system"])
+	systemText := extractClaudeSystemText(req["system"], filterSystemText)
 	contents, err := convertClaudeMessagesToGeminiContents(req["messages"], toolUseIDToName)
 	if err != nil {
 		return nil, err
@@ -4748,9 +4947,26 @@ func stripGeminiFunctionIDs(req map[string]any) {
 	}
 }
 
-func extractClaudeSystemText(system any) string {
+func stripClaudeBillingHeaderLine(text string) string {
+	if !strings.HasPrefix(text, claudeCodeBillingHeaderPrefix+": ") {
+		return text
+	}
+	end := strings.IndexAny(text, "\r\n")
+	if end < 0 {
+		return ""
+	}
+	if strings.HasPrefix(text[end:], "\r\n") {
+		end++
+	}
+	return text[end+1:]
+}
+
+func extractClaudeSystemText(system any, filter func(string) string) string {
 	switch v := system.(type) {
 	case string:
+		if filter != nil {
+			v = filter(v)
+		}
 		return strings.TrimSpace(v)
 	case []any:
 		var parts []string
@@ -4762,7 +4978,11 @@ func extractClaudeSystemText(system any) string {
 			if t, _ := pm["type"].(string); t != "text" {
 				continue
 			}
-			if text, ok := pm["text"].(string); ok && strings.TrimSpace(text) != "" {
+			text, _ := pm["text"].(string)
+			if filter != nil {
+				text = filter(text)
+			}
+			if strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 			}
 		}

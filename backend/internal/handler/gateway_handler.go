@@ -229,6 +229,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	parsedReq, err := service.ParseGatewayRequest(bodyRef, domain.PlatformAnthropic)
 	if err != nil {
 		logRequestBodyParseFailure(reqLog, body, err)
+		if errors.Is(err, service.ErrModelNameTooLong) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
@@ -336,15 +340,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	slotCtx, nonStreamDrain, cleanupNonStreamDrain := h.prepareNonStreamDisconnectDrain(c, reqLog, reqStream)
 	defer cleanupNonStreamDrain()
 
-	// 1. 首先获取用户并发槽位
+	// 1. 首先获取用户并发槽位（持有至 handler 返回且异步计费任务完成）
 	userReleaseFunc, err := h.acquireUserSlotForRequest(c, subject.UserID, subject.Concurrency, reqStream, &streamStarted, nonStreamDrain)
 	if err != nil {
 		reqLog.Warn("gateway.user_slot_acquire_failed", zap.Error(err))
 		h.handleConcurrencyError(c, err, "user", streamStarted)
 		return
 	}
-	// 在请求结束或 Context 取消时确保释放槽位，避免客户端断开造成泄漏
-	userReleaseFunc = wrapReleaseOnDone(slotCtx, userReleaseFunc)
 	if userReleaseFunc != nil {
 		defer userReleaseFunc()
 	}
@@ -352,6 +354,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	// 2. 【新增】Wait后二次检查余额/订阅
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
 		reqLog.Info("gateway.billing_eligibility_check_failed", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -384,6 +389,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		)
 	}()
 	if err != nil {
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -412,6 +420,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
 	if err != nil {
 		reqLog.Info("gateway.inflight_reservation_rejected", zap.Error(err))
+		if writeCodexSpendLimitError(c, err, streamStarted) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -514,6 +525,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	if platform == service.PlatformGemini {
 		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, hasBoundSession, requestBodyLen)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 
 		// 单账号分组提前设置 SingleAccountRetry 标记，让 Service 层首次 503 就不设模型限流标记。
 		// 避免单账号分组收到 503 (MODEL_CAPACITY_EXHAUSTED) 时设 29s 限流，导致后续请求连续快速失败。
@@ -533,6 +545,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 				}); bindErr != nil {
 					releaseRejectedKeyRouteSelection(selection)
+					if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+						return
+					}
 					status, code, message, _ := billingErrorDetails(bindErr)
 					h.handleStreamingAwareError(c, status, code, message, streamStarted)
 					return
@@ -792,7 +807,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					partial.ReasoningEffort = service.DefaultEffortForThinkingEnabled(protocolModel)
 				}
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 				sessionID := service.ExtractClientSessionID(c)
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
@@ -834,11 +849,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if service.IsBalanceHoldTopUpError(err) {
 					if !service.IsResponseCommitted(c) && !gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-						status, code, message, retryAfter := billingErrorDetails(err)
-						if retryAfter > 0 {
-							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+							status, code, message, retryAfter := billingErrorDetails(err)
+							if retryAfter > 0 {
+								c.Header("Retry-After", strconv.Itoa(retryAfter))
+							}
+							h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 						}
-						h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
 					reqLog.Warn("gateway.balance_hold_topup_aborted",
 						zap.Int64("account_id", account.ID),
@@ -849,7 +866,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					submitGeminiUsage(result)
 					return
 				}
-				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), apiKey.GroupID, sessionKey, account, err)
+				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, apiKey.GroupID, sessionKey, account, err)
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
@@ -952,6 +969,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	}()
 
 	fs := NewFillFailoverStateForBodySize(h.maxAccountSwitches, hasBoundSession, requestBodyLen)
+	fs.SetBoundAccountID(sessionBoundAccountID)
 	for {
 		retryWithFallback := false
 
@@ -980,6 +998,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 				}); bindErr != nil {
 					releaseRejectedKeyRouteSelection(selection)
+					if writeCodexSpendLimitError(c, bindErr, streamStarted) {
+						return
+					}
 					status, code, message, _ := billingErrorDetails(bindErr)
 					h.handleStreamingAwareError(c, status, code, message, streamStarted)
 					return
@@ -1265,7 +1286,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if fs.ForceCacheBillingFor(account.ID) {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			if channelMapping.Mapped {
@@ -1339,7 +1360,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 				// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				sessionID := service.ExtractClientSessionID(c)
 				// worker 在请求结束后才跑：闭包里不能再带着 gin.Context（它连着整份请求体）。
@@ -1383,11 +1404,13 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if err != nil {
 				if service.IsBalanceHoldTopUpError(err) {
 					if !service.IsResponseCommitted(c) && !gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) && !failoverClientGone(c) {
-						status, code, message, retryAfter := billingErrorDetails(err)
-						if retryAfter > 0 {
-							c.Header("Retry-After", strconv.Itoa(retryAfter))
+						if !writeCodexSpendLimitError(c, err, streamStarted || c.Writer.Written()) {
+							status, code, message, retryAfter := billingErrorDetails(err)
+							if retryAfter > 0 {
+								c.Header("Retry-After", strconv.Itoa(retryAfter))
+							}
+							h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 						}
-						h.handleStreamingAwareError(c, status, code, message, streamStarted || c.Writer.Written())
 					}
 					reqLog.Warn("gateway.balance_hold_topup_aborted",
 						zap.Int64("account_id", account.ID),
@@ -1401,7 +1424,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					return
 				}
-				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), currentAPIKey.GroupID, sessionKey, account, err)
+				h.gatewayService.InvalidateUpstreamAffinity(c.Request.Context(), c, currentAPIKey.GroupID, sessionKey, account, err)
 				// Beta policy block: return 400 immediately, no failover
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
@@ -1447,6 +1470,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 							Previous: currentAPIKey, Selected: fallbackAPIKey, Subscription: &currentSubscription,
 							Mapping: &channelMapping, Guard: &balanceGuard, Body: body, Model: reqModel, PricingAt: pricingAt,
 						}); err != nil {
+							if writeCodexSpendLimitError(c, err, streamStarted) {
+								return
+							}
 							status, code, message, retryAfter := billingErrorDetails(err)
 							if retryAfter > 0 {
 								c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -1639,6 +1665,17 @@ func (h *GatewayHandler) Models(c *gin.Context) {
 		h.writeModelsList(c, responsePlatform, availableModels)
 		return
 	}
+	// A group whose channel enables restrict_models must never fall back to the
+	// full static platform catalog when no allowed model remains.
+	if h != nil && h.gatewayService != nil && apiKey != nil {
+		for _, groupID := range apiKeyModelsListGroupIDs(apiKey) {
+			gid := groupID
+			if h.gatewayService.ChannelRestrictsModels(c.Request.Context(), &gid) {
+				h.writeModelsList(c, responsePlatform, []string{})
+				return
+			}
+		}
+	}
 
 	// Fallback to platform default models only for platforms that define a static catalog.
 	// CN providers (kimi/deepseek/zhipu/minimax), composite, and unknown platforms have no
@@ -1745,17 +1782,22 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 	}
 
 	var models []string
+	// channelEmptied: restrict_models removed every account-listed model. Keep
+	// that intersection empty instead of advertising static defaults the
+	// group's accounts may not serve (upstream Wei-Shaw/sub2api#9561).
+	channelEmptied := false
 	if strings.TrimSpace(forcedPlatform) == "" || platform == service.PlatformComposite {
 		// List by the accounts actually in the group, not the group label.
 		// A Gemini-labeled group with OpenAI-type accounts must still expose
 		// those accounts' mapped models (e.g. gemini-3.8-flash).
-		models = h.compositeAvailableModels(ctx, groupID, platform == service.PlatformComposite, true)
+		models, channelEmptied = h.compositeAvailableModelsForListing(ctx, groupID, platform == service.PlatformComposite, true)
 	} else if h != nil && h.gatewayService != nil {
-		models = h.gatewayService.GetAvailableModels(ctx, groupID, platform)
+		models, channelEmptied = h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
 	}
 
 	if group != nil && group.ModelAllowlistEnabled() {
-		fallbackModels := defaultModelIDsForPlatform(platform)
+		fallbackModels := listingFallbackModels(platform, channelEmptied,
+			h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform)))
 		source := models
 		if platform == service.PlatformComposite {
 			if len(source) == 0 {
@@ -1769,20 +1811,29 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 	switch {
 	case len(models) > 0:
 		out = models
+	case channelEmptied:
+		out = []string{}
 	case platform == service.PlatformComposite:
-		out = defaultModelIDsForPlatform(platform)
+		out = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform))
 	case platform == "" && groupID != nil:
 		// Bound group with no hydrated policy: expose every mapped/default
 		// model the group's accounts can actually serve, without dumping the
 		// Claude catalog for a missing platform.
 		out = h.compositeAvailableModels(ctx, groupID, false, true)
 	case injectDefaults && platform != "":
-		out = defaultModelIDsForPlatform(platform)
+		out = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform))
 	}
 	if group != nil && group.HasSubsiteModelRestrictions() {
 		return group.FilterSubsiteDisabledModels(out)
 	}
 	return out
+}
+
+func (h *GatewayHandler) filterListedModelsByChannelRestriction(ctx context.Context, groupID *int64, platform string, models []string) []string {
+	if h == nil || h.gatewayService == nil || groupID == nil || len(models) == 0 {
+		return models
+	}
+	return h.gatewayService.FilterListedModelsByChannelRestriction(ctx, groupID, platform, models)
 }
 
 // CodexModels returns the effective group model list using the manifest shape
@@ -1840,8 +1891,9 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		platform = group.Platform
 	}
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(ctx, groupID, true, false)
-		fallbackModels := defaultCodexModelIDsForPlatform(service.PlatformComposite)
+		availableModels, channelEmptied := h.compositeAvailableModelsForListing(ctx, groupID, true, false)
+		fallbackModels := listingFallbackModels(platform, channelEmptied,
+			h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(service.PlatformComposite)))
 		if group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
@@ -1855,13 +1907,17 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		return group.FilterSubsiteDisabledModels(fallbackModels)
 	}
 
-	availableModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
-	fallbackModels := defaultCodexModelIDsForPlatform(platform)
+	availableModels, channelEmptied := h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
+	fallbackModels := listingFallbackModels(platform, channelEmptied,
+		h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(platform)))
 	if group.ModelAllowlistEnabled() {
 		return group.FilterModelsForListing(modelListingSource(platform, availableModels, fallbackModels))
 	}
 	if len(availableModels) > 0 {
 		return group.FilterSubsiteDisabledModels(availableModels)
+	}
+	if channelEmptied {
+		return []string{}
 	}
 	return group.FilterSubsiteDisabledModels(fallbackModels)
 }
@@ -1870,17 +1926,30 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 // includeSystemOne adds TypeSafe models, which only work through /v1/systemone;
 // LLM client catalogs (Codex) must exclude them.
 func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, injectUnmappedDefaults bool, includeSystemOne bool) []string {
+	models, _ := h.compositeAvailableModelsForListing(ctx, groupID, injectUnmappedDefaults, includeSystemOne)
+	return models
+}
+
+// compositeAvailableModelsForListing is compositeAvailableModels plus whether
+// restrict_models removed every candidate (account models and injected
+// per-platform defaults), so callers skip the composite static fallback.
+func (h *GatewayHandler) compositeAvailableModelsForListing(ctx context.Context, groupID *int64, injectUnmappedDefaults bool, includeSystemOne bool) ([]string, bool) {
 	if h == nil || h.gatewayService == nil {
-		return nil
+		return nil, false
 	}
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
+	hadCandidates := false
 	schedulablePlatforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
 	for _, platform := range service.GroupCatalogPlatforms() {
 		if platform == service.PlatformTypeSafe && !includeSystemOne {
 			continue
 		}
-		platformModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
+		platformModels, channelEmptied := h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
+		if channelEmptied {
+			hadCandidates = true
+			continue
+		}
 		if len(platformModels) == 0 && injectUnmappedDefaults {
 			// CN 供应商没有静态默认模型列表（defaultModelIDsForPlatform 的
 			// default 分支是 Claude 列表），composite 下只暴露账号映射键。
@@ -1888,6 +1957,10 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 				platformModels = defaultModelIDsForPlatform(platform)
 			}
 		}
+		if len(platformModels) > 0 {
+			hadCandidates = true
+		}
+		platformModels = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, platformModels)
 		for _, model := range platformModels {
 			model = strings.TrimSpace(model)
 			if model == "" {
@@ -1900,7 +1973,17 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 			models = append(models, model)
 		}
 	}
-	return models
+	return models, hadCandidates && len(models) == 0
+}
+
+// listingFallbackModels drops the static fallback once restrict_models has
+// emptied the account catalog. Anthropic keeps it because modelListingSource
+// unions account models with Claude defaults for that platform.
+func listingFallbackModels(platform string, channelEmptied bool, fallbackModels []string) []string {
+	if channelEmptied && platform != service.PlatformAnthropic {
+		return nil
+	}
+	return fallbackModels
 }
 
 func (h *GatewayHandler) writeModelsList(c *gin.Context, platform string, modelIDs []string) {
@@ -2135,10 +2218,28 @@ func mergeModelIDs(primary, secondary []string) []string {
 // 分组级模型白名单开启时按白名单过滤。
 func (h *GatewayHandler) AntigravityModels(c *gin.Context) {
 	models := antigravity.DefaultModels()
-	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil && apiKey.Group.HasModelRestrictions() {
-		filtered := make([]antigravity.ClaudeModel, 0, len(models))
+	if apiKey, ok := middleware2.GetAPIKeyFromContext(c); ok && apiKey != nil && apiKey.Group != nil {
+		if apiKey.Group.HasModelRestrictions() {
+			filtered := make([]antigravity.ClaudeModel, 0, len(models))
+			for _, model := range models {
+				if apiKey.Group.AllowsModel(model.ID) {
+					filtered = append(filtered, model)
+				}
+			}
+			models = filtered
+		}
+		ids := make([]string, 0, len(models))
 		for _, model := range models {
-			if apiKey.Group.AllowsModel(model.ID) {
+			ids = append(ids, model.ID)
+		}
+		allowed := h.filterListedModelsByChannelRestriction(c.Request.Context(), &apiKey.Group.ID, service.PlatformAntigravity, ids)
+		allowedSet := make(map[string]struct{}, len(allowed))
+		for _, id := range allowed {
+			allowedSet[id] = struct{}{}
+		}
+		filtered := make([]antigravity.ClaudeModel, 0, len(allowed))
+		for _, model := range models {
+			if _, ok := allowedSet[model.ID]; ok {
 				filtered = append(filtered, model)
 			}
 		}
@@ -3073,6 +3174,10 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	parsedReq, err := service.ParseGatewayRequest(bodyRef, domain.PlatformAnthropic)
 	if err != nil {
 		logRequestBodyParseFailure(reqLog, body, err)
+		if errors.Is(err, service.ErrModelNameTooLong) {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
@@ -3105,6 +3210,9 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 
 	// 校验 billing eligibility（订阅/余额）
 	if err := h.billingCacheService.CheckBillingEligibility(c.Request.Context(), apiKey.User, apiKey, apiKey.Group, subscription, service.QuotaPlatform(c.Request.Context(), apiKey)); err != nil {
+		if writeCodexSpendLimitError(c, err, false) {
+			return
+		}
 		status, code, message, retryAfter := billingErrorDetails(err)
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
@@ -3495,6 +3603,90 @@ func billingErrorDetails(err error) (status int, code, message string, retryAfte
 		msg = "Billing error"
 	}
 	return http.StatusForbidden, "billing_error", msg, 0
+}
+
+func isCodexOfficialGatewayClient(c *gin.Context) bool {
+	if c == nil || c.Request == nil {
+		return false
+	}
+	return openai.IsCodexOfficialClientByHeaders(
+		c.GetHeader("User-Agent"),
+		c.GetHeader("originator"),
+	)
+}
+
+// codexSpendLimitErrorDetails maps balance or API-key quota exhaustion errors
+// to the Codex 0.178+ 429 spend_limit_reached protocol (codex-api/src/api_bridge.rs)
+// exclusively for official Codex clients, with neutral white-label guidance.
+// Non-Codex clients and unrelated billing errors return ok=false so existing
+// behavior stays 100% backward compatible.
+func codexSpendLimitErrorDetails(c *gin.Context, err error) (status int, errType, errCode, message string, ok bool) {
+	if !isCodexOfficialGatewayClient(c) || err == nil {
+		return 0, "", "", "", false
+	}
+	if errors.Is(err, service.ErrAPIKeyQuotaExhausted) {
+		return http.StatusTooManyRequests, "usage_limit_reached", "spend_limit_reached",
+			"API key spend limit reached. Please increase this API key's quota limit or create a new API key in the console.", true
+	}
+	if errors.Is(err, service.ErrInsufficientBalance) || errors.Is(err, service.ErrBalanceWithholdingFailed) {
+		return http.StatusTooManyRequests, "usage_limit_reached", "spend_limit_reached",
+			"Account balance exhausted. Please top up your balance in the console to continue.", true
+	}
+	return 0, "", "", "", false
+}
+
+// writeCodexSpendLimitError writes the Codex 429 spend_limit_reached response
+// (or a streaming response.failed / error SSE frame if headers are already
+// committed). Returns true when handled; callers proceed with their legacy
+// billing error response otherwise.
+func writeCodexSpendLimitError(c *gin.Context, err error, streamStarted bool) bool {
+	status, errType, errCode, message, ok := codexSpendLimitErrorDetails(c, err)
+	if !ok {
+		return false
+	}
+	if c == nil || c.Writer == nil {
+		return true
+	}
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	if service.StopOpenAICompactSSEKeepaliveCommitted(c) {
+		streamStarted = true
+	}
+	if c.Writer.Written() {
+		streamStarted = true
+	}
+	if streamStarted {
+		service.MarkOpsStreamErrorValue(c, service.OpsStreamError{
+			ErrType: errType, Code: errCode, Message: message, IntendedStatus: status,
+		})
+		if inboundIsResponses(c) && writeResponsesFailedSSE(c, errType, errCode, message) {
+			return true
+		}
+		if flusher, ok := c.Writer.(http.Flusher); ok {
+			payload, marshalErr := json.Marshal(gin.H{
+				"error": gin.H{
+					"type":    errType,
+					"code":    errCode,
+					"message": message,
+				},
+			})
+			if marshalErr == nil {
+				if _, writeErr := fmt.Fprint(c.Writer, "event: error\ndata: "+string(payload)+"\n\n"); writeErr != nil {
+					_ = c.Error(writeErr)
+				}
+				flusher.Flush()
+				return true
+			}
+		}
+		return true
+	}
+	c.JSON(status, gin.H{
+		"error": gin.H{
+			"type":    errType,
+			"code":    errCode,
+			"message": message,
+		},
+	})
+	return true
 }
 
 func (h *GatewayHandler) metadataBridgeEnabled() bool {

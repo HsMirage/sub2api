@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"sort"
 	"strings"
@@ -45,7 +46,14 @@ type Config struct {
 	// defaults (45 minutes, 2 seconds); tests set them explicitly.
 	StalePendingAge              time.Duration
 	StalePendingRebroadcastDelay time.Duration
+	// NativePriceUSD resolves the live/cached USD price of a chain's native coin
+	// (SOL/ETH/BNB/POL/XPL/OKB) so min_per_address and plan.TotalUSD evaluate
+	// native balances in USD instead of 1 coin == $1. Fails closed when absent.
+	NativePriceUSD NativePriceLookup
 }
+
+// NativePriceLookup returns the USD price of chain's native coin.
+type NativePriceLookup func(ctx context.Context, chain string) (float64, error)
 
 // EffectiveSweepConcurrency returns the clamped worker count (1..8, default 4).
 func (c Config) EffectiveSweepConcurrency() int {
@@ -72,6 +80,11 @@ type PlanEntry struct {
 	Decimals        int
 	NeedsGasTopUp   bool
 	GasTopUpAmount  *big.Int
+	// nativeBelowReserve is set during gas estimation when the balance cannot
+	// cover the dynamically resolved native sweep gas reserve.
+	nativeBelowReserve bool
+	// AddressKind is "hd_eoa" (default/empty) or "create2_forwarder".
+	AddressKind string
 }
 
 // Plan is the full sweep plan for one run.
@@ -133,7 +146,8 @@ type Planner struct {
 	// chains is an optional allowlist. Empty means every configured chain, so
 	// existing callers keep the global behaviour. An operator sweeping one chain
 	// sets it: a bug there must not be able to move funds on another chain.
-	chains []string
+	chains    []string
+	forwarder *ForwarderRuntime
 }
 
 // WithChains restricts this planner to the given chains. Unknown or empty
@@ -209,10 +223,12 @@ func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 		// run: the operator's native budget cannot pay for one transfer at the
 		// chain's minimum gas price. That is a configuration fact, not a quote
 		// that moves, so report it once and leave the balances pending.
-		if err := GasBudgetCoversGasFloor(p.config, chain); err != nil {
-			slog.Error("[cryptopay] sweep planning skipped: chain cannot fund a transfer at the gas price floor",
-				"chain", chain, "error", err.Error())
-			continue
+		if !isSolanaChain(chain) {
+			if err := GasBudgetCoversGasFloor(p.config, chain); err != nil {
+				slog.Error("[cryptopay] sweep planning skipped: chain cannot fund a transfer at the gas price floor",
+					"chain", chain, "error", err.Error())
+				continue
+			}
 		}
 		chains = append(chains, chain)
 	}
@@ -266,31 +282,75 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 	// burns the public RPC budget and is what made whole runs fail with
 	// "all rpc endpoints failed". A failed quote is not retried per address.
 	var gasPrice *big.Int
-	if pool := p.pools[chain]; pool != nil {
-		if quote, err := pool.GasPrice(ctx); err == nil {
-			gasPrice = quote
+	if !isSolanaChain(chain) {
+		if pool := p.pools[chain]; pool != nil {
+			if quote, err := pool.GasPrice(ctx); err == nil {
+				gasPrice = quote
+			}
 		}
 	}
 	var entries []PlanEntry
 	var totalUSD float64
+	var nativePriceUSD float64
+	var nativePriceChecked bool
+	var nativePriceErr error
+	lookupNativeUSD := func() (float64, error) {
+		if nativePriceChecked {
+			return nativePriceUSD, nativePriceErr
+		}
+		nativePriceChecked = true
+		if p.config.NativePriceUSD == nil {
+			nativePriceErr = fmt.Errorf("native USD price lookup unavailable for %s", chain)
+			return 0, nativePriceErr
+		}
+		qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		price, qErr := p.config.NativePriceUSD(qCtx, chain)
+		if qErr != nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+			if qErr == nil {
+				qErr = fmt.Errorf("invalid native USD price %v for %s", price, chain)
+			}
+			nativePriceErr = qErr
+			return 0, nativePriceErr
+		}
+		nativePriceUSD = price
+		return nativePriceUSD, nil
+	}
 	for _, balance := range balances {
 		if balance.Raw == nil || balance.Raw.Sign() <= 0 {
 			continue
 		}
 		amountDecimal := toDecimal(balance.Raw, balance.Decimals)
-		if amountDecimal < minAmount {
+		usdValue := amountDecimal // stablecoins ~= $1
+		if isNativeToken(balance.Token) {
+			price, priceErr := lookupNativeUSD()
+			if priceErr != nil {
+				// Fail closed: never treat 1 SOL / 1 ETH / 1 BNB as $1 when
+				// market price is unavailable.
+				slog.Warn("[cryptopay] sweep planning skipped native balance: USD price unavailable",
+					"chain", chain, "address", balance.Address, "error", rpc.SafeError(priceErr))
+				continue
+			}
+			usdValue = amountDecimal * price
+		}
+		if usdValue < minAmount {
 			continue
 		}
-		if isNativeToken(balance.Token) {
-			// A native sweep must leave the fee behind, so anything at or
-			// below that reserve cannot be swept at all. Planning it would
-			// create a job that defers forever (and, with a zero minimum,
-			// one per run).
-			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserve(gasPrice)) <= 0 {
+		isFwd := p.isForwarderBalance(ctx, chain, balance.DerivationIndex, balance.Address)
+		if isNativeToken(balance.Token) && !isSolanaChain(chain) && !isFwd {
+			// A native EVM sweep must leave the fee behind, so anything at or
+			// below that reserve cannot be swept at all. Solana uses Vault Hot
+			// Wallet as feePayer so native SOL sweeps cleanly to 0 lamports.
+			// CREATE2 forwarder sweeps pay gas from the operator EOA so native
+			// balances sweep cleanly to 0 without leaving a child gas reserve.
+			// Match the executor's minimum buffered gas limit (21k * 1.25 = 26,250)
+			// so borderline dust is skipped at plan time instead of churning rows.
+			minBufferedGas := uint64(nativeSweepGasLimit + nativeSweepGasLimit/4)
+			if gasPrice != nil && balance.Raw.Cmp(nativeSweepGasReserveFor(chain, gasPrice, minBufferedGas)) <= 0 {
 				continue
 			}
 		}
-		entries = append(entries, PlanEntry{
+		entry := PlanEntry{
 			Chain:           chain,
 			Address:         balance.Address,
 			DerivationIndex: balance.DerivationIndex,
@@ -298,8 +358,12 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			RawAmount:       new(big.Int).Set(balance.Raw),
 			AmountDecimal:   amountDecimal,
 			Decimals:        balance.Decimals,
-		})
-		totalUSD += amountDecimal // stablecoin ~= USD
+		}
+		if isFwd {
+			entry.AddressKind = "create2_forwarder"
+		}
+		entries = append(entries, entry)
+		totalUSD += usdValue
 	}
 	if len(entries) > 0 && p.pools[chain] != nil && gasPrice != nil {
 		workers := min(p.config.EffectiveSweepConcurrency(), len(entries))
@@ -328,6 +392,28 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			}
 			wg.Wait()
 		}
+		kept := entries[:0]
+		removed := false
+		for _, entry := range entries {
+			if entry.nativeBelowReserve {
+				removed = true
+				continue
+			}
+			kept = append(kept, entry)
+		}
+		entries = kept
+		if removed {
+			totalUSD = 0
+			for _, entry := range entries {
+				usd := entry.AmountDecimal
+				if isNativeToken(entry.Token) {
+					if price, priceErr := lookupNativeUSD(); priceErr == nil {
+						usd *= price
+					}
+				}
+				totalUSD += usd
+			}
+		}
 	}
 	return entries, totalUSD, nil
 }
@@ -338,9 +424,29 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 // read leaves the fields at their zero values; the executor re-checks at
 // execution time (the live balance may have changed).
 func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntry, gasPrice *big.Int) {
+	if entry != nil && entry.AddressKind == "create2_forwarder" {
+		// Operator EOA pays hub sweep gas; child forwarder addresses never need gas top-ups.
+		return
+	}
 	pool := p.pools[chain]
 	if pool == nil || gasPrice == nil {
 		return
+	}
+	if isNativeToken(entry.Token) && !isSolanaChain(chain) && entry.RawAmount != nil {
+		// Only balances inside the dynamic reserve window need a gas estimate;
+		// anything above the worst-case reserve is sweepable without one.
+		if entry.RawAmount.Cmp(nativeSweepGasReserveFor(chain, gasPrice, maxNativeSweepGasLimitForChain(chain))) <= 0 {
+			gasLimit := uint64(nativeSweepGasLimit)
+			if q := p.nativeGasEstimator(chain); q != nil {
+				if limit, err := estimateNativeSweepGasLimitFor(ctx, q, chain, entry.Address, p.config.HotWalletEVM, entry.RawAmount); err == nil && limit > 0 {
+					gasLimit = limit
+				}
+			}
+			if entry.RawAmount.Cmp(nativeSweepGasReserveFor(chain, gasPrice, gasLimit)) <= 0 {
+				entry.nativeBelowReserve = true
+				return
+			}
+		}
 	}
 	budget := transferGasBudgetForChain(chain, gasPrice, 0)
 	native, err := pool.Balance(ctx, entry.Address)
@@ -352,6 +458,20 @@ func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntr
 	}
 	entry.NeedsGasTopUp = true
 	entry.GasTopUpAmount = gasTopUpAmount(p.config, chain, budget, native)
+}
+
+func (p *Planner) nativeGasEstimator(chain string) nativeSweepGasEstimator {
+	switch pool := p.pools[chain].(type) {
+	case *rpc.Pool:
+		if pool == nil {
+			return nil
+		}
+		return pool
+	case nativeSweepGasEstimator:
+		return pool
+	default:
+		return nil
+	}
 }
 
 // toDecimal converts raw units to a float with the token's decimals.

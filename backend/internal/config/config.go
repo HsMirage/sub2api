@@ -1385,6 +1385,14 @@ type GatewayConfig struct {
 	MinOutputTokens int `mapstructure:"min_output_tokens"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
+	// FilesMaxUploadBytes caps POST /v1/files multipart upload size (0 falls back to min(MaxBodySize, 256 MiB)).
+	FilesMaxUploadBytes int64 `mapstructure:"files_max_upload_bytes"`
+	// FilesBindingTTLSeconds is the default Redis TTL for OpenAI file_id -> account_id bindings (0 uses 30d).
+	FilesBindingTTLSeconds int `mapstructure:"files_binding_ttl_seconds"`
+	// FilesMaxPerUser caps active tracked OpenAI files per tenant owner (0 uses 500).
+	FilesMaxPerUser int `mapstructure:"files_max_per_user"`
+	// FilesSpoolBudgetBytes caps total concurrent on-disk temp-spool bytes for /v1/files uploads (0 uses 1 GiB).
+	FilesSpoolBudgetBytes int64 `mapstructure:"files_spool_budget_bytes"`
 	// DeepSeekChatMaxBodySize limits chat-style DeepSeek requests
 	// (/v1/responses, /v1/chat/completions, /v1/messages); 0 disables the
 	// DeepSeek-specific cap so gateway.max_body_size applies instead.
@@ -1510,8 +1518,13 @@ type GatewayConfig struct {
 	// 超过此时间未使用的客户端会被标记为可回收
 	// 建议值：根据用户访问频率设置，一般 10-30 分钟
 	ClientIdleTTLSeconds int `mapstructure:"client_idle_ttl_seconds"`
+	// UpstreamRequestGzipAuto: 自动探测并开启上游请求体 gzip 压缩（默认 true）。
+	// 对可重放的大 JSON 请求按 origin（scheme://host:port）自动试探一次 gzip：
+	// 上游接受后按长 TTL 缓存为支持；若上游拒绝或解码失败，同请求透明回退明文并负缓存，
+	// 无需逐个上游手动配置白名单。设为 false 可退回仅对 UpstreamRequestGzipHosts 启用。
+	UpstreamRequestGzipAuto bool `mapstructure:"upstream_request_gzip_auto"`
 	// UpstreamRequestGzipHosts: 允许发送 Content-Encoding: gzip 压缩 JSON 请求体的上游主机白名单
-	// 每项支持精确 "host:port" 或裸主机名/IP；默认为空（按需显式启用）。
+	// 每项支持精确 "scheme://host[:port]"、"host:port" 或裸主机名/IP；白名单主机优先启用。
 	UpstreamRequestGzipHosts []string `mapstructure:"upstream_request_gzip_hosts"`
 	// UpstreamRequestGzipMinBytes: 触发上游请求体 gzip 压缩的最小字节阈值（默认 4096 字节，设为 0 时回退默认 4096 字节）
 	UpstreamRequestGzipMinBytes int `mapstructure:"upstream_request_gzip_min_bytes"`
@@ -2440,12 +2453,36 @@ type DashboardAggregationConfig struct {
 	RollupStorageBudgetGB int `mapstructure:"rollup_storage_budget_gb"`
 }
 
+const (
+	// DefaultUsageBillingDedupArchiveDays 冷归档表 usage_billing_dedup_archive 默认保留天数。
+	DefaultUsageBillingDedupArchiveDays = 90
+	// MinUsageBillingDedupArchiveDays 冷归档表允许配置的最小保留天数（显式配置时生效）。
+	MinUsageBillingDedupArchiveDays = 60
+)
+
 // DashboardAggregationRetentionConfig 预聚合保留窗口
 type DashboardAggregationRetentionConfig struct {
-	UsageLogsDays         int `mapstructure:"usage_logs_days"`
-	UsageBillingDedupDays int `mapstructure:"usage_billing_dedup_days"`
-	HourlyDays            int `mapstructure:"hourly_days"`
-	DailyDays             int `mapstructure:"daily_days"`
+	UsageLogsDays                int `mapstructure:"usage_logs_days"`
+	UsageBillingDedupDays        int `mapstructure:"usage_billing_dedup_days"`
+	UsageBillingDedupArchiveDays int `mapstructure:"usage_billing_dedup_archive_days"`
+	HourlyDays                   int `mapstructure:"hourly_days"`
+	DailyDays                    int `mapstructure:"daily_days"`
+}
+
+// EffectiveUsageBillingDedupArchiveDays 返回冷归档表实际生效的保留天数：
+// 未配置或为 0 时回落到 DefaultUsageBillingDedupArchiveDays(90)，且不低于 60 天及热表保留天数。
+func (r DashboardAggregationRetentionConfig) EffectiveUsageBillingDedupArchiveDays() int {
+	days := r.UsageBillingDedupArchiveDays
+	if days <= 0 {
+		days = DefaultUsageBillingDedupArchiveDays
+	}
+	if days < MinUsageBillingDedupArchiveDays {
+		days = MinUsageBillingDedupArchiveDays
+	}
+	if r.UsageBillingDedupDays > days {
+		days = r.UsageBillingDedupDays
+	}
+	return days
 }
 
 // UsageCleanupConfig 使用记录清理任务配置
@@ -3148,6 +3185,9 @@ func setDefaults() {
 	viper.SetDefault("dashboard_aggregation.backfill_max_days", 31)
 	viper.SetDefault("dashboard_aggregation.retention.usage_logs_days", 90)
 	viper.SetDefault("dashboard_aggregation.retention.usage_billing_dedup_days", 365)
+	// 注册为 0（未配置）：默认由 EffectiveUsageBillingDedupArchiveDays() 回落 90 天（且不低于 usage_billing_dedup_days），
+	// 避免默认 usage_billing_dedup_days=365 时直接触发校验冲突，同时允许纯环境变量注入。
+	viper.SetDefault("dashboard_aggregation.retention.usage_billing_dedup_archive_days", 0)
 	viper.SetDefault("dashboard_aggregation.retention.hourly_days", 180)
 	viper.SetDefault("dashboard_aggregation.retention.daily_days", 730)
 	viper.SetDefault("dashboard_aggregation.recompute_days", 2)
@@ -3317,6 +3357,10 @@ func setDefaults() {
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("gateway.max_same_account_retries_gemini", 4)
 	viper.SetDefault("gateway.max_body_size", int64(256*1024*1024))
+	viper.SetDefault("gateway.files_max_upload_bytes", int64(256*1024*1024))
+	viper.SetDefault("gateway.files_binding_ttl_seconds", 30*24*3600)
+	viper.SetDefault("gateway.files_max_per_user", 500)
+	viper.SetDefault("gateway.files_spool_budget_bytes", int64(1024*1024*1024))
 	viper.SetDefault("gateway.deepseek_chat_max_body_size", int64(128*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).
@@ -3336,6 +3380,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.idle_conn_timeout_seconds", 45) // 空闲连接超时（秒，严格小于上游常见 60–65s 空闲断连阈值）
 	viper.SetDefault("gateway.max_upstream_clients", 5000)
 	viper.SetDefault("gateway.client_idle_ttl_seconds", 900)
+	viper.SetDefault("gateway.upstream_request_gzip_auto", true)
 	viper.SetDefault("gateway.upstream_request_gzip_hosts", []string{})
 	viper.SetDefault("gateway.upstream_request_gzip_min_bytes", 4096)
 	viper.SetDefault("gateway.concurrency_slot_ttl_minutes", 30) // 并发槽位过期时间（支持超长请求）
@@ -3486,6 +3531,11 @@ func setEnvReachableDefaults() {
 	// os.LookupEnv, and the bind exists so AllKeys() (and the env-reachability
 	// guard) can see the key.
 	_ = viper.BindEnv("security.honeypot_exempt_nets", "SECURITY_HONEYPOT_EXEMPT_NETS")
+	_ = viper.BindEnv(
+		"dashboard_aggregation.retention.usage_billing_dedup_archive_days",
+		"DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_ARCHIVE_DAYS",
+		"USAGE_BILLING_DEDUP_ARCHIVE_DAYS",
+	)
 
 	// Third-party login providers. These carry client secrets and are exactly
 	// the settings an operator expects to inject via the environment, but every
@@ -4181,6 +4231,17 @@ func (c *Config) Validate() error {
 		if c.DashboardAgg.Retention.UsageBillingDedupDays < c.DashboardAgg.Retention.UsageLogsDays {
 			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_days must be greater than or equal to usage_logs_days")
 		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < 0 {
+			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be non-negative")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays > 0 {
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < MinUsageBillingDedupArchiveDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be at least %d", MinUsageBillingDedupArchiveDays)
+			}
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < c.DashboardAgg.Retention.UsageBillingDedupDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be greater than or equal to usage_billing_dedup_days")
+			}
+		}
 		if c.DashboardAgg.Retention.HourlyDays <= 0 {
 			return fmt.Errorf("dashboard_aggregation.retention.hourly_days must be positive")
 		}
@@ -4219,6 +4280,18 @@ func (c *Config) Validate() error {
 			c.DashboardAgg.Retention.UsageLogsDays > 0 &&
 			c.DashboardAgg.Retention.UsageBillingDedupDays < c.DashboardAgg.Retention.UsageLogsDays {
 			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_days must be greater than or equal to usage_logs_days")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < 0 {
+			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be non-negative")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays > 0 {
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < MinUsageBillingDedupArchiveDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be at least %d", MinUsageBillingDedupArchiveDays)
+			}
+			if c.DashboardAgg.Retention.UsageBillingDedupDays > 0 &&
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < c.DashboardAgg.Retention.UsageBillingDedupDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be greater than or equal to usage_billing_dedup_days")
+			}
 		}
 		if c.DashboardAgg.Retention.HourlyDays < 0 {
 			return fmt.Errorf("dashboard_aggregation.retention.hourly_days must be non-negative")
@@ -4298,6 +4371,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
+	}
+	if c.Gateway.FilesMaxUploadBytes < 0 || c.Gateway.FilesMaxUploadBytes > 512*1024*1024 {
+		return fmt.Errorf("gateway.files_max_upload_bytes must be between 0 and 536870912")
+	}
+	if c.Gateway.FilesBindingTTLSeconds < 0 || c.Gateway.FilesBindingTTLSeconds > 90*24*3600 {
+		return fmt.Errorf("gateway.files_binding_ttl_seconds must be between 0 and 7776000")
+	}
+	if c.Gateway.FilesMaxPerUser < 0 || c.Gateway.FilesMaxPerUser > 10000 {
+		return fmt.Errorf("gateway.files_max_per_user must be between 0 and 10000")
+	}
+	if c.Gateway.FilesSpoolBudgetBytes < 0 {
+		return fmt.Errorf("gateway.files_spool_budget_bytes must be non-negative")
 	}
 	if c.Gateway.DeepSeekChatMaxBodySize < 0 {
 		return fmt.Errorf("gateway.deepseek_chat_max_body_size must be non-negative")

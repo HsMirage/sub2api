@@ -31,13 +31,13 @@ const (
 	SeedAudioModeVideoTranslationDubbing = "video_translation_dubbing"
 	SeedAudioModeAudioSeparation         = "audio_separation"
 
-	SeedAudioMaxPromptRunes          = 10000
-	SeedAudioMaxTargetLanguages      = 4
-	SeedAudioMaxUploadBytes    int64 = 200 << 20 // 200 MiB (matches upstream video limit)
-	SeedAudioMaxAudioFetchSize int64 = 15 << 20  // 15 MiB (matches upstream audio ref limit)
-	SeedAudioMaxOutputBytes    int64 = 100 << 20 // 100 MiB download cap for /v1/audio/speech
-	SeedAudioSpeechPollTimeout       = 240 * time.Second
-	SeedAudioMediaRecordTTL          = 7 * 24 * time.Hour
+	SeedAudioMaxPromptRunes           = 10000
+	SeedAudioMaxTargetLanguages       = 4
+	SeedAudioMaxUploadBytes     int64 = 200 << 20 // 200 MiB (matches upstream video limit)
+	SeedAudioMaxAudioFetchSize  int64 = 15 << 20  // 15 MiB (matches upstream audio ref limit)
+	SeedAudioMaxOutputBytes     int64 = 100 << 20 // 100 MiB download cap for /v1/audio/speech
+	SeedAudioSpeechPollTimeout        = 240 * time.Second
+	SeedAudioMediaRecordTTL           = 7 * 24 * time.Hour
 )
 
 // ChannelAudioPricing configures structured audio billing on a ChannelModelPricing card
@@ -794,15 +794,15 @@ func (s *OpenAIGatewayService) pollSeedAudioBillingJob(ctx context.Context, acco
 // ParseSeedAudioSpeechRequest parses an OpenAI-compatible POST /v1/audio/speech payload
 // and builds the corresponding Seed Audio task payload + character count.
 type SeedAudioSpeechRequest struct {
-	Model           string
-	Input           string
-	CharCount       int
-	Format          string
-	SampleRate      int
-	SpeechRate      *int
-	LoudnessRate    *int
-	PitchRate       *int
-	RawInputs       gjson.Result
+	Model        string
+	Input        string
+	CharCount    int
+	Format       string
+	SampleRate   int
+	SpeechRate   *int
+	LoudnessRate *int
+	PitchRate    *int
+	RawInputs    gjson.Result
 }
 
 func ParseSeedAudioSpeechRequest(body []byte) (SeedAudioSpeechRequest, error) {

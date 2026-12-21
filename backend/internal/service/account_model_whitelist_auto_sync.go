@@ -173,6 +173,8 @@ func managedAccountExtraKeysPreservedOnUpdate() []string {
 		grokBillingExtraKey,
 		UpstreamBillingProbeEnabledExtraKey,
 		UpstreamBillingRateSyncEnabledExtraKey,
+		UpstreamBillingProbeIntervalMinutesExtraKey,
+		UpstreamBillingProbeBalanceIntervalMinutesExtraKey,
 		CustomUsageExtraKey,
 		UpstreamBillingProbeExtraKey,
 		OllamaCloudUsageSessionExtraKey,
@@ -186,6 +188,7 @@ func managedAccountExtraKeysPreservedOnUpdate() []string {
 		UpstreamBalanceAlertExtraKey,
 		UpstreamBalanceAlertStateExtraKey,
 		UpstreamBalancePauseExtraKey,
+		ChanshuiQualityPausesExtraKey,
 		OpenAIMultimodalSupportedExtraKey,
 		OpenAIMultimodalCheckedAtExtraKey,
 		OpenAIMultimodalLastStatusExtraKey,
@@ -203,6 +206,7 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 	}
 	delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
 	delete(normalizedExtra, UpstreamBalancePauseExtraKey)
+	delete(normalizedExtra, ChanshuiQualityPausesExtraKey)
 	delete(normalizedExtra, OpenAIMultimodalSupportedExtraKey)
 	delete(normalizedExtra, OpenAIMultimodalCheckedAtExtraKey)
 	delete(normalizedExtra, OpenAIMultimodalLastStatusExtraKey)
@@ -213,7 +217,11 @@ func preserveManagedAccountExtra(account *Account, normalizedExtra map[string]an
 		// Explicitly supplied administrator configs are intentional updates.
 		// Preserve runtime snapshots and server-owned pause markers, while
 		// honoring explicit edits to opt-in policy keys.
-		if key == ModelWhitelistAutoSyncExtraKey || key == UpstreamRateGuardExtraKey || key == UpstreamBalanceAlertExtraKey {
+		if key == ModelWhitelistAutoSyncExtraKey ||
+			key == UpstreamRateGuardExtraKey ||
+			key == UpstreamBalanceAlertExtraKey ||
+			key == UpstreamBillingProbeIntervalMinutesExtraKey ||
+			key == UpstreamBillingProbeBalanceIntervalMinutesExtraKey {
 			if _, provided := normalizedExtra[key]; provided {
 				continue
 			}

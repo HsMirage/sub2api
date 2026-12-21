@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/notify"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
+	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
@@ -173,6 +175,11 @@ var watchedTokens = map[string][]TokenConfig{
 		{Contract: "0xb6ceceab302e2e4948951ee7843fc24e92933061", Decimals: 6, Symbol: "USDC"},   // Circle-issued native USDC
 		{Contract: "0x74b7f16337b8972027f6196a17a631ac6de26d22", Decimals: 6, Symbol: "USDC.e"}, // Existing bridged token remains accepted
 	},
+	ChainSolana: {
+		{Contract: scanner.NativeToken, Decimals: 9, Symbol: "SOL", Native: true},
+		{Contract: solrpc.USDTMint, Decimals: 6, Symbol: "USDT"}, // Tether USD (SPL)
+		{Contract: solrpc.USDCMint, Decimals: 6, Symbol: "USDC"}, // USD Coin (SPL)
+	},
 }
 
 func cryptoWorkersAllowed() bool {
@@ -183,7 +190,7 @@ func cryptoWorkersAllowed() bool {
 // back to the stablecoin default (6) for unknown contracts.
 func tokenDecimals(chain, contract string) int {
 	for _, t := range watchedTokens[chain] {
-		if strings.EqualFold(t.Contract, contract) {
+		if EqualToken(chain, t.Contract, contract) {
 			return t.Decimals
 		}
 	}
@@ -193,7 +200,7 @@ func tokenDecimals(chain, contract string) int {
 // tokenSymbol resolves a token contract's display symbol for a chain.
 func tokenSymbol(chain, contract string) string {
 	for _, t := range watchedTokens[chain] {
-		if strings.EqualFold(t.Contract, contract) {
+		if EqualToken(chain, t.Contract, contract) {
 			if t.Symbol != "" {
 				return t.Symbol
 			}
@@ -311,6 +318,7 @@ type Service struct {
 	reloadFailed      bool   // Retry transient load/guard failures without a config change.
 	pools             map[string]*rpc.Pool
 	worker            *scanner.Worker
+	solanaWorker      *scanner.SolanaWorker
 	planner           *sweeper.Planner
 	wallet            *wallet.Manager
 	executor          *sweeper.Executor
@@ -339,9 +347,10 @@ type Service struct {
 	// hot-wallet poll does not audit a derivation row per tick.
 	hotResolver *hotAddressResolver
 	// nativeGuardAt throttles the disabled-channel native outflow guard.
-	nativeGuardMu  sync.Mutex
-	nativeGuardAt  time.Time
-	securityPaused atomic.Bool
+	nativeGuardMu      sync.Mutex
+	nativeGuardAt      time.Time
+	securityPaused     atomic.Bool
+	forwarderValidator atomic.Pointer[forwarderValidatorSnapshot]
 	// push delivers operator alerts (unmatched deposits). Optional.
 	// Keep notification delivery independent of configuration publication.
 	pushMu sync.RWMutex
@@ -365,6 +374,59 @@ type Service struct {
 	sharedDrainChains    []string
 	sharedAddrCache      sharedChainAddrCache
 	configCheckedAt      time.Time
+	// userVerify holds per-user throttling, negative cache and singleflight
+	// state for self-service txHash verification. Zero value is ready to use.
+	userVerify userTxVerifyState
+	// onUserCredited notifies process-local caches (e.g. /api/v1/auth/me) the
+	// instant a deposit credits so balance reads never wait for a TTL expiry.
+	onUserCreditedMu sync.RWMutex
+	onUserCredited   func(userID int64)
+	// forwarderSigner holds the optional gas-only CREATE2 operator ECDSA signer
+	// loaded strictly from CRYPTO_FORWARDER_OPERATOR_KEY (independent of Shamir vault).
+	forwarderSigner *forwarder.OperatorSigner
+}
+
+// SetOnUserCredited registers an optional non-blocking hook fired whenever a
+// user's deposit credits (provisional or final) so local profile/balance caches
+// can invalidate immediately.
+func (s *Service) SetOnUserCredited(fn func(userID int64)) {
+	if s == nil {
+		return
+	}
+	s.onUserCreditedMu.Lock()
+	s.onUserCredited = fn
+	s.onUserCreditedMu.Unlock()
+}
+
+func (s *Service) notifyUserCredited(userID int64) {
+	if s == nil || userID <= 0 {
+		return
+	}
+	s.onUserCreditedMu.RLock()
+	fn := s.onUserCredited
+	s.onUserCreditedMu.RUnlock()
+	if fn != nil {
+		fn(userID)
+	}
+}
+
+func (s *Service) lookupDepositUserID(ctx context.Context, chain, txHash string, logIndex int) int64 {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	var uid int64
+	if err := s.db.QueryRowContext(ctx, `
+		SELECT COALESCE(o.user_id, a.user_id, 0)
+		  FROM deposit_transactions d
+		  LEFT JOIN payment_orders o ON o.id = d.order_id
+		  LEFT JOIN deposit_addresses a
+		    ON ((a.chain IN ('evm', d.chain) AND d.chain <> 'solana' AND lower(a.address) = lower(d.to_address))
+		        OR (a.chain = 'solana' AND d.chain = 'solana' AND a.address = d.to_address))
+		 WHERE d.chain = $1 AND d.tx_hash = $2 AND d.log_index = $3
+		 LIMIT 1`, chain, NormalizeTxHash(chain, txHash), logIndex).Scan(&uid); err != nil {
+		return 0
+	}
+	return uid
 }
 
 // NewService builds the facade and starts the scan worker when enabled.
@@ -393,9 +455,11 @@ func NewService(
 		s.depositNetworkStatus = newDepositNetworkMonitor(redisNetworkStatusStore{rdb: opt.StatusRedis.WithTimeout(depositNetworkIOTimeout)}, time.Now)
 	}
 	s.wallet.EnableSecurityMonitoring()
+	s.wallet.SetForwarderAddressValidator(s.validateForwarderAddress)
 	s.hotResolver = &hotAddressResolver{svc: s}
 	if addressSvc != nil {
 		addressSvc.SetSecurityGuards(s.checkWalletActivity, s.validateWalletAssignment)
+		addressSvc.SetForwarderProvider(s.forwarderPoolSpec)
 	}
 	s.reload(context.Background())
 	s.startConfigPoller(context.Background(), 15*time.Second)
@@ -535,6 +599,8 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	// wait with mu held. sweepMu continues to serialize reloads and sweeps.
 	oldWorker := s.worker
 	s.worker = nil
+	oldSolanaWorker := s.solanaWorker
+	s.solanaWorker = nil
 	oldAutoGas := s.autoGas
 	s.autoGas = nil
 	discoveryCancel, nativeCancel, maintCancel := s.discoveryCancel, s.nativeCancel, s.maintCancel
@@ -548,6 +614,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	}
 	if oldWorker != nil {
 		oldWorker.Stop()
+	}
+	if oldSolanaWorker != nil {
+		oldSolanaWorker.Stop()
 	}
 	if oldAutoGas != nil {
 		oldAutoGas.Stop()
@@ -563,6 +632,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.config = cfg
 	s.configFingerprint = fingerprint
 	s.configCheckedAt = time.Now()
+	s.initForwarderSignerLocked(cfg)
 	s.sharedDrainChains = drainChains
 	s.invalidateSharedAddrCache("")
 	// Only a proven security lock suppresses retries; an unavailable or
@@ -583,6 +653,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	if s.wallet != nil {
 		if err := s.wallet.SetDestination(cfg.HotWalletEVM); err != nil {
 			slog.Error("[cryptopay] invalid wallet destination", "error", err)
+		}
+		if err := s.wallet.SetSolanaDestination(cfg.HotWalletSolana); err != nil {
+			slog.Error("[cryptopay] invalid solana wallet destination", "error", err)
 		}
 		// Disabling proactive jobs must not disable an authenticated manual sweep.
 		// Read-only deployments still refuse both signing and wallet mutations.
@@ -665,23 +738,10 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	led.SetInstantCredit(cfg.InstantCreditOn(), cfg.InstantCreditMinAmount)
 	// Funds that arrived but could not be credited are usually a mistyped
 	// deposit or a probe: tell the operator instead of leaving it in a table.
-	unmatchedNotifier := func(ctx context.Context, t scanner.Transfer, reason string) {
-		slog.Warn("[cryptopay] unmatched deposit",
-			"chain", t.Chain, "tx", t.TxHash, "to", t.To, "reason", reason)
-		push := s.getPushNotifier()
-		if push == nil {
-			return
-		}
-		amount := toDisplayAmount(t.Amount, tokenDecimals(t.Chain, t.Token))
-		if err := push.PushToAdmins(ctx, "未匹配到账",
-			fmt.Sprintf("%s 收到 %s（%s），未入账：%s",
-				chainDisplayName(t.Chain), amount, shortAddr(t.To), reason),
-			"deposit"); err != nil {
-			slog.Warn("[cryptopay] unmatched deposit push failed", "error", err)
-		}
-	}
+	unmatchedNotifier := s.notifyUnmatchedDeposit
 	led.SetUnmatchedNotifier(unmatchedNotifier)
 	led.SetCreditedNotifier(func(_ context.Context, t scanner.Transfer, decimals int, userID int64, _ float64, _ bool) {
+		s.notifyUserCredited(userID)
 		s.mu.RLock()
 		disp := s.autoGas
 		s.mu.RUnlock()
@@ -774,6 +834,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		if !revoked {
 			return false, nil
 		}
+		if uid := s.lookupDepositUserID(ctx, chain, txHash, logIndex); uid > 0 {
+			s.notifyUserCredited(uid)
+		}
 		slog.Warn("[cryptopay] instant deposit credit revoked",
 			"chain", chain, "tx", txHash, "log_index", logIndex, "reason", reason)
 		push := s.getPushNotifier()
@@ -790,6 +853,19 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	})
 	if cryptoWorkersAllowed() {
 		s.worker.Start()
+	}
+	if hdEnabled && slices.Contains(cfg.Chains, ChainSolana) && pools[ChainSolana] != nil {
+		solInterval := time.Duration(cfg.EffectiveScanIntervalSeconds(ChainSolana)) * time.Second
+		solWorker := scanner.NewSolanaWorker(s.db, pools[ChainSolana], cursor, depositHandler, addressLister, solInterval)
+		solWorker.SetOwnWallets(func(ctx context.Context, _ string) ([]string, error) {
+			return s.ownSolanaWalletAddressesStrict(ctx)
+		})
+		solWorker.SetSecurityGuards(s.checkWalletActivity, s.handleSolanaOutflow)
+		solWorker.SetDepositScanObserver(s.depositNetworkStatus.observer(fingerprint))
+		s.solanaWorker = solWorker
+		if cryptoWorkersAllowed() {
+			s.solanaWorker.Start()
+		}
 	}
 
 	if cryptoWorkersAllowed() {
@@ -827,6 +903,20 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		sweepConfirmations[chain] = uint64(depth)
 	}
 	sweepConc := cfg.EffectiveSweepConcurrency()
+	var nativePriceLookup sweeper.NativePriceLookup
+	if priceProvider != nil {
+		nativePriceLookup = func(ctx context.Context, chain string) (float64, error) {
+			q, qErr := priceProvider.Quote(ctx, chain)
+			if qErr != nil {
+				return 0, qErr
+			}
+			usd, _ := q.USD.Float64()
+			if usd <= 0 {
+				return 0, fmt.Errorf("non-positive native price for %s", chain)
+			}
+			return usd, nil
+		}
+	}
 	s.planner = sweeper.NewPlanner(s.db, newBalanceReader(s.db, sweepDecimals), sweeper.Config{
 		GlobalThreshold:  cfg.SweepGlobalThreshold,
 		MinPerAddress:    sweepMin,
@@ -835,6 +925,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		HotWalletSolana:  cfg.HotWalletSolana,
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
+		NativePriceUSD:   nativePriceLookup,
 	}, pools)
 	sweepTokens := sweepTokenSpecs()
 	s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
@@ -843,13 +934,21 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		MinPerAddress:    sweepMin,
 		GasTopUp:         cfg.GasTopUp,
 		HotWalletEVM:     cfg.HotWalletEVM,
+		HotWalletSolana:  cfg.HotWalletSolana,
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
+		NativePriceUSD:   nativePriceLookup,
 	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
 	if s.gasSequencer == nil {
 		s.gasSequencer = sweeper.NewGasSequencer(4)
 	}
 	s.executor.SetGasSequencer(s.gasSequencer)
+	s.executor.SetOnSolanaSwept(func(address string) {
+		s.invalidateSolanaAddressSnapshot(address)
+	})
+	fwdRT := s.buildForwarderRuntimeLocked(cfg)
+	s.planner.SetForwarder(fwdRT)
+	s.executor.SetForwarder(fwdRT)
 	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
 		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
 		disp.Start(context.Background())
@@ -896,10 +995,10 @@ func (s *Service) buildAddressLister(cfg CryptoConfig, hdEnabled, sharedEnabled 
 		seen := make(map[string]struct{})
 		var out []string
 		add := func(addr string) {
-			if lower := strings.ToLower(strings.TrimSpace(addr)); lower != "" {
-				if _, exists := seen[lower]; !exists {
-					seen[lower] = struct{}{}
-					out = append(out, lower)
+			if norm := NormalizeAddress(chain, addr); norm != "" {
+				if _, exists := seen[norm]; !exists {
+					seen[norm] = struct{}{}
+					out = append(out, norm)
 				}
 			}
 		}
@@ -1025,18 +1124,28 @@ func (s *Service) maintenance(ctx context.Context) {
 func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summary, err error, paused bool) {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
-	// A data-key vault only sweeps automatically when the operator
-	// explicitly stored the sealed automatic-sweep share.
+	// A data-key vault only sweeps legacy HD EOA / Solana automatically when the
+	// operator explicitly stored the sealed automatic-sweep share. When CREATE2
+	// forwarder mode is active with a configured operator key, forwarder sweeps
+	// still run 24/7 even while Shamir Share B remains locked.
+	forwarderOnly := false
 	if s.wallet != nil {
 		if locked, lockErr := s.wallet.SignerLocked(ctx); lockErr == nil && locked {
 			if unsealErr := s.wallet.UnlockAutoSigner(ctx); unsealErr != nil {
-				slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
-				return nil, nil, true
+				if !s.forwarderSweepAvailable() {
+					slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
+					return nil, nil, true
+				}
+				forwarderOnly = true
+				slog.Info("[cryptopay] scheduled sweep running in forwarder-only mode (Shamir signer locked)")
+			} else {
+				defer s.wallet.LockSigner()
 			}
+		} else {
+			defer s.wallet.LockSigner()
 		}
-		defer s.wallet.LockSigner()
 	}
-	summary, err = s.runSweepLocked(ctx, false, false, nil, "")
+	summary, err = s.runSweepLockedWithMode(ctx, false, false, nil, "", forwarderOnly, nil)
 	if err == nil {
 		s.topUpAddressPoolIfUnlocked(ctx)
 	}
@@ -1107,6 +1216,7 @@ func (s *Service) Config() CryptoConfig {
 	cfg.SweepMinPerAddress = maps.Clone(cfg.SweepMinPerAddress)
 	cfg.GasTopUp = maps.Clone(cfg.GasTopUp)
 	cfg.SharedAddress = cloneSharedAddressConfig(cfg.SharedAddress)
+	cfg.EVMForwarder = cloneEVMForwarderConfig(cfg.EVMForwarder)
 	return cfg
 }
 
@@ -1117,7 +1227,7 @@ func (s *Service) ResolveDepositAddress(ctx context.Context, userID int64) (stri
 	if !s.Config().Enabled {
 		return "", fmt.Errorf("crypto channel is disabled")
 	}
-	assigned, err := s.addresses.GetOrAssign(ctx, userID)
+	assigned, err := s.addresses.GetOrAssign(ctx, userID, addresses.FamilyEVM)
 	if err != nil {
 		return "", err
 	}
@@ -1230,6 +1340,40 @@ func (s *Service) HotWalletStatuses(ctx context.Context) ([]HotWalletStatus, err
 	s.mu.RUnlock()
 	var out []HotWalletStatus
 	for _, chain := range cfg.Chains {
+		if chain == ChainSolana {
+			pool := pools[chain]
+			solWallet := strings.TrimSpace(addr.Solana)
+			st := HotWalletStatus{
+				Address: solWallet, Receiving: strings.TrimSpace(cfg.HotWalletSolana),
+				Chain: chain, Symbol: nativeSymbol(chain),
+				RPCSource: "configured",
+			}
+			if !validSolanaAddress(solWallet) {
+				st.Error = "Solana gas wallet address is not available"
+				st.ErrorCode = "WALLET_UNAVAILABLE"
+				out = append(out, st)
+				continue
+			}
+			if pool == nil || len(pool.Endpoints()) == 0 {
+				st.Error = "Solana RPC endpoints are not configured"
+				st.ErrorCode = "RPC_NOT_CONFIGURED"
+				out = append(out, st)
+				continue
+			}
+			lamports, balErr := solrpc.NewClient(pool).GetBalance(ctx, solWallet, solrpc.DefaultCommitment)
+			if balErr != nil {
+				st.Error = "RPC request failed; check endpoint configuration and server logs"
+				st.ErrorCode = "RPC_UNAVAILABLE"
+				out = append(out, st)
+				continue
+			}
+			st.Balance = toDisplayAmount(new(big.Int).SetUint64(lamports), 9)
+			st.RPCReady = true
+			// 0.01 SOL comfortably covers hundreds of sweep tx fees and several ATA creations.
+			st.Enough = lamports >= 10_000_000
+			out = append(out, st)
+			continue
+		}
 		if !IsEVMChain(chain) {
 			continue
 		}
@@ -1319,6 +1463,10 @@ func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chain
 }
 
 func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual bool, chains []string, share string, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
+	return s.runSweepLockedWithMode(ctx, dryRun, manual, chains, share, false, onProgress)
+}
+
+func (s *Service) runSweepLockedWithMode(ctx context.Context, dryRun, manual bool, chains []string, share string, forceForwarderOnly bool, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
 	if !dryRun {
 		// Notify on the common result path: manual runs, scheduled sweeps and
 		// resumption of already-signed jobs must report the same failures.
@@ -1348,10 +1496,17 @@ func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual
 	}
 	// A data-key vault stays sealed until a recovery share is presented. The
 	// cleanup clears the reconstructed key and cached seeds when the run ends.
-	if !dryRun && s.wallet != nil {
+	// When CREATE2 forwarder mode is active and no recovery share is supplied,
+	// forwarder sweeps proceed in forwarder-only mode without touching Share B.
+	forwarderOnly := forceForwarderOnly
+	if !dryRun && s.wallet != nil && !forwarderOnly {
 		cleanup, unsealErr := s.unsealForRun(ctx, manual, share)
 		if unsealErr != nil {
-			return nil, unsealErr
+			if errors.Is(unsealErr, wallet.ErrSignerShareRequired) && strings.TrimSpace(share) == "" && s.forwarderSweepAvailable() {
+				forwarderOnly = true
+			} else {
+				return nil, unsealErr
+			}
 		}
 		if cleanup != nil {
 			defer cleanup()
@@ -1363,9 +1518,12 @@ func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual
 	if exec == nil {
 		return nil, fmt.Errorf("cryptopay is disabled")
 	}
+	if forwarderOnly {
+		exec = exec.WithForwarderOnly()
+	}
 	// One run at a time: the manual trigger and the scheduler would
 	// otherwise both read the same balances and double-send.
-	if !dryRun && s.wallet != nil {
+	if !dryRun && s.wallet != nil && !forwarderOnly {
 		authorized, revoke, err := s.wallet.AuthorizeSweep(ctx)
 		if err != nil {
 			return nil, err
@@ -1462,6 +1620,9 @@ func (s *Service) startSweepAsync(dryRun bool, chains []string, share string) (*
 			if s.wallet != nil {
 				unsealCleanup, unsealErr := s.unsealForRun(preflightCtx, true, share)
 				if unsealErr != nil {
+					if errors.Is(unsealErr, wallet.ErrSignerShareRequired) && strings.TrimSpace(share) == "" && s.forwarderSweepAvailable() {
+						return nil
+					}
 					return unsealErr
 				}
 				cleanup = unsealCleanup
@@ -1718,6 +1879,33 @@ func scanDepositRecord(rows *sql.Rows) (DepositRecord, error) {
 	return r, nil
 }
 
+// hideBelowMinIgnoredSQL excludes sub-minimum dust rows (including
+// address-poisoning probes) from listings while keeping the rows in
+// deposit_transactions for scanner idempotency and replay guards.
+const (
+	hideBelowMinIgnoredSQL        = "NOT (status = 'ignored' AND COALESCE(reason, '') = '" + ledger.ReasonBelowMin + "')"
+	hideBelowMinIgnoredAliasedSQL = "NOT (d.status = 'ignored' AND COALESCE(d.reason, '') = '" + ledger.ReasonBelowMin + "')"
+)
+
+func (s *Service) notifyUnmatchedDeposit(ctx context.Context, t scanner.Transfer, reason string) {
+	if ledger.IsBelowMinReason(reason) {
+		return
+	}
+	slog.Warn("[cryptopay] unmatched deposit",
+		"chain", t.Chain, "tx", t.TxHash, "to", t.To, "reason", reason)
+	push := s.getPushNotifier()
+	if push == nil {
+		return
+	}
+	amount := toDisplayAmount(t.Amount, tokenDecimals(t.Chain, t.Token))
+	if err := push.PushToAdmins(ctx, "未匹配到账",
+		fmt.Sprintf("%s 收到 %s（%s），未入账：%s",
+			chainDisplayName(t.Chain), amount, shortAddr(t.To), reason),
+		"deposit"); err != nil {
+		slog.Warn("[cryptopay] unmatched deposit push failed", "error", err)
+	}
+}
+
 // DepositSummary totals the deposit ledger for the console header.
 type DepositSummary struct {
 	Total    int64   `json:"total"`
@@ -1738,7 +1926,7 @@ func (s *Service) ListDepositsPaged(ctx context.Context, chain, status string, l
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	where := " WHERE 1=1"
+	where := " WHERE " + hideBelowMinIgnoredSQL
 	args := []any{}
 	if chain != "" {
 		args = append(args, chain)
@@ -1797,10 +1985,10 @@ func (s *Service) ListDepositsExportPage(ctx context.Context, chain, status stri
 		limit = 200
 	}
 	// Zero marks the first page; applying id < 0 would silently export no rows.
-	where := " WHERE TRUE"
+	where := " WHERE " + hideBelowMinIgnoredSQL
 	var args []any
 	if beforeID > 0 {
-		where = " WHERE id < $1"
+		where = " WHERE id < $1 AND " + hideBelowMinIgnoredSQL
 		args = append(args, beforeID)
 	}
 	if chain != "" {
@@ -2142,7 +2330,19 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 		if s.addresses == nil {
 			err = errors.New("hd deposit address pool unavailable")
 		} else {
-			assigned, err = s.addresses.GetOrAssign(ctx, userID)
+			families := make([]string, 0, 2)
+			for _, chain := range cfg.Chains {
+				if chain == ChainSolana {
+					if strings.TrimSpace(cfg.RPC[ChainSolana]) != "" {
+						families = append(families, addresses.FamilySolana)
+					}
+					continue
+				}
+				if IsEVMChain(chain) {
+					families = append(families, addresses.FamilyEVM)
+				}
+			}
+			assigned, err = s.addresses.GetOrAssign(ctx, userID, families...)
 		}
 		if err != nil {
 			if !sharedEnabled {
@@ -2155,6 +2355,9 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 		}
 	}
 	info := buildDepositInfo(cfg, assigned)
+	if solAddr := strings.TrimSpace(assigned[addresses.FamilySolana]); solAddr != "" && slices.Contains(cfg.Chains, ChainSolana) {
+		s.MarkSolanaAddressHot(solAddr)
+	}
 	s.attachCreditRate(ctx, cfg, info)
 	s.attachNativeReferencePrices(ctx, info)
 	// ETA decoration is best effort: a missing measurement leaves the field
@@ -2274,6 +2477,9 @@ func buildDepositInfo(cfg CryptoConfig, assigned map[string]string) *DepositInfo
 		for _, chain := range cfg.Chains {
 			family := addresses.FamilyEVM
 			if chain == ChainSolana {
+				if !hasConfiguredRPCEndpoint(cfg.RPC[ChainSolana]) {
+					continue
+				}
 				family = addresses.FamilySolana
 			}
 			address := assigned[family]
@@ -2414,6 +2620,70 @@ const (
 	userDepositStatusRevoked     = "revoked"
 )
 
+// MarkSolanaAddressHot promotes a user's Solana deposit address to the 5s hot
+// polling tier for the next 30 minutes. Safe to call when Solana is disabled.
+func (s *Service) MarkSolanaAddressHot(address string) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	sw := s.solanaWorker
+	s.mu.RUnlock()
+	if sw != nil {
+		sw.MarkHot(address)
+	}
+}
+
+func (s *Service) invalidateSolanaAddressSnapshot(address string) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	sw := s.solanaWorker
+	s.mu.RUnlock()
+	if sw != nil {
+		sw.InvalidateAddressSnapshot(address)
+	}
+}
+
+// ownSolanaWalletAddressesStrict returns the operator's Solana wallet addresses
+// (HotWalletSolana + cached Vault Hot Solana pubkey via hotResolver) preserving
+// exact Base58 casing. Fails closed when a configured wallet cannot resolve its
+// Solana fee-payer pubkey so hot-wallet transfers are never miscredited as deposits.
+func (s *Service) ownSolanaWalletAddressesStrict(ctx context.Context) ([]string, error) {
+	var out []string
+	if hot := strings.TrimSpace(s.Config().HotWalletSolana); validSolanaAddress(hot) {
+		out = append(out, hot)
+	}
+	s.mu.RLock()
+	hasWallet := s.wallet != nil
+	s.mu.RUnlock()
+	if !hasWallet {
+		return out, nil
+	}
+	gas, err := s.hotSolanaAddress(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if validSolanaAddress(gas) && (len(out) == 0 || out[0] != gas) {
+		out = append(out, gas)
+	}
+	return out, nil
+}
+
+// ownSolanaWalletAddresses is the best-effort wrapper for read-only deposit
+// history display; scanning and verify-tx paths use ownSolanaWalletAddressesStrict.
+func (s *Service) ownSolanaWalletAddresses(ctx context.Context) []string {
+	out, err := s.ownSolanaWalletAddressesStrict(ctx)
+	if err == nil {
+		return out
+	}
+	if hot := strings.TrimSpace(s.Config().HotWalletSolana); validSolanaAddress(hot) {
+		return []string{hot}
+	}
+	return nil
+}
+
 // ownWalletAddresses returns the operator's wallet addresses lowercased for
 // comparison. A lookup failure is reported as an empty list: the deposit list
 // must still render when the wallet service is having a bad minute.
@@ -2452,7 +2722,7 @@ func (s *Service) UserDepositHistory(ctx context.Context, userID int64, limit in
 		       (a.chain = 'evm' AND d.chain <> 'solana' AND lower(a.address) = lower(d.to_address))
 		       OR (a.chain = 'solana' AND d.chain = 'solana' AND a.address = d.to_address)
 		  LEFT JOIN payment_orders o ON o.id = d.order_id AND o.user_id = a.user_id
-		 WHERE a.user_id = $1`
+		 WHERE a.user_id = $1 AND ` + hideBelowMinIgnoredAliasedSQL
 	args := []any{userID}
 	if own := s.ownWalletAddresses(ctx); len(own) > 0 {
 		placeholders := make([]string, 0, len(own))
@@ -2460,7 +2730,16 @@ func (s *Service) UserDepositHistory(ctx context.Context, userID int64, limit in
 			args = append(args, addr)
 			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
 		}
-		query += fmt.Sprintf(" AND NOT (d.token = 'native' AND lower(d.from_address) IN (%s))",
+		query += fmt.Sprintf(" AND NOT (d.chain <> 'solana' AND d.token = 'native' AND lower(d.from_address) IN (%s))",
+			strings.Join(placeholders, ", "))
+	}
+	if ownSol := s.ownSolanaWalletAddresses(ctx); len(ownSol) > 0 {
+		placeholders := make([]string, 0, len(ownSol))
+		for _, addr := range ownSol {
+			args = append(args, addr)
+			placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
+		}
+		query += fmt.Sprintf(" AND NOT (d.chain = 'solana' AND d.token = 'native' AND d.from_address IN (%s))",
 			strings.Join(placeholders, ", "))
 	}
 	args = append(args, limit)

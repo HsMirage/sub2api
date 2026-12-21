@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"sort"
 	"sync"
 	"time"
 )
@@ -49,16 +50,40 @@ type endpointHealth struct {
 	// a node that refuses wide queries is healthy for narrow ones.
 	maxSpan   uint64
 	spanUntil time.Time
+	// maxTopics is the largest eth_getLogs address/topic filter list this
+	// endpoint said it accepts, valid until topicsUntil.
+	maxTopics   int
+	topicsUntil time.Time
 	// lastHead caches the most recent eth_blockNumber observed directly from
 	// this endpoint so pass-level syncWitness checks do not repeat redundant
 	// eth_blockNumber probes within a short window.
 	lastHead uint64
 	headAt   time.Time
+	// ewmaLatencyNS tracks the smoothed response latency of this endpoint so
+	// fast peers are preferred over slow/degraded ones without starving peers
+	// in the same latency tier.
+	ewmaLatencyNS float64
+	latencyAt     time.Time
+	// batchUnsupportedUntil remembers an endpoint that rejected a JSON-RPC batch
+	// array so CallBatch transparently falls back to single calls without
+	// repeating rejected batch probes or cooling down a healthy node.
+	batchUnsupportedUntil time.Time
+	// unfilteredUnsupportedUntil remembers an endpoint that rejected or truncated
+	// an unfiltered (topic0-only) eth_getLogs query so subsequent scans skip
+	// straight to sharded address batches until TTL expiry.
+	unfilteredUnsupportedUntil time.Time
 }
 
 // endpointHeadRetainTTL caps how long an observed endpoint head stays cached
 // on the shared health tracker.
-const endpointHeadRetainTTL = time.Minute
+const (
+	endpointHeadRetainTTL    = time.Minute
+	endpointLatencyRetainTTL = 10 * time.Minute
+	batchUnsupportedTTL      = 10 * time.Minute
+	unfilteredUnsupportedTTL = 10 * time.Minute
+	ewmaLatencyAlpha         = 0.3
+	ewmaTieTolerance         = 30 * time.Millisecond
+)
 
 // learnedSpanTTL bounds how long a node's stated block-range limit is trusted.
 // Operators upgrade plans, so a limit must expire rather than pin a node to a
@@ -213,21 +238,78 @@ func (t *endpointHealthTracker) servingMethod(endpoints []string, method string)
 // slot, and normal span splitting is preserved when healthy/transient nodes
 // only accept narrower spans.
 func (t *endpointHealthTracker) candidatesForCall(endpoints []string, method string, span uint64, hasSpan bool) (candidates []string, widestLimit uint64, splitRequired bool) {
+	candidates, widestLimit, _, _, splitRequired = t.candidatesForCallFiltered(endpoints, method, span, hasSpan, 0, false)
+	return candidates, widestLimit, splitRequired
+}
+
+// candidatesForCallFiltered selects endpoints for method while respecting learned
+// eth_getLogs block-span and topic-list limits. Limit capability checks run
+// BEFORE consuming hard-cooldown probe slots so an incapable node never wastes
+// a recovery probe and topic-list rejections split addresses before blocks.
+func (t *endpointHealthTracker) candidatesForCallFiltered(
+	endpoints []string,
+	method string,
+	span uint64,
+	hasSpan bool,
+	topicCount int,
+	hasTopics bool,
+) (candidates []string, widestSpan uint64, widestTopics int, splitReason string, splitRequired bool) {
 	if len(endpoints) == 0 {
-		return nil, 0, false
+		return nil, 0, 0, "", false
 	}
 	serving := t.servingMethod(endpoints, method)
-	var capable []string
+	var capableTopics, capableSpan []string
+	if hasTopics {
+		capableTopics = t.capableOfTopics(endpoints, topicCount)
+		if len(capableTopics) == 0 {
+			return nil, 0, t.widestTopicLimit(endpoints), ReasonTopicLimit, true
+		}
+	}
 	if hasSpan {
-		capable = t.capableOfSpan(endpoints, span)
-		if len(capable) == 0 {
-			return nil, t.widestLimit(endpoints), true
+		capableSpan = t.capableOfSpan(endpoints, span)
+		if len(capableSpan) == 0 {
+			return nil, t.widestLimit(endpoints), 0, ReasonRangeLimit, true
 		}
 	}
 
 	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	narrowForLimits := func(pool []string) (narrowed []string, spanLim uint64, topicLim int, reason string, needSplit bool) {
+		narrowed = pool
+		if hasTopics {
+			byTopics := intersectEndpoints(narrowed, capableTopics)
+			if len(byTopics) == 0 {
+				return nil, 0, t.widestTopicLimitLocked(narrowed, now), ReasonTopicLimit, true
+			}
+			narrowed = byTopics
+		}
+		if hasSpan {
+			bySpan := intersectEndpoints(narrowed, capableSpan)
+			if len(bySpan) == 0 {
+				// Disjoint capabilities: one split dimension is not automatically
+				// cheaper than the other. Compare the leaf call counts required to
+				// fit the other dimension's strongest endpoint and pick the smaller.
+				if hasTopics {
+					if spanOnly := intersectEndpoints(pool, capableSpan); len(spanOnly) > 0 {
+						topicCap := t.widestTopicLimitLocked(spanOnly, now)
+						spanCap := t.widestLimitLocked(narrowed, now)
+						if topicCap <= 0 {
+							return nil, spanCap, 0, ReasonRangeLimit, true
+						}
+						if spanCap > 0 && splitChunks(span, spanCap) < splitChunks(uint64(topicCount), uint64(topicCap)) {
+							return nil, spanCap, 0, ReasonRangeLimit, true
+						}
+						return nil, 0, topicCap, ReasonTopicLimit, true
+					}
+				}
+				return nil, t.widestLimitLocked(narrowed, now), 0, ReasonRangeLimit, true
+			}
+			narrowed = bySpan
+		}
+		return narrowed, 0, 0, "", false
+	}
 
 	out := make([]string, 0, len(serving))
 	nonHard := make([]string, 0, len(serving))
@@ -244,27 +326,26 @@ func (t *endpointHealthTracker) candidatesForCall(endpoints []string, method str
 		if len(base) == 0 {
 			base = nonHard
 		}
-		if hasSpan {
-			if narrowed := intersectEndpoints(base, capable); len(narrowed) > 0 {
-				return narrowed, 0, false
-			}
-			return nil, t.widestLimitLocked(base, now), true
+		if hasTopics || hasSpan {
+			return narrowForLimits(base)
 		}
-		return base, 0, false
+		return base, 0, 0, "", false
 	}
 
 	probePool := serving
-	if hasSpan {
-		probePool = intersectEndpoints(serving, capable)
-		if len(probePool) == 0 {
-			return nil, t.widestLimitLocked(serving, now), true
+	if hasTopics || hasSpan {
+		var reason string
+		var needSplit bool
+		probePool, widestSpan, widestTopics, reason, needSplit = narrowForLimits(serving)
+		if needSplit {
+			return nil, widestSpan, widestTopics, reason, true
 		}
 	}
 	probe := t.selectHardCooldownProbeLocked(probePool, now)
 	if probe == "" {
-		return nil, 0, false
+		return nil, 0, 0, "", false
 	}
-	return []string{probe}, 0, false
+	return []string{probe}, 0, 0, "", false
 }
 
 // selectHardCooldownProbeLocked picks at most 1 earliest-expiring endpoint from
@@ -452,10 +533,192 @@ func (t *endpointHealthTracker) succeed(endpoint string) {
 	state.cooldownErr = nil
 	now := nowFunc()
 	hasSpan := state.maxSpan != 0 && now.Before(state.spanUntil)
+	hasTopics := state.maxTopics != 0 && now.Before(state.topicsUntil)
 	hasHead := !state.headAt.IsZero() && now.Sub(state.headAt) < endpointHeadRetainTTL
-	if !hasSpan && !hasHead {
+	hasLatency := !state.latencyAt.IsZero() && now.Sub(state.latencyAt) < endpointLatencyRetainTTL
+	hasBatchFlag := now.Before(state.batchUnsupportedUntil)
+	hasUnfilteredFlag := now.Before(state.unfilteredUnsupportedUntil)
+	if !hasSpan && !hasTopics && !hasHead && !hasLatency && !hasBatchFlag && !hasUnfilteredFlag {
 		delete(t.states, endpoint)
 	}
+}
+
+// recordLatency updates the EWMA latency estimate for endpoint.
+func (t *endpointHealthTracker) recordLatency(endpoint string, elapsed time.Duration) {
+	if endpoint == "" || elapsed < 0 {
+		return
+	}
+	sample := float64(elapsed.Nanoseconds())
+	if sample < 1 {
+		sample = 1
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	if state.latencyAt.IsZero() || now.Sub(state.latencyAt) >= endpointLatencyRetainTTL || state.ewmaLatencyNS <= 0 {
+		state.ewmaLatencyNS = sample
+	} else {
+		state.ewmaLatencyNS = ewmaLatencyAlpha*sample + (1-ewmaLatencyAlpha)*state.ewmaLatencyNS
+	}
+	state.latencyAt = now
+}
+
+// noteBatchUnsupported remembers that endpoint rejected JSON-RPC batch arrays.
+func (t *endpointHealthTracker) noteBatchUnsupported(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	state.batchUnsupportedUntil = now.Add(batchUnsupportedTTL)
+}
+
+// supportsBatch reports whether endpoint is eligible for JSON-RPC batch calls.
+func (t *endpointHealthTracker) supportsBatch(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	return state == nil || !now.Before(state.batchUnsupportedUntil)
+}
+
+// noteUnfilteredUnsupported remembers that endpoint rejected or truncated an
+// unfiltered topic0-only eth_getLogs query without cooling it down for sharded calls.
+func (t *endpointHealthTracker) noteUnfilteredUnsupported(endpoint string) {
+	if endpoint == "" {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	state.unfilteredUnsupportedUntil = now.Add(unfilteredUnsupportedTTL)
+}
+
+// supportsUnfiltered reports whether endpoint may be tried for unfiltered eth_getLogs.
+func (t *endpointHealthTracker) supportsUnfiltered(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	return state == nil || !now.Before(state.unfilteredUnsupportedUntil)
+}
+
+// hasAtLeastTwoHealthy reports whether at least two endpoints in candidates are
+// outside any active failure cooldown window (prerequisite for hedged racing).
+func (t *endpointHealthTracker) hasAtLeastTwoHealthy(candidates []string) bool {
+	if len(candidates) < 2 {
+		return false
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	healthy := 0
+	for _, endpoint := range candidates {
+		state := t.states[endpoint]
+		if state == nil || !now.Before(state.until) {
+			healthy++
+			if healthy >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// orderByLatency orders candidates with fastest EWMA endpoints first.
+// Endpoints within ewmaTieTolerance (or 25%) of the fastest peer — as well as
+// unmeasured endpoints — form the fast tier and rotate via rotate so healthy
+// equal-speed peers load-balance evenly while degraded/slow nodes are demoted.
+func (t *endpointHealthTracker) orderByLatency(candidates []string, rotate uint64) []string {
+	if len(candidates) <= 1 {
+		return candidates
+	}
+	type scored struct {
+		endpoint string
+		ewma     float64
+		measured bool
+	}
+	now := nowFunc()
+	items := make([]scored, len(candidates))
+	var minEWMA float64
+	hasMin := false
+	t.mu.Lock()
+	for i, ep := range candidates {
+		s := scored{endpoint: ep}
+		if state := t.states[ep]; state != nil && !state.latencyAt.IsZero() && now.Sub(state.latencyAt) < endpointLatencyRetainTTL && state.ewmaLatencyNS > 0 {
+			s.ewma = state.ewmaLatencyNS
+			s.measured = true
+			if !hasMin || s.ewma < minEWMA {
+				minEWMA = s.ewma
+				hasMin = true
+			}
+		}
+		items[i] = s
+	}
+	t.mu.Unlock()
+
+	if !hasMin {
+		// Nothing measured yet: preserve pure round-robin rotation.
+		start := int(rotate % uint64(len(candidates)))
+		out := make([]string, len(candidates))
+		for i := range candidates {
+			out[i] = candidates[(start+i)%len(candidates)]
+		}
+		return out
+	}
+
+	slack := float64(ewmaTieTolerance.Nanoseconds())
+	if quarter := minEWMA * 0.25; quarter > slack {
+		slack = quarter
+	}
+	cutoff := minEWMA + slack
+
+	fast := make([]string, 0, len(candidates))
+	slow := make([]scored, 0, len(candidates))
+	for _, item := range items {
+		if !item.measured || item.ewma <= cutoff {
+			fast = append(fast, item.endpoint)
+		} else {
+			slow = append(slow, item)
+		}
+	}
+	sort.SliceStable(slow, func(i, j int) bool {
+		return slow[i].ewma < slow[j].ewma
+	})
+
+	out := make([]string, 0, len(candidates))
+	if len(fast) > 0 {
+		start := int(rotate % uint64(len(fast)))
+		for i := range fast {
+			out = append(out, fast[(start+i)%len(fast)])
+		}
+	}
+	for _, item := range slow {
+		out = append(out, item.endpoint)
+	}
+	return out
 }
 
 // noteHead records a valid block height directly observed from endpoint.
@@ -568,6 +831,153 @@ func (t *endpointHealthTracker) widestLimitLocked(endpoints []string, now time.T
 	return widest
 }
 
+// learnTopicLimit records the largest eth_getLogs address/topic list an endpoint accepts.
+func (t *endpointHealthTracker) learnTopicLimit(endpoint string, limit int) {
+	if limit <= 0 {
+		return
+	}
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	if state == nil {
+		state = &endpointHealth{}
+		t.states[endpoint] = state
+	}
+	if state.maxTopics == 0 || !now.Before(state.topicsUntil) || limit < state.maxTopics {
+		state.maxTopics = limit
+	}
+	state.topicsUntil = now.Add(learnedSpanTTL)
+}
+
+func (t *endpointHealthTracker) topicsAllowedLocked(endpoint string, count int, now time.Time) bool {
+	state := t.states[endpoint]
+	if state == nil || state.maxTopics == 0 || !now.Before(state.topicsUntil) {
+		return true
+	}
+	return count <= state.maxTopics
+}
+
+func (t *endpointHealthTracker) capableOfTopics(endpoints []string, count int) []string {
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if t.topicsAllowedLocked(endpoint, count, now) {
+			out = append(out, endpoint)
+		}
+	}
+	return out
+}
+
+func (t *endpointHealthTracker) widestTopicLimit(endpoints []string) int {
+	now := nowFunc()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.widestTopicLimitLocked(endpoints, now)
+}
+
+func (t *endpointHealthTracker) widestTopicLimitLocked(endpoints []string, now time.Time) int {
+	var widest int
+	for _, endpoint := range endpoints {
+		state := t.states[endpoint]
+		if state == nil || state.maxTopics == 0 || !now.Before(state.topicsUntil) {
+			return 0
+		}
+		if state.maxTopics > widest {
+			widest = state.maxTopics
+		}
+	}
+	return widest
+}
+
+// splitChunks returns how many leaf requests of at most limit units cover amount.
+func splitChunks(amount, limit uint64) uint64 {
+	if amount == 0 || limit == 0 {
+		return 0
+	}
+	return (amount-1)/limit + 1
+}
+
+// activeServingEndpoints returns eth_getLogs-serving endpoints not currently in
+// cooldown (transient or hard). Caller must NOT hold t.mu.
+func (t *endpointHealthTracker) activeServingEndpoints(endpoints []string, now time.Time) []string {
+	serving := t.servingMethod(endpoints, "eth_getLogs")
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	out := make([]string, 0, len(serving))
+	for _, ep := range serving {
+		state := t.states[ep]
+		if state == nil || !now.Before(state.until) {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// learnedSpanRange reports (min, max, true) when every currently eligible
+// eth_getLogs-serving endpoint has a non-expired learned maxSpan.
+func (t *endpointHealthTracker) learnedSpanRange(endpoints []string) (uint64, uint64, bool) {
+	now := nowFunc()
+	active := t.activeServingEndpoints(endpoints, now)
+	if len(active) == 0 {
+		return 0, 0, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var minSpan, maxSpan uint64
+	for _, ep := range active {
+		state := t.states[ep]
+		if state == nil || state.maxSpan == 0 || !now.Before(state.spanUntil) {
+			return 0, 0, false
+		}
+		if minSpan == 0 || state.maxSpan < minSpan {
+			minSpan = state.maxSpan
+		}
+		if state.maxSpan > maxSpan {
+			maxSpan = state.maxSpan
+		}
+	}
+	return minSpan, maxSpan, maxSpan > 0
+}
+
+// learnedTopicLimit reports the widest non-expired learned maxTopics when every
+// currently eligible eth_getLogs-serving endpoint has one.
+func (t *endpointHealthTracker) learnedTopicLimit(endpoints []string) (int, bool) {
+	now := nowFunc()
+	active := t.activeServingEndpoints(endpoints, now)
+	if len(active) == 0 {
+		return 0, false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	widest := t.widestTopicLimitLocked(active, now)
+	return widest, widest > 0
+}
+
+func (t *endpointHealthTracker) widestSpanLimitActive(endpoints []string) uint64 {
+	now := nowFunc()
+	active := t.activeServingEndpoints(endpoints, now)
+	if len(active) == 0 {
+		return t.widestLimit(endpoints)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.widestLimitLocked(active, now)
+}
+
+func (t *endpointHealthTracker) widestTopicLimitActive(endpoints []string) int {
+	now := nowFunc()
+	active := t.activeServingEndpoints(endpoints, now)
+	if len(active) == 0 {
+		return t.widestTopicLimit(endpoints)
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.widestTopicLimitLocked(active, now)
+}
+
 func endpointCooldown(err error) time.Duration {
 	var failure *Failure
 	if errors.As(err, &failure) {
@@ -577,6 +987,9 @@ func endpointCooldown(err error) time.Duration {
 		}
 		if failure.Quota {
 			return quotaEndpointCooldown
+		}
+		if failure.Kind == "remote" && (failure.RPCCode == 429 || failure.Reason == "rate limited") {
+			return transientEndpointCooldown
 		}
 	}
 	switch CategoryOf(err) {

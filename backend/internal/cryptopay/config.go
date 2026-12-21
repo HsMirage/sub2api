@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+	"github.com/gagliardetto/solana-go"
 	"github.com/shopspring/decimal"
 )
 
@@ -310,6 +311,106 @@ type CryptoConfig struct {
 	// SharedAddress configures the optional embedded Shared-Address (EPUSDT-style)
 	// USDT/USDC payment mode. Nil or Enabled=false leaves existing HD mode unchanged.
 	SharedAddress *CryptoSharedAddressConfig `json:"shared_address,omitempty"`
+
+	// EVMForwarder configures the optional CREATE2 minimal-proxy forwarder mode
+	// for EVM deposits (24/7 gas-only operator sweeping without Shamir Share B
+	// unlocks). Nil or Enabled=false preserves 100% legacy HD EOA behavior.
+	// Private keys are NEVER stored here; the operator key comes strictly from
+	// the CRYPTO_FORWARDER_OPERATOR_KEY environment variable.
+	EVMForwarder *EVMForwarderConfig `json:"evm_forwarder,omitempty"`
+}
+
+// EVMForwarderConfig holds non-secret on-chain CREATE2 forwarder settings.
+// Only the 7 supported EVM chains are allowed (never Solana, never private keys).
+type EVMForwarderConfig struct {
+	Enabled       bool                `json:"enabled"`
+	Treasury      string              `json:"treasury"`
+	HubAddresses  map[string]string   `json:"hub_addresses,omitempty"`
+	InitCodeHash  string              `json:"init_code_hash"`
+	AllowedTokens map[string][]string `json:"allowed_tokens,omitempty"`
+}
+
+func cloneEVMForwarderConfig(src *EVMForwarderConfig) *EVMForwarderConfig {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.HubAddresses != nil {
+		cp.HubAddresses = maps.Clone(src.HubAddresses)
+	}
+	if src.AllowedTokens != nil {
+		cp.AllowedTokens = make(map[string][]string, len(src.AllowedTokens))
+		for chain, tokens := range src.AllowedTokens {
+			cp.AllowedTokens[chain] = slices.Clone(tokens)
+		}
+	}
+	return &cp
+}
+
+// EVMForwarderEnabled reports whether optional CREATE2 EVM forwarder mode is active.
+func (cfg CryptoConfig) EVMForwarderEnabled() bool {
+	return cfg.EVMForwarder != nil && cfg.EVMForwarder.Enabled
+}
+
+// ForwarderHubForChain returns the normalized configured Hub address for an EVM chain.
+func (cfg CryptoConfig) ForwarderHubForChain(chain string) (string, bool) {
+	if !cfg.EVMForwarderEnabled() || !IsEVMChain(chain) {
+		return "", false
+	}
+	addr := strings.TrimSpace(cfg.EVMForwarder.HubAddresses[chain])
+	if !validEVMAddress(addr) {
+		return "", false
+	}
+	return strings.ToLower(addr), true
+}
+
+// ForwarderAllocationHub resolves the deterministic Hub address used for newly
+// allocated shared EVM deposit addresses. Because all enabled EVM chains share
+// one user deposit address, every enabled EVM chain in cfg.Chains must have a
+// configured Hub and all configured EVM hubs must agree on a single
+// deterministic CREATE2 Hub address; partial or conflicting hubs fail closed.
+func (cfg CryptoConfig) ForwarderAllocationHub() (string, error) {
+	if !cfg.EVMForwarderEnabled() {
+		return "", nil
+	}
+	var resolved string
+	checkHub := func(chain, raw string, required bool) error {
+		addr := strings.ToLower(strings.TrimSpace(raw))
+		if addr == "" {
+			if required {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] is required while %s is enabled", chain, chain)
+			}
+			return nil
+		}
+		if !validEVMAddress(addr) {
+			return fmt.Errorf("crypto config: evm_forwarder hub_addresses[%q] is invalid", chain)
+		}
+		if resolved == "" {
+			resolved = addr
+			return nil
+		}
+		if !strings.EqualFold(resolved, addr) {
+			return fmt.Errorf("crypto config: evm_forwarder hub_addresses must share one deterministic hub address across EVM chains for shared deposit address allocation")
+		}
+		return nil
+	}
+	for _, chain := range cfg.Chains {
+		if !IsEVMChain(chain) {
+			continue
+		}
+		if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain], true); err != nil {
+			return "", err
+		}
+	}
+	for _, chain := range evmChains {
+		if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain], false); err != nil {
+			return "", err
+		}
+	}
+	if resolved == "" {
+		return "", fmt.Errorf("crypto config: evm_forwarder has no configured EVM hub address")
+	}
+	return resolved, nil
 }
 
 // CryptoSharedChainConfig configures one EVM chain's shared receiving wallet
@@ -405,11 +506,11 @@ func (cfg CryptoConfig) EnabledSharedChains() []string {
 // EffectiveScanChains returns the union of chains that need on-chain scanning
 // (HD chains when cfg.Enabled, plus enabled shared-address chains when SharedAddress.Enabled).
 func (cfg CryptoConfig) EffectiveScanChains() []string {
-	seen := make(map[string]bool, len(evmChains))
+	seen := make(map[string]bool, len(evmChains)+1)
 	var out []string
 	if cfg.Enabled {
 		for _, chain := range cfg.Chains {
-			if IsEVMChain(chain) && !seen[chain] {
+			if KnownChain(chain) && !seen[chain] {
 				seen[chain] = true
 				out = append(out, chain)
 			}
@@ -475,6 +576,7 @@ func DefaultCryptoConfig() CryptoConfig {
 		ScanRange: map[string]int{
 			ChainBSC: 2000, ChainEthereum: 2000, ChainPolygon: 2000, ChainPlasma: 2000,
 			ChainArbitrum: 2000, ChainBase: 2000, ChainXLayer: 100,
+			ChainSolana: 100,
 		},
 		ScanConcurrency:                   map[string]int{},
 		ScanIntervalSeconds:               DefaultScanIntervalSeconds,
@@ -632,7 +734,7 @@ func (cfg CryptoConfig) MinWorkerScanInterval() time.Duration {
 		chains = cfg.Chains
 	}
 	for _, chain := range chains {
-		if !IsEVMChain(chain) {
+		if !KnownChain(chain) {
 			continue
 		}
 		if sec := cfg.EffectiveScanIntervalSeconds(chain); sec > 0 && (best == 0 || sec < best) {
@@ -799,7 +901,7 @@ func normalizeScanTuning(cfg *CryptoConfig, def CryptoConfig) error {
 	byChain := make(map[string]int, len(cfg.ScanIntervalByChain))
 	for chain, sec := range cfg.ScanIntervalByChain {
 		key := strings.ToLower(strings.TrimSpace(chain))
-		if !IsEVMChain(key) {
+		if !KnownChain(key) {
 			return fmt.Errorf("crypto config: scan_interval_by_chain has unsupported chain %q", chain)
 		}
 		if sec < 0 || sec > maxScanIntervalSeconds {
@@ -930,7 +1032,7 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	seen := make(map[string]bool, len(cfg.Chains))
 	chains := make([]string, 0, len(cfg.Chains))
 	for _, chain := range cfg.Chains {
-		if !IsEVMChain(chain) {
+		if !KnownChain(chain) {
 			return cfg, fmt.Errorf("crypto config: deposits are not implemented for chain %q", chain)
 		}
 		if !seen[chain] {
@@ -1080,7 +1182,154 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if err := normalizeSharedAddressConfig(&cfg, def); err != nil {
 		return cfg, err
 	}
+	if err := normalizeEVMForwarderConfig(&cfg); err != nil {
+		return cfg, err
+	}
 	return cfg, nil
+}
+
+func validBytes32Hex(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) != 66 || (!strings.HasPrefix(trimmed, "0x") && !strings.HasPrefix(trimmed, "0X")) {
+		return false
+	}
+	decoded, err := hex.DecodeString(trimmed[2:])
+	if err != nil || len(decoded) != 32 {
+		return false
+	}
+	for _, b := range decoded {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeEVMForwarderConfig(cfg *CryptoConfig) error {
+	if cfg.EVMForwarder == nil {
+		return nil
+	}
+	fc := cloneEVMForwarderConfig(cfg.EVMForwarder)
+	fc.Treasury = strings.ToLower(strings.TrimSpace(fc.Treasury))
+	if fc.Treasury != "" && !validEVMAddress(fc.Treasury) {
+		return fmt.Errorf("crypto config: evm_forwarder.treasury must be a valid non-zero EVM address")
+	}
+	fc.InitCodeHash = strings.ToLower(strings.TrimSpace(fc.InitCodeHash))
+	if fc.InitCodeHash != "" && !validBytes32Hex(fc.InitCodeHash) {
+		return fmt.Errorf("crypto config: evm_forwarder.init_code_hash must be a valid non-zero 32-byte 0x hex string")
+	}
+
+	var normalizedHubs map[string]string
+	if len(fc.HubAddresses) > 0 {
+		keys := make([]string, 0, len(fc.HubAddresses))
+		for chain := range fc.HubAddresses {
+			keys = append(keys, chain)
+		}
+		slices.Sort(keys)
+		normalizedHubs = make(map[string]string, len(fc.HubAddresses))
+		for _, rawChain := range keys {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			if !IsEVMChain(chain) {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses chain %q is not a supported EVM chain", rawChain)
+			}
+			if _, dup := normalizedHubs[chain]; dup {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses duplicate chain %q", chain)
+			}
+			addr := strings.ToLower(strings.TrimSpace(fc.HubAddresses[rawChain]))
+			if addr == "" {
+				continue
+			}
+			if !validEVMAddress(addr) {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] must be a valid non-zero EVM address", chain)
+			}
+			if fc.Treasury != "" && strings.EqualFold(addr, fc.Treasury) {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] must not equal treasury", chain)
+			}
+			normalizedHubs[chain] = addr
+		}
+		if len(normalizedHubs) == 0 {
+			normalizedHubs = nil
+		}
+	}
+	fc.HubAddresses = normalizedHubs
+
+	var normalizedAllowed map[string][]string
+	if len(fc.AllowedTokens) > 0 {
+		keys := make([]string, 0, len(fc.AllowedTokens))
+		for chain := range fc.AllowedTokens {
+			keys = append(keys, chain)
+		}
+		slices.Sort(keys)
+		normalizedAllowed = make(map[string][]string, len(fc.AllowedTokens))
+		for _, rawChain := range keys {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			if !IsEVMChain(chain) {
+				return fmt.Errorf("crypto config: evm_forwarder.allowed_tokens chain %q is not a supported EVM chain", rawChain)
+			}
+			if _, dup := normalizedAllowed[chain]; dup {
+				return fmt.Errorf("crypto config: evm_forwarder.allowed_tokens duplicate chain %q", chain)
+			}
+			rawTokens := fc.AllowedTokens[rawChain]
+			seen := make(map[string]struct{}, len(rawTokens))
+			out := make([]string, 0, len(rawTokens))
+			for _, rawTok := range rawTokens {
+				tok := strings.ToLower(strings.TrimSpace(rawTok))
+				if tok == "" {
+					continue
+				}
+				if !validEVMAddress(tok) {
+					return fmt.Errorf("crypto config: evm_forwarder.allowed_tokens[%q] contains invalid EVM token address", chain)
+				}
+				if _, dup := seen[tok]; dup {
+					continue
+				}
+				seen[tok] = struct{}{}
+				out = append(out, tok)
+			}
+			if len(out) > 0 {
+				normalizedAllowed[chain] = out
+			}
+		}
+		if len(normalizedAllowed) == 0 {
+			normalizedAllowed = nil
+		}
+	}
+	fc.AllowedTokens = normalizedAllowed
+
+	if fc.Enabled {
+		if fc.Treasury == "" {
+			return fmt.Errorf("crypto config: evm_forwarder.treasury is required when enabled")
+		}
+		if fc.InitCodeHash == "" {
+			return fmt.Errorf("crypto config: evm_forwarder.init_code_hash is required when enabled")
+		}
+		if len(fc.HubAddresses) == 0 {
+			return fmt.Errorf("crypto config: evm_forwarder.hub_addresses requires at least one EVM chain when enabled")
+		}
+		var canonicalHub string
+		for _, chain := range evmChains {
+			addr := fc.HubAddresses[chain]
+			if addr == "" {
+				continue
+			}
+			if canonicalHub == "" {
+				canonicalHub = addr
+			} else if !strings.EqualFold(canonicalHub, addr) {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses must use one deterministic hub address across EVM chains when enabled")
+			}
+		}
+		for _, chain := range cfg.Chains {
+			if !IsEVMChain(chain) {
+				continue
+			}
+			if fc.HubAddresses[chain] == "" {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] is required when %s is enabled in chains", chain, chain)
+			}
+		}
+	}
+
+	cfg.EVMForwarder = fc
+	return nil
 }
 
 func hasConfiguredRPCEndpoint(raw string) bool {
@@ -1235,12 +1484,43 @@ func (cfg CryptoConfig) ValidateSweepReady() error {
 	if err := cfg.EnforceSweepDestinationLock(); err != nil {
 		return fmt.Errorf("sweep disabled: %w", err)
 	}
+	hasEVM, hasSolana := false, false
+	for _, chain := range cfg.Chains {
+		if IsEVMChain(chain) {
+			hasEVM = true
+		} else if chain == ChainSolana {
+			hasSolana = true
+		}
+	}
+	if !hasEVM && hasSolana {
+		hotSol := strings.TrimSpace(cfg.HotWalletSolana)
+		if hotSol == "" {
+			return errSweepReadySolanaDestinationMissing
+		}
+		if !validSolanaAddress(hotSol) {
+			return errSweepReadySolanaDestinationInvalid
+		}
+		return nil
+	}
 	hot := strings.TrimSpace(cfg.HotWalletEVM)
 	if hot == "" {
+		if cfg.EVMForwarderEnabled() && validEVMAddress(cfg.EVMForwarder.Treasury) {
+			if hasSolana {
+				if hotSol := strings.TrimSpace(cfg.HotWalletSolana); hotSol != "" && !validSolanaAddress(hotSol) {
+					return errSweepReadySolanaDestinationInvalid
+				}
+			}
+			return nil
+		}
 		return errSweepReadyDestinationMissing
 	}
 	if !validEVMAddress(hot) {
 		return errSweepReadyDestinationInvalid
+	}
+	if hasSolana {
+		if hotSol := strings.TrimSpace(cfg.HotWalletSolana); hotSol != "" && !validSolanaAddress(hotSol) {
+			return errSweepReadySolanaDestinationInvalid
+		}
 	}
 	return nil
 }
@@ -1248,8 +1528,10 @@ func (cfg CryptoConfig) ValidateSweepReady() error {
 // errSweepReadyDestinationMissing / errSweepReadyDestinationInvalid let the
 // readiness endpoint classify a blocked sweep without matching on message text.
 var (
-	errSweepReadyDestinationMissing = errors.New("sweep disabled: set the EVM hot wallet (receiving address) first")
-	errSweepReadyDestinationInvalid = errors.New("sweep disabled: the EVM hot wallet is not a valid 0x-prefixed 20-byte address")
+	errSweepReadyDestinationMissing       = errors.New("sweep disabled: set the EVM hot wallet (receiving address) first")
+	errSweepReadyDestinationInvalid       = errors.New("sweep disabled: the EVM hot wallet is not a valid 0x-prefixed 20-byte address")
+	errSweepReadySolanaDestinationMissing = errors.New("sweep disabled: set the Solana hot wallet (receiving address) first")
+	errSweepReadySolanaDestinationInvalid = errors.New("sweep disabled: the Solana hot wallet is not a valid 32-byte Base58 public key")
 )
 
 // isZeroAddress catches the all-zero placeholder: sending funds there burns
@@ -1289,25 +1571,17 @@ func validEVMAddress(address string) bool {
 	return !isZeroAddress(trimmed)
 }
 
-// validSolanaAddress is a length/charset sanity check for a base58 pubkey.
+// validSolanaAddress validates a canonical 32-byte non-zero Base58 Solana public key.
 func validSolanaAddress(address string) bool {
 	trimmed := strings.TrimSpace(address)
 	if len(trimmed) < 32 || len(trimmed) > 44 {
 		return false
 	}
-	for _, r := range trimmed {
-		switch {
-		case r >= '1' && r <= '9':
-		case r >= 'A' && r <= 'H':
-		case r >= 'J' && r <= 'N':
-		case r >= 'P' && r <= 'Z':
-		case r >= 'a' && r <= 'k':
-		case r >= 'm' && r <= 'z':
-		default:
-			return false
-		}
+	pub, err := solana.PublicKeyFromBase58(trimmed)
+	if err != nil || pub.IsZero() {
+		return false
 	}
-	return true
+	return pub.String() == trimmed
 }
 
 // clampInt bounds a configured integer so a negative or absurd value cannot
@@ -1427,6 +1701,8 @@ type CryptoConfigPatch struct {
 	Notify *CryptoNotifyConfig `json:"notify"`
 	// SharedAddress replaces the embedded shared-address payment config when present.
 	SharedAddress *CryptoSharedAddressConfig `json:"shared_address"`
+	// EVMForwarder replaces the optional CREATE2 forwarder config when present.
+	EVMForwarder *EVMForwarderConfig `json:"evm_forwarder"`
 	// SweepDestinationLock is deliberately absent: callers must not be able to
 	// write the lock through the generic config endpoint.
 }
@@ -1578,6 +1854,9 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.SharedAddress != nil {
 		out.SharedAddress = cloneSharedAddressConfig(p.SharedAddress)
+	}
+	if p.EVMForwarder != nil {
+		out.EVMForwarder = cloneEVMForwarderConfig(p.EVMForwarder)
 	}
 	return out
 }

@@ -13,6 +13,12 @@ import (
 
 const migrationGuardBaseline = 407
 
+// legacyLockTimeoutExempt lists already-released fork migrations (> migrationGuardBaseline)
+// whose SQL bytes must remain immutable to preserve schema_migrations checksums.
+var legacyLockTimeoutExempt = map[string]bool{
+	"904_usage_logs_image_size_15k_and_audio_pricing.sql": true,
+}
+
 var (
 	migrationPrefixRe = regexp.MustCompile(`^(\d+)`)
 	lockTimeoutStmtRe = regexp.MustCompile(`(?i)\bSET\s+LOCAL\s+lock_timeout\b`)
@@ -51,7 +57,7 @@ func validateNewMigrations(fsys fs.FS, baseline int) []string {
 			seenPrefix[num] = name
 		}
 
-		if strings.HasSuffix(strings.ToLower(name), "_notx.sql") {
+		if strings.HasSuffix(strings.ToLower(name), "_notx.sql") || legacyLockTimeoutExempt[name] {
 			continue
 		}
 

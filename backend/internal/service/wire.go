@@ -68,8 +68,15 @@ func ProvidePricingService(cfg *config.Config, remoteClient PricingRemoteClient)
 }
 
 // ProvideUpdateService creates UpdateService with BuildInfo
-func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo) *UpdateService {
-	return NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, buildInfo BuildInfo, cfg *config.Config, backupDatabase UpdateBackupDumper) *UpdateService {
+	svc := NewUpdateService(cache, githubClient, buildInfo.Version, buildInfo.BuildType)
+	svc.migrationMode = cfg.Database.MigrationMode
+	svc.databaseConfig = cfg.Database
+	svc.databaseConfigConfigured = true
+	svc.loadDatabaseConfig = config.LoadCurrentDatabaseConfig
+	svc.backupDatabase = backupDatabase
+	svc.backupConfig = cfg.Backup
+	return svc
 }
 
 // ProvideEmailQueueService creates EmailQueueService with default worker count
@@ -439,6 +446,7 @@ func ProvideAccountUsageService(
 	identityCache IdentityCache,
 	tlsFPProfileService *TLSFingerprintProfileService,
 	openAIGatewayService *OpenAIGatewayService,
+	cfg *config.Config,
 ) *AccountUsageService {
 	service := NewAccountUsageService(
 		accountRepo,
@@ -453,6 +461,7 @@ func ProvideAccountUsageService(
 		identityCache,
 		tlsFPProfileService,
 	)
+	service.SetConfig(cfg)
 	service.agentIdentityWS = openAIGatewayService
 	if openAIGatewayService != nil {
 		service.SetCodexQuotaOverdraftCoordinator(openAIGatewayService.codexQuotaOverdraftCoordinator(tlsFPProfileService))
@@ -1062,12 +1071,13 @@ func ProvideOpsIngressRejectAggregator(opsRepo OpsRepository, opsService *OpsSer
 	return aggregator
 }
 
-// ProvideSettingService wires SettingService with group reader and proxy repo.
-func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config, settingsInvalidationBus SettingCacheInvalidationBus) *SettingService {
+// ProvideSettingService wires SettingService with group reader, proxy repo, and GitHub release client.
+func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config, settingsInvalidationBus SettingCacheInvalidationBus, githubClient GitHubReleaseClient) *SettingService {
 	svc := NewSettingService(settingRepo, cfg)
 	svc.scopedAdminKeyRepo = scopedKeys
 	svc.SetDefaultSubscriptionGroupReader(groupRepo)
 	svc.SetProxyRepository(proxyRepo)
+	svc.SetGitHubReleaseClient(githubClient)
 	// Keep every replica's public-settings / injected-HTML caches in step with
 	// writes made on any other replica. Without this, a settings change only
 	// refreshed the process that handled the request.
@@ -1489,6 +1499,7 @@ func ProvideSubsiteSecurityService(
 	repo SubsiteSecurityRepository,
 	subsiteService *SubsiteService,
 	settingService *SettingService,
+	userService *UserService,
 	emailService *subemail.EmailService,
 	turnstileService *captcha.TurnstileService,
 	aliyunCaptchaService *captcha.AliyunCaptchaService,
@@ -1498,6 +1509,9 @@ func ProvideSubsiteSecurityService(
 	svc.SetVersionStore(versionStore)
 	if settingService != nil {
 		settingService.SetSubsiteSecurityReader(svc)
+	}
+	if userService != nil {
+		userService.SetSubsiteSecurityReader(svc)
 	}
 	if emailService != nil {
 		emailService.SetSubsiteSecurityReader(svc)
@@ -1568,6 +1582,9 @@ func ProvideSubsiteConsoleService(
 	svc.SetPaymentService(paymentService)
 	svc.SetConcurrencyService(concurrencyService)
 	svc.SetSelfOperatedProxyDeps(proxyRepo, proxyProber)
+	if subsiteService != nil {
+		svc.SetAffiliateService(subsiteService.AffiliateService())
+	}
 	return svc
 }
 
@@ -1616,11 +1633,12 @@ func ProvideNotificationEmailService(settingRepo SettingRepository, emailService
 }
 
 // ProvidePaymentService creates PaymentService and attaches notification email delivery.
-func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, subsiteService *SubsiteService, invoiceService *subinvoice.InvoiceService, cfg *config.Config) *PaymentService {
+func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry, loadBalancer payment.LoadBalancer, redeemService *RedeemService, subscriptionSvc *SubscriptionService, configService *PaymentConfigService, userRepo UserRepository, groupRepo GroupRepository, affiliateService *AffiliateService, notificationEmailService *NotificationEmailService, subsiteService *SubsiteService, invoiceService *subinvoice.InvoiceService, concurrencySvc *ConcurrencyService, cfg *config.Config) *PaymentService {
 	svc := NewPaymentService(entClient, registry, loadBalancer, redeemService, subscriptionSvc, configService, userRepo, groupRepo, affiliateService)
 	svc.SetNotificationEmailService(notificationEmailService)
 	svc.SetSubsiteService(subsiteService)
 	svc.SetInvoiceChecker(invoiceService)
+	svc.SetConcurrencyService(concurrencySvc)
 	svc.SetConfig(cfg)
 	return svc
 }

@@ -19,7 +19,8 @@ import (
 // --- Subsite Payout Account & Withdrawal Domain Models ---
 
 type SubsitePayoutAccount struct {
-	SubsiteID          int64      `json:"subsite_id"`
+	UserID             int64      `json:"user_id,omitempty"`
+	SubsiteID          int64      `json:"subsite_id,omitempty"`
 	USDTNetwork        string     `json:"usdt_network"`
 	USDTAddress        string     `json:"usdt_address"`
 	USDTLabel          string     `json:"usdt_label"`
@@ -130,11 +131,13 @@ type SubsitePayoutSendVerifyCodeResult struct {
 type SubsiteWithdrawalRequest struct {
 	ID                        int64      `json:"id"`
 	RequestNo                 string     `json:"request_no"`
+	SourceType                string     `json:"source_type,omitempty"`
 	SubsiteID                 int64      `json:"subsite_id"`
 	SubsiteName               string     `json:"subsite_name"`
 	OwnerUserID               int64      `json:"owner_user_id"`
 	OwnerEmail                string     `json:"owner_email"`
 	OwnerUsername             string     `json:"owner_username"`
+	OwnerDebtBalance          float64    `json:"owner_debt_balance"`
 	Amount                    float64    `json:"amount"`
 	PayoutMethod              string     `json:"payout_method"`
 	SnapshotUSDTNetwork       string     `json:"snapshot_usdt_network"`
@@ -160,7 +163,9 @@ type SubsiteWithdrawalRequest struct {
 }
 
 type SubsiteWithdrawalFilter struct {
+	SourceType   string
 	SubsiteID    *int64
+	UserID       *int64
 	Status       string
 	PayoutMethod string
 	Search       string
@@ -172,6 +177,8 @@ type SubsiteOwnerWithdrawalSummary struct {
 	FrozenCommission    float64 `json:"frozen_commission"`
 	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalWithdrawn      float64 `json:"total_withdrawn"`
+	PaidWithdrawn       float64 `json:"paid_withdrawn"`
+	ClawbackDeducted    float64 `json:"clawback_deducted"`
 	DebtBalance         float64 `json:"debt_balance"`
 	MinWithdrawalAmount float64 `json:"min_withdrawal_amount"`
 	PendingCount        int64   `json:"pending_count"`
@@ -184,11 +191,13 @@ type SubsiteOwnerWithdrawalListResult struct {
 }
 
 type SubsiteAdminWithdrawalSummary struct {
-	PendingCount    int64   `json:"pending_count"`
-	ApprovedCount   int64   `json:"approved_count"`
-	PendingAmount   float64 `json:"pending_amount"`
-	ApprovedAmount  float64 `json:"approved_amount"`
-	PaidTotalAmount float64 `json:"paid_total_amount"`
+	PendingCount          int64   `json:"pending_count"`
+	ApprovedCount         int64   `json:"approved_count"`
+	PendingAmount         float64 `json:"pending_amount"`
+	ApprovedAmount        float64 `json:"approved_amount"`
+	PaidTotalAmount       float64 `json:"paid_total_amount"`
+	SubsitePendingCount   int64   `json:"subsite_pending_count"`
+	AffiliatePendingCount int64   `json:"affiliate_pending_count"`
 }
 
 type SubsiteAdminWithdrawalListResult struct {
@@ -225,9 +234,10 @@ type CreateSubsiteWithdrawalAtomicResult struct {
 }
 
 type CancelSubsiteWithdrawalAtomicResult struct {
-	Withdrawal   *SubsiteWithdrawalRequest
-	Wallet       *SubsiteWallet
-	OwnerBalance float64
+	Withdrawal    *SubsiteWithdrawalRequest
+	Wallet        *SubsiteWallet
+	OwnerBalance  float64
+	BalanceOffset float64
 }
 
 // SubsiteWithdrawalRepository is an optional SubsiteRepository extension for
@@ -726,6 +736,8 @@ func (s *SubsiteConsoleService) ListOwnerWithdrawals(
 	if err != nil {
 		return nil, err
 	}
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
+	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	subID := subsite.ID
 	items, pageRes, err := wRepo.ListWithdrawalRequests(ctx, &subID, filter)
 	if err != nil {
@@ -757,6 +769,8 @@ func (s *SubsiteConsoleService) ListOwnerWithdrawals(
 			FrozenCommission:    wallet.FrozenCommission,
 			PendingWithdrawal:   wallet.PendingWithdrawal,
 			TotalWithdrawn:      wallet.TotalWithdrawn,
+			PaidWithdrawn:       wallet.PaidWithdrawn,
+			ClawbackDeducted:    wallet.ClawbackDeducted,
 			DebtBalance:         wallet.DebtBalance,
 			MinWithdrawalAmount: minAmount,
 			PendingCount:        pendingCount,
@@ -786,6 +800,8 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
+	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
+	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
 		return nil, ErrSubsiteWithdrawalAmountInvalid
 	}
@@ -844,6 +860,12 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
+	if res != nil && res.Wallet != nil {
+		if refreshed, wErr := s.repo().GetWalletBySubsiteID(ctx, subsite.ID); wErr == nil && refreshed != nil {
+			res.Wallet.PaidWithdrawn = refreshed.PaidWithdrawn
+			res.Wallet.ClawbackDeducted = refreshed.ClawbackDeducted
+		}
+	}
 	if s.userRepo != nil {
 		if owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); ownerErr == nil && owner != nil {
 			res.OwnerBalance = owner.Balance
@@ -872,6 +894,15 @@ func (s *SubsiteConsoleService) CancelOwnerWithdrawal(
 	res, err := wRepo.CancelWithdrawalRequestAtomic(ctx, subsite.ID, subsite.OwnerUserID, withdrawalID)
 	if err != nil {
 		return nil, err
+	}
+	if res != nil && res.BalanceOffset > 0 {
+		s.syncAffiliateDebtOffsetPostCommit(ctx, subsite.OwnerUserID, "subsite-withdrawal-cancel-debt-offset", res.BalanceOffset)
+	}
+	if res != nil && res.Wallet != nil {
+		if refreshed, wErr := s.repo().GetWalletBySubsiteID(ctx, subsite.ID); wErr == nil && refreshed != nil {
+			res.Wallet.PaidWithdrawn = refreshed.PaidWithdrawn
+			res.Wallet.ClawbackDeducted = refreshed.ClawbackDeducted
+		}
 	}
 	if s.userRepo != nil {
 		if owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); ownerErr == nil && owner != nil {
@@ -926,7 +957,12 @@ func (s *SubsiteConsoleService) AdminListSubsiteWithdrawals(
 	if err != nil {
 		return nil, err
 	}
-	summary, err := wRepo.GetAdminWithdrawalSummary(ctx, filter.SubsiteID)
+	var summary *SubsiteAdminWithdrawalSummary
+	if pRepo, ok := wRepo.(PayoutWithdrawalRepository); ok && pRepo != nil {
+		summary, err = pRepo.GetAdminWithdrawalSummaryWithFilter(ctx, filter)
+	} else {
+		summary, err = wRepo.GetAdminWithdrawalSummary(ctx, filter.SubsiteID)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1046,6 +1082,19 @@ func (s *SubsiteConsoleService) AdminRejectSubsiteWithdrawal(
 	cleanNote, err := SanitizeSubsiteWithdrawalText(adminNote, "admin_note", SubsiteWithdrawalNoteMaxRunes, true)
 	if err != nil {
 		return nil, err
+	}
+	if pRepo, ok := wRepo.(PayoutWithdrawalRepository); ok && pRepo != nil {
+		res, err := pRepo.RejectWithdrawalRequestAtomicWithEffect(ctx, withdrawalID, adminUserID, cleanReason, cleanNote)
+		if err != nil {
+			return nil, err
+		}
+		if res != nil && res.Withdrawal != nil && res.BalanceOffset > 0 {
+			s.syncAffiliateDebtOffsetPostCommit(ctx, res.Withdrawal.OwnerUserID, "withdrawal-reject-debt-offset", res.BalanceOffset)
+		}
+		if res == nil {
+			return nil, ErrSubsiteWithdrawalNotFound
+		}
+		return res.Withdrawal, nil
 	}
 	return wRepo.RejectWithdrawalRequestAtomic(ctx, withdrawalID, adminUserID, cleanReason, cleanNote)
 }

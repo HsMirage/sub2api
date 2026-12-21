@@ -85,7 +85,21 @@ export default {
       groupPricingDesc: '设置批量折扣和冻结比例',
       systemSettings: '系统设置',
       configureSystem: '配置系统设置',
-      failedToLoad: '加载仪表盘数据失败'
+      failedToLoad: '加载仪表盘数据失败',
+      upstreamBalance: {
+        title: '上游余额概览',
+        subtitle: '基于已探测的上游余额缓存统计（不触发实时上游请求）',
+        withBalanceCount: '{count} 个账号已同步余额',
+        healthyCount: '正常 {count}',
+        staleCount: '待刷新 {count}',
+        failedCount: '探测失败 {count}',
+        openAlertsCount: '{count} 条未处理告警',
+        rateChanges24h: '24h 倍率变动 {count}',
+        noBalanceData: '暂无已探测的上游余额缓存',
+        viewMonitor: '上游监控中心',
+        viewAccounts: '查看上游余额账号',
+        viewAnomalies: '检查异常账号'
+      }
     },
 
     backup: {
@@ -313,6 +327,7 @@ export default {
       invitesDescription: '查看全站邀请关系和被邀请用户累计返利',
       rebatesDescription: '查看每一笔产生返利的充值订单',
       transfersDescription: '查看返利额度转入账户余额的提取流水',
+      withdrawalsDescription: '统一审核主站邀请返利与分站佣金提现申请并执行人工打款结算',
       errors: {
         loadFailed: '加载邀请返利记录失败'
       },
@@ -338,7 +353,33 @@ export default {
         historyQuotaAfter: '提取后历史返利',
         invitedAt: '邀请时间',
         rebatedAt: '返利时间',
-        transferredAt: '提取时间'
+        transferredAt: '提取时间',
+        typeSource: '类型与来源',
+        rebateStatus: '返利状态',
+        noOrder: '无关联订单',
+        frozenUntilShort: '冻结至 {time}',
+        frozenTooltip: '预计将于 {time} 自动解冻',
+        actionFilterLabel: '类型筛选',
+        sourceFilterLabel: '来源筛选',
+        statusFilterLabel: '状态筛选',
+        actions: {
+          all: '全部类型',
+          accrue: '返利入账',
+          refund_reversal: '退款回扣'
+        },
+        sources: {
+          all: '全部来源',
+          payment_order: '在线充值',
+          redeem_code: '余额兑换码',
+          sub_user_transfer: '余额划转',
+          adjustment: '返利调整'
+        },
+        statuses: {
+          all: '全部状态',
+          available: '已入账',
+          frozen: '冻结中',
+          reversed: '已回扣'
+        }
       },
       overview: {
         title: '用户返利概览',
@@ -480,6 +521,7 @@ export default {
         subscriptions: '订阅分组',
         balance: '余额',
         balancePlatformQuota: '余额(平台配额)',
+        totalSpent: '累计消费',
         usage: '用量',
         usageAnthropic: '用量 (Claude)',
         usageOpenAI: '用量 (OpenAI)',
@@ -659,6 +701,7 @@ export default {
       failedToLoadBalanceHistory: '加载余额记录失败',
       createdAt: '创建时间',
       totalRecharged: '总充值',
+      refundedDeducted: '已退 -{amount}',
       // Settings Dropdowns
       filterSettings: '筛选设置',
       columnSettings: '列设置',
@@ -1292,6 +1335,11 @@ export default {
         filterAll: '全部错误脱敏',
         filterEnabled: '已开启脱敏',
         filterDisabled: '未开启脱敏'
+      },
+      autoPriorityByRate: {
+        label: '上游倍率变动自动重排优先级',
+        hint: '默认关闭。开启后，当组内绑定账号的有效成本倍率发生变化（含上游倍率同步、换 Key 刷新或手动改倍率）时，自动按倍率从低到高重排优先级（1..N）。',
+        sharedWarning: '注意：若账号同时绑定在多个分组中，开启自动重排后其倍率变动也会同步影响该账号在其他分组的调度优先级。'
       },
       openaiLive: {
         title: 'OpenAI Live',

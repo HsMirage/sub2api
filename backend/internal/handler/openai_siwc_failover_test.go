@@ -410,3 +410,186 @@ func TestResponsesMultimodalUnsupportedAutoDetectsAndBypassesNextRequest(t *test
 	require.Empty(t, repo.errorIDs())
 	require.Empty(t, repo.rateLimitedAccountIDs())
 }
+
+func TestResponsesCodexUpstreamRouteUnavailableSwitchesAndSanitizesExhausted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	route400 := `{"error":{"code":"codex_upstream_route_unavailable","message":"当前账号的请求路径已关闭或不支持所选模型，请启用禁用换号功能并配置可用路径，或新开对话。","type":"invalid_request_error"}}`
+
+	t.Run("switches_to_second_account_without_disabling_first", func(t *testing.T) {
+		accounts := siwcTestAccounts(2)
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(route400)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(handlerSIWCResponsesOK)),
+			},
+		)
+		h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-6.3-astra","stream":false,"input":"hello"}`)
+
+		h.Responses(c)
+
+		_, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "recovered")
+		require.NotContains(t, rec.Body.String(), "当前账号的请求路径已关闭")
+		require.Empty(t, repo.errorIDs())
+		require.Empty(t, repo.rateLimitedAccountIDs())
+	})
+
+	t.Run("exhausted_returns_sanitized_502_without_leaking_admin_text", func(t *testing.T) {
+		accounts := siwcTestAccounts(2)
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(route400)),
+			},
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(route400)),
+			},
+		)
+		h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-6.3-astra","stream":false,"input":"hello"}`)
+
+		h.Responses(c)
+
+		_, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs)
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Equal(t, "upstream_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		require.NotContains(t, rec.Body.String(), "当前账号的请求路径已关闭")
+		require.NotContains(t, rec.Body.String(), "禁用换号")
+		require.Empty(t, repo.errorIDs())
+		require.Empty(t, repo.rateLimitedAccountIDs())
+	})
+
+	t.Run("anthropic_exhausted_returns_sanitized_502", func(t *testing.T) {
+		c, rec := newAstraProFailoverContext(t, `{"model":"gpt-6.3-astra","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)
+		h := &OpenAIGatewayHandler{}
+		h.handleAnthropicFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:       http.StatusBadRequest,
+			ResponseBody:     []byte(route400),
+			Reason:           service.OpenAICodexUpstreamRouteUnavailableReason,
+			ClientStatusCode: http.StatusBadGateway,
+			ClientMessage:    "Upstream service temporarily unavailable",
+		}, false)
+
+		require.Equal(t, http.StatusBadGateway, rec.Code)
+		require.Equal(t, "api_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Upstream service temporarily unavailable", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		require.NotContains(t, rec.Body.String(), "当前账号的请求路径已关闭")
+	})
+}
+
+func TestResponsesStreamCodexCapabilityFailedEventFailsOverAndAutoDetects(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := siwcTestAccounts(2)
+	sseFailed := "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_fail_1\",\"status\":\"failed\",\"error\":{\"code\":\"codex_unsupported_capability\",\"type\":\"invalid_request_error\",\"param\":\"input\",\"message\":\"User codex supports text, image, and file input. Remove unsupported content or use an API key instead.\"}}}\n\n"
+	sseOK := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_siwc_ok\",\"status\":\"in_progress\"}}\n\n" +
+		"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + handlerSIWCResponsesOK + "}\n\n"
+
+	upstream := newAstraProCapturedUpstream(
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseFailed)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseOK)),
+		},
+		&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseOK)),
+		},
+	)
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+	audioStreamReq := `{"model":"gpt-6.3-astra","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_audio","input_audio":{"data":"AA==","format":"wav"}}]}]}`
+
+	// First request: SSE response.failed on account 1 triggers auto-detect + failover to account 2.
+	c1, rec1 := newAstraProFailoverContext(t, audioStreamReq)
+	h.Responses(c1)
+	require.Equal(t, http.StatusOK, rec1.Code)
+	require.Contains(t, rec1.Body.String(), "recovered")
+	require.NotContains(t, rec1.Body.String(), "codex_unsupported_capability")
+
+	// Second request: auto-detected UnsupportedInput skips account 1 directly.
+	c2, rec2 := newAstraProFailoverContext(t, audioStreamReq)
+	h.Responses(c2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	require.Contains(t, rec2.Body.String(), "recovered")
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2, 2}, accountIDs)
+	require.Empty(t, repo.errorIDs())
+	require.Empty(t, repo.rateLimitedAccountIDs())
+}
+
+func TestResponsesVideoReadFastFailReturnsImmediateHTTP400AndCleanCode(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	accounts := siwcTestAccounts(2)
+	const videoRead400 = `{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`
+	const videoReadReq = `{"model":"gpt-6.3-astra","stream":true,"store":false,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip"},{"type":"input_text","text":"inspect"}]}]}`
+
+	upstream := newAstraProCapturedUpstream(
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(videoRead400)),
+		},
+		&http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(videoRead400)),
+		},
+	)
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+
+	// Request 1 (cold cache): tries both accounts, learns VideoRead unsupported,
+	// and emits video_read_not_supported instead of subscription_sharing_unsupported_capability.
+	c1, rec1 := newAstraProFailoverContext(t, videoReadReq)
+	h.Responses(c1)
+	require.Equal(t, http.StatusBadRequest, rec1.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec1.Body.Bytes(), "error.type").String())
+	require.Equal(t, "video_read_not_supported", gjson.GetBytes(rec1.Body.Bytes(), "error.code").String())
+	require.Equal(t, "Unsupported tool type: video_read", gjson.GetBytes(rec1.Body.Bytes(), "error.message").String())
+	require.NotContains(t, rec1.Body.String(), "subscription_sharing_unsupported_capability")
+
+	// Request 2 (warm cache): fast-fails immediately with HTTP 400 and ZERO upstream calls.
+	c2, rec2 := newAstraProFailoverContext(t, videoReadReq)
+	h.Responses(c2)
+	require.Equal(t, http.StatusBadRequest, rec2.Code)
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(rec2.Body.Bytes(), "error.type").String())
+	require.Equal(t, "video_read_not_supported", gjson.GetBytes(rec2.Body.Bytes(), "error.code").String())
+	require.Equal(t, "Unsupported tool type: video_read", gjson.GetBytes(rec2.Body.Bytes(), "error.message").String())
+
+	_, accountIDs, _ := upstream.snapshot()
+	require.Equal(t, []int64{1, 2}, accountIDs, "second request must fast-fail without hitting upstream")
+	require.Empty(t, repo.errorIDs())
+	require.Empty(t, repo.rateLimitedAccountIDs())
+
+	// Post-keepalive stream exhaustion also emits video_read_not_supported (never subscription_sharing_unsupported_capability).
+	c3, rec3 := newAstraProFailoverContext(t, videoReadReq)
+	h.handleFailoverExhausted(c3, &service.UpstreamFailoverError{
+		StatusCode:       http.StatusBadRequest,
+		ResponseBody:     []byte(videoRead400),
+		Reason:           service.OpenAISubscriptionSharingUnsupportedCapabilityReason,
+		ClientStatusCode: http.StatusBadRequest,
+		ClientMessage:    "Unsupported tool type: video_read",
+	}, true)
+	require.Contains(t, rec3.Body.String(), `"code":"video_read_not_supported"`)
+	require.NotContains(t, rec3.Body.String(), "subscription_sharing_unsupported_capability")
+}

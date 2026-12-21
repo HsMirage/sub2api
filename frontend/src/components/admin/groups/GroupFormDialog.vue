@@ -88,7 +88,7 @@
             <UInput
               v-model.number="formState.rate_multiplier"
               type="number"
-              step="0.001"
+              step="0.0001"
               min="0.001"
               required
               data-tour="group-form-multiplier"
@@ -255,7 +255,7 @@
                 <UInput
                   v-model.number="formState.peak_rate_multiplier"
                   type="number"
-                  step="0.001"
+                  step="0.0001"
                   min="0"
                   placeholder="1"
                   :title="t('admin.groups.peakRate.multiplierHint')"
@@ -1569,6 +1569,33 @@
                     @update:model-value="emit('update-redact-upstream-errors', $event)"
                   />
                 </UFormField>
+              </div>
+              <div v-if="formState.platform !== 'composite'" class="space-y-2">
+                <UFormField
+                  :label="t('admin.groups.autoPriorityByRate.label')"
+                  class="flex items-center justify-between gap-4"
+                  :ui="{ container: 'mt-0 shrink-0' }"
+                >
+                  <template #description>
+                    <span :id="`${mode}-auto-priority-by-rate-hint`">{{
+                      t("admin.groups.autoPriorityByRate.hint")
+                    }}</span>
+                  </template>
+                  <Toggle
+                    :data-testid="`${mode}-auto-priority-by-rate`"
+                    :aria-label="t('admin.groups.autoPriorityByRate.label')"
+                    :aria-describedby="`${mode}-auto-priority-by-rate-hint`"
+                    v-model="formState.auto_priority_by_rate_enabled"
+                  />
+                </UFormField>
+                <UAlert
+                  v-if="formState.auto_priority_by_rate_enabled"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-lucide-triangle-alert"
+                  :data-testid="`${mode}-auto-priority-by-rate-warning`"
+                  :description="t('admin.groups.autoPriorityByRate.sharedWarning')"
+                />
               </div>
               <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
               <div v-if="supportsLivePlatform(formState.platform)">

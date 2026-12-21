@@ -624,6 +624,77 @@
           </UCheckbox>
         </div>
 
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3">
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <span class="block text-sm font-medium text-default">
+                {{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel') }}
+              </span>
+              <span class="block text-xs leading-relaxed text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateHint') }}
+              </span>
+            </div>
+            <USwitch
+              v-model="groupForm.auto_priority_by_rate_enabled"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel')"
+              :disabled="savingGroup"
+              class="mt-0.5 shrink-0"
+              data-testid="self-operated-group-auto-priority-switch"
+            />
+          </div>
+          <p
+            v-if="groupForm.auto_priority_by_rate_enabled"
+            class="flex items-start gap-1.5 text-xs leading-relaxed text-warning"
+            data-testid="self-operated-group-auto-priority-warning"
+          >
+            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
+            <span>{{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateSharedWarning') }}</span>
+          </p>
+        </div>
+
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3">
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <span class="block text-sm font-medium text-default">
+                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel') }}
+              </span>
+              <span class="block text-xs leading-relaxed text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionHint') }}
+              </span>
+            </div>
+            <USwitch
+              v-model="groupForm.cross_protocol_conversion_enabled"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel')"
+              :disabled="savingGroup"
+              class="mt-0.5 shrink-0"
+              data-testid="self-operated-group-cross-protocol-switch"
+            />
+          </div>
+        </div>
+
+        <div
+          v-if="groupForm.platform === 'openai'"
+          class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3"
+        >
+          <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-0.5">
+              <span class="block text-sm font-medium text-default">
+                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel') }}
+              </span>
+              <span class="block text-xs leading-relaxed text-muted">
+                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchHint') }}
+              </span>
+            </div>
+            <USwitch
+              v-model="groupForm.allow_messages_dispatch"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel')"
+              :disabled="savingGroup"
+              class="mt-0.5 shrink-0"
+              data-testid="self-operated-group-allow-messages-dispatch-switch"
+            />
+          </div>
+        </div>
+
         <SubsiteGroupMediaPricingSection
           v-model="groupForm.media_pricing"
           :platform="groupForm.platform"
@@ -828,8 +899,10 @@
       :show="Boolean(autoPriorityGroup)"
       :group-id="autoPriorityGroup?.id ?? null"
       :group-name="autoPriorityGroup?.name"
+      :auto-sync-enabled="Boolean(autoPriorityGroup?.auto_priority_by_rate_enabled)"
       :preview-fn="subsiteAdminAPI.previewSelfOperatedGroupAutoPriority"
       :apply-fn="subsiteAdminAPI.autoConfigureSelfOperatedGroupPriority"
+      :update-auto-sync-fn="handleToggleSelfOperatedAutoPrioritySync"
       :extract-error="(err, fallback) => extractSubsiteErrorMessage(err, fallback, t)"
       @close="autoPriorityGroup = null"
       @applied="handleAutoPriorityApplied"
@@ -874,13 +947,13 @@
       :show="sortModalOpen"
       :initial-platform="groupsQuery.platform"
       @close="sortModalOpen = false"
-      @saved="() => loadGroups()"
+      @saved="handleGroupSortSaved"
     />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import ChannelManagementPanel from '@/components/admin/channel/ChannelManagementPanel.vue'
@@ -928,6 +1001,10 @@ const props = withDefaults(defineProps<{ readOnly?: boolean }>(), {
   readOnly: false,
 })
 
+const emit = defineEmits<{
+  updated: []
+}>()
+
 const { t } = useI18n()
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
@@ -941,6 +1018,12 @@ const bindingAccountsLoading = ref(false)
 const savingBindings = ref(false)
 
 const accountsTabRef = ref<InstanceType<typeof SubsiteSelfOperatedAccountsTab> | null>(null)
+const pendingAccountsFilter = ref<{
+  group?: string
+  status?: string
+  search?: string
+  has_upstream_balance?: boolean
+} | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
 const proxiesTabRef = ref<InstanceType<typeof SubsiteSelfOperatedProxiesTab> | null>(null)
@@ -1093,6 +1176,8 @@ function serializeGroupVideoModelPrices(
 const groupDialogOpen = ref(false)
 const sortModalOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+const editingGroupHasSortOrder = ref(false)
+const initialGroupSortOrderInput = ref('0')
 const groupForm = reactive({
   name: '',
   description: '',
@@ -1105,6 +1190,9 @@ const groupForm = reactive({
   weekly_limit_usd: '',
   monthly_limit_usd: '',
   long_context_pricing_enabled: false,
+  auto_priority_by_rate_enabled: false,
+  cross_protocol_conversion_enabled: false,
+  allow_messages_dispatch: false,
   media_pricing: createEmptyGroupMediaPricing(),
 })
 
@@ -1126,6 +1214,9 @@ const groupRateError = computed<string>(() => {
 watch(
   () => groupForm.platform,
   (nextPlatform) => {
+    if (nextPlatform !== 'openai') {
+      groupForm.allow_messages_dispatch = false
+    }
     if (!editingGroup.value && nextPlatform === 'grok') {
       groupForm.media_pricing = {
         ...groupForm.media_pricing,
@@ -1156,7 +1247,36 @@ function openAutoPriorityDialog(group: SubsiteSelfOperatedGroup) {
 }
 
 async function handleAutoPriorityApplied() {
+  emit('updated')
   await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
+}
+
+async function handleGroupSortSaved() {
+  emit('updated')
+  await loadGroups()
+}
+
+async function handleToggleSelfOperatedAutoPrioritySync(
+  groupId: number,
+  enabled: boolean,
+): Promise<boolean> {
+  const updated = await subsiteAdminAPI.updateSelfOperatedGroup(groupId, {
+    auto_priority_by_rate_enabled: enabled,
+  })
+  const nextValue = Boolean(updated?.auto_priority_by_rate_enabled ?? enabled)
+  groups.value = groups.value.map((item) =>
+    item.id === groupId
+      ? { ...item, auto_priority_by_rate_enabled: nextValue }
+      : item,
+  )
+  if (autoPriorityGroup.value?.id === groupId) {
+    autoPriorityGroup.value = {
+      ...autoPriorityGroup.value,
+      auto_priority_by_rate_enabled: nextValue,
+    }
+  }
+  emit('updated')
+  return nextValue
 }
 
 const bindingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
@@ -1310,6 +1430,7 @@ async function loadGroups() {
 }
 
 function handleAccountsMutated() {
+  emit('updated')
   if (groupsLoaded.value) {
     void loadGroups()
   }
@@ -1375,6 +1496,28 @@ async function switchSubtab(next: SelfOperatedSubtab) {
   else if (next === 'monitor') void loadMonitorCustomerVisibility()
   else if (next === 'proxies') await proxiesTabRef.value?.ensureLoaded?.()
 }
+
+async function openAccountsWithFilter(preset: {
+  group?: string
+  status?: string
+  search?: string
+  has_upstream_balance?: boolean
+}) {
+  activeSubtab.value = 'accounts'
+  pendingAccountsFilter.value = preset
+  await nextTick()
+  if (accountsTabRef.value?.applyExternalFilter && pendingAccountsFilter.value === preset) {
+    pendingAccountsFilter.value = null
+    await accountsTabRef.value.applyExternalFilter(preset)
+  }
+}
+
+watch(accountsTabRef, (tab) => {
+  if (!tab || !pendingAccountsFilter.value || typeof tab.applyExternalFilter !== 'function') return
+  const preset = pendingAccountsFilter.value
+  pendingAccountsFilter.value = null
+  void tab.applyExternalFilter(preset)
+})
 
 async function ensureLoaded() {
   if (activeSubtab.value === 'groups' && !groupsLoaded.value) await loadGroups()
@@ -1453,29 +1596,37 @@ function openCreateGroupDialog() {
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
   groupForm.long_context_pricing_enabled = false
+  groupForm.auto_priority_by_rate_enabled = false
+  groupForm.cross_protocol_conversion_enabled = false
+  groupForm.allow_messages_dispatch = false
   groupForm.media_pricing = createEmptyGroupMediaPricing('anthropic')
   groupDialogOpen.value = true
 }
 
 function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   editingGroup.value = group
+  editingGroupHasSortOrder.value = typeof group.sort_order === 'number' && Number.isFinite(group.sort_order)
+  initialGroupSortOrderInput.value = String(group.sort_order ?? 0)
   groupForm.name = group.name
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
   groupForm.rate_multiplier_input = String(group.rate_multiplier)
-  groupForm.sort_order_input = String(group.sort_order ?? 0)
+  groupForm.sort_order_input = initialGroupSortOrderInput.value
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
   groupForm.weekly_limit_usd = group.weekly_limit_usd != null ? String(group.weekly_limit_usd) : ''
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
   groupForm.long_context_pricing_enabled = Boolean(group.long_context_pricing_enabled)
+  groupForm.auto_priority_by_rate_enabled = Boolean(group.auto_priority_by_rate_enabled)
+  groupForm.cross_protocol_conversion_enabled = Boolean(group.cross_protocol_conversion_enabled)
+  groupForm.allow_messages_dispatch = Boolean(group.allow_messages_dispatch)
   groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
 }
 
 async function handleSaveGroup() {
-  if (props.readOnly) return
+  if (props.readOnly || savingGroup.value) return
   const rateMultiplier = parsedGroupRateMultiplier.value
   if (!groupForm.name.trim() || !groupForm.platform || rateMultiplier === null || rateMultiplier < 0.0001 || rateMultiplier > 999999) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
@@ -1522,8 +1673,12 @@ async function handleSaveGroup() {
   }
 
   const rawSortStr = String(groupForm.sort_order_input ?? '').trim()
+  const shouldSendSortOrder =
+    !editingGroup.value ||
+    editingGroupHasSortOrder.value ||
+    rawSortStr !== initialGroupSortOrderInput.value
   const parsedSortOrder = rawSortStr === '' ? 0 : Number(rawSortStr)
-  if (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000) {
+  if (shouldSendSortOrder && (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000)) {
     appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
     return
   }
@@ -1535,13 +1690,17 @@ async function handleSaveGroup() {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
         rate_multiplier: rateMultiplier,
-        sort_order: parsedSortOrder,
+        ...(shouldSendSortOrder ? { sort_order: parsedSortOrder } : {}),
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
         long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
+        auto_priority_by_rate_enabled: Boolean(groupForm.auto_priority_by_rate_enabled),
+        cross_protocol_conversion_enabled: Boolean(groupForm.cross_protocol_conversion_enabled),
+        allow_messages_dispatch:
+          groupForm.platform === 'openai' && Boolean(groupForm.allow_messages_dispatch),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.saveSuccess'))
@@ -1558,11 +1717,16 @@ async function handleSaveGroup() {
         weekly_limit_usd: parseOptionalLimit(groupForm.weekly_limit_usd),
         monthly_limit_usd: parseOptionalLimit(groupForm.monthly_limit_usd),
         long_context_pricing_enabled: Boolean(groupForm.long_context_pricing_enabled),
+        auto_priority_by_rate_enabled: Boolean(groupForm.auto_priority_by_rate_enabled),
+        cross_protocol_conversion_enabled: Boolean(groupForm.cross_protocol_conversion_enabled),
+        allow_messages_dispatch:
+          groupForm.platform === 'openai' && Boolean(groupForm.allow_messages_dispatch),
         ...mediaPayload,
       })
       appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.createSuccess'))
     }
     groupDialogOpen.value = false
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1578,6 +1742,7 @@ async function handleToggleGroupStatus(group: SubsiteSelfOperatedGroup, nextActi
   try {
     await subsiteAdminAPI.toggleSelfOperatedGroupStatus(group.id, nextStatus)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.statusUpdated'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1602,6 +1767,7 @@ async function handleToggleGroupQualityCheck(group: SubsiteSelfOperatedGroup, ne
     const saved = await subsiteAdminAPI.setSelfOperatedGroupQualityCheck(group.id, nextEnabled)
     const resolvedEnabled = typeof saved?.enabled === 'boolean' ? saved.enabled : nextEnabled
     applyQualityState(resolvedEnabled)
+    emit('updated')
     appStore.showSuccess(
       resolvedEnabled
         ? t('subsiteAdmin.selfOperated.groups.qualityCheckUpdatedOn')
@@ -1629,6 +1795,7 @@ async function confirmSwitchFundingMode() {
   try {
     await subsiteAdminAPI.switchSelfOperatedGroupFundingMode(group.id, nextMode)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.switchModeSuccess'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1643,6 +1810,7 @@ async function confirmDeleteGroup() {
   try {
     await subsiteAdminAPI.deleteSelfOperatedGroup(target.id)
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.deleteSuccess'))
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1760,6 +1928,7 @@ async function handleSaveAccountBindings() {
       closeBindAccountsDialog()
     }
     appStore.showSuccess(t('subsiteAdmin.selfOperated.groups.bindAccountsSaved'))
+    emit('updated')
     await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1777,6 +1946,7 @@ async function handleDuplicateGroup(group: SubsiteSelfOperatedGroup) {
     appStore.showSuccess(
       t('subsiteAdmin.selfOperated.groups.duplicateSuccess', { name: created.name }),
     )
+    emit('updated')
     await loadGroups()
   } catch (error) {
     if (isStepUpCancelled(error)) return
@@ -1847,6 +2017,7 @@ async function confirmBatchOperation() {
     notifySubsiteBatchResult(result, appStore, t)
     if (result.success_ids.length > 0) {
       groupSelection.removeMany(result.success_ids)
+      emit('updated')
     }
     await Promise.all([loadGroups(), accountsTabRef.value?.refresh?.() ?? Promise.resolve()])
   } catch (error) {
@@ -1868,5 +2039,7 @@ onUnmounted(() => {
 defineExpose({
   ensureLoaded,
   refresh,
+  switchSubtab,
+  openAccountsWithFilter,
 })
 </script>
