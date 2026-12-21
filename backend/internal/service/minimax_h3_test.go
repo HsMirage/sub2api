@@ -330,8 +330,8 @@ func TestMiniMaxH3TariffsAndBillingSnapshot(t *testing.T) {
 
 func TestMiniMaxH3RejectsUnsupportedReferenceImageFieldsJSON(t *testing.T) {
 	rejected := []struct {
-		name      string
-		body      string
+		name       string
+		body       string
 		wantSubstr string
 	}{
 		{"image_url", `{"model":"video","prompt":"x","seconds":5,"image_url":"https://example.com/a.png"}`, `unsupported field "image_url"`},
