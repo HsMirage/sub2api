@@ -9,11 +9,6 @@ version: 1
 # vue-i18n 11 carries the GHSA-83rm-6c8r-g728 fix, so its exemptions were removed
 # with the 9.x -> 11.x upgrade instead of being extended.
 exceptions:
-  - package: follow-redirects
-    advisory: GHSA-mrwp-f3q8-3g9p
-    severity: high
-    mitigation: Transitive dependency of axios. The panel only issues outbound HTTP to our own API origin, so there is no user-controlled redirect target and no cross-realm sensitiveHeaders reuse. Upgrade lands with the next axios bump.
-    expires_on: 2026-12-31
   - package: rollup
     advisory: GHSA-mw96-cpmx-2vgc
     severity: high
