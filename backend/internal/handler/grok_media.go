@@ -126,6 +126,14 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, http.StatusUnauthorized, "authentication_error", "Invalid API key")
 		return
 	}
+	if endpoint.IsMiniMaxH3() {
+		if resolved, ok := service.ResolvedTargetPlatformFromContext(c.Request.Context()); ok &&
+			(resolved == service.PlatformOpenAI || resolved == service.PlatformMiniMax) {
+			platform = resolved
+		} else if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformOpenAI {
+			platform = service.PlatformOpenAI
+		}
+	}
 	subject, ok := middleware2.GetAuthSubjectFromContext(c)
 	if !ok {
 		h.errorResponse(c, http.StatusInternalServerError, "api_error", "User context not found")

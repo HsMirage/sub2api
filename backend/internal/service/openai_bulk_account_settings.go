@@ -83,7 +83,7 @@ func normalizeBulkOpenAIEndpointCapabilities(raw any) (any, bool, error) {
 		return nil, true, nil
 	}
 
-	values := make([]string, 0, 2)
+	values := make([]string, 0, 4)
 	switch typed := raw.(type) {
 	case []any:
 		for _, item := range typed {
@@ -99,10 +99,13 @@ func normalizeBulkOpenAIEndpointCapabilities(raw any) (any, bool, error) {
 		return nil, false, invalidBulkOpenAIEndpointCapabilities()
 	}
 
-	selected := make(map[string]bool, 2)
+	selected := make(map[string]bool, 4)
 	for _, value := range values {
 		switch OpenAIEndpointCapability(value) {
-		case OpenAIEndpointCapabilityChatCompletions, OpenAIEndpointCapabilityEmbeddings:
+		case OpenAIEndpointCapabilityChatCompletions,
+			OpenAIEndpointCapabilityEmbeddings,
+			OpenAIEndpointCapabilitySeedance,
+			OpenAIEndpointCapabilityMiniMaxH3:
 			selected[value] = true
 		default:
 			return nil, false, invalidBulkOpenAIEndpointCapabilities()
@@ -113,19 +116,28 @@ func normalizeBulkOpenAIEndpointCapabilities(raw any) (any, bool, error) {
 	}
 
 	includeChat := selected[string(OpenAIEndpointCapabilityChatCompletions)]
-	if includeChat && selected[string(OpenAIEndpointCapabilityEmbeddings)] {
+	if len(selected) == 2 && includeChat && selected[string(OpenAIEndpointCapabilityEmbeddings)] {
 		return nil, true, nil
 	}
-	if includeChat {
-		return []string{string(OpenAIEndpointCapabilityChatCompletions)}, true, nil
+	ordered := []OpenAIEndpointCapability{
+		OpenAIEndpointCapabilityChatCompletions,
+		OpenAIEndpointCapabilityEmbeddings,
+		OpenAIEndpointCapabilitySeedance,
+		OpenAIEndpointCapabilityMiniMaxH3,
 	}
-	return []string{string(OpenAIEndpointCapabilityEmbeddings)}, false, nil
+	result := make([]string, 0, len(selected))
+	for _, capName := range ordered {
+		if selected[string(capName)] {
+			result = append(result, string(capName))
+		}
+	}
+	return result, includeChat, nil
 }
 
 func invalidBulkOpenAIEndpointCapabilities() error {
 	return infraerrors.BadRequest(
 		"OPENAI_ENDPOINT_CAPABILITIES_INVALID",
-		"openai_capabilities must contain chat_completions, embeddings, or both",
+		"openai_capabilities must contain one or more of chat_completions, embeddings, seedance, minimax_h3",
 	)
 }
 

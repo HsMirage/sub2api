@@ -1325,6 +1325,7 @@ import {
   defaultUpstreamBalanceAlertConfig,
   hydrateAccountQuotaLimitsState,
   hydrateAnthropicOAuthQuotaState,
+  isOpenAIEndpointCapability,
   needsMixedChannelCheck as needsPlatformMixedChannelCheck,
   normalizeOpenAIEndpointCapabilities,
   normalizePoolModeRetryCount,
@@ -2255,11 +2256,7 @@ const {
 const readOpenAIEndpointCapabilities = (credentials?: Record<string, unknown>): OpenAIEndpointCapability[] => {
   const raw = credentials?.openai_capabilities
   if (Array.isArray(raw)) {
-    return normalizeOpenAIEndpointCapabilities(
-      raw.filter((value): value is OpenAIEndpointCapability =>
-        value === 'chat_completions' || value === 'embeddings'
-      )
-    )
+    return normalizeOpenAIEndpointCapabilities(raw.filter(isOpenAIEndpointCapability))
   }
   if (raw !== null && typeof raw === 'object') {
     const capabilityMap = raw as Record<string, unknown>
