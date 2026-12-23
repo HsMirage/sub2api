@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import type { OpenAIEndpointCapability, OpenAIResponsesMode } from '@/types'
+
+vi.mock('vue-i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key })
+}))
 import {
   OPENAI_ENDPOINT_CAPABILITIES,
   isDefaultOpenAIEndpointCapabilities,
@@ -53,7 +57,15 @@ describe('OpenAI endpoint capabilities helpers', () => {
   it('preserves non-default two-item capability pairs when applying to credentials', () => {
     const mode = ref<OpenAIResponsesMode>('auto')
     const caps = ref<OpenAIEndpointCapability[]>(['seedance', 'minimax_h3'])
-    const { applyOpenAIEndpointCapabilities } = useOpenAIEndpointCapabilities(mode, caps)
+    const { openAIEndpointCapabilityOptions, applyOpenAIEndpointCapabilities } =
+      useOpenAIEndpointCapabilities(mode, caps)
+
+    expect(openAIEndpointCapabilityOptions.value.map((o) => o.value)).toEqual([
+      'chat_completions',
+      'embeddings',
+      'seedance',
+      'minimax_h3'
+    ])
 
     const creds: Record<string, unknown> = {}
     applyOpenAIEndpointCapabilities(creds)

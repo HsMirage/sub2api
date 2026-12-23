@@ -22,12 +22,21 @@ import (
 )
 
 type miniMaxH3StubHTTPUpstream struct {
-	requests  []*http.Request
-	responses []*http.Response
+	requests      []*http.Request
+	requestBodies []string
+	responses     []*http.Response
 }
 
 func (s *miniMaxH3StubHTTPUpstream) Do(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
 	s.requests = append(s.requests, req)
+	var bodyStr string
+	if req.Body != nil {
+		if raw, err := io.ReadAll(req.Body); err == nil {
+			bodyStr = string(raw)
+			req.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+	}
+	s.requestBodies = append(s.requestBodies, bodyStr)
 	if len(s.responses) == 0 {
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -253,11 +262,35 @@ func (r unifiedMiniMaxH3AccountRepo) GetByID(_ context.Context, id int64) (*serv
 func (r unifiedMiniMaxH3AccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]service.Account, error) {
 	var out []service.Account
 	for _, acc := range r.accounts {
-		if acc.Platform == platform {
+		if acc.Platform == platform && acc.IsSchedulable() {
 			out = append(out, acc)
 		}
 	}
 	return out, nil
+}
+
+func (r unifiedMiniMaxH3AccountRepo) ListSchedulableByPlatform(_ context.Context, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.accounts {
+		if acc.Platform == platform && acc.IsSchedulable() {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func (r unifiedMiniMaxH3AccountRepo) ListSchedulableByGroupID(_ context.Context, _ int64) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.accounts {
+		if acc.IsSchedulable() {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func (r unifiedMiniMaxH3AccountRepo) ListSchedulable(ctx context.Context) ([]service.Account, error) {
+	return r.ListSchedulableByGroupID(ctx, 0)
 }
 
 func TestUnifiedOpenAIAccountServesMiniMaxH3CreateAndLookup(t *testing.T) {
@@ -317,6 +350,7 @@ func TestUnifiedOpenAIAccountServesMiniMaxH3CreateAndLookup(t *testing.T) {
 				Name:     "unified-video",
 				Platform: tc.groupPlatform,
 				Status:   service.StatusActive,
+				Hydrated: true,
 				VideoModelPrices: map[string]map[string]float64{
 					service.MiniMaxH3PriceFamily: {service.MiniMaxH3PerRequest: 0.5},
 				},
@@ -372,6 +406,8 @@ func TestUnifiedOpenAIAccountServesMiniMaxH3CreateAndLookup(t *testing.T) {
 			require.Equal(t, http.StatusOK, wCreate.Code, wCreate.Body.String())
 			require.Len(t, upstream.requests, 1)
 			require.Equal(t, "https://unified.example/v1/videos", upstream.requests[0].URL.String())
+			require.Equal(t, "Bearer unified-key", upstream.requests[0].Header.Get("Authorization"))
+			require.Contains(t, upstream.requestBodies[0], `"antares-happywan"`)
 
 			// Status lookup (via GrokVideoStatus for composite, direct MiniMaxH3Videos for OpenAI group).
 			wStatus := httptest.NewRecorder()

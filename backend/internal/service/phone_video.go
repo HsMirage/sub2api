@@ -110,7 +110,7 @@ func groupHasExplicitVideoModel(group *Group, model string) bool {
 		if f == lower || strings.HasPrefix(lower, f) {
 			return true
 		}
-		if f == MiniMaxH3PriceFamily && (group.Platform == PlatformMiniMax || group.Platform == PlatformOpenAI) {
+		if f == MiniMaxH3PriceFamily && group.Platform == PlatformMiniMax {
 			return true
 		}
 	}

@@ -217,11 +217,15 @@ func TestUnifiedOpenAIVideoAccountCapabilitiesAndForwarding(t *testing.T) {
 	// Phone video routing allows OpenAI groups with MiniMax-H3 family or video models.
 	phoneSvc := &PhoneService{}
 	openAIGroup := &Group{
-		Platform:         PlatformOpenAI,
-		VideoModelPrices: map[string]map[string]float64{MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.5}},
+		Platform: PlatformOpenAI,
+		VideoModelPrices: map[string]map[string]float64{
+			MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.5},
+			"custom-clip":        {MiniMaxH3PerRequest: 0.5},
+		},
 	}
 	require.Equal(t, PhoneVideoProtocolOpenAIVideos, phoneSvc.VideoProtocol(openAIGroup, "h3-video"))
 	require.Equal(t, PhoneVideoProtocolOpenAIVideos, phoneSvc.VideoProtocol(openAIGroup, "custom-clip"))
+	require.Empty(t, phoneSvc.VideoProtocol(openAIGroup, "gpt-5"))
 	require.Equal(t, PhoneVideoProtocolSeedance, phoneSvc.VideoProtocol(openAIGroup, "doubao-seedance-2.0"))
 }
 
