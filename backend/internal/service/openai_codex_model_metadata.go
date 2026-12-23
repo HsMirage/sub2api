@@ -241,14 +241,14 @@ func groupCodexModelMetadata(
 			}
 			missingMetadata = true
 		} else {
-			source := ""
+			snapshotSource := ""
 			if snapshot := account.GetUpstreamModelMetadataSnapshot(); snapshot != nil {
-				source = snapshot.Source
+				snapshotSource = snapshot.Source
 			}
 			metadata.InputModalities = restoreGPT63AstraAudioFromModelsDev(
 				platform,
 				lookupModel,
-				source,
+				effectiveInputModalitiesSource(metadata, snapshotSource),
 				metadata.InputModalities,
 			)
 		}
@@ -621,22 +621,6 @@ func ensureCodexImageInputModality(modalities []string) []string {
 	return out
 }
 
-func ensureCodexInputModality(modalities []string, target string) []string {
-	normalized := normalizeCodexInputModalities(modalities)
-	out := make([]string, 0, len(normalized)+1)
-	found := false
-	for _, m := range normalized {
-		if m == target {
-			found = true
-		}
-		out = append(out, m)
-	}
-	if !found {
-		out = append(out, target)
-	}
-	return out
-}
-
 // restoreGPT63AstraAudioFromModelsDev restores the native "audio" modality for
 // gpt-6.3-astra when a models.dev snapshot omits it (e.g. ["text", "image"]).
 // Explicit upstream declarations, non-OpenAI platforms, and text-only entries
@@ -651,11 +635,11 @@ func restoreGPT63AstraAudioFromModelsDev(platform, modelID, source string, modal
 	if openai.GPT63ModelID(modelID) != "gpt-6.3-astra" {
 		return modalities
 	}
-	normalized := normalizeCodexInputModalities(modalities)
+	normalized := normalizeModelModalities(modalities)
 	if !stringSliceContains(normalized, "image") || stringSliceContains(normalized, "audio") {
 		return modalities
 	}
-	return ensureCodexInputModality(normalized, "audio")
+	return append(normalized, "audio")
 }
 
 func filterAnthropicCodexInputModalities(modalities []string) []string {

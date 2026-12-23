@@ -425,4 +425,239 @@ func TestRefreshUpstreamModelMetadataRestoresGPT63AstraAudioFromModelsDev(t *tes
 	snapshot := repo.snapshot(t)
 	require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
 	require.Equal(t, []string{"text", "image", "audio"}, snapshot.Models[modelID].InputModalities)
+	require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Models[modelID].InputModalitiesSource)
+}
+
+func TestSyncUpstreamModelCatalogAstraAudioRecoveryAndProvenance(t *testing.T) {
+	t.Run("restores_audio_from_models_dev", func(t *testing.T) {
+		modelID := "gpt-6.3-astra"
+		account := &Account{
+			ID:       34788,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":       "sk-test",
+				"base_url":      "https://relay.example.test/v1",
+				"model_mapping": map[string]any{modelID: modelID},
+			},
+			Extra: map[string]any{},
+		}
+		repo := &metadataResyncRepo{account: account}
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gpt-6.3-astra"}]}`)),
+			},
+			{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"openai":{"id":"openai","name":"OpenAI","api":"https://api.openai.com/v1","models":{"gpt-6.3-astra":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","reasoning":false,"modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}`)),
+			},
+		}}
+		svc := &AccountTestService{
+			accountRepo:  repo,
+			httpUpstream: upstream,
+			cfg:          upstreamModelSyncTestConfig(),
+		}
+
+		catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+		require.NoError(t, err)
+		require.Equal(t, []string{"text", "image", "audio"}, catalog.Metadata[modelID].InputModalities)
+		require.Equal(t, ModelMetadataSourceModelsDev, catalog.Metadata[modelID].InputModalitiesSource)
+
+		snapshot := repo.snapshot(t)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
+		require.Equal(t, []string{"text", "image", "audio"}, snapshot.Models[modelID].InputModalities)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Models[modelID].InputModalitiesSource)
+	})
+
+	t.Run("preserves_direct_upstream_modalities_when_registry_enriches_other_fields", func(t *testing.T) {
+		modelID := "gpt-6.3-astra"
+		account := &Account{
+			ID:       34789,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeAPIKey,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"api_key":       "sk-test",
+				"base_url":      "https://relay.example.test/v1",
+				"model_mapping": map[string]any{modelID: modelID},
+			},
+			Extra: map[string]any{},
+		}
+		repo := &metadataResyncRepo{account: account}
+		upstream := &httpUpstreamRecorder{responses: []*http.Response{
+			{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"gpt-6.3-astra","context_window":1050000,"input_modalities":["text","image"]}]}`)),
+			},
+			{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"openai":{"id":"openai","name":"OpenAI","api":"https://api.openai.com/v1","models":{"gpt-6.3-astra":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","reasoning":false,"modalities":{"input":["text","image","audio"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}`)),
+			},
+		}}
+		svc := &AccountTestService{
+			accountRepo:  repo,
+			httpUpstream: upstream,
+			cfg:          upstreamModelSyncTestConfig(),
+		}
+
+		catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), account)
+		require.NoError(t, err)
+		require.Equal(t, []string{"text", "image"}, catalog.Metadata[modelID].InputModalities)
+		require.Equal(t, "upstream", catalog.Metadata[modelID].InputModalitiesSource)
+
+		snapshot := repo.snapshot(t)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
+		require.Equal(t, []string{"text", "image"}, snapshot.Models[modelID].InputModalities)
+		require.Equal(t, "upstream", snapshot.Models[modelID].InputModalitiesSource)
+	})
+}
+
+func TestRefreshUpstreamModelMetadataUpstreamPreviousSnapshotScenarios(t *testing.T) {
+	t.Run("restores_audio_for_new_astra_even_when_previous_source_is_upstream", func(t *testing.T) {
+		previous := UpstreamModelMetadataSnapshot{
+			Source:   "upstream",
+			SyncedAt: time.Now().UTC().Format(time.RFC3339),
+			Models: map[string]UpstreamModelMetadata{
+				"gpt-5": {
+					ID:              "gpt-5",
+					DisplayName:     "GPT-5",
+					InputModalities: []string{"text"},
+					ContextWindow:   400000,
+				},
+			},
+		}
+		account := metadataResyncAccount([]string{"gpt-5", "gpt-6.3-astra"}, &previous)
+		account.Platform = PlatformOpenAI
+		account.Credentials["base_url"] = "https://relay.example.test/v1"
+		repo := &metadataResyncRepo{account: account}
+		registryPayload := `{"openai":{"id":"openai","name":"OpenAI","api":"https://api.openai.com/v1","models":{"gpt-6.3-astra":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}`
+		svc := &AccountTestService{
+			accountRepo:             repo,
+			httpUpstream:            &httpUpstreamRecorder{err: errors.New("unexpected upstream request")},
+			cfg:                     upstreamModelSyncTestConfig(),
+			modelMetadataRegistry:   decodeMetadataResyncRegistry(t, registryPayload),
+			modelMetadataRegistryAt: time.Now(),
+		}
+
+		_, err := svc.RefreshUpstreamModelMetadata(context.Background(), account, []string{"gpt-5", "gpt-6.3-astra"})
+		require.NoError(t, err)
+
+		snapshot := repo.snapshot(t)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
+		require.Equal(t, []string{"text", "image", "audio"}, snapshot.Models["gpt-6.3-astra"].InputModalities)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Models["gpt-6.3-astra"].InputModalitiesSource)
+		require.Equal(t, "upstream", snapshot.Models["gpt-5"].InputModalitiesSource)
+	})
+
+	t.Run("preserves_existing_upstream_astra_modalities_when_registry_fills_display_name", func(t *testing.T) {
+		previous := UpstreamModelMetadataSnapshot{
+			Source:   "upstream",
+			SyncedAt: time.Now().UTC().Format(time.RFC3339),
+			Models: map[string]UpstreamModelMetadata{
+				"gpt-6.3-astra": {
+					ID:              "gpt-6.3-astra",
+					InputModalities: []string{"text", "image"},
+					ContextWindow:   1050000,
+				},
+			},
+		}
+		account := metadataResyncAccount([]string{"gpt-6.3-astra"}, &previous)
+		account.Platform = PlatformOpenAI
+		account.Credentials["base_url"] = "https://relay.example.test/v1"
+		repo := &metadataResyncRepo{account: account}
+		registryPayload := `{"openai":{"id":"openai","name":"OpenAI","api":"https://api.openai.com/v1","models":{"gpt-6.3-astra":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}`
+		svc := &AccountTestService{
+			accountRepo:             repo,
+			httpUpstream:            &httpUpstreamRecorder{err: errors.New("unexpected upstream request")},
+			cfg:                     upstreamModelSyncTestConfig(),
+			modelMetadataRegistry:   decodeMetadataResyncRegistry(t, registryPayload),
+			modelMetadataRegistryAt: time.Now(),
+		}
+
+		_, err := svc.RefreshUpstreamModelMetadata(context.Background(), account, []string{"gpt-6.3-astra"})
+		require.NoError(t, err)
+
+		snapshot := repo.snapshot(t)
+		require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
+		require.Equal(t, "GPT-6.3 Astra", snapshot.Models["gpt-6.3-astra"].DisplayName)
+		require.Equal(t, []string{"text", "image"}, snapshot.Models["gpt-6.3-astra"].InputModalities)
+		require.Equal(t, "upstream", snapshot.Models["gpt-6.3-astra"].InputModalitiesSource)
+	})
+}
+
+type racingMetadataResyncRepo struct {
+	metadataResyncRepo
+	reads int
+	onTwo func(*Account)
+}
+
+func (r *racingMetadataResyncRepo) GetByID(ctx context.Context, id int64) (*Account, error) {
+	r.mu.Lock()
+	r.reads++
+	readNum := r.reads
+	if readNum == 2 && r.onTwo != nil {
+		r.onTwo(r.account)
+	}
+	r.mu.Unlock()
+	return r.metadataResyncRepo.GetByID(ctx, id)
+}
+
+func TestRefreshUpstreamModelMetadataDoesNotOverwriteConcurrentLiveSync(t *testing.T) {
+	stale := UpstreamModelMetadataSnapshot{
+		Source:   ModelMetadataSourceModelsDev,
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {
+				ID:              "gpt-6.3-astra",
+				DisplayName:     "Old Astra",
+				InputModalities: []string{"text", "image"},
+				ContextWindow:   1050000,
+			},
+		},
+	}
+	live := UpstreamModelMetadataSnapshot{
+		Source:   "upstream",
+		SyncedAt: time.Now().UTC().Format(time.RFC3339),
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {
+				ID:                    "gpt-6.3-astra",
+				DisplayName:           "Live Astra",
+				InputModalities:       []string{"text", "image"},
+				InputModalitiesSource: "upstream",
+				ContextWindow:         2000000,
+			},
+		},
+	}
+	account := metadataResyncAccount([]string{"gpt-6.3-astra"}, &stale)
+	account.Platform = PlatformOpenAI
+	account.Credentials["base_url"] = "https://relay.example.test/v1"
+	repo := &racingMetadataResyncRepo{
+		metadataResyncRepo: metadataResyncRepo{account: account},
+		onTwo: func(acc *Account) {
+			acc.SetUpstreamModelMetadataSnapshot(live)
+		},
+	}
+	svc := &AccountTestService{
+		accountRepo:             repo,
+		httpUpstream:            &httpUpstreamRecorder{err: errors.New("unexpected upstream request")},
+		cfg:                     upstreamModelSyncTestConfig(),
+		modelMetadataRegistry:   map[string]modelsDevProvider{},
+		modelMetadataRegistryAt: time.Now(),
+	}
+
+	_, err := svc.RefreshUpstreamModelMetadata(context.Background(), account, []string{"gpt-6.3-astra"})
+	require.NoError(t, err)
+	require.Empty(t, repo.updates, "refresh must skip writing stale overlay when concurrent live sync updated snapshot")
+
+	snapshot := repo.snapshot(t)
+	require.Equal(t, "Live Astra", snapshot.Models["gpt-6.3-astra"].DisplayName)
+	require.Equal(t, int64(2000000), snapshot.Models["gpt-6.3-astra"].ContextWindow)
+	require.Equal(t, []string{"text", "image"}, snapshot.Models["gpt-6.3-astra"].InputModalities)
+	require.Equal(t, "upstream", snapshot.Models["gpt-6.3-astra"].InputModalitiesSource)
 }

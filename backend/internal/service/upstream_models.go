@@ -41,6 +41,7 @@ type UpstreamModelMetadata struct {
 	DefaultReasoningLevel    string                     `json:"default_reasoning_level,omitempty"`
 	SupportedReasoningLevels []string                   `json:"supported_reasoning_levels,omitempty"`
 	InputModalities          []string                   `json:"input_modalities,omitempty"`
+	InputModalitiesSource    string                     `json:"input_modalities_source,omitempty"`
 	OutputModalities         []string                   `json:"output_modalities,omitempty"`
 	ContextWindow            int64                      `json:"context_window,omitempty"`
 	MaxContextWindow         int64                      `json:"max_context_window,omitempty"`
@@ -307,6 +308,10 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 
 	directMetadataByID := make(map[string]UpstreamModelMetadata, len(catalog.Metadata))
 	for modelID, entry := range catalog.Metadata {
+		if len(entry.InputModalities) > 0 && strings.TrimSpace(entry.InputModalitiesSource) == "" {
+			entry.InputModalitiesSource = "upstream"
+			catalog.Metadata[modelID] = entry
+		}
 		directMetadataByID[modelID] = entry
 	}
 
@@ -375,6 +380,9 @@ func (s *AccountTestService) SyncUpstreamModelCatalog(ctx context.Context, accou
 					applyCodexToolCapabilities(entry.CodexToolCapabilities, old.CodexToolCapabilities, false)
 					completeMetadata[modelID] = entry
 				} else {
+					if previous.Source == "upstream" && source != "upstream" && len(old.InputModalities) > 0 && strings.TrimSpace(old.InputModalitiesSource) == "" {
+						old.InputModalitiesSource = "upstream"
+					}
 					completeMetadata[modelID] = old
 				}
 			}
@@ -586,6 +594,7 @@ func mergeUpstreamModelMetadata(primary, fallback UpstreamModelMetadata) (Upstre
 	}
 	if len(merged.InputModalities) == 0 && len(fallback.InputModalities) > 0 {
 		merged.InputModalities = append([]string(nil), fallback.InputModalities...)
+		merged.InputModalitiesSource = strings.TrimSpace(fallback.InputModalitiesSource)
 		changed = true
 	}
 	if merged.ContextWindow <= 0 && fallback.ContextWindow > 0 {
@@ -653,6 +662,9 @@ func mergeUpstreamModelMetadataWithBuiltin(
 	primary, fallback, direct UpstreamModelMetadata,
 ) (UpstreamModelMetadata, bool) {
 	merged, changed := mergeUpstreamModelMetadata(primary, fallback)
+	if len(primary.InputModalities) == 0 && len(merged.InputModalities) > 0 && strings.TrimSpace(merged.InputModalitiesSource) == "" {
+		merged.InputModalitiesSource = ModelMetadataSourceBuiltin
+	}
 	if !fallback.Authoritative {
 		return merged, changed
 	}
@@ -679,6 +691,7 @@ func mergeUpstreamModelMetadataWithBuiltin(
 	}
 	if len(direct.InputModalities) == 0 && len(fallback.InputModalities) > 0 && !slices.Equal(merged.InputModalities, fallback.InputModalities) {
 		merged.InputModalities = append([]string(nil), fallback.InputModalities...)
+		merged.InputModalitiesSource = ModelMetadataSourceBuiltin
 		changed = true
 	}
 	if len(direct.OutputModalities) == 0 && len(fallback.OutputModalities) > 0 && !slices.Equal(merged.OutputModalities, fallback.OutputModalities) {
@@ -732,6 +745,12 @@ func (s *AccountTestService) fetchModelsDevMetadata(
 			continue
 		}
 		entry := upstreamMetadataFromModelsDevModel(modelID, model)
+		entry.InputModalities = restoreGPT63AstraAudioFromModelsDev(
+			account.Platform,
+			modelID,
+			ModelMetadataSourceModelsDev,
+			entry.InputModalities,
+		)
 		if upstreamModelMetadataIsUseful(entry) {
 			metadata[modelID] = entry
 		}
@@ -883,45 +902,41 @@ func (s *AccountTestService) RefreshUpstreamModelMetadata(
 		}
 	}
 
-	metadata, previous, source := resolveUpstreamModelMetadataOverlay(fresh, requested, registry, previous)
-
-	if upstreamModelMetadataFromRegistry(metadata, registry, fresh) {
-		source = ModelMetadataSourceModelsDev
-	} else if source == "" || source == "upstream" {
-		source = ModelMetadataSourceBuiltin
-	}
-
-	snapshotStale := previous == nil || upstreamModelMetadataSnapshotStale(previous, now)
-	stampSyncedAt := false
-	switch {
-	case refreshDue && result.RegistryFetched && result.RegistryError == "":
-		stampSyncedAt = true
-	case !refreshDue && snapshotStale:
-		// The in-memory catalogue is current, so rebuilding the account snapshot
-		// from it is enough to record a fresh synced_at without a network fetch.
-		stampSyncedAt = true
-	}
-	modelsChanged := previous == nil || !reflect.DeepEqual(metadata, previous.Models)
-	if !modelsChanged && !stampSyncedAt {
-		result.Models = len(metadata)
-		result.Enriched = enrichedUpstreamModelMetadataCount(metadata)
+	plan := buildRefreshedUpstreamModelMetadataPlan(fresh, requested, registry, previous, now, refreshDue, result.RegistryFetched, result.RegistryError)
+	if !plan.modelsChanged && !plan.stampSyncedAt {
+		result.Models = len(plan.metadata)
+		result.Enriched = enrichedUpstreamModelMetadataCount(plan.metadata)
 		return result, nil
 	}
 
-	syncedAt := ""
-	if previous != nil {
-		syncedAt = previous.SyncedAt
-	}
-	if stampSyncedAt || strings.TrimSpace(syncedAt) == "" {
-		syncedAt = now.UTC().Format(time.RFC3339)
-	}
-	snapshot := UpstreamModelMetadataSnapshot{
-		Source:   source,
-		SyncedAt: syncedAt,
-		Models:   metadata,
-	}
 	if s.accountRepo == nil {
 		return result, newUpstreamModelSyncInternalError("Failed to save upstream model metadata", fmt.Errorf("account repository is not configured"))
+	}
+
+	// Re-read the latest persisted snapshot before writing so a concurrent live
+	// catalog sync cannot be overwritten by an older copy read at cycle start.
+	if latest, loadErr := s.accountRepo.GetByID(ctx, fresh.ID); loadErr == nil && latest != nil {
+		latestPrev := latest.GetUpstreamModelMetadataSnapshot()
+		if !reflect.DeepEqual(latestPrev, previous) {
+			fresh = latest
+			previous = latestPrev
+			requested = dedupeAndSortModelIDs(append(append([]string(nil), modelIDs...), configuredUpstreamModelsForCapabilitySync(fresh)...))
+			if len(requested) == 0 {
+				return result, nil
+			}
+			plan = buildRefreshedUpstreamModelMetadataPlan(fresh, requested, registry, previous, now, refreshDue, result.RegistryFetched, result.RegistryError)
+			if !plan.modelsChanged && !plan.stampSyncedAt {
+				result.Models = len(plan.metadata)
+				result.Enriched = enrichedUpstreamModelMetadataCount(plan.metadata)
+				return result, nil
+			}
+		}
+	}
+
+	snapshot := UpstreamModelMetadataSnapshot{
+		Source:   plan.source,
+		SyncedAt: plan.syncedAt,
+		Models:   plan.metadata,
 	}
 	if err := s.accountRepo.UpdateExtra(ctx, fresh.ID, map[string]any{UpstreamModelMetadataExtraKey: snapshot}); err != nil {
 		return result, newUpstreamModelSyncInternalError("Failed to save upstream model metadata", err)
@@ -932,10 +947,90 @@ func (s *AccountTestService) RefreshUpstreamModelMetadata(
 		// whitelist runner holds this object for the rest of the cycle.
 		account.SetUpstreamModelMetadataSnapshot(snapshot)
 	}
-	result.Models = len(metadata)
-	result.Enriched = enrichedUpstreamModelMetadataCount(metadata)
-	result.Added = len(upstreamModelMetadataUncoveredIDs(requested, previous))
+	result.Models = len(plan.metadata)
+	result.Enriched = enrichedUpstreamModelMetadataCount(plan.metadata)
+	result.Added = len(upstreamModelMetadataUncoveredIDs(requested, plan.previous))
 	return result, nil
+}
+
+type refreshedUpstreamModelMetadataPlan struct {
+	metadata      map[string]UpstreamModelMetadata
+	previous      *UpstreamModelMetadataSnapshot
+	source        string
+	syncedAt      string
+	stampSyncedAt bool
+	modelsChanged bool
+}
+
+func effectiveInputModalitiesSource(entry UpstreamModelMetadata, snapshotSource string) string {
+	if src := strings.TrimSpace(entry.InputModalitiesSource); src != "" {
+		return src
+	}
+	return strings.TrimSpace(snapshotSource)
+}
+
+func buildRefreshedUpstreamModelMetadataPlan(
+	account *Account,
+	requested []string,
+	registry map[string]modelsDevProvider,
+	previous *UpstreamModelMetadataSnapshot,
+	now time.Time,
+	refreshDue bool,
+	registryFetched bool,
+	registryError string,
+) refreshedUpstreamModelMetadataPlan {
+	metadata, previous, source := resolveUpstreamModelMetadataOverlay(account, requested, registry, previous)
+
+	if upstreamModelMetadataFromRegistry(metadata, registry, account) {
+		source = ModelMetadataSourceModelsDev
+	} else if source == "" || source == "upstream" {
+		source = ModelMetadataSourceBuiltin
+	}
+
+	// Preserve per-model upstream modality provenance when enriching a legacy
+	// snapshot promotes its top-level source from "upstream" to models.dev or builtin.
+	if previous != nil && previous.Source == "upstream" && source != "upstream" {
+		for modelID, prevEntry := range previous.Models {
+			if len(prevEntry.InputModalities) == 0 || strings.TrimSpace(prevEntry.InputModalitiesSource) != "" {
+				continue
+			}
+			cur, ok := metadata[modelID]
+			if !ok || strings.TrimSpace(cur.InputModalitiesSource) != "" {
+				continue
+			}
+			if slices.Equal(cur.InputModalities, prevEntry.InputModalities) {
+				cur.InputModalitiesSource = "upstream"
+				metadata[modelID] = cur
+			}
+		}
+	}
+
+	snapshotStale := previous == nil || upstreamModelMetadataSnapshotStale(previous, now)
+	stampSyncedAt := false
+	switch {
+	case refreshDue && registryFetched && registryError == "":
+		stampSyncedAt = true
+	case !refreshDue && snapshotStale:
+		// The in-memory catalogue is current, so rebuilding the account snapshot
+		// from it is enough to record a fresh synced_at without a network fetch.
+		stampSyncedAt = true
+	}
+	modelsChanged := previous == nil || !reflect.DeepEqual(metadata, previous.Models)
+	syncedAt := ""
+	if previous != nil {
+		syncedAt = previous.SyncedAt
+	}
+	if stampSyncedAt || strings.TrimSpace(syncedAt) == "" {
+		syncedAt = now.UTC().Format(time.RFC3339)
+	}
+	return refreshedUpstreamModelMetadataPlan{
+		metadata:      metadata,
+		previous:      previous,
+		source:        source,
+		syncedAt:      syncedAt,
+		stampSyncedAt: stampSyncedAt,
+		modelsChanged: modelsChanged,
+	}
 }
 
 // resolveUpstreamModelMetadataOverlay builds the account metadata map for the
@@ -970,6 +1065,14 @@ func resolveUpstreamModelMetadataOverlay(
 				continue
 			}
 			entry := upstreamMetadataFromModelsDevModel(modelID, model)
+			if account != nil {
+				entry.InputModalities = restoreGPT63AstraAudioFromModelsDev(
+					account.Platform,
+					modelID,
+					ModelMetadataSourceModelsDev,
+					entry.InputModalities,
+				)
+			}
 			if !upstreamModelMetadataIsUseful(entry) {
 				continue
 			}
@@ -977,27 +1080,20 @@ func resolveUpstreamModelMetadataOverlay(
 			if strings.TrimSpace(merged.ID) == "" {
 				merged.ID = modelID
 			}
-			if account != nil && account.Platform == PlatformOpenAI && (previous == nil || previous.Source != "upstream") {
-				merged.InputModalities = restoreGPT63AstraAudioFromModelsDev(
-					account.Platform,
-					modelID,
-					ModelMetadataSourceModelsDev,
-					merged.InputModalities,
-				)
-			}
 			metadata[modelID] = merged
 		}
 	}
-	if account != nil && previous != nil && strings.EqualFold(strings.TrimSpace(previous.Source), ModelMetadataSourceModelsDev) {
+	if account != nil && previous != nil {
 		for _, modelID := range requested {
 			entry, ok := metadata[modelID]
 			if !ok {
 				continue
 			}
+			modalitySource := effectiveInputModalitiesSource(entry, previous.Source)
 			restored := restoreGPT63AstraAudioFromModelsDev(
 				account.Platform,
 				modelID,
-				previous.Source,
+				modalitySource,
 				entry.InputModalities,
 			)
 			if !slices.Equal(restored, entry.InputModalities) {
@@ -1220,6 +1316,9 @@ func upstreamMetadataFromModelsDevModel(modelID string, model modelsDevModel) Up
 		ReleaseDate:              strings.TrimSpace(model.ReleaseDate),
 		Knowledge:                strings.TrimSpace(model.Knowledge),
 		ReferencePricing:         modelsDevModelPricing(model.Cost),
+	}
+	if len(metadata.InputModalities) > 0 {
+		metadata.InputModalitiesSource = ModelMetadataSourceModelsDev
 	}
 	if len(levels) > 0 {
 		metadata.DefaultReasoningLevel = levels[0]

@@ -378,3 +378,59 @@ func TestResolveModelMetadataRestoresGPT63AstraAudioFromModelsDev(t *testing.T) 
 	anthropic := resolveModelMetadata(index, nil, "gpt-6.3-astra", PlatformAnthropic, nil)
 	require.Equal(t, []string{"text", "image"}, anthropic.InputModalities)
 }
+
+func TestRestoreGPT63AstraAudioFromModelsDevPreservesExtraModalities(t *testing.T) {
+	t.Parallel()
+
+	restored := restoreGPT63AstraAudioFromModelsDev(
+		PlatformOpenAI,
+		"gpt-6.3-astra",
+		ModelMetadataSourceModelsDev,
+		[]string{"text", "image", "pdf"},
+	)
+	require.Equal(t, []string{"text", "image", "pdf", "audio"}, restored)
+}
+
+func TestCodexManifestPreservesPerFieldUpstreamModalityOriginWhenSnapshotIsModelsDev(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 789
+	account := Account{
+		ID:          16,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: ModelMetadataSourceModelsDev,
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {
+				ID:                    "gpt-6.3-astra",
+				InputModalities:       []string{"text", "image"},
+				InputModalitiesSource: "upstream",
+			},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	groupBody, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformOpenAI},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	groupModels := decodeCodexManifestModels(t, groupBody)
+	require.Len(t, groupModels, 1)
+	require.Equal(t, []any{"text", "image"}, groupModels[0]["input_modalities"])
+
+	raw := []byte(`{"models":[{"slug":"gpt-6.3-astra","input_modalities":["text","image"]}]}`)
+	apiKeyBody, err := applySyncedAPIKeyCodexModelMetadata(raw, &account, true)
+	require.NoError(t, err)
+	apiKeyModels := decodeCodexManifestModels(t, apiKeyBody)
+	require.Len(t, apiKeyModels, 1)
+	require.Equal(t, []any{"text", "image"}, apiKeyModels[0]["input_modalities"])
+}
