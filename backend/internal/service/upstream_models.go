@@ -977,7 +977,33 @@ func resolveUpstreamModelMetadataOverlay(
 			if strings.TrimSpace(merged.ID) == "" {
 				merged.ID = modelID
 			}
+			if account != nil && account.Platform == PlatformOpenAI && (previous == nil || previous.Source != "upstream") {
+				merged.InputModalities = restoreGPT63AstraAudioFromModelsDev(
+					account.Platform,
+					modelID,
+					ModelMetadataSourceModelsDev,
+					merged.InputModalities,
+				)
+			}
 			metadata[modelID] = merged
+		}
+	}
+	if account != nil && previous != nil && strings.EqualFold(strings.TrimSpace(previous.Source), ModelMetadataSourceModelsDev) {
+		for _, modelID := range requested {
+			entry, ok := metadata[modelID]
+			if !ok {
+				continue
+			}
+			restored := restoreGPT63AstraAudioFromModelsDev(
+				account.Platform,
+				modelID,
+				previous.Source,
+				entry.InputModalities,
+			)
+			if !slices.Equal(restored, entry.InputModalities) {
+				entry.InputModalities = restored
+				metadata[modelID] = entry
+			}
 		}
 	}
 	directFromPrevious := func(modelID string) UpstreamModelMetadata {

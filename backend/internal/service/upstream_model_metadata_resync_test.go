@@ -392,3 +392,37 @@ func TestModelWhitelistAutoSyncAppliesWhitelistWhenMetadataRefreshFails(t *testi
 	require.NotNil(t, result.State.NextRunAt)
 	require.Equal(t, 1, fetcher.calls)
 }
+
+func TestRefreshUpstreamModelMetadataRestoresGPT63AstraAudioFromModelsDev(t *testing.T) {
+	modelID := "gpt-6.3-astra"
+	account := &Account{
+		ID:       34787,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"api_key":       "sk-test",
+			"base_url":      "https://relay.example.test/v1",
+			"model_mapping": map[string]any{modelID: modelID},
+		},
+		Extra: map[string]any{},
+	}
+	repo := &metadataResyncRepo{account: account}
+	upstream := &httpUpstreamRecorder{err: errors.New("unexpected upstream request")}
+	registryPayload := `{"openai":{"id":"openai","name":"OpenAI","api":"https://api.openai.com/v1","models":{"gpt-6.3-astra":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","modalities":{"input":["text","image"],"output":["text"]},"limit":{"context":1050000,"output":128000}}}}}`
+	svc := &AccountTestService{
+		accountRepo:             repo,
+		httpUpstream:            upstream,
+		cfg:                     upstreamModelSyncTestConfig(),
+		modelMetadataRegistry:   decodeMetadataResyncRegistry(t, registryPayload),
+		modelMetadataRegistryAt: time.Now(),
+	}
+
+	result, err := svc.RefreshUpstreamModelMetadata(context.Background(), account, []string{modelID})
+
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Models)
+	snapshot := repo.snapshot(t)
+	require.Equal(t, ModelMetadataSourceModelsDev, snapshot.Source)
+	require.Equal(t, []string{"text", "image", "audio"}, snapshot.Models[modelID].InputModalities)
+}

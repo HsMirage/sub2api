@@ -2679,6 +2679,12 @@ func applySyncedAPIKeyCodexModelMetadata(body []byte, account *Account, overwrit
 		if !ok {
 			continue
 		}
+		metadata.InputModalities = restoreGPT63AstraAudioFromModelsDev(
+			account.Platform,
+			lookupModel,
+			snapshot.Source,
+			metadata.InputModalities,
+		)
 		if lookupModel != slug {
 			metadata.DisplayName = ""
 			metadata.Description = ""
