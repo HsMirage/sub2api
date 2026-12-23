@@ -527,8 +527,10 @@ jobs:
       (needs.publish-ghcr.result == 'success' || needs.publish-ghcr.result == 'skipped') &&
       github.event.inputs.push_latest != 'false' }}
     permissions:
-      # This maintenance job commits the released VERSION to the default branch.
+      # This maintenance job commits the released VERSION to the default branch,
+      # or opens a sync branch/PR when branch protection requires pull requests.
       contents: write
+      pull-requests: write
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -543,6 +545,8 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.resolve_release_ref.outputs.release_tag }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MULTIARCH: ${{ needs.publish-ghcr.result == 'success' || (env.ALL_PLATFORMS == 'true' && env.PUBLISH_GHCR == 'true' && env.SIMPLE_RELEASE != 'true') }}
         run: |
           set -euo pipefail
@@ -564,7 +568,27 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore: sync release defaults to ${VERSION} [skip ci]"
-          git push origin "HEAD:${DEFAULT_BRANCH}"
+          if git push origin "HEAD:${DEFAULT_BRANCH}"; then
+            exit 0
+          fi
+          SYNC_BRANCH="chore/sync-release-defaults-${VERSION}"
+          echo "::notice::Direct push to ${DEFAULT_BRANCH} was rejected; pushing ${SYNC_BRANCH} for PR merge."
+          git push --force origin "HEAD:refs/heads/${SYNC_BRANCH}"
+          COMPARE_URL="https://github.com/${REPOSITORY}/compare/${DEFAULT_BRANCH}...${SYNC_BRANCH}?expand=1"
+          EXISTING_PR="$(gh pr list --repo "${REPOSITORY}" --head "${SYNC_BRANCH}" --state open --json url --jq '.[0].url // empty' || true)"
+          if [[ -n "$EXISTING_PR" ]]; then
+            echo "::notice::Release defaults sync PR already exists: ${EXISTING_PR}"
+            printf '### Release Defaults Sync Pending\n\nDirect push to `%s` was blocked by branch protection. Existing PR: %s\n' "$DEFAULT_BRANCH" "$EXISTING_PR" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          PR_BODY="Automated post-release sync of \`backend/cmd/server/VERSION\` and published installation defaults to \`${VERSION}\` (from \`${RELEASE_TAG}\`)."
+          if CREATED_PR="$(gh pr create --repo "${REPOSITORY}" --base "${DEFAULT_BRANCH}" --head "${SYNC_BRANCH}" --title "chore: sync release defaults to ${VERSION}" --body "${PR_BODY}" 2>&1)"; then
+            echo "::notice::Opened release defaults sync PR: ${CREATED_PR}"
+            printf '### Release Defaults Sync PR Opened\n\nDirect push to `%s` was blocked by branch protection. Opened PR: %s\n' "$DEFAULT_BRANCH" "$CREATED_PR" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::notice::Branch ${SYNC_BRANCH} pushed, but GitHub Actions could not open a PR automatically. Open one here: ${COMPARE_URL}"
+            printf '### Release Defaults Sync Branch Pushed\n\nDirect push to `%s` was blocked by branch protection and Actions could not create a PR automatically (`%s`).\n\nOpen a PR from `%s`: %s\n' "$DEFAULT_BRANCH" "${CREATED_PR}" "$SYNC_BRANCH" "$COMPARE_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # Asynchronously publish multi-arch (linux/amd64 + linux/arm64) GHCR images
   # after the fast amd64 GitHub Release finishes, or standalone via
