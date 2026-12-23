@@ -608,6 +608,18 @@ func resolveModelMetadata(
 
 	if source != "" {
 		applyModelsDevModel(&metadata, entry.Model, source, shapeOnly)
+		if source == ModelMetadataSourceModelsDev {
+			effectivePlatform := strings.TrimSpace(platform)
+			if effectivePlatform == "" {
+				effectivePlatform = PlatformOpenAI
+			}
+			metadata.InputModalities = restoreGPT63AstraAudioFromModelsDev(
+				effectivePlatform,
+				modelID,
+				source,
+				metadata.InputModalities,
+			)
+		}
 	}
 
 	// Built-in first-party knowledge fills what the registry omits and is the

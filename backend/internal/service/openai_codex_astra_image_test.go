@@ -205,3 +205,232 @@ func TestBuildCodexModelsManifestForGroupAnthropicMissingMetadataFailsClosedWhil
 	require.Equal(t, []any{"text", "image"}, bySlug["claude-sonnet-4-5"]["input_modalities"],
 		"Anthropic Claude model with missingMetadata must still preserve imageInputModels upgrade")
 }
+
+func TestBuildCodexModelsManifestForGroupRestoresGPT63AstraAudioFromStaleModelsDevSnapshot(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 785
+	account := Account{
+		ID:          13,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: ModelMetadataSourceModelsDev,
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: []string{"text", "image"}},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	body, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformOpenAI},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text", "image", "audio"}, models[0]["input_modalities"])
+}
+
+func TestBuildCodexModelsManifestForGroupPreservesExplicitUpstreamGPT63AstraModalities(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name       string
+		groupID    int64
+		modalities []string
+		want       []any
+	}{
+		{
+			name:       "text_and_image",
+			groupID:    786,
+			modalities: []string{"text", "image"},
+			want:       []any{"text", "image"},
+		},
+		{
+			name:       "text_only",
+			groupID:    787,
+			modalities: []string{"text"},
+			want:       []any{"text"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			account := Account{
+				ID:          tc.groupID,
+				Platform:    PlatformOpenAI,
+				Type:        AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+			}
+			account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+				Source: "upstream",
+				Models: map[string]UpstreamModelMetadata{
+					"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: tc.modalities},
+				},
+			})
+
+			svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+				byGroup: map[int64][]Account{tc.groupID: {account}},
+			}}
+
+			body, err := svc.BuildCodexModelsManifestForGroup(
+				context.Background(),
+				&Group{ID: tc.groupID, Platform: PlatformOpenAI},
+				"",
+				[]string{"gpt-6.3-astra"},
+			)
+			require.NoError(t, err)
+			models := decodeCodexManifestModels(t, body)
+			require.Len(t, models, 1)
+			require.Equal(t, tc.want, models[0]["input_modalities"])
+		})
+	}
+}
+
+func TestBuildCodexModelsManifestForGroupAnthropicModelsDevGPT63AstraExcludesAudio(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 788
+	account := Account{
+		ID:          14,
+		Platform:    PlatformAnthropic,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: ModelMetadataSourceModelsDev,
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: []string{"text", "image"}},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	body, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformAnthropic},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, body)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text", "image"}, models[0]["input_modalities"])
+}
+
+func TestApplySyncedAPIKeyCodexModelMetadataRestoresGPT63AstraAudioFromModelsDev(t *testing.T) {
+	t.Parallel()
+
+	account := &Account{
+		ID:          15,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: ModelMetadataSourceModelsDev,
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {ID: "gpt-6.3-astra", InputModalities: []string{"text", "image"}},
+		},
+	})
+
+	raw := []byte(`{"models":[{"slug":"gpt-6.3-astra","input_modalities":["text","image"]}]}`)
+	updated, err := applySyncedAPIKeyCodexModelMetadata(raw, account, true)
+	require.NoError(t, err)
+	models := decodeCodexManifestModels(t, updated)
+	require.Len(t, models, 1)
+	require.Equal(t, []any{"text", "image", "audio"}, models[0]["input_modalities"])
+}
+
+func TestResolveModelMetadataRestoresGPT63AstraAudioFromModelsDev(t *testing.T) {
+	t.Parallel()
+
+	model := modelsDevModel{
+		ID:   "gpt-6.3-astra",
+		Name: "GPT-6.3 Astra",
+		Modalities: struct {
+			Input  []string `json:"input"`
+			Output []string `json:"output"`
+		}{
+			Input:  []string{"text", "image"},
+			Output: []string{"text"},
+		},
+	}
+	index := map[string][]modelsDevModelIndexEntry{
+		"gpt-6.3-astra": {{ProviderID: "openai", Model: model}},
+	}
+
+	emptyPlatform := resolveModelMetadata(index, nil, "gpt-6.3-astra", "", nil)
+	require.Equal(t, []string{"text", "image", "audio"}, emptyPlatform.InputModalities)
+
+	openAI := resolveModelMetadata(index, nil, "gpt-6.3-astra", PlatformOpenAI, nil)
+	require.Equal(t, []string{"text", "image", "audio"}, openAI.InputModalities)
+
+	anthropic := resolveModelMetadata(index, nil, "gpt-6.3-astra", PlatformAnthropic, nil)
+	require.Equal(t, []string{"text", "image"}, anthropic.InputModalities)
+}
+
+func TestRestoreGPT63AstraAudioFromModelsDevPreservesExtraModalities(t *testing.T) {
+	t.Parallel()
+
+	restored := restoreGPT63AstraAudioFromModelsDev(
+		PlatformOpenAI,
+		"gpt-6.3-astra",
+		ModelMetadataSourceModelsDev,
+		[]string{"text", "image", "pdf"},
+	)
+	require.Equal(t, []string{"text", "image", "pdf", "audio"}, restored)
+}
+
+func TestCodexManifestPreservesPerFieldUpstreamModalityOriginWhenSnapshotIsModelsDev(t *testing.T) {
+	t.Parallel()
+
+	const groupID int64 = 789
+	account := Account{
+		ID:          16,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "test-key", "base_url": "https://relay.example.test/v1"},
+	}
+	account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{
+		Source: ModelMetadataSourceModelsDev,
+		Models: map[string]UpstreamModelMetadata{
+			"gpt-6.3-astra": {
+				ID:                    "gpt-6.3-astra",
+				InputModalities:       []string{"text", "image"},
+				InputModalitiesSource: "upstream",
+			},
+		},
+	})
+
+	svc := &GatewayService{accountRepo: codexModelsVisibilityAccountRepo{
+		byGroup: map[int64][]Account{groupID: {account}},
+	}}
+
+	groupBody, err := svc.BuildCodexModelsManifestForGroup(
+		context.Background(),
+		&Group{ID: groupID, Platform: PlatformOpenAI},
+		"",
+		[]string{"gpt-6.3-astra"},
+	)
+	require.NoError(t, err)
+	groupModels := decodeCodexManifestModels(t, groupBody)
+	require.Len(t, groupModels, 1)
+	require.Equal(t, []any{"text", "image"}, groupModels[0]["input_modalities"])
+
+	raw := []byte(`{"models":[{"slug":"gpt-6.3-astra","input_modalities":["text","image"]}]}`)
+	apiKeyBody, err := applySyncedAPIKeyCodexModelMetadata(raw, &account, true)
+	require.NoError(t, err)
+	apiKeyModels := decodeCodexManifestModels(t, apiKeyBody)
+	require.Len(t, apiKeyModels, 1)
+	require.Equal(t, []any{"text", "image"}, apiKeyModels[0]["input_modalities"])
+}
