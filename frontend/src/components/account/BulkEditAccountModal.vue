@@ -1291,6 +1291,10 @@ import type { OpenAIWSMode } from '@/utils/openaiWsMode'
 import Toggle from '@/components/common/Toggle.vue'
 import { confirm } from '@/composables/useConfirmation'
 import { useSerialModelWhitelistSync } from '@/composables/useSerialModelWhitelistSync'
+import {
+  isDefaultOpenAIEndpointCapabilities,
+  normalizeOpenAIEndpointCapabilities
+} from '@/components/account/sections/useAccountFormPayload'
 interface Props {
   show: boolean
   accountIds: number[]
@@ -1601,7 +1605,8 @@ const openAIEndpointCapabilityOptions = computed<
 >(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
-  { value: 'seedance', label: 'Seedance / Ark video' }
+  { value: 'seedance', label: t('admin.accounts.openai.capabilitySeedance') },
+  { value: 'minimax_h3', label: t('admin.accounts.openai.capabilityOpenAIVideos') }
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
@@ -1609,12 +1614,6 @@ const openAITextGenerationCapabilityEnabled = computed(() =>
 const openAIResponsesModeApplicable = computed(
   () => !enableOpenAIEndpointCapabilities.value || openAITextGenerationCapabilityEnabled.value
 )
-
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]): OpenAIEndpointCapability[] => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings']
-}
 
 const toggleOpenAIEndpointCapability = (
   capability: OpenAIEndpointCapability,
@@ -1821,10 +1820,11 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (applyOpenAIEndpointCapabilities) {
+    const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
     credentials.openai_capabilities =
-      openAIEndpointCapabilities.value.length === 2
+      isDefaultOpenAIEndpointCapabilities(capabilities)
         ? null
-        : [...openAIEndpointCapabilities.value]
+        : capabilities
     credentialsChanged = true
   }
 

@@ -234,3 +234,177 @@ func TestMiniMaxH3VideosRejectsUnsupportedReferenceFieldsWithoutUpstreamCall(t *
 		})
 	}
 }
+
+type unifiedMiniMaxH3AccountRepo struct {
+	service.AccountRepository
+	accounts []service.Account
+}
+
+func (r unifiedMiniMaxH3AccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
+	for i := range r.accounts {
+		if r.accounts[i].ID == id {
+			acc := r.accounts[i]
+			return &acc, nil
+		}
+	}
+	return nil, service.ErrAccountNotFound
+}
+
+func (r unifiedMiniMaxH3AccountRepo) ListSchedulableByGroupIDAndPlatform(_ context.Context, _ int64, platform string) ([]service.Account, error) {
+	var out []service.Account
+	for _, acc := range r.accounts {
+		if acc.Platform == platform {
+			out = append(out, acc)
+		}
+	}
+	return out, nil
+}
+
+func TestUnifiedOpenAIAccountServesMiniMaxH3CreateAndLookup(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cfg := &config.Config{
+		RunMode: config.RunModeSimple,
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{Enabled: false, AllowInsecureHTTP: true, AllowPrivateHosts: true},
+		},
+	}
+
+	plainOpenAI := service.Account{
+		ID:          2001,
+		Name:        "plain-openai",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		Priority:    1,
+		Credentials: map[string]any{
+			"api_key":  "plain-key",
+			"base_url": "https://plain.example",
+		},
+	}
+	unified := service.Account{
+		ID:          2002,
+		Name:        "unified-openai-video",
+		Platform:    service.PlatformOpenAI,
+		Type:        service.AccountTypeAPIKey,
+		Status:      service.StatusActive,
+		Schedulable: true,
+		Concurrency: 10,
+		Priority:    10,
+		Credentials: map[string]any{
+			"api_key":             "unified-key",
+			"base_url":            "https://unified.example",
+			"openai_capabilities": []string{"seedance", "minimax_h3"},
+			"model_mapping":       map[string]any{"happywan-video": "antares-happywan"},
+		},
+	}
+	repo := unifiedMiniMaxH3AccountRepo{accounts: []service.Account{plainOpenAI, unified}}
+
+	for _, tc := range []struct {
+		name             string
+		groupPlatform    string
+		resolvedPlatform string
+	}{
+		{"openai group", service.PlatformOpenAI, ""},
+		{"composite resolved to openai", service.PlatformComposite, service.PlatformOpenAI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			groupID := int64(71)
+			user := &service.User{ID: 88, Balance: 100, Status: service.StatusActive}
+			group := &service.Group{
+				ID:       groupID,
+				Name:     "unified-video",
+				Platform: tc.groupPlatform,
+				Status:   service.StatusActive,
+				VideoModelPrices: map[string]map[string]float64{
+					service.MiniMaxH3PriceFamily: {service.MiniMaxH3PerRequest: 0.5},
+				},
+			}
+			apiKey := &service.APIKey{ID: 880, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+			upstream := &miniMaxH3StubHTTPUpstream{
+				responses: []*http.Response{
+					{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"vid_99","object":"video","status":"queued"}`)),
+					},
+					{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"vid_99","object":"video","status":"in_progress","progress":40}`)),
+					},
+					{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"video/mp4"}},
+						Body:       io.NopCloser(strings.NewReader("ok-mp4")),
+					},
+				},
+			}
+			cache := &videoRouteBillingCache{
+				bindings: map[string]int64{},
+				pending:  map[string][]byte{},
+				billed:   map[string]bool{},
+			}
+			billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billingCache.Stop)
+			gateway := service.NewOpenAIGatewayService(
+				repo, nil, nil, nil, nil, nil,
+				cache, cfg, nil, nil,
+				service.NewBillingService(cfg, nil),
+				nil, billingCache, upstream, &service.DeferredService{},
+				nil, nil, nil, nil, nil, nil, nil,
+			)
+			t.Cleanup(gateway.CloseOpenAIWSPool)
+			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(testutil.StubConcurrencyCache{}), billingCache, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+
+			// Create must select account 2002 (with minimax_h3) and ignore plain account 2001 (higher priority).
+			wCreate := httptest.NewRecorder()
+			cCreate, _ := gin.CreateTestContext(wCreate)
+			cCreate.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"happywan-video","prompt":"waves","seconds":"5"}`))
+			cCreate.Request.Header.Set("Content-Type", "application/json")
+			if tc.resolvedPlatform != "" {
+				cCreate.Request = cCreate.Request.WithContext(service.WithResolvedTargetPlatform(cCreate.Request.Context(), tc.resolvedPlatform))
+			}
+			cCreate.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			cCreate.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID, Concurrency: 10})
+			h.MiniMaxH3Videos(cCreate)
+			require.Equal(t, http.StatusOK, wCreate.Code, wCreate.Body.String())
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, "https://unified.example/v1/videos", upstream.requests[0].URL.String())
+
+			// Status lookup (via GrokVideoStatus for composite, direct MiniMaxH3Videos for OpenAI group).
+			wStatus := httptest.NewRecorder()
+			cStatus, _ := gin.CreateTestContext(wStatus)
+			cStatus.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/vid_99", nil)
+			cStatus.Params = gin.Params{{Key: "request_id", Value: "vid_99"}}
+			cStatus.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			cStatus.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID, Concurrency: 10})
+			if tc.groupPlatform == service.PlatformComposite {
+				h.GrokVideoStatus(cStatus)
+			} else {
+				h.MiniMaxH3Videos(cStatus)
+			}
+			require.Equal(t, http.StatusOK, wStatus.Code, wStatus.Body.String())
+			require.Len(t, upstream.requests, 2)
+			require.Equal(t, "https://unified.example/v1/videos/vid_99", upstream.requests[1].URL.String())
+
+			// Content download.
+			wContent := httptest.NewRecorder()
+			cContent, _ := gin.CreateTestContext(wContent)
+			cContent.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/vid_99/content", nil)
+			cContent.Params = gin.Params{{Key: "request_id", Value: "vid_99"}}
+			cContent.Set(string(middleware.ContextKeyAPIKey), apiKey)
+			cContent.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: user.ID, Concurrency: 10})
+			if tc.groupPlatform == service.PlatformComposite {
+				h.GrokVideoContent(cContent)
+			} else {
+				h.MiniMaxH3Videos(cContent)
+			}
+			require.Equal(t, http.StatusOK, wContent.Code, wContent.Body.String())
+			require.Equal(t, "ok-mp4", wContent.Body.String())
+			require.Len(t, upstream.requests, 3)
+			require.Equal(t, "https://unified.example/v1/videos/vid_99/content", upstream.requests[2].URL.String())
+		})
+	}
+}

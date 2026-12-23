@@ -110,7 +110,7 @@ func groupHasExplicitVideoModel(group *Group, model string) bool {
 		if f == lower || strings.HasPrefix(lower, f) {
 			return true
 		}
-		if f == MiniMaxH3PriceFamily && group.Platform == PlatformMiniMax {
+		if f == MiniMaxH3PriceFamily && (group.Platform == PlatformMiniMax || group.Platform == PlatformOpenAI) {
 			return true
 		}
 	}
@@ -138,7 +138,7 @@ func (s *PhoneService) VideoProtocol(group *Group, model string) string {
 		return ""
 	}
 	if isLikelyVideoModel(model) || groupHasExplicitVideoModel(group, model) {
-		if group.Platform == PlatformMiniMax || group.Platform == PlatformComposite {
+		if group.Platform == PlatformMiniMax || group.Platform == PlatformOpenAI || group.Platform == PlatformComposite {
 			return PhoneVideoProtocolOpenAIVideos
 		}
 		if group.Platform == PlatformGrok {

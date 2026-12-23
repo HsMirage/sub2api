@@ -170,7 +170,18 @@ func RegisterGatewayRoutes(
 		}
 	}
 	videoGenerationHandler := func(c *gin.Context) {
-		if getGroupPlatform(c) == service.PlatformMiniMax {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformMiniMax {
+			h.OpenAIGateway.MiniMaxH3Videos(c)
+			return
+		}
+		if platform == service.PlatformOpenAI && isOpenAIVideosPath(c) {
+			if apiKey, ok := middleware.GetAPIKeyFromContext(c); ok && apiKey != nil &&
+				(apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite) &&
+				grokVideosAPIAllowed(c) {
+				h.OpenAIGateway.GrokVideoGeneration(c)
+				return
+			}
 			h.OpenAIGateway.MiniMaxH3Videos(c)
 			return
 		}
@@ -184,7 +195,8 @@ func RegisterGatewayRoutes(
 		writeUnsupportedGatewayFeature(c, "Videos")
 	}
 	videoStatusHandler := func(c *gin.Context) {
-		if getGroupPlatform(c) == service.PlatformMiniMax {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformMiniMax {
 			h.OpenAIGateway.MiniMaxH3Videos(c)
 			return
 		}
@@ -195,10 +207,15 @@ func RegisterGatewayRoutes(
 			h.OpenAIGateway.GrokVideoStatus(c)
 			return
 		}
+		if platform == service.PlatformOpenAI && isOpenAIVideosPath(c) {
+			h.OpenAIGateway.MiniMaxH3Videos(c)
+			return
+		}
 		writeUnsupportedGatewayFeature(c, "Videos")
 	}
 	videoContentHandler := func(c *gin.Context) {
-		if getGroupPlatform(c) == service.PlatformMiniMax {
+		platform := getGroupPlatform(c)
+		if platform == service.PlatformMiniMax {
 			h.OpenAIGateway.MiniMaxH3Videos(c)
 			return
 		}
@@ -207,6 +224,10 @@ func RegisterGatewayRoutes(
 		// the Grok handler just like video status lookups.
 		if grokVideosAPIAllowed(c) {
 			h.OpenAIGateway.GrokVideoContent(c)
+			return
+		}
+		if platform == service.PlatformOpenAI && isOpenAIVideosPath(c) {
+			h.OpenAIGateway.MiniMaxH3Videos(c)
 			return
 		}
 		writeUnsupportedGatewayFeature(c, "Videos")
@@ -662,6 +683,27 @@ func getGroupPlatform(c *gin.Context) string {
 		return platform
 	}
 	return apiKey.Group.Platform
+}
+
+// isOpenAIVideosPath reports whether the matched route template belongs to the
+// OpenAI Videos API surface (/v1/videos and /videos create/status/content).
+// Grok-only routes (/videos/generations*, /videos/edits*, /videos/extensions*)
+// stay excluded so OpenAI groups do not expose unsupported xAI endpoints.
+func isOpenAIVideosPath(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	switch c.FullPath() {
+	case "/v1/videos",
+		"/videos",
+		"/v1/videos/:request_id",
+		"/videos/:request_id",
+		"/v1/videos/:request_id/content",
+		"/videos/:request_id/content":
+		return true
+	default:
+		return false
+	}
 }
 
 // grokVideosAPIAllowed reports whether this request may use Grok /v1/videos.

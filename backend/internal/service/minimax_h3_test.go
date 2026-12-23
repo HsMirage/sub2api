@@ -165,6 +165,66 @@ func TestMiniMaxH3ValidationAndURLs(t *testing.T) {
 	require.False(t, a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
 }
 
+func TestUnifiedOpenAIVideoAccountCapabilitiesAndForwarding(t *testing.T) {
+	newOpenAI := func(caps any, baseURL string, acctType string) *Account {
+		creds := map[string]any{"api_key": "test-upstream-key"}
+		if baseURL != "" {
+			creds["base_url"] = baseURL
+		}
+		if caps != nil {
+			creds["openai_capabilities"] = caps
+		}
+		return &Account{
+			ID:          42,
+			Platform:    PlatformOpenAI,
+			Type:        acctType,
+			Credentials: creds,
+		}
+	}
+
+	require.True(t, newOpenAI([]string{"minimax_h3"}, "https://relay.example", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+	require.True(t, newOpenAI([]string{"seedance", "minimax_h3"}, "https://relay.example", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+	require.True(t, newOpenAI([]string{"seedance", "minimax_h3"}, "https://relay.example", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilitySeedance))
+	require.False(t, newOpenAI(nil, "https://relay.example", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+	require.False(t, newOpenAI([]string{"seedance"}, "https://relay.example", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+	require.False(t, newOpenAI([]string{"minimax_h3"}, "https://relay.example", AccountTypeOAuth).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+	require.False(t, newOpenAI([]string{"minimax_h3"}, "", AccountTypeAPIKey).SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityMiniMaxH3))
+
+	unified := newOpenAI([]string{"seedance", "minimax_h3"}, "https://relay.example", AccountTypeAPIKey)
+	require.True(t, videoProviderAccountMatches(unified, VideoProviderMiniMaxH3))
+	require.True(t, videoProviderAccountMatches(unified, VideoProviderSeedance))
+	require.False(t, videoProviderAccountMatches(unified, ""))
+
+	// Single unified OpenAI account forwards both OpenAI Videos (/v1/videos) and Ark (/api/v3/...).
+	mmUpstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"mm-task-1","status":"queued"}`)}
+	mmSvc := &OpenAIGatewayService{httpUpstream: mmUpstream}
+	c1, w1 := grokMediaContentTestContext(http.MethodPost, "/v1/videos", nil)
+	res1, err := mmSvc.ForwardMiniMaxH3(context.Background(), c1, unified, MiniMaxH3EndpointCreate, "", []byte(`{"model":"antares-happywan","prompt":"waves","seconds":"5"}`))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, w1.Code)
+	require.Equal(t, "https://relay.example/v1/videos", mmUpstream.request.URL.String())
+	require.Equal(t, "minimax-h3:mm-task-1", res1.ResponseID)
+
+	arkUpstream := &grokMediaContentUpstreamStub{response: grokMediaContentStatusResponse(`{"id":"ark-task-1"}`)}
+	arkSvc := &OpenAIGatewayService{httpUpstream: arkUpstream}
+	c2, w2 := grokMediaContentTestContext(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
+	res2, err := arkSvc.ForwardSeedance(context.Background(), c2, unified, SeedanceEndpointCreate, "", []byte(`{"model":"antares-happywan","content":[{"type":"text","text":"waves"}]}`))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, w2.Code)
+	require.Equal(t, "https://relay.example/api/v3/contents/generations/tasks", arkUpstream.request.URL.String())
+	require.Equal(t, "seedance:ark-task-1", res2.ResponseID)
+
+	// Phone video routing allows OpenAI groups with MiniMax-H3 family or video models.
+	phoneSvc := &PhoneService{}
+	openAIGroup := &Group{
+		Platform:         PlatformOpenAI,
+		VideoModelPrices: map[string]map[string]float64{MiniMaxH3PriceFamily: {MiniMaxH3PerRequest: 0.5}},
+	}
+	require.Equal(t, PhoneVideoProtocolOpenAIVideos, phoneSvc.VideoProtocol(openAIGroup, "h3-video"))
+	require.Equal(t, PhoneVideoProtocolOpenAIVideos, phoneSvc.VideoProtocol(openAIGroup, "custom-clip"))
+	require.Equal(t, PhoneVideoProtocolSeedance, phoneSvc.VideoProtocol(openAIGroup, "doubao-seedance-2.0"))
+}
+
 func TestMiniMaxH3StatusStates(t *testing.T) {
 	for _, status := range []string{"queued", "in_progress", "unknown", "failed", "completed"} {
 		t.Run(status, func(t *testing.T) {

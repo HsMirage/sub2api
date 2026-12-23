@@ -2268,7 +2268,17 @@ func (a *Account) GetOpenAISessionID() string {
 
 func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapability) bool {
 	if a != nil && capability == OpenAIEndpointCapabilityMiniMaxH3 {
-		return a.Platform == PlatformMiniMax && a.Type == AccountTypeAPIKey && !a.IsCodingPlan() && strings.TrimSpace(a.GetCredential("base_url")) != ""
+		if a.Type != AccountTypeAPIKey || strings.TrimSpace(a.GetCredential("base_url")) == "" {
+			return false
+		}
+		if a.Platform == PlatformMiniMax {
+			return !a.IsCodingPlan()
+		}
+		if a.Platform == PlatformOpenAI {
+			configured, _ := a.openAIEndpointCapabilitySet()
+			return configured[string(OpenAIEndpointCapabilityMiniMaxH3)]
+		}
+		return false
 	}
 	if a != nil && capability == OpenAIEndpointCapabilitySeedance {
 		configured, _ := a.openAIEndpointCapabilitySet()
