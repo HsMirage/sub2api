@@ -138,7 +138,7 @@ func (s *PhoneService) VideoProtocol(group *Group, model string) string {
 		return ""
 	}
 	if isLikelyVideoModel(model) || groupHasExplicitVideoModel(group, model) {
-		if group.Platform == PlatformMiniMax || group.Platform == PlatformComposite {
+		if group.Platform == PlatformMiniMax || group.Platform == PlatformOpenAI || group.Platform == PlatformComposite {
 			return PhoneVideoProtocolOpenAIVideos
 		}
 		if group.Platform == PlatformGrok {

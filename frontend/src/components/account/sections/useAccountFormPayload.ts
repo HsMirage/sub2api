@@ -411,11 +411,34 @@ export function useMixedChannelCheck(defaultErrorKey: string, submitting: Ref<bo
   }
 }
 
+export const OPENAI_ENDPOINT_CAPABILITIES: OpenAIEndpointCapability[] = [
+  'chat_completions',
+  'embeddings',
+  'seedance',
+  'minimax_h3'
+]
+
+export function isOpenAIEndpointCapability(value: unknown): value is OpenAIEndpointCapability {
+  return (
+    typeof value === 'string' &&
+    OPENAI_ENDPOINT_CAPABILITIES.includes(value as OpenAIEndpointCapability)
+  )
+}
+
+export function isDefaultOpenAIEndpointCapabilities(
+  values: OpenAIEndpointCapability[]
+): boolean {
+  return (
+    values.length === 2 &&
+    values.includes('chat_completions') &&
+    values.includes('embeddings')
+  )
+}
+
 export function normalizeOpenAIEndpointCapabilities(
   values: OpenAIEndpointCapability[]
 ): OpenAIEndpointCapability[] {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance']
-  const selected = allowed.filter((value) => values.includes(value))
+  const selected = OPENAI_ENDPOINT_CAPABILITIES.filter((value) => values.includes(value))
   return selected.length > 0 ? selected : ['chat_completions', 'embeddings']
 }
 
@@ -448,7 +471,8 @@ export function useOpenAIEndpointCapabilities(
   >(() => [
     { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
     { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
-    { value: 'seedance', label: 'Seedance / Ark video' }
+    { value: 'seedance', label: t('admin.accounts.openai.capabilitySeedance') },
+    { value: 'minimax_h3', label: t('admin.accounts.openai.capabilityOpenAIVideos') }
   ])
 
   const openAITextGenerationCapabilityEnabled = computed(() =>
@@ -478,7 +502,7 @@ export function useOpenAIEndpointCapabilities(
 
   const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
     const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
-    if (capabilities.length === 2) {
+    if (isDefaultOpenAIEndpointCapabilities(capabilities)) {
       delete credentials.openai_capabilities
       return
     }

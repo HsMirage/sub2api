@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -307,45 +308,212 @@ func TestGatewayRoutesCompositeChatCompletionsWithGrokModelUsesOpenAIGateway(t *
 }
 
 func TestGatewayRoutesNonGrokVideosAreRejectedAtPlatformGate(t *testing.T) {
-	router := newGatewayRoutesTestRouter(service.PlatformOpenAI)
+	anthropicRouter := newGatewayRoutesTestRouter(service.PlatformAnthropic)
+	openAIRouter := newGatewayRoutesTestRouter(service.PlatformOpenAI)
 
-	for _, tc := range []struct {
+	grokOnly := []struct {
 		method string
 		path   string
 		body   string
 	}{
 		{http.MethodPost, "/v1/videos/generations", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
-		{http.MethodPost, "/v1/videos", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
-		{http.MethodPost, "/videos", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
 		{http.MethodPost, "/videos/generations", `{"model":"grok-imagine-video-1.5","prompt":"waves"}`},
 		{http.MethodPost, "/v1/videos/edits", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
 		{http.MethodPost, "/videos/edits", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
 		{http.MethodPost, "/v1/videos/extensions", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
 		{http.MethodPost, "/videos/extensions", `{"model":"grok-imagine-video","prompt":"waves","video":{"url":"https://example.com/in.mp4"}}`},
-		{http.MethodGet, "/v1/videos/request-123", ""},
-		{http.MethodGet, "/videos/request-123", ""},
 		{http.MethodGet, "/v1/videos/generations/request-123", ""},
 		{http.MethodGet, "/videos/generations/request-123", ""},
 		{http.MethodGet, "/v1/videos/edits/request-123", ""},
 		{http.MethodGet, "/videos/edits/request-123", ""},
 		{http.MethodGet, "/v1/videos/extensions/request-123", ""},
 		{http.MethodGet, "/videos/extensions/request-123", ""},
-		{http.MethodGet, "/v1/videos/request-123/content", ""},
-		{http.MethodGet, "/videos/request-123/content", ""},
 		{http.MethodGet, "/v1/videos/generations/request-123/content", ""},
 		{http.MethodGet, "/videos/generations/request-123/content", ""},
 		{http.MethodGet, "/v1/videos/edits/request-123/content", ""},
 		{http.MethodGet, "/videos/edits/request-123/content", ""},
 		{http.MethodGet, "/v1/videos/extensions/request-123/content", ""},
 		{http.MethodGet, "/videos/extensions/request-123/content", ""},
-	} {
+	}
+	openAIVideos := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/v1/videos", `{"model":"antares-happywan","prompt":"waves"}`},
+		{http.MethodPost, "/videos", `{"model":"antares-happywan","prompt":"waves"}`},
+		{http.MethodGet, "/v1/videos/request-123", ""},
+		{http.MethodGet, "/videos/request-123", ""},
+		{http.MethodGet, "/v1/videos/request-123/content", ""},
+		{http.MethodGet, "/videos/request-123/content", ""},
+	}
+
+	for _, tc := range append(append([]struct {
+		method string
+		path   string
+		body   string
+	}{}, grokOnly...), openAIVideos...) {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
-		router.ServeHTTP(w, req)
-		require.Equal(t, http.StatusNotFound, w.Code, "method=%s path=%s", tc.method, tc.path)
+		anthropicRouter.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNotFound, w.Code, "anthropic method=%s path=%s", tc.method, tc.path)
 		require.Contains(t, w.Body.String(), "Videos API is not supported for this platform")
+	}
+
+	for _, tc := range grokOnly {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+
+		openAIRouter.ServeHTTP(w, req)
+		require.Equal(t, http.StatusNotFound, w.Code, "openai grok-only method=%s path=%s", tc.method, tc.path)
+		require.Contains(t, w.Body.String(), "Videos API is not supported for this platform")
+	}
+
+	for _, path := range []string{"/v1/videos", "/videos"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("plain"))
+		req.Header.Set("Content-Type", "text/plain")
+		w := httptest.NewRecorder()
+
+		openAIRouter.ServeHTTP(w, req)
+		require.Equal(t, http.StatusUnsupportedMediaType, w.Code, "openai path=%s should hit MiniMaxH3Videos", path)
+		require.Contains(t, w.Body.String(), "MiniMax-H3 requires application/json or multipart/form-data")
+	}
+
+	for _, path := range []string{
+		"/v1/videos/request-123",
+		"/videos/request-123",
+		"/v1/videos/request-123/content",
+		"/videos/request-123/content",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+
+		openAIRouter.ServeHTTP(w, req)
+		require.NotEqual(t, http.StatusNotFound, w.Code, "openai path=%s should hit MiniMaxH3Videos", path)
+		require.NotContains(t, w.Body.String(), "not supported for this platform")
+	}
+}
+
+func TestGatewayRoutesCompositeOpenAIVideosUsesMiniMaxH3(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := compositeRouteRepoStub{
+		routes: []service.CompositeModelRoute{
+			{
+				ID:             1,
+				GroupID:        71,
+				PublicModel:    "happywan-openai",
+				MatchType:      service.CompositeRouteMatchExact,
+				TargetPlatform: service.PlatformOpenAI,
+				UpstreamModel:  "happywan-openai",
+				Endpoint:       service.CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			},
+			{
+				ID:             2,
+				GroupID:        71,
+				PublicModel:    "grok-video",
+				MatchType:      service.CompositeRouteMatchExact,
+				TargetPlatform: service.PlatformGrok,
+				UpstreamModel:  "grok-video",
+				Endpoint:       service.CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			},
+		},
+	}
+	resolver := service.NewCompositeRouteResolver(repo)
+	require.NoError(t, resolver.WarmGroups(context.Background(), []int64{71}))
+
+	router := gin.New()
+	RegisterGatewayRoutes(
+		router,
+		&handler.Handlers{
+			Gateway:       &handler.GatewayHandler{},
+			OpenAIGateway: &handler.OpenAIGatewayHandler{},
+			AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+		},
+		servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+			groupID := int64(71)
+			c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+				GroupID: &groupID,
+				Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+			})
+			c.Next()
+		}),
+		nil, nil, nil, nil, resolver,
+		&config.Config{
+			Gateway: config.GatewayConfig{
+				MaxBodySize:     1024 * 1024,
+				TextMaxBodySize: 1024 * 1024,
+			},
+		},
+	)
+
+	// OpenAI-targeted composite route on /v1/videos hits MiniMaxH3Videos (not GrokVideoGeneration).
+	req := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"happywan-openai","prompt":"waves"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.NotEqual(t, http.StatusNotFound, w.Code)
+	require.NotContains(t, w.Body.String(), "not supported")
+
+	// Prove via Content-Type gate: composite resolved to openai enters MiniMaxH3Videos.
+	reqPlain := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader("plain"))
+	reqPlain.Header.Set("Content-Type", "text/plain")
+	wPlain := httptest.NewRecorder()
+	router.ServeHTTP(wPlain, reqPlain)
+	require.NotContains(t, wPlain.Body.String(), "not supported")
+
+	// Composite resolved via query/body: test direct middleware resolution to openai vs grok with text/plain.
+	for _, tc := range []struct {
+		platform string
+		want415  bool
+	}{
+		{service.PlatformOpenAI, true},
+		{service.PlatformGrok, false},
+	} {
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Request = c.Request.WithContext(service.WithResolvedTargetPlatform(c.Request.Context(), tc.platform))
+			c.Next()
+		})
+		RegisterGatewayRoutes(
+			r,
+			&handler.Handlers{
+				Gateway:       &handler.GatewayHandler{},
+				OpenAIGateway: &handler.OpenAIGatewayHandler{},
+				AsyncImage:    handler.NewAsyncImageHandler(nil, nil),
+			},
+			servermiddleware.APIKeyAuthMiddleware(func(c *gin.Context) {
+				groupID := int64(71)
+				c.Set(string(servermiddleware.ContextKeyAPIKey), &service.APIKey{
+					GroupID: &groupID,
+					Group:   &service.Group{ID: groupID, Platform: service.PlatformComposite},
+				})
+				c.Next()
+			}),
+			nil, nil, nil, nil, resolver,
+			&config.Config{
+				Gateway: config.GatewayConfig{
+					MaxBodySize:     1024 * 1024,
+					TextMaxBodySize: 1024 * 1024,
+				},
+			},
+		)
+		reqCase := httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader("plain"))
+		reqCase.Header.Set("Content-Type", "text/plain")
+		wCase := httptest.NewRecorder()
+		r.ServeHTTP(wCase, reqCase)
+		if tc.want415 {
+			require.Equal(t, http.StatusUnsupportedMediaType, wCase.Code)
+			require.Contains(t, wCase.Body.String(), "MiniMax-H3 requires application/json or multipart/form-data")
+		} else {
+			require.NotContains(t, wCase.Body.String(), "MiniMax-H3 requires")
+		}
 	}
 }
 
