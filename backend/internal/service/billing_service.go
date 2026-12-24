@@ -3003,6 +3003,8 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 			return defaultGrokImagineVideo15Price720P, true
 		case VideoBillingResolution1080P:
 			return defaultGrokImagineVideo15Price1080P, true
+		case VideoBillingResolution2K, VideoBillingResolution4K:
+			return 0, false
 		default:
 			return defaultGrokImagineVideo15Price480P, true
 		}
@@ -3012,6 +3014,8 @@ func getDefaultGrokImagineVideoPrice(model string, resolution string) (float64, 
 			return defaultGrokImagineVideoPrice480P, true
 		case VideoBillingResolution720P, VideoBillingResolution1080P:
 			return defaultGrokImagineVideoPrice720P, true
+		case VideoBillingResolution2K, VideoBillingResolution4K:
+			return 0, false
 		default:
 			return defaultGrokImagineVideoPrice480P, true
 		}

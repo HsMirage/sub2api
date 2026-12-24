@@ -967,7 +967,7 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 				usedChannelTier = true
 			}
 		}
-		if price == nil && bs != nil {
+		if price == nil && t.allowDefault && bs != nil {
 			if def, ok := getDefaultGrokImagineVideoPrice(modelName, t.label); ok {
 				price = &def
 			}
