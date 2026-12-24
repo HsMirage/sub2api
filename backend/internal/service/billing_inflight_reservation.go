@@ -737,7 +737,8 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if resolved.Mode == BillingModeVideo && d.billing != nil && resolved.channelPricing != nil &&
 				resolved.channelPricing.VideoPricing != nil && !resolved.channelPricing.VideoPricing.IsEmpty() {
 				durationProvider := req.VideoProvider
-				if durationProvider == VideoProviderMiniMaxH3 {
+				if durationProvider == VideoProviderMiniMaxH3 &&
+					(apiKey.Group == nil || len(apiKey.Group.VideoModelPrices[MiniMaxH3PriceFamily]) == 0) {
 					durationProvider = VideoProviderSeedance
 				}
 				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, req.VideoDurationSeconds)

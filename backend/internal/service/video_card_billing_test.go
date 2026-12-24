@@ -542,6 +542,39 @@ func TestVideoResolution2K4KAnd60sDurationSupport(t *testing.T) {
 		require.NotNil(t, repo)
 	})
 
+	t.Run("flat video_price_480p does not falsely match 2k/4k and plaza displays configured 2k/4k tiers", func(t *testing.T) {
+		flat480 := 0.2
+		g := &Group{
+			VideoPrice480P: &flat480,
+			VideoModelPrices: map[string]map[string]float64{
+				"seedance-2.5-full": {"720p": 1.0, "2k": 1.5, "4k": 2.0},
+			},
+		}
+		require.Nil(t, g.GetVideoPrice("2k"))
+		require.Nil(t, g.GetVideoPrice("4k"))
+		require.Equal(t, &flat480, g.GetVideoPrice("480p"))
+		_, ok2k := groupVideoTierPrice(g, "unconfigured-model", "2k")
+		_, ok4k := groupVideoTierPrice(g, "unconfigured-model", "4k")
+		require.False(t, ok2k)
+		require.False(t, ok4k)
+		key := &APIKey{Group: g}
+		require.False(t, apiKeyHasConfiguredVideoPrice(key, "unconfigured-model", "2k"))
+		require.False(t, apiKeyHasConfiguredVideoPrice(key, "unconfigured-model", "4k"))
+		require.True(t, apiKeyHasConfiguredVideoPrice(key, "seedance-2.5-full", "4k"))
+
+		plaza := plazaGroupOnlyVideoDisplayPricing("seedance-2.5-full", g, nil)
+		require.NotNil(t, plaza)
+		gotTiers := map[string]float64{}
+		for _, iv := range plaza.Intervals {
+			if iv.PerRequestPrice != nil {
+				gotTiers[iv.TierLabel] = *iv.PerRequestPrice
+			}
+		}
+		require.Equal(t, 1.0, gotTiers["720p"])
+		require.Equal(t, 1.5, gotTiers["2k"])
+		require.Equal(t, 2.0, gotTiers["4k"])
+	})
+
 	t.Run("extended /v1/videos per-second card preserves full 60s across parse, reserve, pending, job, and usage_logs", func(t *testing.T) {
 		svc, repo, input, pending := newMediaBillingServiceTest(t)
 		repo.balance = 50
