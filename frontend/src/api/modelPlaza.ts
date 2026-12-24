@@ -6,6 +6,7 @@
 
 import { apiClient } from './client'
 import type { UserPricingInterval, UserSupportedModelPricing } from './channels'
+import type { GroupDisplayCategory } from '@/types'
 
 /** 官方参考价（USD per token，与计费目录同源；字段缺失 = 目录未覆盖）。 */
 export interface PlazaOfficialPricing {
@@ -89,6 +90,8 @@ export interface ModelPlazaGroup {
   name: string
   description: string
   platform: string
+  display_category?: GroupDisplayCategory
+  effective_display_category?: GroupDisplayCategory
   /** 'standard' | 'subscription' */
   subscription_type: string
   rate_multiplier: number

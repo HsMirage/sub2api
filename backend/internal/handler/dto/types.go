@@ -163,13 +163,15 @@ func (s *APIKeySecret) ToAPIKey() *APIKey {
 }
 
 type Group struct {
-	ID             int64   `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Platform       string  `json:"platform"`
-	RateMultiplier float64 `json:"rate_multiplier"`
-	IsExclusive    bool    `json:"is_exclusive"`
-	Status         string  `json:"status"`
+	ID                       int64   `json:"id"`
+	Name                     string  `json:"name"`
+	Description              string  `json:"description"`
+	Platform                 string  `json:"platform"`
+	DisplayCategory          string  `json:"display_category"`
+	EffectiveDisplayCategory string  `json:"effective_display_category,omitempty"`
+	RateMultiplier           float64 `json:"rate_multiplier"`
+	IsExclusive              bool    `json:"is_exclusive"`
+	Status                   string  `json:"status"`
 
 	SubscriptionType          string   `json:"subscription_type"`
 	DailyResetMode            string   `json:"daily_reset_mode"`

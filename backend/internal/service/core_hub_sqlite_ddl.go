@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS groups (
 	status TEXT NOT NULL DEFAULT 'active',
 	duplicate_operation_id TEXT NULL,
 	platform TEXT NOT NULL DEFAULT 'anthropic',
+	display_category TEXT NOT NULL DEFAULT '',
 	subscription_type TEXT NOT NULL DEFAULT 'standard',
 	daily_reset_mode TEXT NOT NULL DEFAULT 'calendar',
 	daily_limit_usd REAL NULL,

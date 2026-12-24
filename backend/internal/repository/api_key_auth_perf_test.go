@@ -89,13 +89,13 @@ func makeAuthPostgresMockRow(
 		nil, false,
 		200.0, "email", nil, nil,
 		60, nil, false,
-		// has_group + 86 group columns
+		// has_group + 87 group columns
 		hasGroup,
 		int64(9), now, now,
 		"g-main", nil, 1.5,
 		false, "", "", 1.0,
 		false, service.StatusActive, nil,
-		service.PlatformOpenAI, service.SubscriptionTypeStandard, service.DailyResetModeCalendar,
+		service.PlatformOpenAI, service.GroupDisplayCategoryDefault, service.SubscriptionTypeStandard, service.DailyResetModeCalendar,
 		nil, nil, nil, 30,
 		false, false,
 		false, 1.0,

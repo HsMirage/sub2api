@@ -721,7 +721,8 @@ func normalizeCreateGroupInputForSimpleMode(input *CreateGroupInput) {
 	}
 	*input = CreateGroupInput{
 		Name: input.Name, Description: input.Description, Platform: input.Platform,
-		RateMultiplier: 1, SubscriptionType: SubscriptionTypeStandard,
+		DisplayCategory: input.DisplayCategory,
+		RateMultiplier:  1, SubscriptionType: SubscriptionTypeStandard,
 	}
 }
 
@@ -729,7 +730,7 @@ func normalizeUpdateGroupInputForSimpleMode(input *UpdateGroupInput) {
 	if input == nil {
 		return
 	}
-	*input = UpdateGroupInput{Name: input.Name, Description: input.Description}
+	*input = UpdateGroupInput{Name: input.Name, Description: input.Description, DisplayCategory: input.DisplayCategory}
 }
 
 // maxRawGroupNameBytes bounds untrusted raw input before PlainText sanitization
@@ -781,6 +782,10 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 	}
 
 	platform := NormalizeGroupPlatform(input.Platform)
+	displayCategory, ok := NormalizeGroupDisplayCategory(input.DisplayCategory)
+	if !ok {
+		return nil, infraerrors.BadRequest("INVALID_DISPLAY_CATEGORY", "display_category must be empty, 'image', or 'video'")
+	}
 	if platform != PlatformComposite && input.AutoPriorityByRateEnabled {
 		if _, fullPool, scoped := AccountOwnerScopeDetail(ctx); scoped && !fullPool {
 			return nil, ErrAccountOwnerScopeDenied
@@ -988,6 +993,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		Name:                            name,
 		Description:                     input.Description,
 		Platform:                        platform,
+		DisplayCategory:                 displayCategory,
 		RateMultiplier:                  input.RateMultiplier,
 		IsExclusive:                     input.IsExclusive,
 		SubsiteOnly:                     input.SubsiteOnly,
@@ -1363,6 +1369,16 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 	}
 	if input.Platform != "" {
 		group.Platform = input.Platform
+	}
+	if input.DisplayCategory != nil {
+		displayCategory, ok := NormalizeGroupDisplayCategory(*input.DisplayCategory)
+		if !ok {
+			return nil, infraerrors.BadRequest("INVALID_DISPLAY_CATEGORY", "display_category must be empty, 'image', or 'video'")
+		}
+		group.DisplayCategory = displayCategory
+		group.DisplayCategoryUnchanged = false
+	} else {
+		group.DisplayCategoryUnchanged = true
 	}
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {

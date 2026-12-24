@@ -20,10 +20,12 @@ type Group struct {
 	Name string
 	// OriginalName preserves the canonical platform group name when Name has been
 	// overlaid with a subsite's custom DisplayName (never serialized to JSON).
-	OriginalName   string `json:"-"`
-	Description    string
-	Platform       string
-	RateMultiplier float64
+	OriginalName             string `json:"-"`
+	Description              string
+	Platform                 string
+	DisplayCategory          string
+	DisplayCategoryUnchanged bool `json:"-"`
+	RateMultiplier           float64
 	// 高峰时段倍率：peak_rate_enabled 为 true 且当前时刻处于 [PeakStart, PeakEnd) 时，
 	// token 计费倍率额外乘以 PeakRateMultiplier。详见 PeakMultiplierAt。
 	PeakRateEnabled    bool

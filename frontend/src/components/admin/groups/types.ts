@@ -1,5 +1,6 @@
 import type {
   DailyResetMode,
+  GroupDisplayCategory,
   GroupPlatform,
   SubscriptionType,
 } from "@/types";
@@ -31,6 +32,7 @@ export interface GroupFormState {
   name: string;
   description: string;
   platform: GroupPlatform;
+  display_category: GroupDisplayCategory;
   rate_multiplier: number;
   is_exclusive: boolean;
   subsite_only: boolean;
@@ -140,6 +142,7 @@ export function createDefaultGroupForm(
     name: "",
     description: "",
     platform: "anthropic",
+    display_category: "",
     rate_multiplier: 1.0,
     is_exclusive: false,
     subsite_only: false,

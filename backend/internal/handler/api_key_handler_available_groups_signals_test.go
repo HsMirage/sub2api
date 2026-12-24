@@ -327,3 +327,65 @@ func TestGetAvailableGroupsReturnsTenantIsolatedSubsiteRateSignals(t *testing.T)
 	require.InDelta(t, 0.3, selfChange["delta"], 1e-9)
 	require.InDelta(t, 1.2, selfChange["previous_rate"], 1e-9)
 }
+
+type displayCategoryPlazaChannelRepoStub struct{ service.ChannelRepository }
+
+func (displayCategoryPlazaChannelRepoStub) ListAll(context.Context) ([]service.Channel, error) {
+	return []service.Channel{
+		{
+			ID: 1, Name: "auto-video-ch", Status: service.StatusActive, GroupIDs: []int64{10},
+			ModelPricing: []service.ChannelModelPricing{{
+				Platform: service.PlatformOpenAI, Models: []string{"seedance-1.0"}, BillingMode: service.BillingModeVideo,
+			}},
+		},
+	}, nil
+}
+
+func TestGetAvailableGroups_PopulatesEffectiveDisplayCategory(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	groupRepo := &availableGroupsRepoStub{
+		groups: []service.Group{
+			{ID: 10, Name: "AutoVideo", Platform: service.PlatformOpenAI, Status: service.StatusActive, RateMultiplier: 1},
+			{ID: 11, Name: "ManualImage", Platform: service.PlatformGemini, DisplayCategory: service.GroupDisplayCategoryImage, Status: service.StatusActive, RateMultiplier: 1},
+			{ID: 12, Name: "Plain", Platform: service.PlatformAnthropic, Status: service.StatusActive, RateMultiplier: 1},
+		},
+	}
+	svc := service.NewAPIKeyService(nil, availableGroupsUserRepoStub{}, groupRepo, availableGroupsSubRepoStub{}, nil, nil, nil)
+	plazaSvc := service.NewModelPlazaService(displayCategoryPlazaChannelRepoStub{}, groupRepo, nil, nil, nil)
+	h := NewAPIKeyHandler(svc, nil)
+	h.SetModelPlazaService(plazaSvc)
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+		c.Next()
+	})
+	router.GET("/groups/available", h.GetAvailableGroups)
+
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/groups/available", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var body struct {
+		Code int              `json:"code"`
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	require.Len(t, body.Data, 3)
+
+	byID := make(map[int64]map[string]any, 3)
+	for _, item := range body.Data {
+		idFloat, ok := item["id"].(float64)
+		require.True(t, ok, "group item id must be a JSON number")
+		byID[int64(idFloat)] = item
+	}
+	// Auto-detected keeps stored display_category empty while surfacing effective_display_category.
+	require.Equal(t, "", byID[10]["display_category"])
+	require.Equal(t, "video", byID[10]["effective_display_category"])
+	// Manual override surfaces both.
+	require.Equal(t, "image", byID[11]["display_category"])
+	require.Equal(t, "image", byID[11]["effective_display_category"])
+	// Plain group omits effective_display_category.
+	require.Equal(t, "", byID[12]["display_category"])
+	require.NotContains(t, byID[12], "effective_display_category")
+}

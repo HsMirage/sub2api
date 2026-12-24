@@ -45,6 +45,16 @@
             @change="handlePlatformChange"
           />
         </UFormField>
+        <UFormField
+          :label="t('admin.groups.form.displayCategory')"
+          :help="t('admin.groups.form.displayCategoryHint')"
+        >
+          <Select
+            v-model="formState.display_category"
+            :options="displayCategoryOptions"
+            data-test="group-form-display-category"
+          />
+        </UFormField>
         <template v-if="!isSimpleMode">
           <!-- 从分组复制账号（多选，账号自动去重） -->
           <UFormField
@@ -2001,6 +2011,12 @@ const formState = computed(() => props.form);
 const allowlistState = computed(() => props.modelAllowlistState);
 const searchKeywordMap = computed(() => props.accountSearch.keyword);
 const formId = computed(() => (props.mode === "create" ? "create-group-form" : "edit-group-form"));
+
+const displayCategoryOptions = computed(() => [
+  { value: "", label: t("admin.groups.displayCategories.default") },
+  { value: "image", label: t("admin.groups.displayCategories.image") },
+  { value: "video", label: t("admin.groups.displayCategories.video") },
+]);
 
 const handlePlatformChange = () => {
   if (props.mode === "create") {

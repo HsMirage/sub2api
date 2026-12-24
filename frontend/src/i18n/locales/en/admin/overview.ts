@@ -910,6 +910,8 @@ export default {
         name: 'Name',
         description: 'Description',
         platform: 'Platform',
+        displayCategory: 'Provider Category',
+        displayCategoryHint: 'Controls how this group is grouped in API key creation and Model Plaza. Defaults to platform, with pure image/video groups auto-detected.',
         rateMultiplier: 'Rate Multiplier',
         status: 'Status',
         exclusive: 'Exclusive Group',
@@ -1039,6 +1041,11 @@ export default {
       unsavedChanges: 'Unsaved changes',
       revertChanges: 'Revert',
       userInfo: 'User Info',
+      displayCategories: {
+        default: 'Default (by platform / auto)',
+        image: 'Image',
+        video: 'Video',
+      },
       platforms: {
         all: 'All Platforms',
         anthropic: 'Anthropic',

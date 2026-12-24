@@ -33,6 +33,17 @@ type APIKeyHandler struct {
 	verificationService *service.APIKeyVerificationService
 	// personalAPIKeyService 管理用户个人接口密钥（/api/v1/user/personal-api-key）。
 	personalAPIKeyService *service.UserPersonalAPIKeyService
+	// modelPlazaService 用于在分组列表接口中补齐纯图片/纯视频分组的自动识别分类。
+	modelPlazaService *service.ModelPlazaService
+}
+
+// SetModelPlazaService 注入模型广场服务，用于按模型内容推导分组的默认媒体分类。
+// 保持 NewAPIKeyHandler 的签名不变，避免大量既有测试构造点改动。
+func (h *APIKeyHandler) SetModelPlazaService(plazaService *service.ModelPlazaService) {
+	if h == nil {
+		return
+	}
+	h.modelPlazaService = plazaService
 }
 
 // SetVerificationService 注入身份校验服务（wire 装配使用）。
@@ -635,9 +646,21 @@ func (h *APIKeyHandler) GetAvailableGroups(c *gin.Context) {
 	// Display hints (recent rate change, new group). Best effort: a failure
 	// inside only withholds hints, it never fails the group list.
 	signals := h.apiKeyService.GetGroupSignals(c.Request.Context(), subject.UserID, groups, time.Now())
+	var inferredCategories map[int64]string
+	if h.modelPlazaService != nil {
+		for i := range groups {
+			if groups[i].DisplayCategory == service.GroupDisplayCategoryDefault {
+				inferredCategories = h.modelPlazaService.EffectiveDisplayCategoriesByGroupID(c.Request.Context())
+				break
+			}
+		}
+	}
 	out := make([]dto.Group, 0, len(groups))
 	for i := range groups {
 		item := dto.GroupFromServiceForUser(&groups[i])
+		if item.EffectiveDisplayCategory == "" && inferredCategories != nil {
+			item.EffectiveDisplayCategory = inferredCategories[groups[i].ID]
+		}
 		dto.ApplyGroupSignals(item, signals[groups[i].ID])
 		out = append(out, *item)
 	}

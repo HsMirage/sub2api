@@ -13,15 +13,18 @@ vi.mock('vue-i18n', async () => {
 const groups = [
   { id: 1, name: 'Claude', platform: 'anthropic', rate: 1 },
   { id: 2, name: 'GPT', platform: 'openai', rate: 0.07 },
-  { id: 3, name: 'Grok', platform: 'grok', rate: 1 },
+  { id: 3, name: 'DeepSeek', platform: 'cn', rate: 0.5 },
+  { id: 4, name: 'Image', platform: 'image', rate: 0.8 },
+  { id: 5, name: 'Video', platform: 'video', rate: 1.2 },
+  { id: 6, name: 'Grok', platform: 'other', rate: 1 },
 ]
 
 function mountBar(props: Record<string, unknown> = {}) {
   return mount(PlazaFilterBar, {
     props: {
-      platforms: ['anthropic', 'openai', 'grok'],
+      platforms: ['anthropic', 'openai', 'cn', 'image', 'video', 'other'],
       groups,
-      rates: [0.07, 1],
+      rates: [0.07, 0.5, 0.8, 1, 1.2],
       platform: 'all',
       groupId: 'all',
       rate: 'all',
@@ -31,6 +34,7 @@ function mountBar(props: Record<string, unknown> = {}) {
     global: {
       stubs: {
         Icon: true,
+        UIcon: true,
         PlatformIcon: true,
         Select: {
           props: ['modelValue', 'options', 'ariaLabel'],
@@ -59,22 +63,43 @@ describe('PlazaFilterBar faceted filters', () => {
     const platforms = byGroup.findAll('.plaza-seg-item')
     expect(platforms.map((button) => button.text().replace(/\s+/g, ' ').trim())).toEqual([
       'modelPlaza.filters.all',
-      'anthropic',
-      'openai',
-      'grok',
+      'Anthropic',
+      'OpenAI',
+      'keys.providerCN',
+      'keys.providerImage',
+      'keys.providerVideo',
+      'keys.providerOther',
     ])
     expect(platforms[1].attributes('disabled')).toBeDefined()
     expect(platforms[2].attributes('disabled')).toBeUndefined()
     expect(platforms[3].attributes('disabled')).toBeDefined()
+    expect(platforms[4].attributes('disabled')).toBeDefined()
+    expect(platforms[5].attributes('disabled')).toBeDefined()
+    expect(platforms[6].attributes('disabled')).toBeDefined()
 
     const byPlatform = mountBar({ platform: 'openai' })
     const groupButtons = byPlatform.get('[aria-label="modelPlaza.filters.groupLabel"]').findAll('button')
-    expect(groupButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.groupLabel', 'Claude', 'GPT', 'Grok'])
+    expect(groupButtons.map((button) => button.text())).toEqual([
+      'modelPlaza.filters.groupLabel',
+      'Claude',
+      'GPT',
+      'DeepSeek',
+      'Image',
+      'Video',
+      'Grok',
+    ])
     expect(groupButtons[1].attributes('disabled')).toBeDefined()
     expect(groupButtons[2].attributes('disabled')).toBeUndefined()
 
     const rateButtons = byPlatform.get('[aria-label="modelPlaza.filters.rateLabel"]').findAll('button')
-    expect(rateButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.rateLabel', '0.07x', '1x'])
+    expect(rateButtons.map((button) => button.text())).toEqual([
+      'modelPlaza.filters.rateLabel',
+      '0.07x',
+      '0.5x',
+      '0.8x',
+      '1x',
+      '1.2x',
+    ])
     expect(rateButtons[1].attributes('disabled')).toBeUndefined()
     expect(rateButtons[2].attributes('disabled')).toBeDefined()
   })

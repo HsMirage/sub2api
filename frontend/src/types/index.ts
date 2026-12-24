@@ -772,6 +772,8 @@ export interface PaginationConfig {
 
 export type GroupPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigravity' | 'grok' | 'kimi' | 'zhipu' | 'deepseek' | 'minimax' | 'cline' | 'command_code' | 'typesafe' | 'composite'
 
+export type GroupDisplayCategory = '' | 'image' | 'video'
+
 export type VideoModelPrices = Record<string, Record<string, number>>
 
 export type SubscriptionType = 'standard' | 'subscription'
@@ -799,6 +801,8 @@ export interface Group {
   name: string
   description: string | null
   platform: GroupPlatform
+  display_category?: GroupDisplayCategory
+  effective_display_category?: GroupDisplayCategory
   rate_multiplier: number
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited
@@ -1253,6 +1257,7 @@ export interface CreateGroupRequest {
   name: string
   description?: string | null
   platform?: GroupPlatform
+  display_category?: GroupDisplayCategory
   rate_multiplier?: number
   is_exclusive?: boolean
   subsite_only?: boolean
@@ -1337,6 +1342,7 @@ export interface UpdateGroupRequest {
   name?: string
   description?: string | null
   platform?: GroupPlatform
+  display_category?: GroupDisplayCategory
   rate_multiplier?: number
   is_exclusive?: boolean
   subsite_only?: boolean

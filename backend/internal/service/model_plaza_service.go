@@ -66,17 +66,20 @@ type PlazaModel struct {
 // 支持模型（普通分组按分组平台隔离，Composite 分组展开关联渠道已配置的
 // 具体平台），与「可用渠道」页口径一致。
 type PlazaGroup struct {
-	ID                 int64
-	Name               string
-	Description        string
-	Platform           string
-	SubscriptionType   string
-	RateMultiplier     float64
-	PeakRateEnabled    bool
-	PeakStart          string
-	PeakEnd            string
-	PeakRateMultiplier float64
-	IsExclusive        bool
+	ID                               int64
+	Name                             string
+	Description                      string
+	Platform                         string
+	DisplayCategory                  string
+	EffectiveDisplayCategory         string
+	EffectiveDisplayCategoryResolved bool
+	SubscriptionType                 string
+	RateMultiplier                   float64
+	PeakRateEnabled                  bool
+	PeakStart                        string
+	PeakEnd                          string
+	PeakRateMultiplier               float64
+	IsExclusive                      bool
 	// 图片按次实付倍率：ImageRateIndependent 为 true 时，图片计费模型的实付
 	// = 档位价 × ImageRateMultiplier，不乘分组/用户专属倍率（与计费口径一致）。
 	ImageRateIndependent bool
@@ -456,6 +459,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			Name:                      g.Name,
 			Description:               g.Description,
 			Platform:                  g.Platform,
+			DisplayCategory:           g.DisplayCategory,
 			SubscriptionType:          g.SubscriptionType,
 			RateMultiplier:            g.RateMultiplier,
 			PeakRateEnabled:           g.PeakRateEnabled,
@@ -661,6 +665,8 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 		} else {
 			pg.PricingCurrency = PricingCurrencyUSD
 		}
+		pg.EffectiveDisplayCategory = ResolvePlazaGroupDisplayCategory(pg)
+		pg.EffectiveDisplayCategoryResolved = true
 		out = append(out, *pg)
 	}
 
@@ -671,6 +677,29 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+// EffectiveDisplayCategoriesByGroupID returns resolved display categories
+// ("image" or "video") keyed by group ID from the cached plaza snapshot.
+func (s *ModelPlazaService) EffectiveDisplayCategoriesByGroupID(ctx context.Context) map[int64]string {
+	if s == nil {
+		return nil
+	}
+	groups, err := s.ListGroupsReadOnly(ctx)
+	if err != nil || len(groups) == 0 {
+		return nil
+	}
+	result := make(map[int64]string)
+	for i := range groups {
+		cat := groups[i].EffectiveDisplayCategory
+		if !groups[i].EffectiveDisplayCategoryResolved {
+			cat = ResolvePlazaGroupDisplayCategory(&groups[i])
+		}
+		if cat != GroupDisplayCategoryDefault {
+			result[groups[i].ID] = cat
+		}
+	}
+	return result
 }
 
 func deepSeekToolOfficialPricing(modelName, currency string) *PlazaOfficialPricing {

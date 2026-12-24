@@ -158,6 +158,48 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rawNoRate, &decodedNoRate))
 	_, hasRate := decodedNoRate["user_rate_multiplier"]
 	require.False(t, hasRate, "无专属倍率时 user_rate_multiplier 应 omitempty")
+	_, hasDisplayCat := decodedNoRate["display_category"]
+	require.False(t, hasDisplayCat, "默认分类时 display_category 应 omitempty")
+	_, hasEffDisplayCat := decodedNoRate["effective_display_category"]
+	require.False(t, hasEffDisplayCat, "默认分类时 effective_display_category 应 omitempty")
+
+	// 手动指定分类与纯媒体自动识别分类
+	manual := service.PlazaGroup{
+		ID: 3, Name: "manual-video", Platform: "openai",
+		DisplayCategory: service.GroupDisplayCategoryVideo,
+		Models:          []service.PlazaModel{{Name: "gpt-5", Platform: "openai"}},
+	}
+	manualDTO := toModelPlazaGroupDTO(&manual, nil, nil)
+	require.Equal(t, service.GroupDisplayCategoryVideo, manualDTO.DisplayCategory)
+	require.Equal(t, service.GroupDisplayCategoryVideo, manualDTO.EffectiveDisplayCategory)
+
+	auto := service.PlazaGroup{
+		ID: 4, Name: "auto-image", Platform: "gemini",
+		Models: []service.PlazaModel{{
+			Name:     "gemini-2.5-flash-image",
+			Platform: "gemini",
+			Pricing:  &service.ChannelModelPricing{BillingMode: service.BillingModeImage},
+		}},
+	}
+	autoDTO := toModelPlazaGroupDTO(&auto, nil, nil)
+	require.Equal(t, "", autoDTO.DisplayCategory)
+	require.Equal(t, service.GroupDisplayCategoryImage, autoDTO.EffectiveDisplayCategory)
+
+	// 模型过滤前已解析为默认类别时，过滤后即使只剩图片模型也必须保留默认类别。
+	preFiltered := service.PlazaGroup{
+		ID:                               5,
+		Name:                             "subsite-filtered-mixed",
+		Platform:                         "openai",
+		EffectiveDisplayCategory:         service.GroupDisplayCategoryDefault,
+		EffectiveDisplayCategoryResolved: true,
+		Models: []service.PlazaModel{{
+			Name:     "gpt-image-1",
+			Platform: "openai",
+			Pricing:  &service.ChannelModelPricing{BillingMode: service.BillingModeImage},
+		}},
+	}
+	preFilteredDTO := toModelPlazaGroupDTO(&preFiltered, nil, nil)
+	require.Equal(t, "", preFilteredDTO.EffectiveDisplayCategory)
 }
 
 func TestToModelPlazaOfficialPricing_NilPassthrough(t *testing.T) {

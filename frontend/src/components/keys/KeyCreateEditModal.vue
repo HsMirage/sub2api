@@ -50,7 +50,7 @@
 
         <fieldset>
           <legend class="mb-1.5 text-sm font-medium text-default">{{ t('keys.providerLabel') }}</legend>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <label
               v-for="provider in keyProviders"
               :key="provider.value"
@@ -68,12 +68,20 @@
               <span class="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-accented bg-default px-2 py-3 text-sm font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer [@media(hover:hover)_and_(pointer:fine)]:hover:peer-enabled:border-primary/60 peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-solid peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary peer-disabled:cursor-not-allowed peer-disabled:opacity-40">
                 <span class="flex h-8 items-center justify-center gap-1" aria-hidden="true">
                   <span
-                    v-for="platform in provider.icons"
-                    :key="platform"
-                    :class="['flex h-8 w-8 items-center justify-center rounded-lg', platformBadgeLightClass(platform)]"
+                    v-if="provider.lucideIcon"
+                    :class="['flex h-8 w-8 items-center justify-center rounded-lg', provider.iconBadgeClass]"
                   >
-                    <PlatformIcon :platform="platform" size="lg" />
+                    <UIcon :name="provider.lucideIcon" class="size-5" />
                   </span>
+                  <template v-else>
+                    <span
+                      v-for="platform in provider.icons"
+                      :key="platform"
+                      :class="['flex h-8 w-8 items-center justify-center rounded-lg', platformBadgeLightClass(platform)]"
+                    >
+                      <PlatformIcon :platform="platform" size="lg" />
+                    </span>
+                  </template>
                 </span>
                 <span class="max-w-full wrap-break-word text-center">{{ provider.label }}</span>
               </span>

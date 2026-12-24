@@ -66,6 +66,14 @@ const (
 	PlatformKiro = "kiro"
 )
 
+// Group display category constants override user-facing provider bucketing
+// in API key creation and Model Plaza. Empty string means default platform / auto-detect.
+const (
+	GroupDisplayCategoryDefault = domain.GroupDisplayCategoryDefault
+	GroupDisplayCategoryImage   = domain.GroupDisplayCategoryImage
+	GroupDisplayCategoryVideo   = domain.GroupDisplayCategoryVideo
+)
+
 // 账号接入模式（国产供应商）：按量付费 vs Coding Plan。
 const (
 	AccountModePayG   = domain.AccountModePayG

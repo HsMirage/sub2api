@@ -183,6 +183,8 @@ export default {
     groupLabel: '分组',
     providerLabel: '厂商',
     providerCN: '国产模型',
+    providerImage: '图片',
+    providerVideo: '视频',
     providerOther: '其他',
     selectGroup: '选择分组',
     fundingModeBonusOnly: '仅使用赠金',
@@ -1078,7 +1080,7 @@ export default {
     noSearchResult: '没有匹配的模型',
     anonymousHint: '登录后可查看你的专属分组与专属倍率',
     filters: {
-      platformLabel: '平台',
+      platformLabel: '厂商',
       groupLabel: '分组',
       rateLabel: '倍率',
       modelLabel: '模型',

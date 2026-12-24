@@ -53,8 +53,12 @@
           :disabled="p !== 'all' && !platformEnabled(p)"
           @click="$emit('update:platform', p)"
         >
-          <PlatformIcon v-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" />
-          {{ p === 'all' ? t('modelPlaza.filters.all') : p }}
+          <UIcon v-if="p === 'image'" name="i-lucide-image" class="size-3.5 shrink-0" />
+          <UIcon v-else-if="p === 'video'" name="i-lucide-video" class="size-3.5 shrink-0" />
+          <PlatformIcon v-else-if="p === 'cn'" platform="deepseek" size="xs" />
+          <PlatformIcon v-else-if="p === 'other'" platform="gemini" size="xs" />
+          <PlatformIcon v-else-if="p !== 'all'" :platform="p as GroupPlatform" size="xs" />
+          {{ p === 'all' ? t('modelPlaza.filters.all') : isKeyProvider(p) ? keyProviderLabel(p, t) : p }}
         </button>
       </div>
     </div>
@@ -68,6 +72,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import type { GroupPlatform } from '@/types'
+import { isKeyProvider, keyProviderLabel } from '@/utils/keyProviders'
 
 const props = defineProps<{
   /** 数据中出现的平台(去重排序后)。 */
