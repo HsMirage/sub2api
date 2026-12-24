@@ -736,7 +736,11 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		if perRequestMode {
 			if resolved.Mode == BillingModeVideo && d.billing != nil && resolved.channelPricing != nil &&
 				resolved.channelPricing.VideoPricing != nil && !resolved.channelPricing.VideoPricing.IsEmpty() {
-				dur := NormalizeVideoBillingDurationSecondsForProvider(req.VideoProvider, req.VideoDurationSeconds)
+				durationProvider := req.VideoProvider
+				if durationProvider == VideoProviderMiniMaxH3 {
+					durationProvider = VideoProviderSeedance
+				}
+				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, req.VideoDurationSeconds)
 				if b, err := d.billing.CalculateCostUnified(CostInput{
 					Ctx:                  ctx,
 					Model:                model,
@@ -744,7 +748,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 					Group:                apiKey.Group,
 					RequestCount:         units,
 					UsageUnits:           float64(units * dur),
-					SizeTier:             NormalizeVideoBillingResolutionForModel(model, req.VideoResolution),
+					SizeTier:             resolveCardDefaultVideoResolution(model, req.VideoResolution, resolved),
 					VideoDurationSeconds: dur,
 					VideoWithAudio:       req.VideoWithAudio,
 					RateMultiplier:       videoRate,

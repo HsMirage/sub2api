@@ -50,18 +50,30 @@ func TestNormalizeAndLookupVideoModelPrices(t *testing.T) {
 
 func TestNormalizeVideoModelPricesDropsUnknownResolutions(t *testing.T) {
 	t.Parallel()
-	// "4k" and "1080i" are not billable tiers. Collapsing them into 480p would
-	// charge a 480p request at the operator's high-resolution price.
+	// Grok Imagine Video only supports 480p/720p/1080p; "2k", "4k" and "1080i"
+	// must continue to be dropped rather than collapsing into 480p.
 	norm := NormalizeVideoModelPrices(map[string]map[string]float64{
-		"grok-imagine-video": {"480p": 0.05, "4k": 0.50, "1080i": 0.30},
+		"grok-imagine-video": {"480p": 0.05, "2k": 0.35, "4k": 0.50, "1080i": 0.30},
 	})
 	require.NotNil(t, norm)
 	require.Equal(t, map[string]float64{VideoBillingResolution480P: 0.05}, norm[VideoPriceFamilyGrokImagineVideo])
 
-	// A model whose tiers are all unrecognized contributes no family at all.
+	// A Grok model whose tiers are all unrecognized contributes no family at all.
 	require.Nil(t, NormalizeVideoModelPrices(map[string]map[string]float64{
 		"grok-imagine-video": {"4k": 0.50},
 	}))
+
+	// Domestic/Seedance video families accept 2k and 4k tiers.
+	seedanceNorm := NormalizeVideoModelPrices(map[string]map[string]float64{
+		"seedance-2.5-full": {"720p": 6.44, "1080p": 9.01, "2K": 10.44, "2160p": 12.73},
+	})
+	require.NotNil(t, seedanceNorm)
+	require.Equal(t, map[string]float64{
+		VideoBillingResolution720P:  6.44,
+		VideoBillingResolution1080P: 9.01,
+		VideoBillingResolution2K:    10.44,
+		VideoBillingResolution4K:    12.73,
+	}, seedanceNorm["seedance-2.5-full"])
 }
 
 func TestNormalizeVideoModelPricesIsDeterministicAcrossAliasConflicts(t *testing.T) {
@@ -93,18 +105,38 @@ func TestNormalizeVideoModelPricesIsDeterministicAcrossAliasConflicts(t *testing
 
 func TestLookupVideoBillingResolutionReportsUnknownTiers(t *testing.T) {
 	t.Parallel()
-	for _, in := range []string{"480", "480p", "SD", "720", "hd", "1080", "full-hd", " fhd "} {
+	expected := map[string]string{
+		"480":     VideoBillingResolution480P,
+		"480p":    VideoBillingResolution480P,
+		"SD":      VideoBillingResolution480P,
+		"720":     VideoBillingResolution720P,
+		"hd":      VideoBillingResolution720P,
+		"1080":    VideoBillingResolution1080P,
+		"full-hd": VideoBillingResolution1080P,
+		" fhd ":   VideoBillingResolution1080P,
+		"2k":      VideoBillingResolution2K,
+		"1440":    VideoBillingResolution2K,
+		"1440p":   VideoBillingResolution2K,
+		"QHD":     VideoBillingResolution2K,
+		"4k":      VideoBillingResolution4K,
+		"2160":    VideoBillingResolution4K,
+		"2160p":   VideoBillingResolution4K,
+		"UHD":     VideoBillingResolution4K,
+	}
+	for in, want := range expected {
 		normalized, ok := LookupVideoBillingResolution(in)
 		require.True(t, ok, "input=%q", in)
-		require.NotEmpty(t, normalized)
+		require.Equal(t, want, normalized, "input=%q", in)
 	}
-	for _, in := range []string{"", "4k", "1080i", "2160p", "potato"} {
+	for _, in := range []string{"", "8k", "1080i", "potato"} {
 		normalized, ok := LookupVideoBillingResolution(in)
 		require.False(t, ok, "input=%q", in)
 		require.Empty(t, normalized)
 	}
-	// Runtime billing still needs a tier for unrecognized upstream values.
-	require.Equal(t, VideoBillingResolution480P, NormalizeVideoBillingResolutionOrDefault("4k"))
+	// Runtime billing preserves 2k/4k and still defaults truly unrecognized values to 480p.
+	require.Equal(t, VideoBillingResolution2K, NormalizeVideoBillingResolutionOrDefault("2k"))
+	require.Equal(t, VideoBillingResolution4K, NormalizeVideoBillingResolutionOrDefault("4k"))
+	require.Equal(t, VideoBillingResolution480P, NormalizeVideoBillingResolutionOrDefault("8k"))
 	require.Equal(t, VideoBillingResolution1080P, NormalizeVideoBillingResolutionOrDefault("full_hd"))
 }
 

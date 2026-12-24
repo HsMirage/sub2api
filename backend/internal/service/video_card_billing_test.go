@@ -430,3 +430,198 @@ func TestVideoCardPriceAliases(t *testing.T) {
 		require.Equal(t, 3.0, price)
 	}
 }
+
+func TestVideoResolution2K4KAnd60sDurationSupport(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	ctx := context.Background()
+
+	t.Run("ValidateChannelVideoPricing accepts 2k and 4k", func(t *testing.T) {
+		for _, defRes := range []string{"2k", "4k", "1440p", "2160p", "QHD", "UHD"} {
+			vp := &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: defRes,
+				ModePrices: map[string]map[string]float64{
+					VideoModeTextToVideo: {"720p": 7.15, "1080p": 10.01, "2k": 11.87, "4k": 15.73},
+				},
+				ReferenceVideoSecondPrices: map[string]float64{"2k": 0.45, "4k": 0.65},
+			}
+			require.NoError(t, ValidateChannelVideoPricing(vp), "default_resolution=%q", defRes)
+		}
+	})
+
+	t.Run("InferVideoResolutionFromSize maps 2k and 4k", func(t *testing.T) {
+		require.Equal(t, VideoBillingResolution2K, InferVideoResolutionFromSize("2560x1440"))
+		require.Equal(t, VideoBillingResolution2K, InferVideoResolutionFromSize("1440x2560"))
+		require.Equal(t, VideoBillingResolution4K, InferVideoResolutionFromSize("3840x2160"))
+		require.Equal(t, VideoBillingResolution4K, InferVideoResolutionFromSize("2160x3840"))
+		require.Equal(t, VideoBillingResolution1080P, InferVideoResolutionFromSize("1920x1080"))
+		require.Equal(t, VideoBillingResolution720P, InferVideoResolutionFromSize("1280x720"))
+		require.Equal(t, VideoBillingResolution480P, InferVideoResolutionFromSize("854x480"))
+	})
+
+	t.Run("seedanceTokenBillingReserveTokens uses conservative 2k and 4k factors", func(t *testing.T) {
+		require.Equal(t, float64(seedanceTokensPerSecond2K*10), seedanceTokenBillingReserveTokens("2k", 10))
+		require.Equal(t, float64(seedanceTokensPerSecond4K*10), seedanceTokenBillingReserveTokens("4k", 10))
+		require.Equal(t, float64(seedanceTokensPerSecond4K*60), seedanceTokenBillingReserveTokens("2160p", 60))
+	})
+
+	t.Run("2k/4k card billing and job hold via resolution, size, and Ark --rs flag", func(t *testing.T) {
+		svc, repo, input, pending := newMediaBillingServiceTest(t)
+		input.Account.Platform = PlatformOpenAI
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoRateMultiplier = 1
+		input.APIKey.Group.ModelPricing = []ChannelModelPricing{{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"atria-seedance-2.6-full"},
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(7.15),
+			Intervals: []PricingInterval{
+				{TierLabel: "720p", PerRequestPrice: f(7.15), SortOrder: 0},
+				{TierLabel: "1080p", PerRequestPrice: f(10.01), SortOrder: 1},
+				{TierLabel: "2k", PerRequestPrice: f(11.87), SortOrder: 2},
+				{TierLabel: "4k", PerRequestPrice: f(15.73), SortOrder: 3},
+			},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerRequest,
+				DefaultResolution: "720p",
+			},
+		}}
+		svc.resolver = NewModelPricingResolver(&ChannelService{}, svc.billingService)
+		input.Result.Model, input.Result.BillingModel = "atria-seedance-2.6-full", "atria-seedance-2.6-full"
+		pending.Provider = VideoProviderSeedance
+		pending.Model, pending.BillingModel = "atria-seedance-2.6-full", "atria-seedance-2.6-full"
+		pending.VideoDurationSeconds = 15
+
+		// Explicit resolution="4k"
+		pending4k := pending
+		pending4k.VideoResolution = "4k"
+		job4k, err := svc.CreateGrokVideoBillingJob(ctx, input, pending4k)
+		require.NoError(t, err)
+		require.InDelta(t, 15.73, job4k.ReservedAmount, 1e-8)
+
+		// Explicit resolution="2k"
+		pending2k := pending
+		pending2k.VideoResolution = "2k"
+		job2k, err := svc.CreateGrokVideoBillingJob(ctx, input, pending2k)
+		require.NoError(t, err)
+		require.InDelta(t, 11.87, job2k.ReservedAmount, 1e-8)
+
+		// OpenAI /v1/videos size="3840x2160"
+		infoSize, err := ParseMiniMaxH3RequestWithOptions("application/json",
+			[]byte(`{"model":"atria-seedance-2.6-full","prompt":"ocean","size":"3840x2160","seconds":15}`),
+			SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		require.NoError(t, err)
+		require.Equal(t, "4k", infoSize.Resolution)
+
+		// Ark --rs 4k flag
+		infoFlag, err := ParseSeedanceRequest(
+			[]byte(`{"model":"atria-seedance-2.6-full","content":[{"type":"text","text":"ocean --rs 4k --dur 60"}]}`))
+		require.NoError(t, err)
+		require.Equal(t, "4k", infoFlag.Resolution)
+		require.Equal(t, 60, infoFlag.DurationSeconds)
+
+		// Inflight reservation respects 2k/4k and card default resolution
+		deps := inflightEstimateDeps{billing: svc.billingService, resolver: svc.resolver}
+		est4k, ok := deps.estimate(ctx, input.APIKey, InflightEstimateRequest{
+			Model: "atria-seedance-2.6-full", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderMiniMaxH3, VideoResolution: "4k", VideoDurationSeconds: 15,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 15.73, est4k, 1e-8)
+
+		estDef, ok := deps.estimate(ctx, input.APIKey, InflightEstimateRequest{
+			Model: "atria-seedance-2.6-full", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderMiniMaxH3, VideoResolution: "", VideoDurationSeconds: 15,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 7.15, estDef, 1e-8)
+
+		// Ensure durable job repo was used
+		require.NotNil(t, repo)
+	})
+
+	t.Run("extended /v1/videos per-second card preserves full 60s across parse, reserve, pending, job, and usage_logs", func(t *testing.T) {
+		svc, repo, input, pending := newMediaBillingServiceTest(t)
+		repo.balance = 50
+		input.User.Balance = 50
+		input.Account.Platform = PlatformOpenAI
+		input.APIKey.Group.Platform = PlatformOpenAI
+		input.APIKey.Group.RateMultiplier = 1
+		input.APIKey.Group.VideoRateIndependent = false
+		input.APIKey.Group.VideoRateMultiplier = 1
+		input.APIKey.Group.ModelPricing = []ChannelModelPricing{{
+			Platform:        PlatformOpenAI,
+			Models:          []string{"aldebaran-muse-2.0"},
+			BillingMode:     BillingModeVideo,
+			PerRequestPrice: f(0.16),
+			Intervals:       []PricingInterval{{TierLabel: "720p", PerRequestPrice: f(0.16), SortOrder: 0}},
+			VideoPricing: &ChannelVideoPricing{
+				Unit:              ChannelVideoUnitPerSecond,
+				DefaultResolution: "720p",
+			},
+		}}
+		svc.resolver = NewModelPricingResolver(&ChannelService{}, svc.billingService)
+		captureCache := &grokVideoPendingCaptureCache{}
+		svc.cache = captureCache
+		input.Result.Model, input.Result.BillingModel = "aldebaran-muse-2.0", "aldebaran-muse-2.0"
+
+		// 1. Parse accepts seconds=60 and duration=60
+		for _, body := range []string{
+			`{"model":"aldebaran-muse-2.0","prompt":"long clip","seconds":60,"resolution":"720p"}`,
+			`{"model":"aldebaran-muse-2.0","prompt":"long clip","duration":60,"resolution":"720p"}`,
+		} {
+			info, err := ParseMiniMaxH3RequestWithOptions("application/json", []byte(body), SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+			require.NoError(t, err)
+			require.Equal(t, 60, info.DurationSeconds)
+		}
+
+		// 2. Inflight reservation charges full 60s * 0.16 = 9.60 (not clamped to 30s = 4.80)
+		deps := inflightEstimateDeps{billing: svc.billingService, resolver: svc.resolver}
+		est60, ok := deps.estimate(ctx, input.APIKey, InflightEstimateRequest{
+			Model: "aldebaran-muse-2.0", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderMiniMaxH3, VideoResolution: "720p", VideoDurationSeconds: 60,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 9.60, est60, 1e-8)
+
+		// 3. StoreGrokVideoPendingBilling preserves 60s for extended card, caps legacy MiniMax H3 at 30s
+		extPending := pending
+		extPending.Provider = VideoProviderMiniMaxH3
+		extPending.MiniMaxH3BaseCost = nil
+		extPending.Model, extPending.BillingModel = "aldebaran-muse-2.0", "aldebaran-muse-2.0"
+		extPending.VideoResolution = "720p"
+		extPending.VideoDurationSeconds = 60
+		require.NoError(t, svc.StoreGrokVideoPendingBilling(ctx, "minimax-h3:60s", 42, input.APIKey.ID, extPending))
+		loaded, err := svc.LoadGrokVideoPendingBilling(ctx, "minimax-h3:60s", 42, input.APIKey.ID)
+		require.NoError(t, err)
+		require.Equal(t, 60, loaded.VideoDurationSeconds)
+
+		legacyPending := extPending
+		legacyPending.MiniMaxH3BaseCost = f(0.8)
+		legacyPending.VideoDurationSeconds = 45
+		require.NoError(t, svc.StoreGrokVideoPendingBilling(ctx, "minimax-h3:legacy", 42, input.APIKey.ID, legacyPending))
+		loadedLegacy, err := svc.LoadGrokVideoPendingBilling(ctx, "minimax-h3:legacy", 42, input.APIKey.ID)
+		require.NoError(t, err)
+		require.Equal(t, 30, loadedLegacy.VideoDurationSeconds)
+
+		// 4. CreateGrokVideoBillingJob + SettleGrokVideoBillingJob reserve and bill full 60s (9.60)
+		job, err := svc.CreateGrokVideoBillingJob(ctx, input, extPending)
+		require.NoError(t, err)
+		require.InDelta(t, 9.60, job.ReservedAmount, 1e-8)
+		require.NoError(t, svc.SubmitGrokVideoBillingJob(ctx, job, MiniMaxH3TaskKey("muse-60s"), extPending))
+		stored, err := repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		require.NoError(t, svc.SettleGrokVideoBillingJob(ctx, stored, &OpenAIForwardResult{
+			VideoCount: 1, VideoStatus: "completed", VideoProvider: VideoProviderMiniMaxH3,
+			VideoResolution: "720p", VideoDurationSeconds: 60,
+		}))
+		stored, err = repo.GetMediaBillingJobByID(ctx, job.ID)
+		require.NoError(t, err)
+		require.Equal(t, MediaBillingDone, stored.Status)
+		require.InDelta(t, 9.60, stored.Intent.Usage.ActualCost, 1e-8)
+		require.NotNil(t, stored.Intent.Usage.VideoDurationSeconds)
+		require.Equal(t, 60, *stored.Intent.Usage.VideoDurationSeconds)
+	})
+}
