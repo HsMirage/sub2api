@@ -2636,7 +2636,9 @@ const buildGroupSubmitPayload = (
 
   const payload: Record<string, any> = {
     ...baseForm,
-    display_category: normalizeGroupDisplayCategory(form.display_category),
+    ...(mode === "create"
+      ? { display_category: normalizeGroupDisplayCategory(form.display_category) }
+      : {}),
     subsite_only:
       form.subscription_type !== "subscription" &&
       (mode === "create" || !editingGroup.value?.is_self_operated) &&
@@ -2691,6 +2693,15 @@ const buildGroupSubmitPayload = (
   };
 
   if (mode === "edit") {
+    const initialCategory = normalizeGroupDisplayCategory(
+      editingGroup.value?.display_category,
+    );
+    const currentCategory = normalizeGroupDisplayCategory(form.display_category);
+    if (currentCategory !== initialCategory) {
+      payload.display_category = currentCategory;
+    } else {
+      delete payload.display_category;
+    }
     payload.fallback_group_id =
       form.fallback_group_id === null ? 0 : form.fallback_group_id;
     payload.fallback_group_id_on_invalid_request =
@@ -2796,6 +2807,9 @@ const handleCreateGroup = async () => {
           name: createForm.name,
           description: createForm.description,
           platform: createForm.platform,
+          display_category: normalizeGroupDisplayCategory(
+            createForm.display_category,
+          ),
         }
       : requestData;
     await adminAPI.groups.create(payload as any);
@@ -3056,10 +3070,19 @@ const handleUpdateGroup = async () => {
       editModelRoutingRules.value,
       editModelAllowlistState,
     );
+    const initialCategory = normalizeGroupDisplayCategory(
+      editingGroup.value?.display_category,
+    );
+    const currentCategory = normalizeGroupDisplayCategory(
+      editForm.display_category,
+    );
     const requestData = authStore.isSimpleMode
       ? {
           name: editForm.name,
           description: editForm.description,
+          ...(currentCategory !== initialCategory
+            ? { display_category: currentCategory }
+            : {}),
         }
       : payload;
     const updatedGroup = await adminAPI.groups.update(
@@ -3441,7 +3464,11 @@ const mergeGroupIntoList = (
     void loadGroups();
     return;
   }
-  const merged = { ...groups.value[index], ...updated };
+  const merged = {
+    ...groups.value[index],
+    ...updated,
+    display_category: normalizeGroupDisplayCategory(updated.display_category),
+  };
   if (!groupMatchesActiveFilters(merged)) {
     void loadGroups();
     return;

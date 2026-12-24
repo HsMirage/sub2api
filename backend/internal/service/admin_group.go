@@ -1376,6 +1376,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			return nil, infraerrors.BadRequest("INVALID_DISPLAY_CATEGORY", "display_category must be empty, 'image', or 'video'")
 		}
 		group.DisplayCategory = displayCategory
+		group.DisplayCategoryUnchanged = false
+	} else {
+		group.DisplayCategoryUnchanged = true
 	}
 	if input.RateMultiplier != nil {
 		if *input.RateMultiplier <= 0 {

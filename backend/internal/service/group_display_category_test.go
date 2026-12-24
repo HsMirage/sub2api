@@ -78,6 +78,21 @@ func TestInferAndResolveGroupDisplayCategory(t *testing.T) {
 	// Video guard in isLikelyImageModel prevents "grok-imagine" substring mismatch.
 	require.False(t, isLikelyImageModel("grok-imagine-video"))
 	require.True(t, isLikelyImageModel("grok-imagine-image"))
+
+	// Explicit billing mode and output modality override video name prefixes.
+	require.Equal(t, GroupDisplayCategoryImage, InferGroupDisplayCategoryFromModels([]PlazaModel{
+		{Name: "jimeng-image", Pricing: &ChannelModelPricing{BillingMode: BillingModeImage}},
+	}))
+	require.Equal(t, GroupDisplayCategoryImage, InferGroupDisplayCategoryFromModels([]PlazaModel{
+		{Name: "jimeng-image", Metadata: &ModelMetadata{OutputModalities: []string{"image"}}},
+	}))
+	require.Equal(t, GroupDisplayCategoryVideo, InferGroupDisplayCategoryFromModels([]PlazaModel{
+		{Name: "jimeng-2.0"},
+	}))
+	// Ambiguous dual output modalities fall back to name heuristics or default.
+	require.Equal(t, GroupDisplayCategoryDefault, InferGroupDisplayCategoryFromModels([]PlazaModel{
+		{Name: "omni-model", Metadata: &ModelMetadata{OutputModalities: []string{"image", "video"}}},
+	}))
 }
 
 func TestModelPlazaService_EffectiveDisplayCategoriesByGroupID(t *testing.T) {

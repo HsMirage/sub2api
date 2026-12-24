@@ -725,9 +725,9 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 	if isSelfOp && g.SelfOperatedFundingMode != nil && strings.TrimSpace(*g.SelfOperatedFundingMode) == service.SubsiteFundingModeBonusOnly {
 		walletMode = service.SubsiteFundingModeBonusOnly
 	}
-	effectiveDisplayCategory := service.ResolvePlazaGroupDisplayCategory(g)
-	if effectiveDisplayCategory == "" && len(g.Models) == 0 {
-		effectiveDisplayCategory = g.EffectiveDisplayCategory
+	effectiveDisplayCategory := g.EffectiveDisplayCategory
+	if !g.EffectiveDisplayCategoryResolved {
+		effectiveDisplayCategory = service.ResolvePlazaGroupDisplayCategory(g)
 	}
 	dto := modelPlazaGroup{
 		ID:                        g.ID,

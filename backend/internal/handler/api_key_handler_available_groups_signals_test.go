@@ -375,7 +375,9 @@ func TestGetAvailableGroups_PopulatesEffectiveDisplayCategory(t *testing.T) {
 
 	byID := make(map[int64]map[string]any, 3)
 	for _, item := range body.Data {
-		byID[int64(item["id"].(float64))] = item
+		idFloat, ok := item["id"].(float64)
+		require.True(t, ok, "group item id must be a JSON number")
+		byID[int64(idFloat)] = item
 	}
 	// Auto-detected keeps stored display_category empty while surfacing effective_display_category.
 	require.Equal(t, "", byID[10]["display_category"])

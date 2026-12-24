@@ -184,6 +184,22 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	autoDTO := toModelPlazaGroupDTO(&auto, nil, nil)
 	require.Equal(t, "", autoDTO.DisplayCategory)
 	require.Equal(t, service.GroupDisplayCategoryImage, autoDTO.EffectiveDisplayCategory)
+
+	// 模型过滤前已解析为默认类别时，过滤后即使只剩图片模型也必须保留默认类别。
+	preFiltered := service.PlazaGroup{
+		ID:                               5,
+		Name:                             "subsite-filtered-mixed",
+		Platform:                         "openai",
+		EffectiveDisplayCategory:         service.GroupDisplayCategoryDefault,
+		EffectiveDisplayCategoryResolved: true,
+		Models: []service.PlazaModel{{
+			Name:     "gpt-image-1",
+			Platform: "openai",
+			Pricing:  &service.ChannelModelPricing{BillingMode: service.BillingModeImage},
+		}},
+	}
+	preFilteredDTO := toModelPlazaGroupDTO(&preFiltered, nil, nil)
+	require.Equal(t, "", preFilteredDTO.EffectiveDisplayCategory)
 }
 
 func TestToModelPlazaOfficialPricing_NilPassthrough(t *testing.T) {

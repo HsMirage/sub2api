@@ -160,7 +160,7 @@ type simpleModeGroupResponse struct {
 	Name            string `json:"name"`
 	Description     string `json:"description"`
 	Platform        string `json:"platform"`
-	DisplayCategory string `json:"display_category,omitempty"`
+	DisplayCategory string `json:"display_category"`
 	Status          string `json:"status"`
 
 	AccountCount            int64     `json:"account_count,omitempty"`

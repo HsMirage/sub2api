@@ -40,16 +40,14 @@ func InferGroupDisplayCategoryFromModels(models []PlazaModel) string {
 	videoCount := 0
 	imageCount := 0
 	for i := range models {
-		m := &models[i]
-		if isVideoPlazaModel(m) {
+		switch classifyPlazaModelMediaCategory(&models[i]) {
+		case GroupDisplayCategoryVideo:
 			videoCount++
-			continue
-		}
-		if isImagePlazaModel(m) {
+		case GroupDisplayCategoryImage:
 			imageCount++
-			continue
+		default:
+			return GroupDisplayCategoryDefault
 		}
-		return GroupDisplayCategoryDefault
 	}
 	if videoCount == len(models) {
 		return GroupDisplayCategoryVideo
@@ -60,33 +58,36 @@ func InferGroupDisplayCategoryFromModels(models []PlazaModel) string {
 	return GroupDisplayCategoryDefault
 }
 
-func isVideoPlazaModel(m *PlazaModel) bool {
+// classifyPlazaModelMediaCategory resolves a model's media category with strict
+// precedence: explicit billing mode, unambiguous output modality metadata, then
+// name-heuristic fallback.
+func classifyPlazaModelMediaCategory(m *PlazaModel) string {
 	if m == nil {
-		return false
+		return GroupDisplayCategoryDefault
 	}
-	if m.Pricing != nil && m.Pricing.BillingMode == BillingModeVideo {
-		return true
+	if m.Pricing != nil {
+		switch m.Pricing.BillingMode {
+		case BillingModeVideo:
+			return GroupDisplayCategoryVideo
+		case BillingModeImage:
+			return GroupDisplayCategoryImage
+		}
 	}
-	if metadataHasOutputModality(m.Metadata, "video") {
-		return true
+	hasVideoOut := metadataHasOutputModality(m.Metadata, "video")
+	hasImageOut := metadataHasOutputModality(m.Metadata, "image")
+	if hasVideoOut && !hasImageOut {
+		return GroupDisplayCategoryVideo
 	}
-	if isLikelyVideoModel(m.Name) {
-		return true
+	if hasImageOut && !hasVideoOut {
+		return GroupDisplayCategoryImage
 	}
-	return strings.Contains(strings.ToLower(strings.TrimSpace(m.Name)), "happywan")
-}
-
-func isImagePlazaModel(m *PlazaModel) bool {
-	if m == nil {
-		return false
+	if isLikelyVideoModel(m.Name) || strings.Contains(strings.ToLower(strings.TrimSpace(m.Name)), "happywan") {
+		return GroupDisplayCategoryVideo
 	}
-	if m.Pricing != nil && m.Pricing.BillingMode == BillingModeImage {
-		return true
+	if isLikelyImageModel(m.Name) {
+		return GroupDisplayCategoryImage
 	}
-	if metadataHasOutputModality(m.Metadata, "image") {
-		return true
-	}
-	return isLikelyImageModel(m.Name)
+	return GroupDisplayCategoryDefault
 }
 
 func isLikelyImageModel(model string) bool {

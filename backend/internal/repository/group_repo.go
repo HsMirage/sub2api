@@ -409,7 +409,6 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		{"name", groupIn.Name},
 		{"description", groupIn.Description},
 		{"platform", groupIn.Platform},
-		{"display_category", groupIn.DisplayCategory},
 		{"rate_multiplier", groupIn.RateMultiplier},
 		{"sort_order", groupIn.SortOrder},
 		{"is_exclusive", groupIn.IsExclusive},
@@ -486,6 +485,9 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 		{"subsite_id", sqlNullInt64Arg(groupIn.SubsiteID)},
 		{"self_operated_funding_mode", sqlNullStringArg(groupIn.SelfOperatedFundingMode)},
 	}
+	if !groupIn.DisplayCategoryUnchanged {
+		pairs = append(pairs, sqlColVal{"display_category", groupIn.DisplayCategory})
+	}
 	// nil 表示「本次不修改」（与其它字段的 nil 语义一致）；只有传了空字符串
 	// 才是显式清除。若把 nil 当成清除，编辑分组的其它字段会顺手把搜索 key 抹掉。
 	if groupIn.SearchProviderBaseURL != nil {
@@ -509,9 +511,14 @@ func (r *groupRepository) Update(ctx context.Context, groupIn *service.Group) er
 	if sd := softDeleteClause(ctx, ""); sd != "" {
 		whereSQL += " AND " + sd
 	}
-	query := `UPDATE groups SET ` + setSQL + ` WHERE ` + whereSQL + ` RETURNING updated_at`
-	if err := scanSingleRow(ctx, clientFromContext(ctx, r.client), query, args, &groupIn.UpdatedAt); err != nil {
+	query := `UPDATE groups SET ` + setSQL + ` WHERE ` + whereSQL + ` RETURNING display_category, updated_at`
+	if err := scanSingleRow(ctx, clientFromContext(ctx, r.client), query, args, &groupIn.DisplayCategory, &groupIn.UpdatedAt); err != nil {
 		return translatePersistenceError(err, service.ErrGroupNotFound, service.ErrGroupExists)
+	}
+	if cat, ok := service.NormalizeGroupDisplayCategory(groupIn.DisplayCategory); ok {
+		groupIn.DisplayCategory = cat
+	} else {
+		groupIn.DisplayCategory = service.GroupDisplayCategoryDefault
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventGroupChanged, nil, &groupIn.ID, nil); err != nil {
 		logger.LegacyPrintf("repository.group", "[SchedulerOutbox] enqueue group update failed: group=%d err=%v", groupIn.ID, err)
