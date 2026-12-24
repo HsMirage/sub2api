@@ -908,11 +908,13 @@ func hasConfiguredGroupVideoPrice(g *Group, modelName string) bool {
 	}
 	return g.GetVideoPriceForModel(modelName, VideoBillingResolution480P) != nil ||
 		g.GetVideoPriceForModel(modelName, VideoBillingResolution720P) != nil ||
-		g.GetVideoPriceForModel(modelName, VideoBillingResolution1080P) != nil
+		g.GetVideoPriceForModel(modelName, VideoBillingResolution1080P) != nil ||
+		g.GetVideoPriceForModel(modelName, VideoBillingResolution2K) != nil ||
+		g.GetVideoPriceForModel(modelName, VideoBillingResolution4K) != nil
 }
 
 // plazaVideoDisplayPricing 为视频按秒计费模型合成展示定价，使分辨率档位价与实收口径一致：
-// 每档（480p/720p/1080p）单价 = 分组视频价（按模型优先，次分组默认）> 渠道同档位价 > 渠道默认每秒价 > 内置默认价。
+// 每档（480p/720p/1080p，及显式配置的 2k/4k）单价 = 分组视频价（按模型优先，次分组默认）> 渠道同档位价 > 渠道默认每秒价 > 内置默认价。
 // 分组未配任何视频价、或定价非视频模式时原样返回。返回克隆，不修改入参。
 func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group, bs *BillingService) *ChannelModelPricing {
 	if p == nil || g == nil || p.BillingMode != BillingModeVideo {
@@ -921,10 +923,12 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 	p480 := g.GetVideoPriceForModel(modelName, VideoBillingResolution480P)
 	p720 := g.GetVideoPriceForModel(modelName, VideoBillingResolution720P)
 	p1080 := g.GetVideoPriceForModel(modelName, VideoBillingResolution1080P)
-	if p480 == nil && p720 == nil && p1080 == nil {
+	p2k := g.GetVideoPriceForModel(modelName, VideoBillingResolution2K)
+	p4k := g.GetVideoPriceForModel(modelName, VideoBillingResolution4K)
+	if p480 == nil && p720 == nil && p1080 == nil && p2k == nil && p4k == nil {
 		return p
 	}
-	channelTierPrice := func(label string) *float64 {
+	channelTierPrice := func(label string, allowDefault bool) *float64 {
 		for i := range p.Intervals {
 			if p.Intervals[i].PerRequestPrice == nil {
 				continue
@@ -936,15 +940,21 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 				return p.Intervals[i].PerRequestPrice
 			}
 		}
-		return p.PerRequestPrice
+		if allowDefault {
+			return p.PerRequestPrice
+		}
+		return nil
 	}
 	tiers := []struct {
-		label      string
-		groupPrice *float64
+		label        string
+		groupPrice   *float64
+		allowDefault bool
 	}{
-		{VideoBillingResolution480P, p480},
-		{VideoBillingResolution720P, p720},
-		{VideoBillingResolution1080P, p1080},
+		{VideoBillingResolution480P, p480, true},
+		{VideoBillingResolution720P, p720, true},
+		{VideoBillingResolution1080P, p1080, true},
+		{VideoBillingResolution2K, p2k, false},
+		{VideoBillingResolution4K, p4k, false},
 	}
 	clone := p.Clone()
 	clone.Intervals = make([]PricingInterval, 0, len(tiers))
@@ -952,12 +962,12 @@ func plazaVideoDisplayPricing(p *ChannelModelPricing, modelName string, g *Group
 	for i, t := range tiers {
 		price := t.groupPrice
 		if price == nil {
-			price = channelTierPrice(t.label)
+			price = channelTierPrice(t.label, t.allowDefault)
 			if price != nil {
 				usedChannelTier = true
 			}
 		}
-		if price == nil && bs != nil {
+		if price == nil && t.allowDefault && bs != nil {
 			if def, ok := getDefaultGrokImagineVideoPrice(modelName, t.label); ok {
 				price = &def
 			}
@@ -1007,7 +1017,9 @@ func plazaGroupOnlyVideoDisplayPricing(modelName string, g *Group, bs *BillingSe
 	p480 := lookup(VideoBillingResolution480P)
 	p720 := lookup(VideoBillingResolution720P)
 	p1080 := lookup(VideoBillingResolution1080P)
-	if p480 == nil && p720 == nil && p1080 == nil && (family == "" || bs == nil) {
+	p2k := lookup(VideoBillingResolution2K)
+	p4k := lookup(VideoBillingResolution4K)
+	if p480 == nil && p720 == nil && p1080 == nil && p2k == nil && p4k == nil && (family == "" || bs == nil) {
 		return nil
 	}
 	tiers := []struct {
@@ -1018,6 +1030,8 @@ func plazaGroupOnlyVideoDisplayPricing(modelName string, g *Group, bs *BillingSe
 		{VideoBillingResolution480P, p480, family == ""},
 		{VideoBillingResolution720P, p720, family == ""},
 		{VideoBillingResolution1080P, p1080, family == "" || family == VideoPriceFamilyGrokImagineVideo},
+		{VideoBillingResolution2K, p2k, true},
+		{VideoBillingResolution4K, p4k, true},
 	}
 	intervals := make([]PricingInterval, 0, len(tiers))
 	for i, t := range tiers {

@@ -1389,6 +1389,8 @@ const (
 	seedanceTokensPerSecond480P                = 11_000
 	seedanceTokensPerSecond720P                = 24_000
 	seedanceTokensPerSecond1080P               = 50_000
+	seedanceTokensPerSecond2K                  = 85_000
+	seedanceTokensPerSecond4K                  = 150_000
 
 	mediaBillingBalanceWithholdingMaxAttempts = 6
 	mediaBillingTerminalSettlementMaxAttempts = 3
@@ -1420,6 +1422,10 @@ func seedanceTokenBillingReserveTokens(resolution string, durationSeconds int) f
 			tokensPerSecond = seedanceTokensPerSecond480P
 		case VideoBillingResolution1080P:
 			tokensPerSecond = seedanceTokensPerSecond1080P
+		case VideoBillingResolution2K:
+			tokensPerSecond = seedanceTokensPerSecond2K
+		case VideoBillingResolution4K:
+			tokensPerSecond = seedanceTokensPerSecond4K
 		default:
 			tokensPerSecond = seedanceTokensPerSecond720P
 		}

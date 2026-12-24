@@ -63,8 +63,8 @@ func InferVideoMode(explicitMode string, imageCount int, hasFirstLastFrame bool,
 	}
 }
 
-// InferVideoResolutionFromSize maps pixel size strings (e.g. "1920x1080", "720x1280", "854x480")
-// or resolution tokens onto canonical billing tiers ("480p", "720p", "1080p").
+// InferVideoResolutionFromSize maps pixel size strings (e.g. "1920x1080", "2560x1440", "3840x2160", "720x1280", "854x480")
+// or resolution tokens onto canonical billing tiers ("480p", "720p", "1080p", "2k", "4k").
 func InferVideoResolutionFromSize(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	if s == "" {
@@ -93,6 +93,10 @@ func InferVideoResolutionFromSize(raw string) string {
 		minDim, maxDim = maxDim, minDim
 	}
 	switch {
+	case minDim >= 1800 || maxDim >= 3200:
+		return VideoBillingResolution4K
+	case minDim >= 1300 || maxDim >= 2200:
+		return VideoBillingResolution2K
 	case minDim >= 960 || maxDim >= 1600:
 		return VideoBillingResolution1080P
 	case minDim >= 640 || maxDim >= 1000:

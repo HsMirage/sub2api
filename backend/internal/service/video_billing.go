@@ -79,11 +79,18 @@ func isDomesticVideoPriceFamily(family string) bool {
 	return false
 }
 
+func isGrokImagineVideoPriceFamily(family string) bool {
+	f := strings.ToLower(strings.TrimSpace(family))
+	return f == VideoPriceFamilyGrokImagineVideo ||
+		f == VideoPriceFamilyGrokImagineVideo15 ||
+		strings.HasPrefix(f, "grok-imagine-video-")
+}
+
 func normalizeDomesticVideoTierKey(tierKey string) (string, bool) {
 	k := strings.ToLower(strings.TrimSpace(tierKey))
 	switch k {
 	case VideoBillingResolution480P, "540p", VideoBillingResolution720P, "768p", VideoBillingResolution1080P,
-		MiniMaxH3PerSecond:
+		VideoBillingResolution2K, VideoBillingResolution4K, MiniMaxH3PerSecond:
 		return k, true
 	}
 	return LookupVideoBillingResolution(k)
@@ -151,7 +158,8 @@ func NormalizeVideoModelPrices(in map[string]map[string]float64) map[string]map[
 				continue
 			}
 			tier, ok := LookupVideoBillingResolution(tierKey)
-			if !ok {
+			if !ok || (isGrokImagineVideoPriceFamily(family) &&
+				(tier == VideoBillingResolution2K || tier == VideoBillingResolution4K)) {
 				slog.Warn("video_model_prices_unknown_resolution_dropped",
 					"model_key", modelKey,
 					"family", family,

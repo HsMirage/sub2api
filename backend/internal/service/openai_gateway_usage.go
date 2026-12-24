@@ -717,7 +717,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
 		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionForModel(firstNonEmptyString(result.BillingModel, result.Model), result.VideoResolution))
-		videoDurationSeconds := NormalizeVideoBillingDurationSecondsForProvider(result.VideoProvider, result.VideoDurationSeconds)
+		durationProvider := result.VideoProvider
+		if durationProvider == VideoProviderMiniMaxH3 && result.MiniMaxH3BaseCost == nil {
+			durationProvider = VideoProviderSeedance
+		}
+		videoDurationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, result.VideoDurationSeconds)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
