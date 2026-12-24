@@ -869,6 +869,8 @@ export default {
         name: '名称',
         description: '描述',
         platform: '平台',
+        displayCategory: '厂商分类',
+        displayCategoryHint: '控制该分组在创建 API 密钥和模型广场中的厂商归类。默认按平台归类，纯图片或纯视频分组会自动识别。',
         rateMultiplier: '费率倍数',
         status: '状态',
         exclusive: '专属分组',
@@ -1054,6 +1056,11 @@ export default {
       unsavedChanges: '有未保存的修改',
       revertChanges: '撤销修改',
       userInfo: '用户信息',
+      displayCategories: {
+        default: '默认（按平台 / 自动识别）',
+        image: '图片',
+        video: '视频',
+      },
       subscription: {
         title: '订阅设置',
         type: '计费类型',

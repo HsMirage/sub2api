@@ -187,11 +187,21 @@
             >
           </template>
 
-          <template #cell-platform="{ value }">
-            <UBadge color="neutral" variant="subtle" class="h-[22px] gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
-              <PlatformIcon :platform="value" size="xs" />
-              {{ t("admin.groups.platforms." + value) }}
-            </UBadge>
+          <template #cell-platform="{ value, row }">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <UBadge color="neutral" variant="subtle" class="h-[22px] gap-1.5 whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]">
+                <PlatformIcon :platform="value" size="xs" />
+                {{ t("admin.groups.platforms." + value) }}
+              </UBadge>
+              <UBadge
+                v-if="row.display_category === 'image' || row.display_category === 'video'"
+                :color="row.display_category === 'image' ? 'primary' : 'info'"
+                variant="subtle"
+                class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
+              >
+                {{ t("admin.groups.displayCategories." + row.display_category) }}
+              </UBadge>
+            </div>
           </template>
 
           <template #cell-billing_type="{ row }">
@@ -944,6 +954,7 @@ import {
   type GroupSimpleAccount,
 } from "@/components/admin/groups/types";
 import { defineAsyncModal, useIdleModalPrewarm } from "@/composables/useAsyncModal";
+import { normalizeGroupDisplayCategory } from "@/utils/keyProviders";
 
 const groupRateMultipliersModal = defineAsyncModal(
   () => import("@/components/admin/group/GroupRateMultipliersModal.vue"),
@@ -2625,6 +2636,7 @@ const buildGroupSubmitPayload = (
 
   const payload: Record<string, any> = {
     ...baseForm,
+    display_category: normalizeGroupDisplayCategory(form.display_category),
     subsite_only:
       form.subscription_type !== "subscription" &&
       (mode === "create" || !editingGroup.value?.is_self_operated) &&
@@ -2811,6 +2823,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.name = group.name;
   editForm.description = group.description || "";
   editForm.platform = group.platform;
+  editForm.display_category = normalizeGroupDisplayCategory(group.display_category);
   editForm.rate_multiplier = group.rate_multiplier;
   editForm.is_exclusive = group.is_exclusive;
   editForm.subsite_only = Boolean(group.subsite_only);

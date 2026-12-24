@@ -217,4 +217,71 @@ describe('ModelPlazaContent', () => {
     })
     expect(defaultWrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['Cheap', 'Expensive'])
   })
+
+  it('buckets groups into the unified 6 providers with mutual exclusion for image and video', async () => {
+    const baseGroup = {
+      description: '',
+      subscription_type: 'standard',
+      rate_multiplier: 1,
+      peak_rate_enabled: false,
+      peak_start: '',
+      peak_end: '',
+      peak_rate_multiplier: 1,
+      is_exclusive: false,
+      image_rate_independent: false,
+      image_rate_multiplier: 1,
+      long_context_pricing_enabled: false,
+      models: [{ name: 'm1', platform: 'openai', pricing: null, official_pricing: null }],
+    }
+
+    const wrapper = mount(ModelPlazaContent, {
+      props: {
+        loading: false,
+        response: {
+          description: '',
+          groups: [
+            { ...baseGroup, id: 1, name: 'Grok', platform: 'grok' },
+            { ...baseGroup, id: 2, name: 'GPT-Video', platform: 'openai', effective_display_category: 'video' as const },
+            { ...baseGroup, id: 3, name: 'Gemini-Image', platform: 'gemini', display_category: 'image' as const },
+            { ...baseGroup, id: 4, name: 'GPT-Chat', platform: 'openai' },
+            { ...baseGroup, id: 5, name: 'DeepSeek', platform: 'deepseek' },
+            { ...baseGroup, id: 6, name: 'Claude', platform: 'anthropic' },
+          ],
+        },
+      },
+      global: {
+        stubs: {
+          UserPageHeader: true,
+          Icon: true,
+          PlazaFilterBar: {
+            props: ['platforms', 'platform', 'groups'],
+            emits: ['update:platform'],
+            template: `
+              <div>
+                <span data-testid="platforms">{{ platforms.join(',') }}</span>
+                <button data-testid="pick-openai" @click="$emit('update:platform', 'openai')" />
+                <button data-testid="pick-image" @click="$emit('update:platform', 'image')" />
+                <button data-testid="pick-video" @click="$emit('update:platform', 'video')" />
+              </div>
+            `,
+          },
+          PlazaGroupSection: {
+            props: ['group'],
+            template: '<div data-testid="group-name">{{ group.name }}</div>',
+          },
+        },
+      },
+    })
+
+    expect(wrapper.get('[data-testid="platforms"]').text()).toBe('anthropic,openai,cn,image,video,other')
+
+    await wrapper.get('[data-testid="pick-openai"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['GPT-Chat'])
+
+    await wrapper.get('[data-testid="pick-image"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['Gemini-Image'])
+
+    await wrapper.get('[data-testid="pick-video"]').trigger('click')
+    expect(wrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['GPT-Video'])
+  })
 })

@@ -345,6 +345,9 @@ func ProvideHandlers(
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
 ) *Handlers {
+	if apiKeyHandler != nil && modelPlazaHandler != nil {
+		apiKeyHandler.SetModelPlazaService(modelPlazaHandler.PlazaService())
+	}
 	return &Handlers{
 		Auth:              authHandler,
 		User:              userHandler,

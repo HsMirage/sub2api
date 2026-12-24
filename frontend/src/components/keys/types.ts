@@ -1,5 +1,7 @@
-import type { GroupPlatform, SubscriptionType } from '@/types'
+import type { GroupDisplayCategory, GroupPlatform, SubscriptionType } from '@/types'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
+
+export type { KeyProvider, KeyProviderOption } from '@/utils/keyProviders'
 
 export interface GroupOption {
   value: number
@@ -13,19 +15,13 @@ export interface GroupOption {
   peakRateMultiplier: number
   subscriptionType: SubscriptionType
   platform: GroupPlatform
+  displayCategory?: GroupDisplayCategory
+  effectiveDisplayCategory?: GroupDisplayCategory
   signals: GroupSignalSource
   showRateChange: boolean
   isSelfOperated?: boolean
   selfOperatedFundingMode?: 'bonus_only' | 'balance_only' | null
   [key: string]: unknown
-}
-
-export type KeyProvider = 'anthropic' | 'openai' | 'cn' | 'other'
-
-export interface KeyProviderOption {
-  value: KeyProvider
-  label: string
-  icons: GroupPlatform[]
 }
 
 export interface KeyFormData {

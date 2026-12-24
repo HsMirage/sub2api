@@ -1465,6 +1465,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import KeyBatchRotateDialogs from '@/components/keys/KeyBatchRotateDialogs.vue'
 	import KeyGroupSelectorDropdown from '@/components/keys/KeyGroupSelectorDropdown.vue'
 	import type { GroupOption, KeyFormData, KeyProvider } from '@/components/keys/types'
+	import { buildKeyProviderOptions, resolveKeyProvider } from '@/utils/keyProviders'
 	import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 	import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 	import EmptyState from '@/components/common/EmptyState.vue'
@@ -1516,7 +1517,7 @@ const idleKeysModalsPrewarm = useIdleModalPrewarm([
 	import GroupRateSignals from '@/components/common/GroupRateSignals.vue'
 	import { needsKeyVerification } from '@/utils/apiKeyVerification'
 	import UserPageHeader from '@/components/user/UserPageHeader.vue'
-	import type { ApiKey, ApiKeyVerificationFactors, ApiKeyVerificationPayload, CustomEndpoint, Group, PublicSettings, GroupPlatform, UpdateApiKeyRequest } from '@/types'
+	import type { ApiKey, ApiKeyVerificationFactors, ApiKeyVerificationPayload, CustomEndpoint, Group, PublicSettings, UpdateApiKeyRequest } from '@/types'
 import type { BatchRotateKeyItem, BatchRotateKeysResult, ApiKeyOverview24h } from '@/api/keys'
 import { sealApiKey } from '@/utils/apikeySeal'
 import type { Column } from '@/components/common/types'
@@ -2308,6 +2309,8 @@ const groupOptions = computed(() =>
     peakRateMultiplier: group.peak_rate_multiplier,
     subscriptionType: group.subscription_type,
     platform: group.platform,
+    displayCategory: group.display_category,
+    effectiveDisplayCategory: group.effective_display_category,
     signals: group,
     showRateChange: showRateChangeFor(group),
     isSelfOperated: Boolean(group.is_self_operated),
@@ -2352,38 +2355,33 @@ const showDeepSeekToolInjection = computed(() =>
   selectedGroupIds.value.some((id) => groupOptionById(id)?.platform === 'deepseek'),
 )
 
-const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() => [
-  { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
-  { value: 'openai', label: 'OpenAI', icons: ['openai'] },
-  { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
-  { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
-])
-
-const keyProviderForPlatform = (platform: GroupPlatform): KeyProvider => {
-  switch (platform) {
-    case 'anthropic':
-    case 'openai':
-      return platform
-    case 'kimi':
-    case 'zhipu':
-    case 'deepseek':
-    case 'minimax':
-      return 'cn'
-    default:
-      return 'other'
-  }
-}
+const keyProviders = computed(() => buildKeyProviderOptions(t))
 
 const selectedKeyProvider = ref<KeyProvider | null>(null)
-const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForPlatform(group.platform))))
+const availableKeyProviders = computed(() => new Set(groups.value.map((group) => resolveKeyProvider(group))))
 const activeKeyProvider = computed(() => {
   if (selectedKeyProvider.value) return selectedKeyProvider.value
   const group = groupOptions.value.find((option) => option.value === formData.value.group_id)
-  const platform = group?.platform ?? selectedKey.value?.group?.platform
-  if (platform) return keyProviderForPlatform(platform)
+  if (group) {
+    return resolveKeyProvider({
+      platform: group.platform,
+      display_category: group.displayCategory,
+      effective_display_category: group.effectiveDisplayCategory,
+    })
+  }
+  if (selectedKey.value?.group) return resolveKeyProvider(selectedKey.value.group)
   return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? 'anthropic'
 })
-const providerGroupOptions = computed(() => groupOptions.value.filter((option) => keyProviderForPlatform(option.platform) === activeKeyProvider.value))
+const providerGroupOptions = computed(() =>
+  groupOptions.value.filter(
+    (option) =>
+      resolveKeyProvider({
+        platform: option.platform,
+        display_category: option.displayCategory,
+        effective_display_category: option.effectiveDisplayCategory,
+      }) === activeKeyProvider.value,
+  ),
+)
 
 const selectKeyProvider = (provider: KeyProvider) => {
   selectedKeyProvider.value = provider

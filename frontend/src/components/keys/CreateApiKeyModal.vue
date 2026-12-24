@@ -44,7 +44,7 @@
 
         <fieldset v-if="groups.length > 0">
           <legend class="mb-1.5 text-sm font-medium text-default">{{ t('keys.providerLabel') }}</legend>
-          <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <label
               v-for="provider in keyProviders"
               :key="provider.value"
@@ -62,12 +62,20 @@
               <span class="flex min-h-20 flex-col items-center justify-center gap-1.5 rounded-lg border border-accented bg-default px-2 py-2.5 text-xs font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer hover:peer-enabled:border-inverted peer-checked:border-inverted peer-checked:bg-elevated peer-checked:ring-1 peer-checked:ring-inverted peer-disabled:cursor-not-allowed peer-disabled:opacity-40 dark:peer-checked:border-primary dark:peer-checked:bg-primary/10 dark:peer-checked:ring-primary">
                 <span class="flex h-7 items-center justify-center gap-1" aria-hidden="true">
                   <span
-                    v-for="platform in provider.icons"
-                    :key="platform"
-                    :class="['flex h-7 w-7 items-center justify-center rounded-lg', platformBadgeLightClass(platform)]"
+                    v-if="provider.lucideIcon"
+                    :class="['flex h-7 w-7 items-center justify-center rounded-lg', provider.iconBadgeClass]"
                   >
-                    <PlatformIcon :platform="platform" size="md" />
+                    <UIcon :name="provider.lucideIcon" class="size-4" />
                   </span>
+                  <template v-else>
+                    <span
+                      v-for="platform in provider.icons"
+                      :key="platform"
+                      :class="['flex h-7 w-7 items-center justify-center rounded-lg', platformBadgeLightClass(platform)]"
+                    >
+                      <PlatformIcon :platform="platform" size="md" />
+                    </span>
+                  </template>
                 </span>
                 <span class="max-w-full wrap-break-word text-center">{{ provider.label }}</span>
               </span>
@@ -441,10 +449,12 @@ import type {
   ApiKeyVerificationFactors,
   ApiKeyVerificationPayload,
   Group,
+  GroupDisplayCategory,
   GroupPlatform,
   SubscriptionType,
 } from '@/types'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
+import { buildKeyProviderOptions, resolveKeyProvider, type KeyProvider } from '@/utils/keyProviders'
 
 export interface CreatedApiKeyPayload {
   key: ApiKey
@@ -488,11 +498,11 @@ type GroupOption = {
   peakRateMultiplier: number
   subscriptionType: SubscriptionType
   platform: GroupPlatform
+  displayCategory?: GroupDisplayCategory
+  effectiveDisplayCategory?: GroupDisplayCategory
   signals: GroupSignalSource
   showRateChange: boolean
 }
-
-type KeyProvider = 'anthropic' | 'openai' | 'cn' | 'other'
 
 const groups = ref<Group[]>([])
 const groupsLoaded = ref(false)
@@ -549,27 +559,7 @@ const customKeyError = computed(() => {
   return ''
 })
 
-const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() => [
-  { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
-  { value: 'openai', label: 'OpenAI', icons: ['openai'] },
-  { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
-  { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
-])
-
-const keyProviderForPlatform = (platform: GroupPlatform): KeyProvider => {
-  switch (platform) {
-    case 'anthropic':
-    case 'openai':
-      return platform
-    case 'kimi':
-    case 'zhipu':
-    case 'deepseek':
-    case 'minimax':
-      return 'cn'
-    default:
-      return 'other'
-  }
-}
+const keyProviders = computed(() => buildKeyProviderOptions(t))
 
 const groupOptions = computed<GroupOption[]>(() =>
   groups.value.map((group) => ({
@@ -584,21 +574,36 @@ const groupOptions = computed<GroupOption[]>(() =>
     peakRateMultiplier: group.peak_rate_multiplier,
     subscriptionType: group.subscription_type,
     platform: group.platform,
+    displayCategory: group.display_category,
+    effectiveDisplayCategory: group.effective_display_category,
     signals: group,
     showRateChange: group.subscription_type !== 'subscription',
   })),
 )
 
 const groupOptionById = (id: number) => groupOptions.value.find((opt) => opt.value === id)
-const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForPlatform(group.platform))))
+const availableKeyProviders = computed(() => new Set(groups.value.map((group) => resolveKeyProvider(group))))
 const activeKeyProvider = computed(() => {
   if (selectedKeyProvider.value) return selectedKeyProvider.value
   const group = groupOptions.value.find((option) => option.value === formData.value.group_id)
-  if (group?.platform) return keyProviderForPlatform(group.platform)
+  if (group) {
+    return resolveKeyProvider({
+      platform: group.platform,
+      display_category: group.displayCategory,
+      effective_display_category: group.effectiveDisplayCategory,
+    })
+  }
   return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? 'anthropic'
 })
 const providerGroupOptions = computed(() =>
-  groupOptions.value.filter((option) => keyProviderForPlatform(option.platform) === activeKeyProvider.value),
+  groupOptions.value.filter(
+    (option) =>
+      resolveKeyProvider({
+        platform: option.platform,
+        display_category: option.displayCategory,
+        effective_display_category: option.effectiveDisplayCategory,
+      }) === activeKeyProvider.value,
+  ),
 )
 
 const selectKeyProvider = (provider: KeyProvider) => {
@@ -707,7 +712,7 @@ const applyBeginnerDefaults = () => {
     formData.value.smart_routing = false
     formData.value.group_id = match.id
     formData.value.group_ids = [match.id]
-    selectedKeyProvider.value = keyProviderForPlatform(match.platform)
+    selectedKeyProvider.value = resolveKeyProvider(match)
     return
   }
 

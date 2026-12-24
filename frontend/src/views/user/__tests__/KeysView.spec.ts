@@ -1060,6 +1060,35 @@ describe('user KeysView column settings', () => {
     wrapper.unmount()
   })
 
+  it('buckets manual and auto-detected image/video groups exclusively in key modals', async () => {
+    getAvailableGroups.mockResolvedValue([
+      { id: 1, name: 'GPT-Chat', platform: 'openai' },
+      { id: 2, name: 'GPT-Video', platform: 'openai', effective_display_category: 'video' },
+      { id: 3, name: 'Gemini-Image', platform: 'gemini', display_category: 'image' },
+      { id: 4, name: 'Grok', platform: 'grok' },
+    ])
+    listKeys.mockResolvedValue({ items: [{ ...createApiKey(), group_id: 2 }], total: 1 })
+    const wrapper = await mountView()
+
+    // Editing a key bound to an auto-detected video group opens on the Video provider tab.
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    expect((wrapper.get('input[name="key-provider"][value="video"]').element as HTMLInputElement).checked).toBe(true)
+    const groupSelect = wrapper.getComponent('[data-tour="key-form-group"]')
+    expect(groupSelect.props('modelValue')).toBe(2)
+    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([2])
+
+    // Image group is exclusive to the Image tab.
+    await wrapper.get('input[name="key-provider"][value="image"]').setValue()
+    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([3])
+
+    // OpenAI excludes GPT-Video; Other excludes Gemini-Image.
+    await wrapper.get('input[name="key-provider"][value="openai"]').setValue()
+    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([1])
+    await wrapper.get('input[name="key-provider"][value="other"]').setValue()
+    expect(groupSelect.props('options').map((option: { value: number }) => option.value)).toEqual([4])
+    wrapper.unmount()
+  })
+
   it('keeps ordered cross-provider smart routes while changing the provider filter', async () => {
     getAvailableGroups.mockResolvedValue([
       { id: 1, name: 'Claude', platform: 'anthropic' },

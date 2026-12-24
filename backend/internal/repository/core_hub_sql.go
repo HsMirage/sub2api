@@ -302,7 +302,7 @@ const groupSQLColumns = `
 	name, description, rate_multiplier,
 	peak_rate_enabled, peak_start, peak_end, peak_rate_multiplier,
 	is_exclusive, status, duplicate_operation_id,
-	platform, subscription_type, daily_reset_mode,
+	platform, display_category, subscription_type, daily_reset_mode,
 	daily_limit_usd, weekly_limit_usd, monthly_limit_usd, default_validity_days,
 	allow_image_generation, allow_batch_image_generation,
 	image_rate_independent, image_rate_multiplier,
@@ -363,7 +363,7 @@ const groupAuthLeftJoinColumns = `
 	COALESCE(g.name, ''), g.description, COALESCE(g.rate_multiplier, 0),
 	COALESCE(g.peak_rate_enabled, false), COALESCE(g.peak_start, ''), COALESCE(g.peak_end, ''), COALESCE(g.peak_rate_multiplier, 0),
 	COALESCE(g.is_exclusive, false), COALESCE(g.status, ''), g.duplicate_operation_id,
-	COALESCE(g.platform, ''), COALESCE(g.subscription_type, ''), COALESCE(g.daily_reset_mode, ''),
+	COALESCE(g.platform, ''), COALESCE(g.display_category, ''), COALESCE(g.subscription_type, ''), COALESCE(g.daily_reset_mode, ''),
 	g.daily_limit_usd, g.weekly_limit_usd, g.monthly_limit_usd, COALESCE(g.default_validity_days, 0),
 	COALESCE(g.allow_image_generation, false), COALESCE(g.allow_batch_image_generation, false),
 	COALESCE(g.image_rate_independent, false), COALESCE(g.image_rate_multiplier, 0),
@@ -437,7 +437,7 @@ func (s *groupRowScanner) dests() []any {
 		&s.g.Name, &s.description, &s.g.RateMultiplier,
 		&s.g.PeakRateEnabled, &s.g.PeakStart, &s.g.PeakEnd, &s.g.PeakRateMultiplier,
 		&s.g.IsExclusive, &s.g.Status, &s.duplicateOpID,
-		&s.g.Platform, &s.g.SubscriptionType, &s.g.DailyResetMode,
+		&s.g.Platform, &s.g.DisplayCategory, &s.g.SubscriptionType, &s.g.DailyResetMode,
 		&s.dailyLimitUSD, &s.weeklyLimitUSD, &s.monthlyLimitUSD, &s.g.DefaultValidityDays,
 		&s.g.AllowImageGeneration, &s.g.AllowBatchImageGeneration,
 		&s.g.ImageRateIndependent, &s.g.ImageRateMultiplier,
@@ -472,6 +472,11 @@ func (s *groupRowScanner) build() (*service.Group, error) {
 	g.Hydrated = true
 	g.Description = s.description.String
 	g.DuplicateOperationID = s.duplicateOpID.String
+	if cat, ok := service.NormalizeGroupDisplayCategory(g.DisplayCategory); ok {
+		g.DisplayCategory = cat
+	} else {
+		g.DisplayCategory = service.GroupDisplayCategoryDefault
+	}
 	g.DailyResetMode = service.NormalizeDailyResetMode(g.DailyResetMode)
 	g.DailyLimitUSD = sqlNullFloat64Ptr(s.dailyLimitUSD)
 	g.WeeklyLimitUSD = sqlNullFloat64Ptr(s.weeklyLimitUSD)

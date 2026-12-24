@@ -69,6 +69,7 @@ import PlazaFilterBar from './PlazaFilterBar.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
 import { matchesDeepSeekToolQuery } from '@/utils/deepseekTools'
+import { KEY_PROVIDER_ORDER, resolveKeyProvider, type KeyProvider } from '@/utils/keyProviders'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 
@@ -111,15 +112,22 @@ function effectiveRate(g: ModelPlazaGroup): number {
   return g.user_rate_multiplier ?? g.rate_multiplier
 }
 
-const platforms = computed(() =>
-  [...new Set((props.response?.groups ?? []).map((g) => g.platform).filter(Boolean))].sort()
-)
+const platforms = computed(() => {
+  const present = new Set((props.response?.groups ?? []).map((g) => resolveKeyProvider(g)))
+  return KEY_PROVIDER_ORDER.filter((p) => present.has(p))
+})
+
+watch(platforms, (list) => {
+  if (selectedPlatform.value !== 'all' && !list.includes(selectedPlatform.value as KeyProvider)) {
+    selectedPlatform.value = 'all'
+  }
+})
 
 const groupOptions = computed(() =>
   (props.response?.groups ?? []).map((g) => ({
     id: g.id,
     name: g.name,
-    platform: g.platform,
+    platform: resolveKeyProvider(g),
     rate: effectiveRate(g)
   }))
 )
@@ -139,7 +147,7 @@ watch(rates, (list) => {
 const filteredGroups = computed(() => {
   let groups = props.response?.groups ?? []
   if (selectedPlatform.value !== 'all') {
-    groups = groups.filter((g) => g.platform === selectedPlatform.value)
+    groups = groups.filter((g) => resolveKeyProvider(g) === selectedPlatform.value)
   }
   if (selectedGroupId.value !== 'all') {
     groups = groups.filter((g) => g.id === selectedGroupId.value)

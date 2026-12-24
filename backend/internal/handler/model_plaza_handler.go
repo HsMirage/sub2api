@@ -89,6 +89,13 @@ func NewModelPlazaHandler(
 	}
 }
 
+func (h *ModelPlazaHandler) PlazaService() *service.ModelPlazaService {
+	if h == nil {
+		return nil
+	}
+	return h.plazaService
+}
+
 func (h *ModelPlazaHandler) clock() time.Time {
 	if h != nil && h.now != nil {
 		return h.now()
@@ -247,18 +254,20 @@ type modelPlazaModel struct {
 
 // modelPlazaGroup 广场分组条目（白名单字段）。
 type modelPlazaGroup struct {
-	ID                 int64    `json:"id"`
-	Name               string   `json:"name"`
-	Description        string   `json:"description"`
-	Platform           string   `json:"platform"`
-	SubscriptionType   string   `json:"subscription_type"`
-	RateMultiplier     float64  `json:"rate_multiplier"`
-	UserRateMultiplier *float64 `json:"user_rate_multiplier,omitempty"`
-	PeakRateEnabled    bool     `json:"peak_rate_enabled"`
-	PeakStart          string   `json:"peak_start"`
-	PeakEnd            string   `json:"peak_end"`
-	PeakRateMultiplier float64  `json:"peak_rate_multiplier"`
-	IsExclusive        bool     `json:"is_exclusive"`
+	ID                       int64    `json:"id"`
+	Name                     string   `json:"name"`
+	Description              string   `json:"description"`
+	Platform                 string   `json:"platform"`
+	DisplayCategory          string   `json:"display_category,omitempty"`
+	EffectiveDisplayCategory string   `json:"effective_display_category,omitempty"`
+	SubscriptionType         string   `json:"subscription_type"`
+	RateMultiplier           float64  `json:"rate_multiplier"`
+	UserRateMultiplier       *float64 `json:"user_rate_multiplier,omitempty"`
+	PeakRateEnabled          bool     `json:"peak_rate_enabled"`
+	PeakStart                string   `json:"peak_start"`
+	PeakEnd                  string   `json:"peak_end"`
+	PeakRateMultiplier       float64  `json:"peak_rate_multiplier"`
+	IsExclusive              bool     `json:"is_exclusive"`
 	// 生图独立倍率：为 true 时图片计费模型的实付倍率取 ImageRateMultiplier，
 	// 不取分组/用户专属倍率。
 	ImageRateIndependent bool    `json:"image_rate_independent"`
@@ -716,11 +725,17 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 	if isSelfOp && g.SelfOperatedFundingMode != nil && strings.TrimSpace(*g.SelfOperatedFundingMode) == service.SubsiteFundingModeBonusOnly {
 		walletMode = service.SubsiteFundingModeBonusOnly
 	}
+	effectiveDisplayCategory := service.ResolvePlazaGroupDisplayCategory(g)
+	if effectiveDisplayCategory == "" && len(g.Models) == 0 {
+		effectiveDisplayCategory = g.EffectiveDisplayCategory
+	}
 	dto := modelPlazaGroup{
 		ID:                        g.ID,
 		Name:                      g.Name,
 		Description:               g.Description,
 		Platform:                  g.Platform,
+		DisplayCategory:           g.DisplayCategory,
+		EffectiveDisplayCategory:  effectiveDisplayCategory,
 		SubscriptionType:          g.SubscriptionType,
 		RateMultiplier:            g.RateMultiplier,
 		PeakRateEnabled:           g.PeakRateEnabled,

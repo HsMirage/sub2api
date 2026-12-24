@@ -183,6 +183,8 @@ export default {
     groupLabel: 'Group',
     providerLabel: 'Provider',
     providerCN: 'Chinese models',
+    providerImage: 'Image',
+    providerVideo: 'Video',
     providerOther: 'Other',
     selectGroup: 'Select a group',
     fundingModeBonusOnly: 'Bonus Only',
@@ -1074,7 +1076,7 @@ export default {
     noSearchResult: 'No matching models',
     anonymousHint: 'Sign in to see your exclusive groups and personal rates',
     filters: {
-      platformLabel: 'Platform',
+      platformLabel: 'Provider',
       groupLabel: 'Group',
       rateLabel: 'Rate',
       modelLabel: 'Model',
