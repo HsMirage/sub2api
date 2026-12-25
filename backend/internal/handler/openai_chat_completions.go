@@ -53,7 +53,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	}
 	if filtered, removed := stripDeepSeekUnsupportedImages(c, apiKey, reqModel, body, "chat_completions"); removed > 0 {
 		body = filtered
-		reqLog.Info("openai_chat_completions.deepseek_images_removed", zap.Int("image_parts", removed))
+		reqLog.Info("openai_chat_completions.deepseek_images_removed", zap.String("model", reqModel), zap.Int("image_parts", removed))
 	}
 	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, body); err != nil {
 		respondOpenAIReasoningEffortPolicyError(c, err, h.errorResponse)
