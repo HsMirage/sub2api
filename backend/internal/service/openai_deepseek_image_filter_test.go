@@ -95,15 +95,49 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 		model    string
 		want     bool
 	}{
+		// Vision-capable DeepSeek models keep images.
 		{PlatformDeepseek, "deepseek-flash", false},
 		{PlatformDeepseek, "deepseek-v4.1-flash", false},
+		{PlatformDeepseek, "deepseek-v4.1-flash-1214", false},
+		{PlatformDeepseek, "deepseek-v4-1-flash-1214", false},
 		{PlatformDeepseek, "deepseek-v4-flash", false},
 		{PlatformDeepseek, "deepseek-v4-flash-vision-exp", false},
+		{PlatformDeepseek, "deepseek-vl2", false},
+
+		// Known text-only DeepSeek models strip images.
 		{PlatformDeepseek, "deepseek-v4-pro", true},
 		{PlatformDeepseek, "deepseek-v4-pro-0813", true},
-		{PlatformDeepseek, "", true},
-		{PlatformDeepseek, "unknown-model", true},
+		{PlatformDeepseek, "deepseek/deepseek-v4-pro", true},
+		{PlatformDeepseek, "deepseek-chat", true},
+		{PlatformDeepseek, "deepseek/deepseek-chat", true},
+		{PlatformDeepseek, "deepseek-reasoner", true},
+		{PlatformDeepseek, "deepseek-coder", true},
+		{PlatformDeepseek, "deepseek-v2.5", true},
+		{PlatformDeepseek, "deepseek-v3", true},
+		{PlatformDeepseek, "deepseek-v3.2", true},
+		{PlatformDeepseek, "deepseek-r1", true},
+		{PlatformDeepseek, "deepseek-r1-0528", true},
+		{PlatformDeepseek, "deepseek-ai/DeepSeek-V3", true},
+
+		// Non-DeepSeek models hosted on PlatformDeepseek groups keep images.
+		{PlatformDeepseek, "qwen4-max", false},
+		{PlatformDeepseek, "qwen3.8-max", false},
+		{PlatformDeepseek, "qwen3.8-flash", false},
+		{PlatformDeepseek, "qwen4-35b-a3b", false},
+		{PlatformDeepseek, "qwen/qwen-vl-max", false},
+		{PlatformDeepseek, "glm-5", false},
+		{PlatformDeepseek, "kimi-k3", false},
+
+		// Unknown, alias, future, or empty model IDs keep images.
+		{PlatformDeepseek, "deepsee1017-R18-W", false},
+		{PlatformDeepseek, "deepseek-v5", false},
+		{PlatformDeepseek, "unknown-model", false},
+		{PlatformDeepseek, "", false},
+
+		// Non-deepseek platforms never strip images.
 		{PlatformOpenAI, "deepseek-flash", false},
+		{PlatformOpenAI, "deepseek-v4-pro", false},
+		{PlatformOpenAI, "deepseek-chat", false},
 	}
 	for _, tc := range cases {
 		require.Equal(t, tc.want, ShouldStripDeepSeekImages(tc.platform, tc.model), "%s/%s", tc.platform, tc.model)

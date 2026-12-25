@@ -546,7 +546,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if filtered, removed := stripDeepSeekUnsupportedImages(c, apiKey, reqModel, body, "responses"); removed > 0 {
 		body = filtered
 		sessionHashBody = body
-		reqLog.Info("openai_responses.deepseek_images_removed", zap.Int("image_parts", removed))
+		reqLog.Info("openai_responses.deepseek_images_removed", zap.String("model", reqModel), zap.Int("image_parts", removed))
 	}
 	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, body); err != nil {
 		respondOpenAIReasoningEffortPolicyError(c, err, h.errorResponse)
@@ -1649,7 +1649,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 	if filtered, removed := stripDeepSeekUnsupportedImages(c, apiKey, reqModel, body, "messages"); removed > 0 {
 		body = filtered
-		reqLog.Info("openai_messages.deepseek_images_removed", zap.Int("image_parts", removed))
+		reqLog.Info("openai_messages.deepseek_images_removed", zap.String("model", reqModel), zap.Int("image_parts", removed))
 	}
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
