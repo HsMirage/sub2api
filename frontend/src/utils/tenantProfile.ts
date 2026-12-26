@@ -1,5 +1,6 @@
 import type { CurrentUserTenantProfile, CustomMenuItem, PublicSettings, User } from '@/types'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
+import { sanitizeSubsiteDocUrl } from '@/utils/docsUrl'
 import {
   hasUnsafeControlOrBackslash,
   isForbiddenSvgUrl,
@@ -129,10 +130,23 @@ export function resolveEffectiveFooterText(ctx: EffectiveBrandContext): string {
 }
 
 export function resolveEffectiveDocUrl(ctx: EffectiveBrandContext): string {
-  if (ctx.isHostIsolated || isTenantIsolatedUser(ctx.user)) {
-    return ''
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    return sanitizeSubsiteDocUrl(ctx.user?.tenant_profile?.doc_url)
+  }
+  if (ctx.isHostIsolated) {
+    return sanitizeSubsiteDocUrl(ctx.publicSettings?.doc_url || ctx.fallbackDocUrl)
   }
   return (ctx.publicSettings?.doc_url || ctx.fallbackDocUrl || '').trim()
+}
+
+export function resolveEffectiveDocContent(ctx: EffectiveBrandContext): string {
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    return (ctx.user?.tenant_profile?.doc_content ?? '').trim()
+  }
+  if (ctx.isHostIsolated) {
+    return (ctx.publicSettings?.doc_content ?? '').trim()
+  }
+  return ''
 }
 
 export function resolveEffectiveCustomMenuItems(ctx: EffectiveBrandContext): CustomMenuItem[] {

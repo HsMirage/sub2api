@@ -374,6 +374,12 @@ func (r *fakeConsoleSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int
 	if input.SiteName != nil {
 		s.SiteName = *input.SiteName
 	}
+	if input.DocURL != nil {
+		s.DocURL = *input.DocURL
+	}
+	if input.DocContent != nil {
+		s.DocContent = *input.DocContent
+	}
 	cp := *s
 	return &cp, nil
 }
@@ -495,6 +501,7 @@ func mountSubsiteAdminTestRouter(h *SubsiteAdminHandler, subsite *service.Subsit
 		c.Next()
 	})
 	g.GET("/overview", h.GetOverview)
+	g.GET("/brand", h.GetBrand)
 	g.PUT("/brand", h.UpdateBrand)
 	g.GET("/domains", h.ListDomains)
 	g.POST("/domains", h.AddDomain)

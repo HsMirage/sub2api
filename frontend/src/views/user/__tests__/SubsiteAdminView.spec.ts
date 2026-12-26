@@ -4723,4 +4723,76 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('validates, previews, clears, and saves custom doc_url and doc_content in brand tab', async () => {
+    apiMock.getBrand.mockResolvedValueOnce({
+      site_name: 'Partner Demo AI',
+      site_subtitle: 'Fast relay',
+      logo_url: '',
+      contact_url: 'https://support.example.test',
+      footer_text: 'Partner Footer',
+      doc_url: '/docs?page=claude-code',
+      doc_content: '### 初始文档\n- **Welcome**',
+      model_plaza_description: '',
+      show_main_announcements: true,
+      phone_enabled: true,
+    })
+    apiMock.updateBrand.mockImplementationOnce(async (payload: any) => ({
+      ...payload,
+    }))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.brand')
+    await flushPromises()
+
+    const docUrlInput = wrapper.get('[data-testid="brand-doc-url"]')
+    const docContentInput = wrapper.get('[data-testid="brand-doc-content"]')
+    expect((docUrlInput.element as HTMLInputElement).value).toBe('/docs?page=claude-code')
+    expect((docContentInput.element as HTMLTextAreaElement).value).toBe('### 初始文档\n- **Welcome**')
+    expect(wrapper.get('[data-testid="brand-doc-content-badge"]').text()).toContain(
+      'subsiteAdmin.brand.docContentCustomBadge',
+    )
+
+    // Invalid doc_url shows inline error and disables save button
+    await docUrlInput.setValue('javascript:alert(1)')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="brand-doc-url-error"]').text()).toContain(
+      'subsiteAdmin.brand.invalidDocUrl',
+    )
+    expect(wrapper.get('[data-testid="brand-save-btn"]').attributes('disabled')).toBeDefined()
+
+    // Valid https:// doc_url clears error and enables save
+    await docUrlInput.setValue('https://docs.partner.example.test/start')
+    await docContentInput.setValue('### 分站文档\n- 按 **HTTPS** 接入\n![beacon](https://evil.example.test/x.png)')
+    await wrapper.get('[data-testid="brand-doc-content-preview-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="brand-doc-url-error"]').exists()).toBe(false)
+
+    const preview = wrapper.get('[data-testid="brand-doc-content-preview"]')
+    expect(preview.html()).toContain('分站文档')
+    expect(preview.html()).toContain('<strong>HTTPS</strong>')
+    expect(preview.find('img').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="brand-save-btn"]').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith(
+      expect.objectContaining({
+        site_name: 'Partner Demo AI',
+        doc_url: 'https://docs.partner.example.test/start',
+        doc_content: '### 分站文档\n- 按 **HTTPS** 接入\n![beacon](https://evil.example.test/x.png)',
+      }),
+    )
+
+    // Clear resets badge to default and renders empty preview message
+    await wrapper.get('[data-testid="brand-doc-content-clear-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="brand-doc-content-badge"]').text()).toContain(
+      'subsiteAdmin.brand.docContentDefaultBadge',
+    )
+    expect(wrapper.get('[data-testid="brand-doc-content-preview"]').text()).toContain(
+      'subsiteAdmin.brand.docContentEmptyPreview',
+    )
+    wrapper.unmount()
+  })
 })

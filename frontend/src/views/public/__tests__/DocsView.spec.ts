@@ -819,4 +819,53 @@ describe('public API documentation page', () => {
       hash: '',
     })
   })
+
+  it('renders sanitized subsite custom doc content and external doc link only on tenant-branded sites', async () => {
+    const prevSettings = mocks.settings.cachedPublicSettings
+    const prevSubsiteId = mocks.settings.subsiteId
+    const prevName = mocks.settings.siteName
+
+    mocks.settings.siteName = 'Partner Docs'
+    mocks.settings.subsiteId = 88
+    mocks.settings.cachedPublicSettings = {
+      tenant_isolated: true,
+      doc_url: 'https://docs.partner.example.test',
+      doc_content: '### Partner Quick Guide\n- Use **partner.example.test**\n<script>alert(1)</script>\n![px](https://evil.example.test/a.png)',
+    }
+
+    const { wrapper } = await openDocs('quick-start')
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="subsite-custom-docs"]').exists()).toBe(true)
+    })
+
+    const customSection = wrapper.get('[data-testid="subsite-custom-docs"]')
+    expect(customSection.text()).toContain('Partner Docs Documentation')
+    expect(customSection.html()).toContain('Partner Quick Guide')
+    expect(customSection.html()).toContain('<strong>partner.example.test</strong>')
+    expect(customSection.find('script').exists()).toBe(false)
+    expect(customSection.html()).not.toContain('alert(1)')
+    expect(customSection.find('img').exists()).toBe(false)
+
+    const extLink = wrapper.get('[data-testid="subsite-external-doc-link"]')
+    expect(extLink.attributes('href')).toBe('https://docs.partner.example.test/')
+    expect(extLink.attributes('rel')).toBe('noopener noreferrer')
+    wrapper.unmount()
+
+    // Main site must never render subsite custom docs block even if doc_content were present
+    mocks.settings.subsiteId = 0
+    mocks.settings.cachedPublicSettings = {
+      tenant_isolated: false,
+      doc_url: 'https://docs.main.example.test',
+      doc_content: '### Should not appear',
+    }
+    const { wrapper: mainWrapper } = await openDocs('quick-start')
+    await flushPromises()
+    expect(mainWrapper.find('[data-testid="subsite-custom-docs"]').exists()).toBe(false)
+    expect(mainWrapper.find('[data-testid="subsite-external-doc-link"]').exists()).toBe(false)
+    mainWrapper.unmount()
+
+    mocks.settings.cachedPublicSettings = prevSettings
+    mocks.settings.subsiteId = prevSubsiteId
+    mocks.settings.siteName = prevName
+  })
 })

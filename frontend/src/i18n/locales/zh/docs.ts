@@ -1,6 +1,8 @@
 export default {
   docs: {
     title: 'API 文档',
+    customDocsTitle: '{siteName} 使用说明',
+    externalDocsLink: '外部文档',
     api: 'API 控制台',
     models: '模型',
     openConsole: '进入控制台',

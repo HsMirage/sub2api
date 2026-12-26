@@ -128,6 +128,8 @@ export interface CurrentUserTenantProfile {
   site_logo: string
   contact_url: string
   footer_text: string
+  doc_url?: string
+  doc_content?: string
   affiliate_enabled: boolean
   usage_user_ranking_enabled: boolean
   phone_enabled?: boolean
@@ -434,6 +436,7 @@ export interface PublicSettings {
   api_base_url: string
   contact_info: string
   doc_url: string
+  doc_content?: string
   home_content: string
   compact_home_enabled: boolean
   hide_ccs_import_button: boolean

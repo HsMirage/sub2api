@@ -38,6 +38,17 @@
           </button>
           <router-link :to="consolePath" class="hidden text-muted transition-colors hover:text-highlighted sm:block">{{ t('docs.api') }}</router-link>
           <router-link v-if="showModels" :to="modelsPath" class="hidden text-muted transition-colors hover:text-highlighted sm:block">{{ t('docs.models') }}</router-link>
+          <a
+            v-if="subsiteExternalDocUrl"
+            :href="subsiteExternalDocUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="subsite-external-doc-link"
+            class="hidden items-center gap-1 text-primary transition-opacity hover:opacity-80 sm:inline-flex"
+          >
+            <span>{{ t('docs.externalDocsLink') }}</span>
+            <Icon name="externalLink" size="xs" />
+          </a>
           <span class="hidden font-medium text-highlighted sm:block" aria-current="page">{{ t('nav.docs') }}</span>
           <LocaleSwitcher />
           <button type="button" class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full p-2 text-muted hover:bg-elevated hover:text-highlighted focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary [@media(pointer:fine)]:sm:min-h-9 [@media(pointer:fine)]:sm:min-w-9" :aria-label="t('docs.theme')" @click="toggleTheme">
@@ -176,6 +187,29 @@
           :class="isAgentSetupPage ? 'max-w-[1360px]' : 'max-w-[1040px]'"
           data-testid="docs-article"
         >
+          <section
+            v-if="showSubsiteCustomDocs"
+            data-testid="subsite-custom-docs"
+            class="mb-10 rounded-2xl border border-default bg-elevated/40 p-6 sm:p-7"
+          >
+            <div class="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-default pb-3">
+              <h2 class="text-lg font-semibold tracking-tight text-highlighted">
+                {{ t('docs.customDocsTitle', { siteName }) }}
+              </h2>
+              <a
+                v-if="subsiteExternalDocUrl"
+                :href="subsiteExternalDocUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-1.5 text-sm font-medium text-primary hover:underline"
+              >
+                <span>{{ t('docs.externalDocsLink') }}</span>
+                <Icon name="externalLink" size="xs" />
+              </a>
+            </div>
+            <div class="subsite-custom-docs-prose text-[15px] leading-7 text-default" v-html="subsiteCustomDocsHtml"></div>
+          </section>
+
           <AgentSetupGuide
             v-if="isAgentSetupPage"
             :origin="agentSetupOrigin"
@@ -464,6 +498,8 @@ import { useDocsSyncTabs } from '@/composables/useDocsSyncTabs'
 import { toggleColorMode, useSiteColorMode } from '@/composables/useSiteTheme'
 import { cancelCollapseMotion, collapseHeight, expandHeight } from '@/utils/collapseMotion'
 import { sanitizeUrl } from '@/utils/url'
+import { isExternalDocsUrl, sanitizeSubsiteDocUrl } from '@/utils/docsUrl'
+import { sanitizeMarkdownHtml } from '@/utils/sanitize'
 import {
   getApiDocs,
   resolveDocsOrigin,
@@ -493,6 +529,54 @@ const { syncedHttpLang, resolveLanguage, selectLanguage } = useDocsSyncTabs()
 
 const isHostSubsite = computed(() => appStore.isSubsite)
 const isTenantBranded = computed(() => isHostSubsite.value || authStore.isSubsiteUser)
+const subsiteDocUrl = computed(() => {
+  if (!isTenantBranded.value) return ''
+  const raw =
+    !isHostSubsite.value && authStore.isSubsiteUser
+      ? (authStore.user?.tenant_profile?.doc_url ?? appStore.effectiveDocUrl ?? '')
+      : (appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')
+  return sanitizeSubsiteDocUrl(raw)
+})
+const subsiteExternalDocUrl = computed(() =>
+  isExternalDocsUrl(subsiteDocUrl.value) ? subsiteDocUrl.value : '',
+)
+const subsiteDocContent = computed(() => {
+  if (!isTenantBranded.value) return ''
+  if (!isHostSubsite.value && authStore.isSubsiteUser) {
+    return (authStore.user?.tenant_profile?.doc_content ?? appStore.effectiveDocContent ?? '').trim()
+  }
+  return (appStore.effectiveDocContent ?? appStore.cachedPublicSettings?.doc_content ?? '').trim()
+})
+const subsiteCustomDocsHtml = ref('')
+let subsiteMarkedParser: ((src: string) => string) | null = null
+let subsiteDocRenderSeq = 0
+
+async function renderSubsiteCustomDocs() {
+  const md = subsiteDocContent.value
+  if (!isTenantBranded.value || !md) {
+    subsiteDocRenderSeq += 1
+    subsiteCustomDocsHtml.value = ''
+    return
+  }
+  const seq = ++subsiteDocRenderSeq
+  if (!subsiteMarkedParser) {
+    const mod = await import('marked')
+    subsiteMarkedParser = (src: string) => mod.marked.parse(src) as string
+  }
+  if (seq !== subsiteDocRenderSeq) return
+  const latest = subsiteDocContent.value
+  subsiteCustomDocsHtml.value = latest
+    ? sanitizeMarkdownHtml(subsiteMarkedParser(latest), { forbidExternalImages: true })
+    : ''
+}
+
+watch(
+  [isTenantBranded, subsiteDocContent],
+  () => {
+    void renderSubsiteCustomDocs()
+  },
+  { immediate: true },
+)
 const origin = resolveDocsOrigin(typeof window !== 'undefined' ? window.location.origin : '')
 const agentSetupOrigin = computed(() => {
   const configured = resolveEffectiveApiBaseUrl(
@@ -505,6 +589,11 @@ const pages = computed(() =>
   getApiDocs(locale.value, agentSetupOrigin.value, { isSubsite: isTenantBranded.value }),
 )
 const page = computed(() => resolveDocsPage(pages.value, route.query.page))
+const showSubsiteCustomDocs = computed(() =>
+  isTenantBranded.value &&
+  Boolean(subsiteCustomDocsHtml.value) &&
+  (!route.query.page || route.query.page === 'quick-start'),
+)
 const isAgentSetupPage = computed(() => page.value.id === 'agent-setup')
 const selectedAgentId = computed(() => (typeof route.query.agent === 'string' ? route.query.agent : ''))
 const selectedDeviceMode = computed(() => normalizeDeviceMode(route.query.device))
@@ -1040,6 +1129,81 @@ onBeforeUnmount(() => {
 }
 .docs-article-enter {
   animation: docs-article-glide 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.subsite-custom-docs-prose :deep(h1),
+.subsite-custom-docs-prose :deep(h2),
+.subsite-custom-docs-prose :deep(h3),
+.subsite-custom-docs-prose :deep(h4) {
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+  color: var(--ui-text-highlighted);
+}
+
+.subsite-custom-docs-prose :deep(h1:first-child),
+.subsite-custom-docs-prose :deep(h2:first-child),
+.subsite-custom-docs-prose :deep(h3:first-child) {
+  margin-top: 0;
+}
+
+.subsite-custom-docs-prose :deep(p) {
+  margin-bottom: 0.75rem;
+}
+
+.subsite-custom-docs-prose :deep(p:last-child) {
+  margin-bottom: 0;
+}
+
+.subsite-custom-docs-prose :deep(a) {
+  color: var(--ui-primary);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.subsite-custom-docs-prose :deep(ul) {
+  margin-bottom: 0.75rem;
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+
+.subsite-custom-docs-prose :deep(ol) {
+  margin-bottom: 0.75rem;
+  list-style: decimal;
+  padding-left: 1.25rem;
+}
+
+.subsite-custom-docs-prose :deep(li) {
+  margin-bottom: 0.25rem;
+}
+
+.subsite-custom-docs-prose :deep(code) {
+  border-radius: 0.375rem;
+  background-color: var(--ui-bg-muted);
+  padding: 0.125rem 0.375rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.875em;
+}
+
+.subsite-custom-docs-prose :deep(pre) {
+  margin-bottom: 0.75rem;
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  border: 1px solid var(--ui-border);
+  background-color: var(--ui-bg);
+  padding: 0.875rem 1rem;
+}
+
+.subsite-custom-docs-prose :deep(pre code) {
+  background: transparent;
+  padding: 0;
+}
+
+.subsite-custom-docs-prose :deep(blockquote) {
+  margin: 0.75rem 0;
+  border-left: 4px solid var(--ui-border);
+  padding-left: 0.875rem;
+  color: var(--ui-text-muted);
 }
 @keyframes docs-article-glide {
   from {

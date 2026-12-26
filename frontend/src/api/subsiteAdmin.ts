@@ -89,6 +89,8 @@ export interface SubsiteProfile {
   logo_url: string
   contact_url: string
   footer_text: string
+  doc_url?: string
+  doc_content?: string
   model_plaza_description?: string
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean
@@ -240,6 +242,8 @@ export interface SubsiteBrandConfig {
   logo_url: string
   contact_url: string
   footer_text: string
+  doc_url?: string
+  doc_content?: string
   model_plaza_description?: string
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean

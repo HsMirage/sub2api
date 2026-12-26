@@ -1,0 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE subsites
+    ADD COLUMN IF NOT EXISTS doc_url VARCHAR(512) NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS doc_content TEXT NOT NULL DEFAULT '';

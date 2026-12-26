@@ -121,9 +121,12 @@ const (
 
 	SubsiteQualificationCumulativeRecharge = "cumulative_recharge"
 	SubsiteQualificationBalanceFee         = "balance_fee"
+	SubsiteMaxDocURLBytes     = 512
+	SubsiteMaxDocContentRunes = 50000
 )
 
 var (
+	ErrSubsiteDocURLInvalid                   = infraerrors.BadRequest("INVALID_SUBSITE_DOC_URL", "invalid subsite documentation url")
 	ErrSubsiteNotFound                        = infraerrors.NotFound("SUBSITE_NOT_FOUND", "subsite not found")
 	ErrSubsiteAlreadyExists                   = infraerrors.Conflict("SUBSITE_ALREADY_EXISTS", "user already owns a subsite")
 	ErrSubsiteInactive                        = infraerrors.Forbidden("SUBSITE_INACTIVE", "subsite is not active")
@@ -249,6 +252,8 @@ type SubsiteTenant struct {
 	LogoURL                   string   `json:"logo_url"`
 	ContactURL                string   `json:"contact_url"`
 	FooterText                string   `json:"footer_text"`
+	DocURL                    string   `json:"doc_url"`
+	DocContent                string   `json:"doc_content"`
 	ModelPlazaDescription     string   `json:"model_plaza_description"`
 	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
 	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
@@ -584,6 +589,124 @@ func SanitizeSubsiteContactValue(raw string) (string, error) {
 		return "", ErrSubsiteBrandURLInvalid
 	}
 	return cleaned, nil
+}
+
+// SanitizeSubsiteDocURL validates a subsite documentation target.
+// Empty strings clear the field (falling back to the built-in /docs page).
+// Allowed values are either:
+//   - site-relative paths starting with a single "/" (e.g. "/docs?page=claude-code"), or
+//   - strict public HTTPS URLs (validated by SanitizeSubsiteBrandURL).
+func SanitizeSubsiteDocURL(raw string) (string, error) {
+	if hasUnsafeSubsiteChars(raw) {
+		return "", ErrSubsiteDocURLInvalid
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if len(trimmed) > SubsiteMaxDocURLBytes || strings.ContainsAny(trimmed, " \t\\<>") {
+		return "", ErrSubsiteDocURLInvalid
+	}
+	// Reject HTML-entity smuggling (e.g. javascript&#58; or encoded backslashes/controls).
+	decoded := strings.TrimSpace(html.UnescapeString(trimmed))
+	if hasUnsafeSubsiteChars(decoded) || strings.ContainsAny(decoded, "<>\\") {
+		return "", ErrSubsiteDocURLInvalid
+	}
+	if hasForbiddenDocScheme(trimmed) || hasForbiddenDocScheme(decoded) {
+		return "", ErrSubsiteDocURLInvalid
+	}
+
+	if strings.HasPrefix(trimmed, "/") {
+		if strings.HasPrefix(trimmed, "//") || strings.Contains(trimmed, "://") {
+			return "", ErrSubsiteDocURLInvalid
+		}
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil || parsed.Opaque != "" {
+			return "", ErrSubsiteDocURLInvalid
+		}
+		if !strings.HasPrefix(parsed.Path, "/") || strings.HasPrefix(parsed.Path, "//") {
+			return "", ErrSubsiteDocURLInvalid
+		}
+		if hasUnsafeSubsiteChars(parsed.Path) || hasUnsafeSubsiteChars(parsed.RawQuery) || hasUnsafeSubsiteChars(parsed.Fragment) {
+			return "", ErrSubsiteDocURLInvalid
+		}
+		if parsed.RawPath != "" {
+			unescapedPath, unescErr := url.PathUnescape(parsed.RawPath)
+			if unescErr != nil || hasUnsafeSubsiteChars(unescapedPath) || hasForbiddenDocScheme(unescapedPath) {
+				return "", ErrSubsiteDocURLInvalid
+			}
+		}
+		if parsed.RawQuery != "" {
+			unescapedQuery, unescErr := url.QueryUnescape(parsed.RawQuery)
+			if unescErr != nil || hasUnsafeSubsiteChars(unescapedQuery) || hasForbiddenDocScheme(unescapedQuery) {
+				return "", ErrSubsiteDocURLInvalid
+			}
+		}
+		if parsed.RawFragment != "" {
+			unescapedFrag, unescErr := url.PathUnescape(parsed.RawFragment)
+			if unescErr != nil || hasUnsafeSubsiteChars(unescapedFrag) || hasForbiddenDocScheme(unescapedFrag) {
+				return "", ErrSubsiteDocURLInvalid
+			}
+		}
+		return trimmed, nil
+	}
+
+	if !strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		return "", ErrSubsiteDocURLInvalid
+	}
+	sanitized, err := SanitizeSubsiteBrandURL(trimmed, false)
+	if err != nil {
+		return "", ErrSubsiteDocURLInvalid
+	}
+	return sanitized, nil
+}
+
+func hasForbiddenDocScheme(value string) bool {
+	var compact strings.Builder
+	compact.Grow(len(value))
+	for _, r := range value {
+		if !unicode.IsSpace(r) {
+			_, _ = compact.WriteRune(unicode.ToLower(r))
+		}
+	}
+	compactLower := compact.String()
+	for _, forbidden := range []string{"javascript:", "vbscript:", "data:"} {
+		if strings.Contains(compactLower, forbidden) {
+			return true
+		}
+	}
+	return false
+}
+
+// SanitizeSubsiteDocURLForPublic returns a validated subsite doc URL for public
+// responses and HTML injection, stripping invalid values and external HTTPS URLs
+// that reference any main-site host.
+func SanitizeSubsiteDocURLForPublic(raw string, mainSiteURLs ...string) string {
+	sanitized, err := SanitizeSubsiteDocURL(raw)
+	if err != nil || sanitized == "" {
+		return ""
+	}
+	if strings.HasPrefix(sanitized, "/") {
+		return sanitized
+	}
+	u, err := url.Parse(sanitized)
+	if err != nil {
+		return ""
+	}
+	docHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
+	if docHost == "" {
+		return ""
+	}
+	for _, rawMain := range mainSiteURLs {
+		mainHost := extractNormalizedHostname(rawMain)
+		if mainHost == "" {
+			continue
+		}
+		if docHost == mainHost || (strings.Contains(mainHost, ".") && strings.HasSuffix(docHost, "."+mainHost)) {
+			return ""
+		}
+	}
+	return sanitized
 }
 
 // SanitizeSubsitePlainText strips HTML, dangerous schemes, control chars and bidi overrides.

@@ -490,9 +490,24 @@ func TestFrontendServer_SubsiteStripsMainSiteLogoURLInFallbackAndSEO(t *testing.
 		DomainStatus: service.SubsiteDomainStatusActive,
 		SiteName:     "Partner Hub",
 		LogoURL:      "https://partner-cdn.example.org/logo.png",
+		DocURL:       "https://docs.partner.example.org",
+		DocContent:   "### Partner Docs",
 	}
 	fallbackExt := string(srv.fallbackIndexHTML(service.WithSubsiteTenant(context.Background(), subWithExternalLogo)))
 	require.Contains(t, fallbackExt, "https://partner-cdn.example.org/logo.png")
+	require.Contains(t, fallbackExt, "https://docs.partner.example.org")
+	require.Contains(t, fallbackExt, "### Partner Docs")
+
+	subWithMainDoc := &service.SubsiteTenant{
+		ID:           92,
+		Status:       service.SubsiteStatusActive,
+		Domain:       "partner.example.org",
+		DomainStatus: service.SubsiteDomainStatusActive,
+		SiteName:     "Partner Hub",
+		DocURL:       "https://docs.main.example.com/secret",
+	}
+	fallbackMainDoc := string(srv.fallbackIndexHTML(service.WithSubsiteTenant(context.Background(), subWithMainDoc)))
+	require.NotContains(t, fallbackMainDoc, "main.example.com")
 }
 
 func TestSEO_RobotsTxtAndSitemapXML_OriginPrecedenceAndCacheControl(t *testing.T) {
