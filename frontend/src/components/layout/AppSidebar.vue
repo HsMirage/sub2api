@@ -313,6 +313,14 @@ interface NavItem {
   expandOnly?: boolean
   /** Optional badge override shown on a collapsible group trigger while closed or collapsed. */
   customBadge?: NavigationMenuItem['badge']
+  /** Nested collapsible trigger rendered inside an expanded group without nesting AccordionRoot. */
+  nestedGroupToggle?: boolean
+  /** Current open state for nestedGroupToggle rows. */
+  nestedGroupExpanded?: boolean
+  /** Indented child item belonging to an expanded nestedGroupToggle row. */
+  nestedChild?: boolean
+  /** Callback invoked when a nestedGroupToggle row is activated. */
+  onToggle?: () => void
   /**
    * 可选的功能开关 getter。返回 false 时菜单项被隐藏；返回 undefined/true 时显示。
    * 宽容策略（undefined → 显示）避免 public settings 未加载完成时菜单闪烁消失。
@@ -569,9 +577,17 @@ function buildUserNavItems(): NavItem[] {
   return result
 }
 
+const ADMIN_PERSONAL_CONNECT_GROUP_KEY = '#admin-personal-connect'
+
 // Flat children list for admin's in-place collapsible "My Account" group (and collapsed rail flyout).
 function buildPersonalNavItems(): NavItem[] {
-  return flattenNavSections([
+  const connectItems = connectGuideItems.value
+  const connectSection: NavSection = {
+    id: '#section-connect',
+    label: t('nav.connectGuide'),
+    items: connectItems,
+  }
+  const sectionsBeforeConnect: NavSection[] = [
     {
       id: '#section-workspace',
       label: t('nav.sectionWorkspace'),
@@ -606,11 +622,8 @@ function buildPersonalNavItems(): NavItem[] {
         { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
       ],
     },
-    {
-      id: '#section-connect',
-      label: t('nav.connectGuide'),
-      items: connectGuideItems.value,
-    },
+  ]
+  const sectionsAfterConnect: NavSection[] = [
     {
       id: '#section-account',
       label: t('nav.sectionAccount'),
@@ -623,7 +636,34 @@ function buildPersonalNavItems(): NavItem[] {
         ...customUserNavItems.value,
       ],
     },
-  ])
+  ]
+
+  // Keep the flat section header + links on the collapsed 4rem icon rail flyout.
+  if (sidebarCollapsed.value) {
+    return flattenNavSections([...sectionsBeforeConnect, connectSection, ...sectionsAfterConnect])
+  }
+
+  const expanded = isPersonalConnectExpanded.value
+  const connectToggleItems: NavItem[] = connectItems.length > 0
+    ? [
+        {
+          path: ADMIN_PERSONAL_CONNECT_GROUP_KEY,
+          label: t('nav.connectGuide'),
+          icon: 'i-lucide-plug',
+          nestedGroupToggle: true,
+          nestedGroupExpanded: expanded,
+          active: isPersonalConnectActive.value && !expanded,
+          onToggle: togglePersonalConnectGroup,
+        },
+        ...(expanded ? connectItems.map((item) => ({ ...item, nestedChild: true })) : []),
+      ]
+    : []
+
+  return [
+    ...flattenNavSections(sectionsBeforeConnect),
+    ...connectToggleItems,
+    ...flattenNavSections(sectionsAfterConnect),
+  ]
 }
 
 // User navigation items (for regular users)
@@ -921,6 +961,19 @@ const mainNavItems = computed((): NavItem[] => {
 // state so an active group can still be collapsed manually.
 const groupExpandOverrides = ref<Map<string, boolean>>(new Map())
 
+const isPersonalConnectActive = computed(() =>
+  connectGuideItems.value.some((item) => item.active ?? isActive(item.path)),
+)
+const isPersonalConnectExpanded = computed(() => {
+  const override = groupExpandOverrides.value.get(ADMIN_PERSONAL_CONNECT_GROUP_KEY)
+  if (override !== undefined) return override
+  return isPersonalConnectActive.value
+})
+
+function togglePersonalConnectGroup() {
+  groupExpandOverrides.value.set(ADMIN_PERSONAL_CONNECT_GROUP_KEY, !isPersonalConnectExpanded.value)
+}
+
 function isGroupExpanded(item: NavItem): boolean {
   const override = groupExpandOverrides.value.get(item.path)
   if (override !== undefined) return override
@@ -1011,19 +1064,40 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
         badge: item.customBadge && hidden ? item.customBadge : undefined,
         children: item.children.map((child): NavigationMenuItem => child.section
           ? { type: 'label', label: child.label, value: child.path, class: 'sidebar-child-section' }
-          : {
-              label: child.label,
-              icon: child.iconSvg || child.brandIcon ? undefined : child.icon,
-              brandIcon: child.brandIcon,
-              iconSvg: child.iconSvg,
-              to: child.path,
-              value: child.path,
-              active: child.active ?? isActive(child.path),
-              badge: ticketBadge(child.path),
-              ...(child.path === '/teams' && teamsBadge() ? { badge: teamsBadge() } : {}),
-              ...tourAttrs(child.path),
-              onSelect: () => handleMenuItemClick(child.path)
-            })
+          : child.nestedGroupToggle
+            ? {
+                label: child.label,
+                icon: child.icon,
+                trailingIcon: 'i-lucide-chevron-down',
+                value: child.path,
+                active: child.active,
+                'aria-label': child.label,
+                'aria-expanded': Boolean(child.nestedGroupExpanded),
+                'data-nested-group': child.path,
+                'data-expanded': String(Boolean(child.nestedGroupExpanded)),
+                class: [
+                  'sidebar-nested-group-trigger',
+                  child.nestedGroupExpanded ? 'sidebar-nested-group-trigger--open' : '',
+                ],
+                onSelect: (e?: Event) => {
+                  e?.preventDefault?.()
+                  child.onToggle?.()
+                },
+              }
+            : {
+                label: child.label,
+                icon: child.iconSvg || child.brandIcon ? undefined : child.icon,
+                brandIcon: child.brandIcon,
+                iconSvg: child.iconSvg,
+                to: child.path,
+                value: child.path,
+                active: child.active ?? isActive(child.path),
+                badge: ticketBadge(child.path),
+                ...(child.nestedChild ? { class: 'sidebar-nested-child-link' } : {}),
+                ...(child.path === '/teams' && teamsBadge() ? { badge: teamsBadge() } : {}),
+                ...tourAttrs(child.path),
+                onSelect: () => handleMenuItemClick(child.path)
+              })
       }
     }
     return {
@@ -1749,6 +1823,21 @@ html.dark .console-sidebar-drawer [data-slot='childLink'][data-active] {
 .console-sidebar-drawer [data-slot='childList'] [data-slot='linkLeadingIcon'] {
   width: 1rem;
   height: 1rem;
+}
+
+.console-sidebar:not([data-collapsed='true']) .sidebar-nested-group-trigger [data-slot='linkTrailingIcon'],
+.console-sidebar-drawer .sidebar-nested-group-trigger [data-slot='linkTrailingIcon'] {
+  transition: transform 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+}
+
+.console-sidebar:not([data-collapsed='true']) .sidebar-nested-group-trigger--open [data-slot='linkTrailingIcon'],
+.console-sidebar-drawer .sidebar-nested-group-trigger--open [data-slot='linkTrailingIcon'] {
+  transform: rotate(180deg);
+}
+
+.console-sidebar:not([data-collapsed='true']) [data-slot='childList'] .sidebar-nested-child-link,
+.console-sidebar-drawer [data-slot='childList'] .sidebar-nested-child-link {
+  padding-left: 1.5rem;
 }
 
 /* Touch: finger-sized rows in the phone drawer (40px is a mouse target). */

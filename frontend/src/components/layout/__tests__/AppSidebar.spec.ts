@@ -370,7 +370,7 @@ function mountSidebar(initialPath = '/') {
       }
       return { isOpen, onItemClick }
     },
-    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-value="item.value || ''" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-brand-icon-prop="item.brandIcon || ''" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-expanded="item.children?.length ? String(isOpen(item)) : undefined" :data-children-count="item.children?.length || 0" @click="onItemClick(item)"><slot name="item-leading" :item="item" :active="Boolean(item.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ item.label }}<ul v-if="item.children?.length && (isOpen(item) || collapsed)" data-testid="nav-children" :data-parent="item.value || ''"><li v-for="child in item.children" :key="child.value || child.label" class="nav-child-entry" :data-value="child.value || ''" :data-label="child.label" :data-to="typeof child.to === 'string' ? child.to : child.to?.path" :data-icon="child.icon" :data-brand-icon-prop="child.brandIcon || ''" :data-badge="child.badge?.label ?? ''" :data-type="child.type || ''" :data-active="String(Boolean(child.active))" @click.stop="child.onSelect?.()"><slot name="item-leading" :item="child" :active="Boolean(child.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ child.label }}</li></ul></li></ul>`,
+    template: `<ul data-testid="nav-menu"><li v-for="item in items" :key="item.value || item.label" class="nav-entry" :data-value="item.value || ''" :data-label="item.label" :data-to="typeof item.to === 'string' ? item.to : item.to?.path" :data-icon="item.icon" :data-brand-icon-prop="item.brandIcon || ''" :data-badge="item.badge?.label ?? ''" :data-target="item.target || ''" :data-rel="item.rel || ''" :data-type="item.type || ''" :data-active="String(Boolean(item.active))" :data-expanded="item.children?.length ? String(isOpen(item)) : undefined" :data-children-count="item.children?.length || 0" @click="onItemClick(item)"><slot name="item-leading" :item="item" :active="Boolean(item.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ item.label }}<ul v-if="item.children?.length && (isOpen(item) || collapsed)" data-testid="nav-children" :data-parent="item.value || ''"><li v-for="child in item.children" :key="child.value || child.label" class="nav-child-entry" :data-value="child.value || ''" :data-label="child.label" :data-to="typeof child.to === 'string' ? child.to : child.to?.path" :data-icon="child.icon" :data-brand-icon-prop="child.brandIcon || ''" :data-badge="child.badge?.label ?? ''" :data-type="child.type || ''" :data-nested-group="child['data-nested-group'] || ''" :data-expanded="child['data-expanded']" :data-aria-expanded="child['aria-expanded'] !== undefined ? String(child['aria-expanded']) : undefined" :data-active="String(Boolean(child.active))" @click.stop="child.onSelect?.()"><slot name="item-leading" :item="child" :active="Boolean(child.active)" :ui="{ linkLeadingIcon: () => 'size-5 text-dimmed' }" />{{ child.label }}</li></ul></li></ul>`,
   })
   return {
     router,
@@ -932,14 +932,16 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(mainMenu.find('[data-to="/admin/announcements"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/admin/audit-logs"]').exists()).toBe(true)
 
-    // 4. My Account accordion
+    // 4. My Account accordion (connect guide defaults to collapsed inside My Account)
     await mainMenu.get('[data-value="#admin-personal"]').trigger('click')
     await flushPromises()
     expect(mainMenu.find('[data-to="/admin/dashboard"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/keys"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/usage"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
-    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-aria-expanded')).toBe('false')
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/purchase"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/deposit"]').exists()).toBe(false)
     expect(mainMenu.find('[data-to="/redeem"]').exists()).toBe(false)
@@ -948,7 +950,98 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(mainMenu.find('[data-to="/tickets"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/profile"]').exists()).toBe(true)
     expect(mainMenu.find('[data-to="/security"]').exists()).toBe(true)
+
+    // Expanding connect guide inside My Account reveals all 6 entries without collapsing My Account
+    await mainMenu.get('[data-value="#admin-personal-connect"]').trigger('click')
+    await flushPromises()
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/claude-code"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/codex"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/deepseek-harness"]').exists()).toBe(true)
+    expect(mainMenu.find('[data-to="/connect/pi"]').exists()).toBe(true)
+
+    // Collapsing connect guide again hides only connect guide links while keeping My Account open
+    await mainMenu.get('[data-value="#admin-personal-connect"]').trigger('click')
+    await flushPromises()
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
+    expect(mainMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
+    expect(mainMenu.find('[data-to="/connect/magpie"]').exists()).toBe(false)
     wrapper.unmount()
+  })
+
+  it('auto-expands admin My Account connect guide on /connect/* deep links and lets the user collapse it manually', async () => {
+    const { wrapper, router } = mountSidebar()
+    await router.push('/connect/claude-code')
+    await router.isReady()
+    await flushPromises()
+
+    const mainMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-active')).toBe('false')
+    expect(mainMenu.get('[data-to="/connect/claude-code"]').attributes('data-active')).toBe('true')
+
+    await mainMenu.get('[data-value="#admin-personal-connect"]').trigger('click')
+    await flushPromises()
+    expect(mainMenu.get('[data-value="#admin-personal"]').attributes('data-expanded')).toBe('true')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
+    expect(mainMenu.get('[data-value="#admin-personal-connect"]').attributes('data-active')).toBe('true')
+    expect(mainMenu.find('[data-to="/connect/claude-code"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps connect guide links inside the collapsed admin rail flyout for My Account', async () => {
+    sidebarAppState.sidebarCollapsed = true
+    const { wrapper } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+
+    const railMenu = wrapper.findAll('[data-testid="nav-menu"]')[0]
+    const personalFlyout = railMenu.get('[data-value="#admin-personal"]')
+    expect(personalFlyout.find('[data-value="#section-connect"]').attributes('data-type')).toBe('label')
+    expect(personalFlyout.find('[data-value="#admin-personal-connect"]').exists()).toBe(false)
+    for (const path of [
+      '/connect/cc-switch',
+      '/connect/magpie',
+      '/connect/claude-code',
+      '/connect/codex',
+      '/connect/deepseek-harness',
+      '/connect/pi',
+    ]) {
+      expect(personalFlyout.find(`[data-to="${path}"]`).exists()).toBe(true)
+    }
+    wrapper.unmount()
+  })
+
+  it('defaults connect guide to collapsed in the mobile drawer for both users and admins', async () => {
+    sidebarAppState.mobileOpen = true
+    sidebarAppState.sidebarCollapsed = false
+
+    // Regular user mobile drawer
+    sidebarAuthState.isAdmin = false
+    sidebarAuthState.user = { id: 900001, role: 'user', email: 'u@example.test', username: 'u' }
+    const { wrapper: userDrawer } = mountSidebar('/dashboard')
+    await flushPromises()
+    const userMenu = userDrawer.findAll('[data-testid="nav-menu"]')[0]
+    expect(userMenu.get('[data-value="#group-connect"]').attributes('data-expanded')).toBe('false')
+    expect(userMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
+    userDrawer.unmount()
+
+    // Admin mobile drawer
+    sidebarAuthState.isAdmin = true
+    sidebarAuthState.user = { id: 1, role: 'admin', email: 'admin@example.test', username: 'Admin' }
+    const { wrapper: adminDrawer } = mountSidebar('/admin/dashboard')
+    await flushPromises()
+    const adminMenu = adminDrawer.findAll('[data-testid="nav-menu"]')[0]
+    await adminMenu.get('[data-value="#admin-personal"]').trigger('click')
+    await flushPromises()
+    expect(adminMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
+    expect(adminMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
+    sidebarAppState.mobileOpen = false
+    adminDrawer.unmount()
   })
 
   it('#870: hides the invoice review entry while invoice_enabled is off and keeps the other order entries', async () => {
