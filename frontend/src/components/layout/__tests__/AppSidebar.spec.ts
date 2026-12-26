@@ -321,7 +321,7 @@ describe('AppSidebar ticket badge', () => {
   })
 })
 
-function mountSidebar(initialPath = '/') {
+function mountSidebar(initialPath = '/', options?: { slotCollapsed?: boolean }) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -345,7 +345,12 @@ function mountSidebar(initialPath = '/') {
   }
   const DashboardSidebarStub = {
     props: ['collapsed'],
-    template: '<aside class="console-sidebar" :data-collapsed="String(Boolean(collapsed))"><slot name="header" :collapsed="Boolean(collapsed)" /><slot :collapsed="Boolean(collapsed)" /><slot name="footer" :collapsed="Boolean(collapsed)" /></aside>',
+    setup(props: { collapsed?: boolean }) {
+      return {
+        effectiveCollapsed: options?.slotCollapsed !== undefined ? options.slotCollapsed : Boolean(props.collapsed),
+      }
+    },
+    template: '<aside class="console-sidebar" :data-collapsed="String(effectiveCollapsed)"><slot name="header" :collapsed="effectiveCollapsed" /><slot :collapsed="effectiveCollapsed" /><slot name="footer" :collapsed="effectiveCollapsed" /></aside>',
   }
   const NavigationMenuStub = defineComponent({
     props: {
@@ -1040,8 +1045,21 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     await flushPromises()
     expect(adminMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
     expect(adminMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
-    sidebarAppState.mobileOpen = false
     adminDrawer.unmount()
+
+    // Desktop rail collapsed (sidebarCollapsed=true) while mobile drawer slot renders collapsed=false
+    sidebarAppState.sidebarCollapsed = true
+    const { wrapper: drawerWhileDesktopCollapsed } = mountSidebar('/admin/dashboard', { slotCollapsed: false })
+    await flushPromises()
+    const drawerMenu = drawerWhileDesktopCollapsed.findAll('[data-testid="nav-menu"]')[0]
+    await drawerMenu.get('[data-value="#admin-personal"]').trigger('click')
+    await flushPromises()
+    expect(drawerMenu.find('[data-value="#section-connect"]').exists()).toBe(false)
+    expect(drawerMenu.get('[data-value="#admin-personal-connect"]').attributes('data-expanded')).toBe('false')
+    expect(drawerMenu.find('[data-to="/connect/cc-switch"]').exists()).toBe(false)
+    sidebarAppState.sidebarCollapsed = false
+    sidebarAppState.mobileOpen = false
+    drawerWhileDesktopCollapsed.unmount()
   })
 
   it('#870: hides the invoice review entry while invoice_enabled is off and keeps the other order entries', async () => {

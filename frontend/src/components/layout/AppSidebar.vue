@@ -580,7 +580,7 @@ function buildUserNavItems(): NavItem[] {
 const ADMIN_PERSONAL_CONNECT_GROUP_KEY = '#admin-personal-connect'
 
 // Flat children list for admin's in-place collapsible "My Account" group (and collapsed rail flyout).
-function buildPersonalNavItems(): NavItem[] {
+function buildPersonalNavItems(isCollapsed = sidebarCollapsed.value): NavItem[] {
   const connectItems = connectGuideItems.value
   const connectSection: NavSection = {
     id: '#section-connect',
@@ -639,7 +639,7 @@ function buildPersonalNavItems(): NavItem[] {
   ]
 
   // Keep the flat section header + links on the collapsed 4rem icon rail flyout.
-  if (sidebarCollapsed.value) {
+  if (isCollapsed) {
     return flattenNavSections([...sectionsBeforeConnect, connectSection, ...sectionsAfterConnect])
   }
 
@@ -1051,7 +1051,12 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
       return { type: 'label', label: item.label, value: item.path, class: 'sidebar-section-label' }
     }
     if (item.children?.length) {
-      const active = isGroupActive(item)
+      // Render admin "My Account" children based on the active slot's `collapsed` state so
+      // a mobile drawer (slot collapsed=false) never inherits flat flyout links when desktop rail is collapsed.
+      const effectiveChildren = item.path === '#admin-personal'
+        ? buildPersonalNavItems(collapsed)
+        : item.children
+      const active = isGroupActive({ ...item, children: effectiveChildren })
       const hidden = collapsed || !isGroupExpanded(item)
       return {
         label: item.label,
@@ -1062,7 +1067,7 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
         // The group button is highlighted when it hides the current page (rail, or closed).
         active: active && hidden,
         badge: item.customBadge && hidden ? item.customBadge : undefined,
-        children: item.children.map((child): NavigationMenuItem => child.section
+        children: effectiveChildren.map((child): NavigationMenuItem => child.section
           ? { type: 'label', label: child.label, value: child.path, class: 'sidebar-child-section' }
           : child.nestedGroupToggle
             ? {
