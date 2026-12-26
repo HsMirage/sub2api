@@ -121,8 +121,8 @@ const (
 
 	SubsiteQualificationCumulativeRecharge = "cumulative_recharge"
 	SubsiteQualificationBalanceFee         = "balance_fee"
-	SubsiteMaxDocURLBytes     = 512
-	SubsiteMaxDocContentRunes = 50000
+	SubsiteMaxDocURLBytes                  = 512
+	SubsiteMaxDocContentRunes              = 50000
 )
 
 var (
