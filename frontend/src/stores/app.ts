@@ -13,6 +13,7 @@ import type {
 } from '@/api/admin/system'
 import { getPublicSettings as fetchPublicSettingsAPI } from '@/api/auth'
 import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from '@/utils/url'
+import { sanitizeSubsiteDocUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import {
   resolveEffectiveAffiliateEnabled,
@@ -21,6 +22,7 @@ import {
   resolveEffectiveContactText,
   resolveEffectiveContactUrl,
   resolveEffectiveCustomMenuItems,
+  resolveEffectiveDocContent,
   resolveEffectiveDocUrl,
   resolveEffectiveFooterText,
   resolveEffectiveInvoiceEnabled,
@@ -158,6 +160,7 @@ export const useAppStore = defineStore('app', () => {
   const effectiveContactText = computed(() => resolveEffectiveContactText(effectiveBrandContext.value))
   const effectiveFooterText = computed(() => resolveEffectiveFooterText(effectiveBrandContext.value))
   const effectiveDocUrl = computed(() => resolveEffectiveDocUrl(effectiveBrandContext.value))
+  const effectiveDocContent = computed(() => resolveEffectiveDocContent(effectiveBrandContext.value))
   const effectiveCustomMenuItems = computed(() => resolveEffectiveCustomMenuItems(effectiveBrandContext.value))
   const effectiveAffiliateEnabled = computed(() => resolveEffectiveAffiliateEnabled(effectiveBrandContext.value))
   const effectiveUsageUserRankingEnabled = computed(() =>
@@ -444,7 +447,9 @@ export const useAppStore = defineStore('app', () => {
     siteVersion.value = normalizedConfig.version || ''
     contactInfo.value = normalizedConfig.contact_info || ''
     apiBaseUrl.value = normalizedConfig.api_base_url || ''
-    docUrl.value = normalizedConfig.doc_url || ''
+    docUrl.value = tenantIsolated
+      ? sanitizeSubsiteDocUrl(normalizedConfig.doc_url)
+      : (normalizedConfig.doc_url || '')
     publicSettingsLoaded.value = true
     if (source === 'injection') {
       publicSettingsFromInjection.value = true
@@ -810,6 +815,7 @@ export const useAppStore = defineStore('app', () => {
     effectiveContactText,
     effectiveFooterText,
     effectiveDocUrl,
+    effectiveDocContent,
     effectiveCustomMenuItems,
     effectiveAffiliateEnabled,
     effectiveUsageUserRankingEnabled,

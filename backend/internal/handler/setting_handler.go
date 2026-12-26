@@ -581,6 +581,7 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
 		DocURL:                              settings.DocURL,
+		DocContent:                          settings.DocContent,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,

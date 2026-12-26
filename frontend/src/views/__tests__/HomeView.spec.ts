@@ -672,7 +672,7 @@ describe('HomeView footer', () => {
     }
   })
 
-  it('forces internal docs link, subsite endpoint, and non-Sub2API brand fallback on subsites', async () => {
+  it('falls back to internal docs when unset, uses subsite custom doc_url when set, and preserves non-Sub2API brand fallback on subsites', async () => {
     const prevSiteName = appStore.siteName
     const prevDocUrl = appStore.docUrl
     const prevApiBaseUrl = appStore.apiBaseUrl
@@ -680,16 +680,25 @@ describe('HomeView footer', () => {
       appStore.subsiteId = 101
       ;(appStore as Record<string, unknown>).subsiteDomain = 'partner.example.test'
       appStore.siteName = 'Sub2API'
-      appStore.docUrl = 'https://docs.main-platform.test'
+      appStore.docUrl = ''
       appStore.apiBaseUrl = 'https://api.main-platform.test/v1'
 
-      const home = await mountHome({ site_name: '' })
+      const home = await mountHome({ site_name: '', doc_url: '' })
       expect(home.text()).toContain('partner.example.test')
       expect(home.text()).not.toContain('Sub2API')
-      expect(hrefs(home).some((h) => h.includes('docs.main-platform.test'))).toBe(false)
       expect(hrefs(home)).toContain(INTERNAL_DOCS_URL)
       expect(byTestId(home, 'home-base-url-example').text()).toBe('https://partner.example.test/v1')
       expect(byTestId(home, 'home-request-example').text()).not.toContain('main-platform.test')
+
+      // Custom subsite doc_url takes effect on subsite domains.
+      appStore.docUrl = 'https://docs.partner.example.test/guide'
+      const customHome = await mountHome({ site_name: '', doc_url: 'https://docs.partner.example.test/guide' })
+      expect(hrefs(customHome)).toContain('https://docs.partner.example.test/guide')
+
+      // Unsafe doc_url still falls back to built-in docs.
+      appStore.docUrl = 'javascript:alert(1)'
+      const unsafeHome = await mountHome({ site_name: '', doc_url: 'javascript:alert(1)' })
+      expect(hrefs(unsafeHome)).toContain(INTERNAL_DOCS_URL)
     } finally {
       appStore.subsiteId = 0
       delete (appStore as Record<string, unknown>).subsiteDomain

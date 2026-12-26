@@ -645,7 +645,17 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.AffiliateWithdrawalEnabled = false
 		pub.SubsiteEnabled = false
 		pub.SubsiteSelfApplyEnabled = false
-		pub.DocURL = ""
+		var cfgFrontendURL string
+		if s.cfg != nil {
+			cfgFrontendURL = s.cfg.Server.FrontendURL
+		}
+		pub.DocURL = SanitizeSubsiteDocURLForPublic(
+			tenant.DocURL,
+			settings[SettingKeyFrontendURL],
+			cfgFrontendURL,
+			settings[SettingKeyAPIBaseURL],
+		)
+		pub.DocContent = strings.TrimSpace(tenant.DocContent)
 		pub.HomeContent = ""
 		pub.CustomMenuItems = ""
 		pub.PurchaseSubscriptionEnabled = false
@@ -660,10 +670,6 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 			pub.SiteName = defaultSiteName
 		}
 		pub.SiteSubtitle = strings.TrimSpace(tenant.SiteSubtitle)
-		var cfgFrontendURL string
-		if s.cfg != nil {
-			cfgFrontendURL = s.cfg.Server.FrontendURL
-		}
 		pub.SiteLogo = SanitizeSubsiteLogoURL(
 			tenant.LogoURL,
 			settings[SettingKeyFrontendURL],
@@ -1016,6 +1022,7 @@ type PublicSettingsInjectionPayload struct {
 	APIBaseURL                          string                   `json:"api_base_url"`
 	ContactInfo                         string                   `json:"contact_info"`
 	DocURL                              string                   `json:"doc_url"`
+	DocContent                          string                   `json:"doc_content,omitempty"`
 	HomeContent                         string                   `json:"home_content"`
 	CompactHomeEnabled                  bool                     `json:"compact_home_enabled"`
 	HideCcsImportButton                 bool                     `json:"hide_ccs_import_button"`
@@ -1152,6 +1159,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		APIBaseURL:                          settings.APIBaseURL,
 		ContactInfo:                         settings.ContactInfo,
 		DocURL:                              settings.DocURL,
+		DocContent:                          settings.DocContent,
 		HomeContent:                         settings.HomeContent,
 		CompactHomeEnabled:                  settings.CompactHomeEnabled,
 		HideCcsImportButton:                 settings.HideCcsImportButton,

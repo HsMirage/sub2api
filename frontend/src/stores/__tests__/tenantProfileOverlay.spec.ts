@@ -260,4 +260,60 @@ describe('tenant_profile read-only overlay & rollback', () => {
     expect(appStore.effectiveInvoiceEnabled).toBe(true)
     expect(isFeatureFlagEnabled(FeatureFlags.invoice)).toBe(true)
   })
+
+  it('projects subsite custom doc_url and doc_content on overlay and isolated host without leaking main-site doc_url', () => {
+    const appStore = useAppStore()
+    const authStore = useAuthStore()
+    ;(window as { __APP_CONFIG__?: PublicSettings }).__APP_CONFIG__ = createMainPublicSettings({
+      doc_url: 'https://docs.main.example.test',
+    })
+    appStore.initFromInjectedConfig()
+
+    // Overlay with custom docs
+    authStore.token = 'jwt-token'
+    authStore.user = createBaseUser({
+      tenant_isolated: true,
+      is_subsite_user: true,
+      subsite_id: 202,
+      tenant_profile: {
+        site_name: 'Partner Docs',
+        site_subtitle: '',
+        site_logo: '',
+        contact_url: '',
+        footer_text: '',
+        doc_url: 'https://docs.partner.example.test/guide',
+        doc_content: '### Partner Guide',
+        affiliate_enabled: false,
+        usage_user_ranking_enabled: false,
+        tenant_active: true,
+      },
+    })
+    expect(appStore.effectiveDocUrl).toBe('https://docs.partner.example.test/guide')
+    expect(appStore.effectiveDocContent).toBe('### Partner Guide')
+
+    // Overlay with unsafe doc_url must drop to empty (never inheriting main-site doc_url)
+    authStore.user = {
+      ...authStore.user,
+      tenant_profile: {
+        ...authStore.user.tenant_profile!,
+        doc_url: 'javascript:alert(1)',
+        doc_content: '',
+      },
+    }
+    expect(appStore.effectiveDocUrl).toBe('')
+    expect(appStore.effectiveDocContent).toBe('')
+
+    // Dedicated isolated host with custom doc_url & doc_content
+    authStore.clearAuth()
+    ;(window as { __APP_CONFIG__?: PublicSettings }).__APP_CONFIG__ = createMainPublicSettings({
+      tenant_isolated: true,
+      site_name: 'Dedicated Docs Host',
+      doc_url: 'https://docs.dedicated.example.test/start',
+      doc_content: '## Welcome',
+    })
+    appStore.initFromInjectedConfig()
+    expect(appStore.isSubsite).toBe(true)
+    expect(appStore.effectiveDocUrl).toBe('https://docs.dedicated.example.test/start')
+    expect(appStore.effectiveDocContent).toBe('## Welcome')
+  })
 })

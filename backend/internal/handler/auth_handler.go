@@ -1151,6 +1151,8 @@ type CurrentUserTenantProfile struct {
 	SiteLogo                string `json:"site_logo"`
 	ContactURL              string `json:"contact_url"`
 	FooterText              string `json:"footer_text"`
+	DocURL                  string `json:"doc_url,omitempty"`
+	DocContent              string `json:"doc_content,omitempty"`
 	AffiliateEnabled        bool   `json:"affiliate_enabled"`
 	UsageUserRankingEnabled bool   `json:"usage_user_ranking_enabled"`
 	PhoneEnabled            bool   `json:"phone_enabled"`
@@ -1195,6 +1197,8 @@ func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *
 		p.SiteLogo,
 		p.ContactURL,
 		p.FooterText,
+		p.DocURL,
+		p.DocContent,
 		p.AffiliateEnabled,
 		p.UsageUserRankingEnabled,
 		p.PhoneEnabled,
@@ -1241,6 +1245,8 @@ func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsite
 		SiteLogo:                service.SanitizeSubsiteLogoURL(sub.LogoURL, frontendURL, cfgFrontendURL, apiBaseURL),
 		ContactURL:              strings.TrimSpace(sub.ContactURL),
 		FooterText:              sub.FooterText,
+		DocURL:                  service.SanitizeSubsiteDocURLForPublic(sub.DocURL, frontendURL, cfgFrontendURL, apiBaseURL),
+		DocContent:              strings.TrimSpace(sub.DocContent),
 		AffiliateEnabled:        platformAffiliateEnabled && tenantActive && sub.IsInviteRebateEnabled(),
 		UsageUserRankingEnabled: tenantActive && sub.UsageRankingPublicEnabled,
 		PhoneEnabled:            platformAIToolsEnabled && tenantActive && sub.PhoneEnabled,

@@ -1,6 +1,8 @@
 export default {
   docs: {
     title: 'API documentation',
+    customDocsTitle: '{siteName} Documentation',
+    externalDocsLink: 'External docs',
     api: 'API console',
     models: 'Models',
     openConsole: 'Open console',

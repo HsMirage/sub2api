@@ -111,6 +111,8 @@ type subsiteProfileDTO struct {
 	LogoURL                    string    `json:"logo_url"`
 	ContactURL                 string    `json:"contact_url"`
 	FooterText                 string    `json:"footer_text"`
+	DocURL                     string    `json:"doc_url"`
+	DocContent                 string    `json:"doc_content"`
 	ModelPlazaDescription      string    `json:"model_plaza_description"`
 	ShowMainAnnouncements      bool      `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor    bool      `json:"show_self_operated_monitor"`
@@ -186,6 +188,8 @@ type subsiteBrandDTO struct {
 	LogoURL                   string `json:"logo_url"`
 	ContactURL                string `json:"contact_url"`
 	FooterText                string `json:"footer_text"`
+	DocURL                    string `json:"doc_url"`
+	DocContent                string `json:"doc_content"`
 	ModelPlazaDescription     string `json:"model_plaza_description"`
 	ShowMainAnnouncements     bool   `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor   bool   `json:"show_self_operated_monitor"`
@@ -508,6 +512,8 @@ func toSubsiteProfileDTO(s *service.Subsite) subsiteProfileDTO {
 		LogoURL:                    s.LogoURL,
 		ContactURL:                 s.ContactURL,
 		FooterText:                 s.FooterText,
+		DocURL:                     s.DocURL,
+		DocContent:                 s.DocContent,
 		ModelPlazaDescription:      s.ModelPlazaDescription,
 		ShowMainAnnouncements:      s.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:    s.ShowSelfOperatedMonitor,
@@ -818,6 +824,8 @@ func (h *SubsiteAdminHandler) GetBrand(c *gin.Context) {
 		LogoURL:                   subsite.LogoURL,
 		ContactURL:                subsite.ContactURL,
 		FooterText:                subsite.FooterText,
+		DocURL:                    subsite.DocURL,
+		DocContent:                subsite.DocContent,
 		ModelPlazaDescription:     subsite.ModelPlazaDescription,
 		ShowMainAnnouncements:     subsite.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   subsite.ShowSelfOperatedMonitor,
@@ -838,6 +846,8 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL                   *string `json:"logo_url"`
 		ContactURL                *string `json:"contact_url"`
 		FooterText                *string `json:"footer_text"`
+		DocURL                    *string `json:"doc_url"`
+		DocContent                *string `json:"doc_content"`
 		ModelPlazaDescription     *string `json:"model_plaza_description"`
 		ShowMainAnnouncements     *bool   `json:"show_main_announcements"`
 		ShowSelfOperatedMonitor   *bool   `json:"show_self_operated_monitor"`
@@ -854,6 +864,8 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL:                   req.LogoURL,
 		ContactURL:                req.ContactURL,
 		FooterText:                req.FooterText,
+		DocURL:                    req.DocURL,
+		DocContent:                req.DocContent,
 		ModelPlazaDescription:     req.ModelPlazaDescription,
 		ShowMainAnnouncements:     req.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   req.ShowSelfOperatedMonitor,
@@ -870,6 +882,9 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		"show_self_operated_monitor":   updated.ShowSelfOperatedMonitor,
 		"usage_ranking_public_enabled": updated.UsageRankingPublicEnabled,
 		"phone_enabled":                updated.PhoneEnabled,
+		"doc_url":                      updated.DocURL,
+		"doc_url_set":                  updated.DocURL != "",
+		"doc_content_len":              len([]rune(updated.DocContent)),
 		"model_plaza_description_len":  len([]rune(updated.ModelPlazaDescription)),
 	}, ip.GetClientIP(c))
 
@@ -879,6 +894,8 @@ func (h *SubsiteAdminHandler) UpdateBrand(c *gin.Context) {
 		LogoURL:                   updated.LogoURL,
 		ContactURL:                updated.ContactURL,
 		FooterText:                updated.FooterText,
+		DocURL:                    updated.DocURL,
+		DocContent:                updated.DocContent,
 		ModelPlazaDescription:     updated.ModelPlazaDescription,
 		ShowMainAnnouncements:     updated.ShowMainAnnouncements,
 		ShowSelfOperatedMonitor:   updated.ShowSelfOperatedMonitor,

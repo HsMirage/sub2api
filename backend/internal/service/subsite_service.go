@@ -63,6 +63,8 @@ type Subsite struct {
 	LogoURL                    string                   `json:"logo_url"`
 	ContactURL                 string                   `json:"contact_url"`
 	FooterText                 string                   `json:"footer_text"`
+	DocURL                     string                   `json:"doc_url"`
+	DocContent                 string                   `json:"doc_content"`
 	ModelPlazaDescription      string                   `json:"model_plaza_description"`
 	ShowMainAnnouncements      bool                     `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor    bool                     `json:"show_self_operated_monitor"`
@@ -106,6 +108,8 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		LogoURL:                   s.LogoURL,
 		ContactURL:                s.ContactURL,
 		FooterText:                s.FooterText,
+		DocURL:                    s.DocURL,
+		DocContent:                s.DocContent,
 		ModelPlazaDescription:     s.ModelPlazaDescription,
 		ShowMainAnnouncements:     &showMain,
 		ShowSelfOperatedMonitor:   &showSelfOpMonitor,
@@ -539,6 +543,8 @@ type SubsiteBrandUpdateInput struct {
 	LogoURL                   *string
 	ContactURL                *string
 	FooterText                *string
+	DocURL                    *string
+	DocContent                *string
 	ModelPlazaDescription     *string
 	ShowMainAnnouncements     *bool
 	ShowSelfOperatedMonitor   *bool
@@ -2517,6 +2523,20 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	if input.FooterText != nil {
 		v := SanitizeSubsitePlainText(*input.FooterText, 500)
 		sanitized.FooterText = &v
+	}
+	if input.DocURL != nil {
+		v, err := SanitizeSubsiteDocURL(*input.DocURL)
+		if err != nil {
+			return nil, err
+		}
+		if v != "" && strings.HasPrefix(strings.ToLower(v), "https://") && s.isMainSiteBrandURLHost(ctx, v) {
+			return nil, infraerrors.BadRequest("INVALID_SUBSITE_DOC_URL", "doc_url cannot reference the main platform host")
+		}
+		sanitized.DocURL = &v
+	}
+	if input.DocContent != nil {
+		v := SanitizeSubsitePlainText(*input.DocContent, SubsiteMaxDocContentRunes)
+		sanitized.DocContent = &v
 	}
 	if input.ModelPlazaDescription != nil {
 		v := SanitizeSubsitePlainText(*input.ModelPlazaDescription, SubsiteMaxModelPlazaDescriptionRunes)

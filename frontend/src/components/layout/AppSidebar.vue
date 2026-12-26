@@ -273,7 +273,7 @@ import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketNotificationStore, type TicketScope } from '@/stores/ticketNotifications'
 import SubscriptionProgressMini from '@/components/common/SubscriptionProgressMini.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
-import { isExternalDocsUrl, INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
+import { isExternalDocsUrl, resolveDocsUrl, resolveSubsiteDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import { LEGACY_RECHARGE_CENTER_MENU_ID } from '@/utils/rechargeCenter'
 import { FeatureFlags, isFeatureFlagEnabled, makeSidebarFlag } from '@/utils/featureFlags'
@@ -1153,11 +1153,16 @@ function onFlyoutSelect(path: string, close?: () => void) {
 }
 
 // Bottom group, like the template's Feedback / Help links: docs and the model plaza.
-const docUrl = computed(() =>
-  isTenantIsolated.value
-    ? INTERNAL_DOCS_URL
-    : resolveDocsUrl(appStore.effectiveDocUrl ?? appStore.docUrl),
-)
+const docUrl = computed(() => {
+  if (isTenantIsolated.value) {
+    const raw =
+      !isSubsite.value && authStore.isSubsiteUser
+        ? (authStore.user?.tenant_profile?.doc_url ?? appStore.effectiveDocUrl ?? '')
+        : (appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')
+    return resolveSubsiteDocsUrl(raw)
+  }
+  return resolveDocsUrl(appStore.effectiveDocUrl ?? appStore.docUrl)
+})
 const modelPlazaEnabled = computed(() => isFeatureFlagEnabled(FeatureFlags.modelPlaza))
 const ownsSubsiteResolved = computed(() => ownsSubsite.value || subsiteAppOwns.value)
 const showSubsiteSecondaryEntry = computed(() => {

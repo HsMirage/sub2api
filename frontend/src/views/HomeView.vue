@@ -792,7 +792,7 @@ import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
 import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
-import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'
+import { resolveDocsUrl, resolveSubsiteDocsUrl } from '@/utils/docsUrl'
 import { apiSiteRoot } from '@/utils/apiBaseUrl'
 import { resolveEffectiveApiBaseUrl, resolveSiteDisplayName } from '@/utils/siteBrand'
 import { FeatureFlags, isFeatureFlagEnabled } from '@/utils/featureFlags'
@@ -840,11 +840,16 @@ const siteSubtitle = computed(() => {
       : (appStore.effectiveSiteSubtitle ?? appStore.cachedPublicSettings?.site_subtitle ?? '')
   return subtitle || t('auth.defaultSubtitle')
 })
-const docUrl = computed(() =>
-  isSubsite.value
-    ? INTERNAL_DOCS_URL
-    : resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
-)
+const docUrl = computed(() => {
+  if (isSubsite.value) {
+    const raw =
+      !isHostSubsite.value && authStore.isSubsiteUser
+        ? (authStore.user?.tenant_profile?.doc_url ?? appStore.effectiveDocUrl ?? '')
+        : (appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')
+    return resolveSubsiteDocsUrl(raw)
+  }
+  return resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl)
+})
 const subsiteFooterText = computed(() => {
   if (!isHostSubsite.value && authStore.isSubsiteUser) {
     return (authStore.user?.tenant_profile?.footer_text ?? appStore.effectiveFooterText ?? '').trim()

@@ -401,24 +401,50 @@ func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
 		return s.baseHTML
 	}
 	rawLogo := strings.TrimSpace(tenant.LogoURL)
+	rawDocURL := strings.TrimSpace(tenant.DocURL)
 	var logo string
+	var docURL string
+	var mainURLs []string
+	mainURLsChecked := false
+	lookupMainURLs := func() bool {
+		if mainURLsChecked {
+			return len(mainURLs) > 0
+		}
+		mainURLsChecked = true
+		lookupCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+		mainURLs = s.mainSiteURLs(lookupCtx)
+		lookupErr := lookupCtx.Err()
+		cancel()
+		if lookupErr != nil || len(mainURLs) == 0 {
+			mainURLs = nil
+			return false
+		}
+		return true
+	}
 	if strings.HasPrefix(strings.ToLower(rawLogo), "data:image/") {
 		logo = "/site-logo"
 	} else if rawLogo != "" {
 		// Bound any fallback settings lookup to a short deadline so a stalled DB never
 		// blocks fallback HTML rendering; fail closed to neutral logo if the lookup fails or times out.
 		if _, hasProvider := s.settings.(MainSiteURLsProvider); hasProvider {
-			lookupCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
-			mainURLs := s.mainSiteURLs(lookupCtx)
-			lookupErr := lookupCtx.Err()
-			cancel()
-			if lookupErr != nil || len(mainURLs) == 0 {
-				logo = ""
-			} else {
+			if lookupMainURLs() {
 				logo = safeImageURL(service.SanitizeSubsiteLogoURL(rawLogo, mainURLs...))
+			} else {
+				logo = ""
 			}
 		} else {
 			logo = safeImageURL(rawLogo)
+		}
+	}
+	if rawDocURL != "" {
+		if _, hasProvider := s.settings.(MainSiteURLsProvider); hasProvider {
+			if lookupMainURLs() {
+				docURL = service.SanitizeSubsiteDocURLForPublic(rawDocURL, mainURLs...)
+			} else {
+				docURL = ""
+			}
+		} else {
+			docURL = service.SanitizeSubsiteDocURLForPublic(rawDocURL)
 		}
 	}
 	siteName := strings.TrimSpace(tenant.SiteName)
@@ -428,17 +454,22 @@ func (s *FrontendServer) fallbackIndexHTML(ctx context.Context) []byte {
 	if siteName == "" {
 		siteName = "AI API Gateway"
 	}
-	fallbackCfg, err := json.Marshal(map[string]any{
+	fallbackPayload := map[string]any{
 		"site_name":       siteName,
 		"site_logo":       logo,
 		"tenant_isolated": true,
-	})
+	}
+	if docURL != "" {
+		fallbackPayload["doc_url"] = docURL
+	}
+	if docContent := strings.TrimSpace(tenant.DocContent); docContent != "" {
+		fallbackPayload["doc_content"] = docContent
+	}
+	fallbackCfg, err := json.Marshal(fallbackPayload)
 	if err != nil {
 		return s.baseHTML
 	}
-	result := injectSiteTitle(s.baseHTML, fallbackCfg)
-	result = injectSiteFavicon(result, fallbackCfg)
-	return result
+	return s.injectSettings(fallbackCfg)
 }
 
 func (s *FrontendServer) injectSettings(settingsJSON []byte) []byte {
@@ -557,9 +588,28 @@ func normalizeInjectedSettings(settingsJSON []byte) []byte {
 			}
 		}
 
+		// Validate subsite doc_url in defense-in-depth (preserve valid https:// or relative paths;
+		// main-site host stripping is enforced upstream by GetPublicSettings and fallbackIndexHTML).
+		if raw, ok := settings["doc_url"]; ok {
+			var docURL string
+			if err := json.Unmarshal(raw, &docURL); err != nil {
+				settings["doc_url"] = json.RawMessage(`""`)
+				changed = true
+			} else if sanitized, err := service.SanitizeSubsiteDocURL(docURL); err != nil {
+				settings["doc_url"] = json.RawMessage(`""`)
+				changed = true
+			} else if sanitized != docURL {
+				if encoded, mErr := json.Marshal(sanitized); mErr == nil {
+					settings["doc_url"] = encoded
+				} else {
+					settings["doc_url"] = json.RawMessage(`""`)
+				}
+				changed = true
+			}
+		}
+
 		// Defense-in-depth: clear main-site-only link/content fields if ever populated.
 		for _, stringKey := range []string{
-			"doc_url",
 			"home_content",
 			"purchase_subscription_url",
 			"balance_low_notify_recharge_url",

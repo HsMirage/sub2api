@@ -2012,6 +2012,111 @@
                   />
                 </UFormField>
 
+                <UFormField
+                  :label="t('subsiteAdmin.brand.docUrl')"
+                  :help="t('subsiteAdmin.brand.docUrlHint')"
+                  class="md:col-span-2"
+                >
+                  <UInput
+                    v-model.trim="brandForm.doc_url"
+                    class="w-full"
+                    maxlength="512"
+                    :placeholder="t('subsiteAdmin.brand.docUrlPlaceholder')"
+                    data-testid="brand-doc-url"
+                  />
+                  <p v-if="brandDocUrlError" class="mt-1.5 text-xs text-error" data-testid="brand-doc-url-error">
+                    {{ brandDocUrlError }}
+                  </p>
+                </UFormField>
+
+                <div class="space-y-2 md:col-span-2">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <label class="text-sm font-medium text-default">
+                        {{ t('subsiteAdmin.brand.docContent') }}
+                      </label>
+                      <UBadge
+                        :color="brandDocContentIsCustom ? 'primary' : 'neutral'"
+                        variant="subtle"
+                        size="sm"
+                        data-testid="brand-doc-content-badge"
+                      >
+                        {{
+                          brandDocContentIsCustom
+                            ? t('subsiteAdmin.brand.docContentCustomBadge')
+                            : t('subsiteAdmin.brand.docContentDefaultBadge')
+                        }}
+                      </UBadge>
+                    </div>
+                    <div class="flex items-center gap-1.5">
+                      <div class="inline-flex items-center rounded-lg border border-default bg-elevated/60 p-0.5">
+                        <UButton
+                          type="button"
+                          size="xs"
+                          :color="brandDocContentMode === 'edit' ? 'primary' : 'neutral'"
+                          :variant="brandDocContentMode === 'edit' ? 'soft' : 'ghost'"
+                          icon="i-lucide-pencil"
+                          :label="t('subsiteAdmin.brand.docContentEdit')"
+                          data-testid="brand-doc-content-edit-btn"
+                          @click="brandDocContentMode = 'edit'"
+                        />
+                        <UButton
+                          type="button"
+                          size="xs"
+                          :color="brandDocContentMode === 'preview' ? 'primary' : 'neutral'"
+                          :variant="brandDocContentMode === 'preview' ? 'soft' : 'ghost'"
+                          icon="i-lucide-eye"
+                          :label="t('subsiteAdmin.brand.docContentPreview')"
+                          data-testid="brand-doc-content-preview-btn"
+                          @click="brandDocContentMode = 'preview'"
+                        />
+                      </div>
+                      <UButton
+                        v-if="brandDocContentIsCustom"
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="ghost"
+                        icon="i-lucide-x"
+                        :label="t('subsiteAdmin.brand.docContentClear')"
+                        data-testid="brand-doc-content-clear-btn"
+                        @click="brandForm.doc_content = ''"
+                      />
+                    </div>
+                  </div>
+
+                  <UTextarea
+                    v-if="brandDocContentMode === 'edit'"
+                    v-model="brandForm.doc_content"
+                    :rows="8"
+                    maxlength="50000"
+                    class="w-full font-mono text-sm"
+                    :placeholder="t('subsiteAdmin.brand.docContentPlaceholder')"
+                    data-testid="brand-doc-content"
+                  />
+                  <div
+                    v-else
+                    class="min-h-[180px] rounded-xl border border-default bg-elevated/50 px-4 py-3 text-sm"
+                    data-testid="brand-doc-content-preview"
+                  >
+                    <div
+                      v-if="brandDocContentPreviewHtml"
+                      class="subsite-plaza-desc-preview"
+                      v-html="brandDocContentPreviewHtml"
+                    ></div>
+                    <p v-else class="py-6 text-center text-xs text-muted">
+                      {{ t('subsiteAdmin.brand.docContentEmptyPreview') }}
+                    </p>
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+                    <span>{{ t('subsiteAdmin.brand.docContentHint') }}</span>
+                    <span class="shrink-0 tabular-nums" :class="brandDocContentCharCount > 50000 ? 'text-error' : ''">
+                      {{ brandDocContentCharCount }} / 50000
+                    </span>
+                  </div>
+                </div>
+
                 <div class="space-y-2 md:col-span-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-2">
@@ -2141,7 +2246,7 @@
                   color="primary"
                   class="w-full justify-center sm:w-auto"
                   :loading="savingBrand"
-                  :disabled="!brandForm.site_name.trim() || Boolean(brandLogoError) || Boolean(brandContactError) || brandPlazaDescCharCount > 10000"
+                  :disabled="!brandForm.site_name.trim() || Boolean(brandLogoError) || Boolean(brandContactError) || Boolean(brandDocUrlError) || brandPlazaDescCharCount > 10000 || brandDocContentCharCount > 50000"
                   :label="t('common.save')"
                   data-testid="brand-save-btn"
                 />
@@ -4911,6 +5016,7 @@ import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
+import { sanitizeSubsiteDocUrl } from '@/utils/docsUrl'
 import {
   subsiteAdminAPI,
   type BatchSubsiteGroupItem,
@@ -6087,16 +6193,24 @@ const announcementsLoaded = ref(false)
 const savingBrand = ref(false)
 const brandLogoLoadFailed = ref(false)
 const brandPlazaDescMode = ref<'edit' | 'preview'>('edit')
+const brandDocContentMode = ref<'edit' | 'preview'>('edit')
 const brandForm = reactive<SubsiteBrandConfig>({
   site_name: '',
   site_subtitle: '',
   logo_url: '',
   contact_url: '',
   footer_text: '',
+  doc_url: '',
+  doc_content: '',
   model_plaza_description: '',
   show_main_announcements: true,
   phone_enabled: true,
 })
+
+const brandDocContentCharCount = computed(() => Array.from(brandForm.doc_content || '').length)
+const brandDocContentIsCustom = computed(() => (brandForm.doc_content || '').trim().length > 0)
+const brandDocContentPreviewHtml = ref('')
+let docContentMarkedSeq = 0
 
 const brandPlazaDescCharCount = computed(() => Array.from(brandForm.model_plaza_description || '').length)
 const brandPlazaDescIsCustom = computed(() => (brandForm.model_plaza_description || '').trim().length > 0)
@@ -6132,6 +6246,41 @@ watch(
   { immediate: true },
 )
 
+async function updateBrandDocContentPreview() {
+  const md = (brandForm.doc_content || '').trim()
+  if (!md) {
+    docContentMarkedSeq++
+    brandDocContentPreviewHtml.value = ''
+    return
+  }
+  if (brandDocContentMode.value !== 'preview') return
+  const seq = ++docContentMarkedSeq
+  if (!markedParser) {
+    const mod = await import('marked')
+    markedParser = (src: string) => mod.marked.parse(src) as string
+  }
+  if (seq !== docContentMarkedSeq) return
+  const latestMd = (brandForm.doc_content || '').trim()
+  brandDocContentPreviewHtml.value = latestMd
+    ? sanitizeMarkdownHtml(markedParser(latestMd), { forbidExternalImages: true })
+    : ''
+}
+
+watch(
+  [() => brandDocContentMode.value, () => brandForm.doc_content],
+  () => {
+    void updateBrandDocContentPreview()
+  },
+  { immediate: true },
+)
+
+const brandDocUrlError = computed(() => {
+  const raw = (brandForm.doc_url || '').trim()
+  if (!raw) return ''
+  if (!sanitizeSubsiteDocUrl(raw)) return t('subsiteAdmin.brand.invalidDocUrl')
+  return ''
+})
+
 const brandLogoError = computed(() => {
   const raw = brandForm.logo_url.trim()
   if (!raw) return ''
@@ -6158,6 +6307,8 @@ async function loadBrand() {
     brandForm.logo_url = brand.logo_url || ''
     brandForm.contact_url = brand.contact_url || ''
     brandForm.footer_text = brand.footer_text || ''
+    brandForm.doc_url = brand.doc_url || ''
+    brandForm.doc_content = brand.doc_content || ''
     brandForm.model_plaza_description = brand.model_plaza_description || ''
     brandForm.show_main_announcements = brand.show_main_announcements !== false
     brandForm.phone_enabled = brand.phone_enabled !== false
@@ -6206,6 +6357,10 @@ async function handleSaveBrand() {
     appStore.showError(brandContactError.value)
     return
   }
+  if (brandDocUrlError.value) {
+    appStore.showError(brandDocUrlError.value)
+    return
+  }
   savingBrand.value = true
   try {
     const saved = await subsiteAdminAPI.updateBrand({
@@ -6214,6 +6369,8 @@ async function handleSaveBrand() {
       logo_url: brandForm.logo_url,
       contact_url: brandForm.contact_url,
       footer_text: brandForm.footer_text,
+      doc_url: (brandForm.doc_url || '').trim(),
+      doc_content: brandForm.doc_content ?? '',
       model_plaza_description: brandForm.model_plaza_description ?? '',
       show_main_announcements: brandForm.show_main_announcements,
       phone_enabled: brandForm.phone_enabled !== false,
@@ -6224,6 +6381,8 @@ async function handleSaveBrand() {
       overview.value.subsite.logo_url = saved.logo_url
       overview.value.subsite.contact_url = saved.contact_url
       overview.value.subsite.footer_text = saved.footer_text
+      overview.value.subsite.doc_url = saved.doc_url || ''
+      overview.value.subsite.doc_content = saved.doc_content || ''
       overview.value.subsite.model_plaza_description = saved.model_plaza_description || ''
       overview.value.subsite.show_main_announcements = saved.show_main_announcements
       overview.value.subsite.phone_enabled = saved.phone_enabled

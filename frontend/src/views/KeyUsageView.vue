@@ -469,7 +469,7 @@ import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'
 import { formatDateLocalInput } from '@/utils/format'
 import { sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
-import { INTERNAL_DOCS_URL, isExternalDocsUrl, resolveDocsUrl } from '@/utils/docsUrl'
+import { isExternalDocsUrl, resolveDocsUrl, resolveSubsiteDocsUrl } from '@/utils/docsUrl'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 
 const { t, locale } = useI18n()
@@ -508,11 +508,16 @@ const siteLogo = computed(() => {
       : (appStore.effectiveSiteLogo ?? appStore.cachedPublicSettings?.site_logo ?? appStore.siteLogo ?? '')
   return sanitizeUrl(rawLogo, { allowRelative: true, allowDataUrl: true, forbidSvg: true })
 })
-const docUrl = computed(() =>
-  isSubsite.value
-    ? INTERNAL_DOCS_URL
-    : resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl),
-)
+const docUrl = computed(() => {
+  if (isSubsite.value) {
+    const raw =
+      !isHostSubsite.value && isSubsiteUser.value
+        ? (authStore?.user?.tenant_profile?.doc_url ?? appStore.effectiveDocUrl ?? '')
+        : (appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl || '')
+    return resolveSubsiteDocsUrl(raw)
+  }
+  return resolveDocsUrl(appStore.effectiveDocUrl || appStore.cachedPublicSettings?.doc_url || appStore.docUrl)
+})
 const docUrlExternal = computed(() => isExternalDocsUrl(docUrl.value))
 const subsiteFooterText = computed(() => {
   if (!isHostSubsite.value && isSubsiteUser.value) {

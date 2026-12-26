@@ -542,9 +542,13 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(mainWrapper.find('[data-testid="sidebar-version-badge"]').exists()).toBe(true)
     mainWrapper.unmount()
 
-    // Subsite hides VersionBadge, blocks /subsite-admin even if ownsSubsite is stale, and forces internal docs
+    // Subsite hides VersionBadge, blocks /subsite-admin even if ownsSubsite is stale, and falls back to internal docs when unconfigured
     sidebarAppState.subsiteId = 101
-    sidebarAppState.docUrl = 'https://docs.main-platform.test'
+    sidebarAppState.docUrl = ''
+    sidebarAppState.cachedPublicSettings = {
+      ...sidebarAppState.cachedPublicSettings,
+      doc_url: '',
+    }
     sidebarAppState.siteName = 'Sub2API'
     sidebarOwnerState.ownsSubsite = true
     const { wrapper: subWrapper } = mountSidebar()
@@ -555,6 +559,24 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(subWrapper.get('[data-label="nav.docs"]').attributes('data-to')).toBe('/docs?page=quick-start')
     expect(subWrapper.get('.sidebar-brand-title').text()).not.toBe('Sub2API')
     subWrapper.unmount()
+
+    // Subsite with its own custom doc_url uses that link (external opens in a new tab)
+    sidebarAppState.docUrl = 'https://docs.partner.example.test/guide'
+    const { wrapper: subCustomWrapper } = mountSidebar()
+    await flushPromises()
+    const subDocsEntry = subCustomWrapper.get('[data-label="nav.docs"]')
+    expect(subDocsEntry.attributes('data-to')).toBe('https://docs.partner.example.test/guide')
+    expect(subDocsEntry.attributes('data-target')).toBe('_blank')
+    expect(subDocsEntry.attributes('data-rel')).toBe('noopener noreferrer')
+    subCustomWrapper.unmount()
+
+    // Subsite with unsafe doc_url falls back to internal docs
+    sidebarAppState.docUrl = 'javascript:alert(1)'
+    const { wrapper: subUnsafeWrapper } = mountSidebar()
+    await flushPromises()
+    expect(subUnsafeWrapper.get('[data-label="nav.docs"]').attributes('data-to')).toBe('/docs?page=quick-start')
+    subUnsafeWrapper.unmount()
+    sidebarAppState.docUrl = ''
 
     // Cold boot before publicSettingsLoaded must hide VersionBadge and skip subsite probes
     sidebarAppState.subsiteId = 0

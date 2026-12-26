@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { INTERNAL_DOCS_URL, isExternalDocsUrl, resolveDocsUrl } from '../docsUrl'
+import {
+  INTERNAL_DOCS_URL,
+  isExternalDocsUrl,
+  resolveDocsUrl,
+  resolveSubsiteDocsUrl,
+  sanitizeSubsiteDocUrl,
+} from '../docsUrl'
 
 describe('documentation URL selection', () => {
   it('falls back to local docs without a configured URL', () => {
@@ -19,6 +25,29 @@ describe('documentation URL selection', () => {
   it('cannot turn a docs link into executable or protocol-relative content', () => {
     for (const value of ['javascript:alert(1)', 'data:text/html,<script>', '//evil.example.test/docs']) {
       expect(resolveDocsUrl(value)).toBe(INTERNAL_DOCS_URL)
+    }
+  })
+  it('validates subsite doc URLs strictly to https:// or single-slash relative paths', () => {
+    expect(sanitizeSubsiteDocUrl('https://docs.partner.example.test/guide')).toBe('https://docs.partner.example.test/guide')
+    expect(sanitizeSubsiteDocUrl('/docs?page=claude-code')).toBe('/docs?page=claude-code')
+    expect(resolveSubsiteDocsUrl('https://docs.partner.example.test/guide')).toBe('https://docs.partner.example.test/guide')
+    expect(resolveSubsiteDocsUrl('/docs?page=claude-code')).toBe('/docs?page=claude-code')
+    expect(resolveSubsiteDocsUrl('')).toBe(INTERNAL_DOCS_URL)
+
+    for (const invalid of [
+      'http://docs.partner.example.test/insecure',
+      'javascript:alert(1)',
+      'vbscript:msgbox(1)',
+      'data:text/html,<script>alert(1)</script>',
+      '//evil.example.test/docs',
+      '/\\evil.example.test/docs',
+      '/docs?next=javascript:alert(1)',
+      'https://user:pass@docs.partner.example.test/guide',
+      'https://docs.partner.example.test/logo.svg',
+      `https://docs.partner.example.test/${'a'.repeat(512)}`,
+    ]) {
+      expect(sanitizeSubsiteDocUrl(invalid)).toBe('')
+      expect(resolveSubsiteDocsUrl(invalid)).toBe(INTERNAL_DOCS_URL)
     }
   })
 })

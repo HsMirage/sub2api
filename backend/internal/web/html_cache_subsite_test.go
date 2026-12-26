@@ -267,7 +267,7 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 			"oauth_custom_providers":["github"],
 			"subsite_footer_text":"Partner Footer",
 			"subsite_contact_url":"https://t.me/partner",
-			"doc_url":"https://docs.main.test",
+			"doc_url":"https://docs.partner.test/guide",
 			"home_content":"https://home.main.test",
 			"purchase_subscription_enabled":true,
 			"purchase_subscription_url":"https://pay.main.test",
@@ -303,12 +303,18 @@ func TestSubsiteHTMLInjection_TitleFaviconAndAppConfigWhiteLabel(t *testing.T) {
 			require.False(t, exists, "key %q must be stripped from subsite injected config", stripped)
 		}
 
-		require.Equal(t, "", out["doc_url"])
+		require.Equal(t, "https://docs.partner.test/guide", out["doc_url"])
 		require.Equal(t, "", out["home_content"])
 		require.Equal(t, false, out["purchase_subscription_enabled"])
 		require.Equal(t, "", out["purchase_subscription_url"])
 		require.Equal(t, "", out["balance_low_notify_recharge_url"])
 		require.Empty(t, out["custom_menu_items"])
+
+		// Unsafe subsite doc_url schemes must be cleared during normalization.
+		unsafeNormalized := normalizeInjectedSettings([]byte(`{"tenant_isolated":true,"site_name":"Partner","doc_url":"javascript:alert(1)"}`))
+		var unsafeOut map[string]any
+		require.NoError(t, json.Unmarshal(unsafeNormalized, &unsafeOut))
+		require.Equal(t, "", unsafeOut["doc_url"])
 	})
 }
 

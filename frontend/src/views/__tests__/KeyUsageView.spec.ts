@@ -278,7 +278,7 @@ describe('KeyUsageView daily detail', () => {
       appStoreState.subsiteId = 101
       appStoreState.subsiteDomain = 'partner.example.test'
       appStoreState.siteName = 'Sub2API'
-      appStoreState.docUrl = 'https://docs.main-platform.test'
+      appStoreState.docUrl = ''
       appStoreState.subsiteFooterText = 'Subsite Legal Footer'
       appStoreState.subsiteContactUrl = 'https://help.partner.test'
 
@@ -295,13 +295,43 @@ describe('KeyUsageView daily detail', () => {
 
       const hrefs = wrapper.findAll('a').map((a) => a.attributes('href') ?? '')
       expect(hrefs.some((h) => h.includes('github.com'))).toBe(false)
-      expect(hrefs.some((h) => h.includes('docs.main-platform.test'))).toBe(false)
       expect(hrefs).toContain('/docs?page=quick-start')
       expect(wrapper.text()).toContain('partner.example.test')
       expect(wrapper.text()).not.toContain('Sub2API')
       expect(wrapper.get('[data-testid="key-usage-subsite-footer"]').text()).toBe('Subsite Legal Footer')
       expect(wrapper.get('[data-testid="key-usage-subsite-contact"]').attributes('href')).toBe('https://help.partner.test/')
       wrapper.unmount()
+
+      // Custom subsite doc_url is rendered when configured.
+      appStoreState.docUrl = 'https://docs.partner.test/guide'
+      const customDocWrapper = mount(KeyUsageView, {
+        global: {
+          stubs: {
+            RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : \'\'"><slot /></a>' },
+            LocaleSwitcher: true,
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+      expect(customDocWrapper.findAll('a').map((a) => a.attributes('href') ?? '')).toContain('https://docs.partner.test/guide')
+      customDocWrapper.unmount()
+
+      // Unsafe subsite doc_url falls back to internal docs.
+      appStoreState.docUrl = 'javascript:alert(1)'
+      const unsafeDocWrapper = mount(KeyUsageView, {
+        global: {
+          stubs: {
+            RouterLink: { props: ['to'], template: '<a :href="typeof to === \'string\' ? to : \'\'"><slot /></a>' },
+            LocaleSwitcher: true,
+            Icon: true,
+          },
+        },
+      })
+      await flushPromises()
+      expect(unsafeDocWrapper.findAll('a').map((a) => a.attributes('href') ?? '')).toContain('/docs?page=quick-start')
+      unsafeDocWrapper.unmount()
+      appStoreState.docUrl = ''
 
       // Plain-text contact renders as non-link text.
       appStoreState.subsiteContactUrl = '微信：partner_support'
