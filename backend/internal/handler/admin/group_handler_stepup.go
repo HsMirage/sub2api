@@ -169,7 +169,7 @@ func createGroupRequestTouchesPricing(req *CreateGroupRequest) bool {
 	if req.PeakRateEnabled || req.PeakRateMultiplier != nil {
 		return true
 	}
-	if req.LongContextPricingEnabled || len(req.ModelPricing) > 0 {
+	if (req.LongContextPricingEnabled != nil && !*req.LongContextPricingEnabled) || len(req.ModelPricing) > 0 {
 		return true
 	}
 	if req.ImageRateIndependent || req.ImageRateMultiplier != nil || req.BatchImageDiscountMultiplier != nil || req.BatchImageHoldMultiplier != nil {

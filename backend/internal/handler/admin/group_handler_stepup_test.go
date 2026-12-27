@@ -388,3 +388,77 @@ func TestGroupStepUpCoversDailyResetMode(t *testing.T) {
 		require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
 	}
 }
+
+func TestGroupStepUpCoversLongContextPricingEnabled(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+
+	// Create: omitted or default true does not trigger step-up; explicit false does.
+	require.False(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:           "default-omitted",
+		Platform:       service.PlatformAnthropic,
+		RateMultiplier: 1,
+	}))
+	require.False(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:                      "default-true",
+		Platform:                  service.PlatformAnthropic,
+		RateMultiplier:            1,
+		LongContextPricingEnabled: boolPtr(true),
+	}))
+	require.True(t, createGroupRequestTouchesPricing(&CreateGroupRequest{
+		Name:                      "opt-out-false",
+		Platform:                  service.PlatformAnthropic,
+		RateMultiplier:            1,
+		LongContextPricingEnabled: boolPtr(false),
+	}))
+
+	enabledGroup := &service.Group{
+		ID:                        1,
+		Platform:                  service.PlatformAnthropic,
+		RateMultiplier:            1,
+		LongContextPricingEnabled: true,
+	}
+	disabledGroup := &service.Group{
+		ID:                        2,
+		Platform:                  service.PlatformAnthropic,
+		RateMultiplier:            1,
+		LongContextPricingEnabled: false,
+	}
+
+	// Update: toggling triggers step-up; echoing unchanged value or omitting does not.
+	require.True(t, updateGroupRequestTouchesPricing(enabledGroup, &UpdateGroupRequest{
+		LongContextPricingEnabled: boolPtr(false),
+	}))
+	require.True(t, updateGroupRequestTouchesPricing(disabledGroup, &UpdateGroupRequest{
+		LongContextPricingEnabled: boolPtr(true),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(enabledGroup, &UpdateGroupRequest{
+		Name:                      "renamed",
+		LongContextPricingEnabled: boolPtr(true),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(disabledGroup, &UpdateGroupRequest{
+		Name:                      "renamed",
+		LongContextPricingEnabled: boolPtr(false),
+	}))
+	require.False(t, updateGroupRequestTouchesPricing(enabledGroup, &UpdateGroupRequest{
+		Name: "renamed",
+	}))
+
+	// HTTP end-to-end assertions for POST.
+	for _, body := range []string{
+		`{"name":"g-omit","platform":"anthropic","rate_multiplier":1}`,
+		`{"name":"g-true","platform":"anthropic","rate_multiplier":1,"long_context_pricing_enabled":true}`,
+	} {
+		router := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true})
+		rec := doGroupRequest(t, router, http.MethodPost, "/api/v1/admin/groups", body)
+		require.Equal(t, http.StatusOK, rec.Code, body+": "+rec.Body.String())
+	}
+
+	router := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true})
+	rec := doGroupRequest(t, router, http.MethodPost, "/api/v1/admin/groups", `{"name":"g-false","platform":"anthropic","rate_multiplier":1,"long_context_pricing_enabled":false}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "STEP_UP_REQUIRED")
+
+	grantedRouter := setupGroupStepUpRouter(t, groupStepUpHarness{stepUpEnabled: true, granted: true})
+	recOK := doGroupRequest(t, grantedRouter, http.MethodPost, "/api/v1/admin/groups", `{"name":"g-false","platform":"anthropic","rate_multiplier":1,"long_context_pricing_enabled":false}`)
+	require.Equal(t, http.StatusOK, recOK.Code, recOK.Body.String())
+}
