@@ -741,7 +741,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 					(apiKey.Group == nil || len(apiKey.Group.VideoModelPrices[MiniMaxH3PriceFamily]) == 0) {
 					durationProvider = VideoProviderSeedance
 				}
-				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, req.VideoDurationSeconds)
+				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(req.VideoDurationSeconds, resolved))
 				if b, err := d.billing.CalculateCostUnified(CostInput{
 					Ctx:                  ctx,
 					Model:                model,
@@ -758,6 +758,14 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}); err == nil && b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
+			} else if resolved.Mode == BillingModeVideo {
+				durationProvider := req.VideoProvider
+				if durationProvider == VideoProviderMiniMaxH3 &&
+					(apiKey == nil || apiKey.Group == nil || len(apiKey.Group.VideoModelPrices[MiniMaxH3PriceFamily]) == 0) {
+					durationProvider = VideoProviderSeedance
+				}
+				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(req.VideoDurationSeconds, resolved))
+				cost = maxPerRequestPrice(resolved) * float64(units*dur) * videoRate
 			} else {
 				cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
 			}
@@ -771,7 +779,8 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				cost = tc
 			}
 		}
-		if (!isTokenBilledSeedance || cost <= 0) && d.billing != nil {
+		cardPriced := perRequestMode && cost > 0 && (resolved.Source == PricingSourceGroup || !apiKeyHasConfiguredVideoPrice(apiKey, model, req.VideoResolution))
+		if !cardPriced && (!isTokenBilledSeedance || cost <= 0) && d.billing != nil {
 			if b := d.billing.CalculateVideoCostForProvider(req.VideoProvider, model, req.VideoResolution, units, req.VideoDurationSeconds, videoPriceConfigFromAPIKey(apiKey), videoRate); b != nil && b.ActualCost > cost {
 				cost = b.ActualCost
 			}

@@ -366,6 +366,7 @@ describe('视频价格表单往返转换', () => {
 
   it.each([
     { default_resolution: '1080p' },
+    { default_duration_seconds: 5 },
     { mode_prices: { 'image-to-video': { '1080p': 14, '720p': 0 } } },
     { charge_reference_video_duration: true },
     { reference_video_second_prices: { '1080p': 0.35 } },

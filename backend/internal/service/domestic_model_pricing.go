@@ -45,6 +45,7 @@ const (
 type ChannelVideoPricing struct {
 	Unit                         string                        `json:"unit,omitempty"`                            // "per_second" (default) or "per_request"
 	DefaultResolution            string                        `json:"default_resolution,omitempty"`              // optional default resolution ("480p"/"720p"/"1080p") when omitted by request
+	DefaultDurationSeconds       int                           `json:"default_duration_seconds,omitempty"`        // optional default duration (seconds) when omitted by request
 	AudioPrice                   *float64                      `json:"audio_price,omitempty"`                     // additive surcharge when audio is enabled (in entry currency)
 	AudioMultiplier              *float64                      `json:"audio_multiplier,omitempty"`                // multiplicative factor when audio is enabled (> 0)
 	DurationTiers                []ChannelVideoDurationTier    `json:"duration_tiers,omitempty"`                  // optional exact/wildcard (resolution, duration_seconds, with_audio) overrides
@@ -96,6 +97,7 @@ func (v *ChannelVideoPricing) Clone() *ChannelVideoPricing {
 	cp := &ChannelVideoPricing{
 		Unit:                         v.Unit,
 		DefaultResolution:            v.DefaultResolution,
+		DefaultDurationSeconds:       v.DefaultDurationSeconds,
 		AudioPrice:                   clonePricingFloat64(v.AudioPrice),
 		AudioMultiplier:              clonePricingFloat64(v.AudioMultiplier),
 		ChargeReferenceVideoDuration: v.ChargeReferenceVideoDuration,
@@ -140,12 +142,27 @@ func (v *ChannelVideoPricing) IsEmpty() bool {
 	}
 	return strings.TrimSpace(v.Unit) == "" &&
 		strings.TrimSpace(v.DefaultResolution) == "" &&
+		v.DefaultDurationSeconds == 0 &&
 		v.AudioPrice == nil &&
 		v.AudioMultiplier == nil &&
 		len(v.DurationTiers) == 0 &&
 		len(v.ModePrices) == 0 &&
 		!v.ChargeReferenceVideoDuration &&
 		len(v.ReferenceVideoSecondPrices) == 0
+}
+
+// HasPriceRules reports whether the video pricing config defines any price rule
+// (duration tiers, mode prices, audio surcharge, or reference video second prices).
+// Metadata-only fields such as default_resolution, default_duration_seconds, or unit
+// alone do not establish a price.
+func (v *ChannelVideoPricing) HasPriceRules() bool {
+	if v == nil {
+		return false
+	}
+	return v.AudioPrice != nil ||
+		len(v.DurationTiers) > 0 ||
+		len(v.ModePrices) > 0 ||
+		len(v.ReferenceVideoSecondPrices) > 0
 }
 
 // RequiresReferenceVideoDurationProbe reports whether this pricing config charges for reference video duration.
@@ -229,6 +246,10 @@ func ValidateChannelVideoPricing(vp *ChannelVideoPricing) error {
 			return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
 				fmt.Sprintf("video_pricing.default_resolution %q is invalid", defRes))
 		}
+	}
+	if vp.DefaultDurationSeconds < 0 || vp.DefaultDurationSeconds > maxChannelVideoDurationSeconds {
+		return infraerrors.BadRequest("INVALID_VIDEO_PRICING",
+			fmt.Sprintf("video_pricing.default_duration_seconds must be between 0 and %d", maxChannelVideoDurationSeconds))
 	}
 	seenModes := make(map[string]bool, len(vp.ModePrices))
 	for mode, prices := range vp.ModePrices {
@@ -1164,11 +1185,27 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 			}
 		}
 	} else {
-		billedSeconds := int64(durationSeconds)
-		if vp.ChargeReferenceVideoDuration && input.VideoReferenceDurationSeconds > 0 {
-			billedSeconds += int64(input.VideoReferenceDurationSeconds)
+		outputCost := unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * int64(durationSeconds)))
+		if input.VideoReferenceDurationSeconds > 0 && len(vp.ReferenceVideoSecondPrices) > 0 {
+			if refSecPrice, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, resolution); ok {
+				totalCostDec = outputCost
+				if refSecPrice > 0 {
+					refSurcharge := decimal.NewFromFloat(refSecPrice).Mul(decimal.NewFromInt(int64(input.VideoReferenceDurationSeconds) * int64(videoCount)))
+					totalCostDec = totalCostDec.Add(refSurcharge)
+				}
+			} else if vp.ChargeReferenceVideoDuration {
+				billedSeconds := int64(durationSeconds) + int64(input.VideoReferenceDurationSeconds)
+				totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * billedSeconds))
+			} else {
+				totalCostDec = outputCost
+			}
+		} else {
+			billedSeconds := int64(durationSeconds)
+			if vp.ChargeReferenceVideoDuration && input.VideoReferenceDurationSeconds > 0 {
+				billedSeconds += int64(input.VideoReferenceDurationSeconds)
+			}
+			totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * billedSeconds))
 		}
-		totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * billedSeconds))
 	}
 
 	rateMult := input.RateMultiplier

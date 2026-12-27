@@ -862,7 +862,7 @@ func classifyVideoChannelCard(resolved *ResolvedPricing, resolver *ModelPricingR
 		return PricingStatusMissingPrice, false
 	}
 	cp := resolved.channelPricing
-	hasStructured := cp != nil && cp.VideoPricing != nil && !cp.VideoPricing.IsEmpty()
+	hasStructured := cp != nil && cp.VideoPricing != nil && cp.VideoPricing.HasPriceRules()
 	hasDefault := cp != nil && cp.PerRequestPrice != nil
 	hasTiers := len(resolved.RequestTiers) > 0
 	if !hasStructured && !hasDefault && !hasTiers {

@@ -115,6 +115,7 @@ type channelVideoDurationTierRequest struct {
 type channelVideoPricingRequest struct {
 	Unit                         string                            `json:"unit"`
 	DefaultResolution            string                            `json:"default_resolution"`
+	DefaultDurationSeconds       int                               `json:"default_duration_seconds"`
 	AudioPrice                   *float64                          `json:"audio_price"`
 	AudioMultiplier              *float64                          `json:"audio_multiplier"`
 	DurationTiers                []channelVideoDurationTierRequest `json:"duration_tiers"`
@@ -217,6 +218,7 @@ type channelVideoDurationTierResponse struct {
 type channelVideoPricingResponse struct {
 	Unit                         string                             `json:"unit,omitempty"`
 	DefaultResolution            string                             `json:"default_resolution,omitempty"`
+	DefaultDurationSeconds       int                                `json:"default_duration_seconds,omitempty"`
 	AudioPrice                   *float64                           `json:"audio_price,omitempty"`
 	AudioMultiplier              *float64                           `json:"audio_multiplier,omitempty"`
 	DurationTiers                []channelVideoDurationTierResponse `json:"duration_tiers,omitempty"`
@@ -413,6 +415,7 @@ func videoPricingToResponse(value *service.ChannelVideoPricing) *channelVideoPri
 	return &channelVideoPricingResponse{
 		Unit:                         value.Unit,
 		DefaultResolution:            value.DefaultResolution,
+		DefaultDurationSeconds:       value.DefaultDurationSeconds,
 		AudioPrice:                   value.AudioPrice,
 		AudioMultiplier:              value.AudioMultiplier,
 		DurationTiers:                tiers,
@@ -557,6 +560,7 @@ func videoPricingRequestToService(value *channelVideoPricingRequest) *service.Ch
 	vp := &service.ChannelVideoPricing{
 		Unit:                         strings.ToLower(strings.TrimSpace(value.Unit)),
 		DefaultResolution:            strings.ToLower(strings.TrimSpace(value.DefaultResolution)),
+		DefaultDurationSeconds:       value.DefaultDurationSeconds,
 		AudioPrice:                   value.AudioPrice,
 		AudioMultiplier:              value.AudioMultiplier,
 		DurationTiers:                tiers,

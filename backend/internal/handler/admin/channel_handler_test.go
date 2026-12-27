@@ -739,6 +739,7 @@ func TestChannelHandler_DomesticCNYAndVideoPricingRoundTrip(t *testing.T) {
 			"per_request_price": 0.4,
 			"video_pricing": {
 				"unit": "per_second",
+				"default_duration_seconds": 5,
 				"audio_multiplier": 2.0,
 				"duration_tiers": [{"resolution": "720p", "duration_seconds": 5, "with_audio": false, "price": 2.0, "unit": "per_request"}]
 			}
@@ -756,9 +757,13 @@ func TestChannelHandler_DomesticCNYAndVideoPricingRoundTrip(t *testing.T) {
 	require.Equal(t, "CNY", svcPricing[0].PricingCurrency)
 	require.NotNil(t, svcPricing[0].VideoPricing)
 	require.Equal(t, service.ChannelVideoUnitPerSecond, svcPricing[0].VideoPricing.Unit)
+	require.Equal(t, 5, svcPricing[0].VideoPricing.DefaultDurationSeconds)
 	require.Equal(t, &audioMult, svcPricing[0].VideoPricing.AudioMultiplier)
 	require.Len(t, svcPricing[0].VideoPricing.DurationTiers, 1)
 	require.Equal(t, &noAudio, svcPricing[0].VideoPricing.DurationTiers[0].WithAudio)
+	respVideoPricing := videoPricingToResponse(svcPricing[0].VideoPricing)
+	require.NotNil(t, respVideoPricing)
+	require.Equal(t, 5, respVideoPricing.DefaultDurationSeconds)
 
 	// 2. updateChannelRequest tracks explicit null clearing on domestic_cny_exchange_rate.
 	var updClear updateChannelRequest

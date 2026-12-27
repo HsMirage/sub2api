@@ -706,8 +706,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					miniMaxH3BaseCost = &quote
 				}
 			}
+			vp := h.gatewayService.ResolveVideoPricingCard(requestCtx, routingModel, apiKey)
 			refVideoSeconds := 0
-			if vp := h.gatewayService.ResolveVideoPricingCard(requestCtx, routingModel, apiKey); vp != nil &&
+			if vp != nil &&
 				vp.RequiresReferenceVideoDurationProbe() &&
 				(len(requestInfo.InputVideoURLs) > 0 || len(requestInfo.InputVideoBlobs) > 0) {
 				probedSec, probeErr := h.gatewayService.ProbeReferenceVideoDurationSeconds(requestCtx, account, requestInfo.InputVideoURLs, requestInfo.InputVideoBlobs)
@@ -717,12 +718,21 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				refVideoSeconds = probedSec
 			}
+			pendingDuration := requestInfo.DurationSeconds
+			if requestInfo.DurationOmitted && miniMaxH3BaseCost == nil {
+				// Freeze the create-time effective default duration (card override or
+				// normalized 8s fallback) so later admin edits cannot alter in-flight
+				// tasks on either durable or non-durable completion paths.
+				if vp != nil && vp.DefaultDurationSeconds > 0 {
+					pendingDuration = vp.DefaultDurationSeconds
+				}
+			}
 			pending := &service.GrokVideoPendingBilling{
 				Provider: provider, MiniMaxH3BaseCost: miniMaxH3BaseCost,
 				GroupID: derefGroupID(apiKey.GroupID), BindingGroupID: derefGroupID(bindingGroupID),
 				Model: routingModel, OriginalModel: clientRequestedModel(c, requestModel), CreatedAt: videoCreateStartedAt,
 				BillingModel: routingModel, UpstreamModel: account.GetMappedModel(routingModel),
-				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: requestInfo.DurationSeconds,
+				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: pendingDuration,
 				VideoWithAudio: requestInfo.WithAudio, VideoMode: requestInfo.VideoMode,
 				VideoReferenceDurationSeconds: refVideoSeconds,
 			}
@@ -1204,6 +1214,11 @@ func prepareGrokVideoCompletionBilling(
 	}
 	if durationProvider == service.VideoProviderMiniMaxH3 && (pending == nil || pending.MiniMaxH3BaseCost == nil) {
 		durationProvider = service.VideoProviderSeedance
+	}
+	if merged.VideoDurationSeconds <= 0 {
+		if vp := h.gatewayService.ResolveVideoPricingCard(ctx, merged.BillingModel, apiKey); vp != nil && vp.DefaultDurationSeconds > 0 {
+			merged.VideoDurationSeconds = vp.DefaultDurationSeconds
+		}
 	}
 	merged.VideoDurationSeconds = service.NormalizeVideoBillingDurationSecondsForProvider(durationProvider, merged.VideoDurationSeconds)
 	// E2E latency for async video: create accept → this discovery of done+url.
