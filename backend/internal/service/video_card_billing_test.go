@@ -1152,6 +1152,19 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 						ReferenceVideoSecondPrices: map[string]float64{"720p": 0.50},
 					},
 				},
+				{
+					Models:      []string{"ref-mode-priced"},
+					Platform:    PlatformComposite,
+					BillingMode: BillingModeVideo,
+					VideoPricing: &ChannelVideoPricing{
+						Unit:                         ChannelVideoUnitPerSecond,
+						ChargeReferenceVideoDuration: true,
+						ModePrices: map[string]map[string]float64{
+							VideoModeTextToVideo:      {"720p": 0.10},
+							VideoModeReferenceToVideo: {"720p": 0.65},
+						},
+					},
+				},
 			},
 		}
 		user := &User{ID: 105}
@@ -1191,5 +1204,24 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 		})
 		require.True(t, ok)
 		require.InDelta(t, 6.00, estReqRef, 1e-8)
+
+		// Mode-priced card with ChargeReferenceVideoDuration=true respects VideoMode.
+		estModeR2V, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-mode-priced", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p",
+			VideoMode: VideoModeReferenceToVideo, VideoDurationSeconds: 5,
+			VideoReferenceDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 8.45, estModeR2V, 1e-8)
+
+		estModeT2V, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-mode-priced", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p",
+			VideoMode: VideoModeTextToVideo, VideoDurationSeconds: 5,
+			VideoReferenceDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 1.30, estModeT2V, 1e-8)
 	})
 }

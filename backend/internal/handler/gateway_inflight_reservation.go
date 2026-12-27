@@ -338,17 +338,29 @@ func adjustInflightReservation(
 	}
 	state.mu.Unlock()
 
+	var (
+		prevReqCtx  context.Context
+		prevUsage   any
+		hadUsageCtx bool
+		syncedCtx   bool
+	)
 	if installedAsPrimary {
 		ctx = service.WithInflightReservation(ctx, deltaRes)
 		if syncContextOnPrimary && c.Request != nil {
-			reqCtx := service.WithInflightReservation(c.Request.Context(), deltaRes)
+			prevReqCtx = c.Request.Context()
+			prevUsage, hadUsageCtx = c.Get(service.UsageInflightRequestContextKey)
+			reqCtx := service.WithInflightReservation(prevReqCtx, deltaRes)
 			c.Request = c.Request.WithContext(reqCtx)
 			c.Set(service.UsageInflightRequestContextKey, reqCtx)
+			syncedCtx = true
 		}
 	}
 
 	rollback := func() {
-		deltaRes.Release()
+		var (
+			primaryToDetach *service.InflightReservation
+			restoredPrimary bool
+		)
 		state.mu.Lock()
 		if state.reservedQuota >= addedQuota {
 			state.reservedQuota -= addedQuota
@@ -365,8 +377,24 @@ func adjustInflightReservation(
 		}
 		if installedAsPrimary && state.primary == deltaRes {
 			state.primary = nil
+			restoredPrimary = true
+		} else if !installedAsPrimary && state.primary != nil && state.primary != deltaRes {
+			primaryToDetach = state.primary
 		}
 		state.mu.Unlock()
+
+		if primaryToDetach != nil {
+			primaryToDetach.Detach(deltaRes)
+		}
+		deltaRes.Release()
+		if restoredPrimary && syncedCtx && c.Request != nil {
+			c.Request = c.Request.WithContext(prevReqCtx)
+			if hadUsageCtx {
+				c.Set(service.UsageInflightRequestContextKey, prevUsage)
+			} else {
+				c.Set(service.UsageInflightRequestContextKey, prevReqCtx)
+			}
+		}
 	}
 	return ctx, rollback, nil
 }
@@ -392,6 +420,7 @@ func grokMediaInflightEstimate(endpoint service.GrokMediaEndpoint, model string,
 			Units:                1,
 			VideoProvider:        endpoint.VideoProvider(),
 			VideoResolution:      info.Resolution,
+			VideoMode:            info.VideoMode,
 			VideoDurationSeconds: videoDuration,
 			VideoWithAudio:       info.WithAudio,
 		}

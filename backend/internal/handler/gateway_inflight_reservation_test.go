@@ -256,9 +256,11 @@ func TestTopUpInflightReservationForVideoReference(t *testing.T) {
 	require.NotNil(t, rb)
 	require.Equal(t, 8, est.lastRef)
 	require.InDelta(t, 8.05, cache.totalReserved(), 1e-9)
+	require.InDelta(t, 8.05, service.InflightReservationFromContext(c.Request.Context()).Amount(), 1e-9)
 
 	rb()
 	require.InDelta(t, 3.25, cache.totalReserved(), 1e-9)
+	require.InDelta(t, 3.25, service.InflightReservationFromContext(c.Request.Context()).Amount(), 1e-9)
 	rawState, ok := c.Get(inflightRouteReservationStateKey)
 	require.True(t, ok)
 	state := rawState.(*inflightRouteReservationState)
@@ -280,7 +282,8 @@ func TestTopUpInflightReservationForVideoReference(t *testing.T) {
 	require.ErrorIs(t, err, service.ErrInsufficientBalance)
 	require.InDelta(t, 3.25, lowCache.totalReserved(), 1e-9)
 
-	// When initial reservation had no primary handle, top-up installs delta as primary and syncs request context.
+	// When initial reservation had no primary handle, top-up installs delta as primary and syncs request context;
+	// rollback restores both c.Request and UsageInflightRequestContextKey so snapshots do not expose released handles.
 	emptyCache := newHandlerInflightCache(10)
 	emptyBilling := service.NewBillingCacheService(emptyCache, nil, nil, nil, nil, nil, cfg, nil)
 	t.Cleanup(emptyBilling.Stop)
@@ -293,6 +296,13 @@ func TestTopUpInflightReservationForVideoReference(t *testing.T) {
 	require.NotNil(t, rbEmpty)
 	require.InDelta(t, 8.05, emptyCache.totalReserved(), 1e-9)
 	require.NotNil(t, service.InflightReservationFromContext(cEmpty.Request.Context()))
+	usageCtxRaw, ok := cEmpty.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	require.InDelta(t, 8.05, service.InflightReservationFromContext(usageCtxRaw.(context.Context)).Amount(), 1e-9)
 	rbEmpty()
 	require.InDelta(t, 0, emptyCache.totalReserved(), 1e-9)
+	require.Nil(t, service.InflightReservationFromContext(cEmpty.Request.Context()))
+	usageCtxAfter, ok := cEmpty.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	require.Nil(t, service.InflightReservationFromContext(usageCtxAfter.(context.Context)))
 }

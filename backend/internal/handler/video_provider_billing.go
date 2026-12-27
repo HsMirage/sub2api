@@ -19,9 +19,7 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 		return nil
 	}
 	billingModel := firstNonEmptyString(pending.BillingModel, pending.Model)
-	isExtendedMiniMax := provider == service.VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil &&
-		h != nil && h.gatewayService != nil && h.gatewayService.HasGroupVideoPricingCardForMiniMaxH3(ctx, billingModel, key)
-	if provider == service.VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil && !isExtendedMiniMax {
+	if provider == service.VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil {
 		return nil
 	}
 	if !h.gatewayService.HasDurableMediaBilling() {
@@ -46,17 +44,8 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 		merged.VideoReferenceDurationSeconds = pending.VideoReferenceDurationSeconds
 	}
 	if provider == service.VideoProviderMiniMaxH3 {
-		if isExtendedMiniMax {
-			if strings.TrimSpace(merged.VideoResolution) == "" {
-				merged.VideoResolution = pending.VideoResolution
-			}
-			if merged.VideoDurationSeconds <= 0 {
-				merged.VideoDurationSeconds = pending.VideoDurationSeconds
-			}
-		} else {
-			merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds
-			merged.MiniMaxH3BaseCost = pending.MiniMaxH3BaseCost
-		}
+		merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds
+		merged.MiniMaxH3BaseCost = pending.MiniMaxH3BaseCost
 	}
 	if provider == service.VideoProviderSeedance {
 		// Ark reports completion tokens for every succeeded task, but the tariff

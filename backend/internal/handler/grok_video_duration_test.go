@@ -273,8 +273,8 @@ func TestVideoProviderCompletionBilling_ExtendedAndSeedanceNonDurableDefaults(t 
 	require.NotNil(t, seedanceFallback)
 	require.Equal(t, 8, seedanceFallback.VideoDurationSeconds)
 
-	// Extended /v1/videos card (MiniMaxH3 provider without legacy BaseCost) uses frozen 5s when
-	// completion omits duration, preserves explicit upstream duration, and carries ref duration/mode.
+	// Extended /v1/videos card (MiniMaxH3 provider without legacy BaseCost) must still return nil
+	// on the non-durable completion path so durable billing remains the sole settlement authority.
 	extOmitted := prepareVideoProviderCompletionBilling(
 		context.Background(),
 		h,
@@ -295,35 +295,15 @@ func TestVideoProviderCompletionBilling_ExtendedAndSeedanceNonDurableDefaults(t 
 		},
 		service.VideoProviderMiniMaxH3,
 	)
-	require.NotNil(t, extOmitted)
-	require.Equal(t, service.VideoProviderMiniMaxH3, extOmitted.VideoProvider)
-	require.Equal(t, 5, extOmitted.VideoDurationSeconds)
-	require.Equal(t, "1080p", extOmitted.VideoResolution)
-	require.Equal(t, "r2v", extOmitted.VideoMode)
-	require.Equal(t, 6, extOmitted.VideoReferenceDurationSeconds)
-	require.Nil(t, extOmitted.MiniMaxH3BaseCost)
+	require.Nil(t, extOmitted)
 
-	extExplicit := prepareVideoProviderCompletionBilling(
-		context.Background(),
-		h,
-		zap.NewNop(),
-		cardAPIKey,
-		middleware2.AuthSubject{UserID: 42},
-		"minimax-ext-task-explicit",
-		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 7, VideoResolution: "720p"},
-		&service.GrokVideoPendingBilling{
-			Provider:             service.VideoProviderMiniMaxH3,
-			GroupID:              groupID,
-			Model:                "minimax-ext-card",
-			BillingModel:         "minimax-ext-card",
-			VideoResolution:      "1080p",
-			VideoDurationSeconds: 5,
-		},
-		service.VideoProviderMiniMaxH3,
-	)
-	require.NotNil(t, extExplicit)
-	require.Equal(t, 7, extExplicit.VideoDurationSeconds)
-	require.Equal(t, "720p", extExplicit.VideoResolution)
+	// Verify grokMediaInflightEstimate propagates VideoMode for mode-priced cards.
+	modeBody := []byte(`{"model":"seedance-card","content":[{"type":"text","text":"ref"},{"type":"video_url","video_url":{"url":"https://example.com/ref.mp4"}}]}`)
+	modeInfo, err := service.ParseSeedanceRequest(modeBody)
+	require.NoError(t, err)
+	modeEst := grokMediaInflightEstimate(service.SeedanceEndpointCreate, "seedance-card", modeInfo, modeBody)
+	require.Equal(t, modeInfo.VideoMode, modeEst.VideoMode)
+	require.Equal(t, service.VideoModeReferenceToVideo, modeEst.VideoMode)
 
 	// Legacy MiniMax-H3 without BaseCost and without a group video pricing card still returns nil.
 	legacyGroupID := int64(517)
