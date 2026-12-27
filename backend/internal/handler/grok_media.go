@@ -717,12 +717,16 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				refVideoSeconds = probedSec
 			}
+			pendingDuration := requestInfo.DurationSeconds
+			if requestInfo.DurationOmitted && miniMaxH3BaseCost == nil {
+				pendingDuration = 0
+			}
 			pending := &service.GrokVideoPendingBilling{
 				Provider: provider, MiniMaxH3BaseCost: miniMaxH3BaseCost,
 				GroupID: derefGroupID(apiKey.GroupID), BindingGroupID: derefGroupID(bindingGroupID),
 				Model: routingModel, OriginalModel: clientRequestedModel(c, requestModel), CreatedAt: videoCreateStartedAt,
 				BillingModel: routingModel, UpstreamModel: account.GetMappedModel(routingModel),
-				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: requestInfo.DurationSeconds,
+				VideoResolution: requestInfo.Resolution, VideoDurationSeconds: pendingDuration,
 				VideoWithAudio: requestInfo.WithAudio, VideoMode: requestInfo.VideoMode,
 				VideoReferenceDurationSeconds: refVideoSeconds,
 			}
@@ -1204,6 +1208,11 @@ func prepareGrokVideoCompletionBilling(
 	}
 	if durationProvider == service.VideoProviderMiniMaxH3 && (pending == nil || pending.MiniMaxH3BaseCost == nil) {
 		durationProvider = service.VideoProviderSeedance
+	}
+	if merged.VideoDurationSeconds <= 0 {
+		if vp := h.gatewayService.ResolveVideoPricingCard(ctx, merged.BillingModel, apiKey); vp != nil && vp.DefaultDurationSeconds > 0 {
+			merged.VideoDurationSeconds = vp.DefaultDurationSeconds
+		}
 	}
 	merged.VideoDurationSeconds = service.NormalizeVideoBillingDurationSecondsForProvider(durationProvider, merged.VideoDurationSeconds)
 	// E2E latency for async video: create accept → this discovery of done+url.

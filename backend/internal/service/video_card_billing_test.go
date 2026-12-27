@@ -6,10 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"io"
 	"math"
 	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -861,5 +866,190 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 		require.NoError(t, ValidateChannelVideoPricing(&ChannelVideoPricing{DefaultDurationSeconds: maxChannelVideoDurationSeconds}))
 		require.Error(t, ValidateChannelVideoPricing(&ChannelVideoPricing{DefaultDurationSeconds: -1}))
 		require.Error(t, ValidateChannelVideoPricing(&ChannelVideoPricing{DefaultDurationSeconds: maxChannelVideoDurationSeconds + 1}))
+	})
+
+	t.Run("zero reference_video_second_prices overrides ChargeReferenceVideoDuration", func(t *testing.T) {
+		gw, mediaRepo, _, _ := newMediaBillingServiceTest(t)
+		mediaRepo.balance = 100
+		gw.resolver = NewModelPricingResolver(nil, nil)
+		groupID := int64(513)
+		group := &Group{
+			ID:             groupID,
+			Name:           "ZeroRefPrice",
+			Platform:       PlatformComposite,
+			Status:         StatusActive,
+			Hydrated:       true,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{{
+				Models:          []string{"happywan-zero-ref"},
+				Platform:        PlatformComposite,
+				BillingMode:     BillingModeVideo,
+				PerRequestPrice: f(1.0),
+				VideoPricing: &ChannelVideoPricing{
+					Unit:                         ChannelVideoUnitPerSecond,
+					ChargeReferenceVideoDuration: true,
+					ReferenceVideoSecondPrices: map[string]float64{
+						"720p": 0,
+					},
+				},
+			}},
+		}
+		user := &User{ID: 103}
+		apiKey := &APIKey{ID: 204, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+		account := &Account{ID: 305, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		// 720p explicitly matches 0 -> charge output 5s ($5.00), NOT 5+8=13s ($13.00).
+		p720 := GrokVideoPendingBilling{
+			Provider: VideoProviderSeedance, GroupID: groupID, BindingGroupID: groupID,
+			Model: "happywan-zero-ref", BillingModel: "happywan-zero-ref", UpstreamModel: "happywan-zero-ref",
+			VideoResolution: "720p", VideoDurationSeconds: 5, VideoMode: VideoModeReferenceToVideo,
+			VideoReferenceDurationSeconds: 8,
+		}
+		in := &OpenAIRecordUsageInput{
+			Result: &OpenAIForwardResult{Model: "happywan-zero-ref", BillingModel: "happywan-zero-ref", UpstreamModel: "happywan-zero-ref"},
+			APIKey: apiKey, User: user, Account: account,
+		}
+		job720, err := gw.CreateGrokVideoBillingJob(ctx, in, p720)
+		require.NoError(t, err)
+		require.InDelta(t, 5.0, job720.ReservedAmount, 1e-8)
+		require.NoError(t, gw.SubmitGrokVideoBillingJob(ctx, job720, "seedance:zero-ref-720", p720))
+		loaded, err := mediaRepo.GetMediaBillingJobByID(ctx, job720.ID)
+		require.NoError(t, err)
+		require.NoError(t, gw.SettleGrokVideoBillingJob(ctx, loaded, &OpenAIForwardResult{
+			VideoProvider: VideoProviderSeedance, VideoStatus: "succeeded", VideoCount: 1, VideoDurationSeconds: 5, VideoResolution: "720p",
+		}))
+		loaded, err = mediaRepo.GetMediaBillingJobByID(ctx, job720.ID)
+		require.NoError(t, err)
+		require.InDelta(t, 5.0, loaded.Intent.Usage.ActualCost, 1e-8)
+
+		// Unmatched 1080p still falls back to ChargeReferenceVideoDuration: (5+8)*1.0 = $13.00.
+		p1080 := p720
+		p1080.VideoResolution = "1080p"
+		job1080, err := gw.CreateGrokVideoBillingJob(ctx, in, p1080)
+		require.NoError(t, err)
+		require.InDelta(t, 13.0, job1080.ReservedAmount, 1e-8)
+	})
+
+	t.Run("ParseGrokMediaRequest preserves omitted duration for pending billing and card default", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		runForward := func(rawBody string) (GrokMediaRequestInfo, GrokVideoPendingBilling, []byte) {
+			info := ParseGrokMediaRequest("application/json", []byte(rawBody))
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos/generations", strings.NewReader(rawBody))
+			c.Request.Header.Set("Content-Type", "application/json")
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"request_id":"req-omitted-dur"}`)),
+			}}
+			svc := &OpenAIGatewayService{httpUpstream: upstream}
+			var captured GrokVideoPendingBilling
+			owner := GrokVideoBindOwner{
+				UserID: 1, APIKeyID: 2,
+				PendingBilling: &GrokVideoPendingBilling{Model: "muse-default-5s"},
+				OnAccepted: func(_ context.Context, _ string, pending GrokVideoPendingBilling) error {
+					captured = pending
+					return nil
+				},
+			}
+			account := &Account{
+				ID: 63, Name: "grok", Platform: PlatformGrok, Type: AccountTypeAPIKey, Concurrency: 1,
+				Credentials: map[string]any{"api_key": "api-key", "base_url": "https://xai.test/v1"},
+			}
+			_, err := svc.ForwardGrokMedia(ContextWithGrokVideoBindOwner(context.Background(), owner), c, account, GrokMediaEndpointVideosGenerations, "", []byte(rawBody), "application/json")
+			// StoreGrokVideoPendingBilling has no cache configured so we inspect captured from OnAccepted.
+			_ = err
+			return info, captured, upstream.lastBody
+		}
+
+		omittedBody := `{"model":"muse-default-5s","prompt":"waves","resolution":"720p"}`
+		omittedInfo, omittedPending, omittedUpstream := runForward(omittedBody)
+		require.Equal(t, "muse-default-5s", omittedPending.Model)
+		require.True(t, omittedInfo.DurationOmitted)
+		require.Equal(t, 8, omittedInfo.DurationSeconds)
+		require.Equal(t, 0, omittedPending.VideoDurationSeconds)
+		require.JSONEq(t, omittedBody, string(omittedUpstream))
+
+		explicitBody := `{"model":"muse-default-5s","prompt":"waves","resolution":"720p","duration":4}`
+		explicitInfo, explicitPending, explicitUpstream := runForward(explicitBody)
+		require.Equal(t, "muse-default-5s", explicitPending.Model)
+		require.False(t, explicitInfo.DurationOmitted)
+		require.Equal(t, 4, explicitInfo.DurationSeconds)
+		require.Equal(t, 4, explicitPending.VideoDurationSeconds)
+		require.JSONEq(t, explicitBody, string(explicitUpstream))
+	})
+
+	t.Run("classifyVideoChannelCard rejects duration-only card without price", func(t *testing.T) {
+		durationOnly := &ResolvedPricing{
+			Mode:   BillingModeVideo,
+			Source: PricingSourceGroup,
+			channelPricing: &ChannelModelPricing{
+				BillingMode:  BillingModeVideo,
+				VideoPricing: &ChannelVideoPricing{DefaultDurationSeconds: 5},
+			},
+		}
+		status, free := classifyVideoChannelCard(durationOnly, nil, "720p", false)
+		require.Equal(t, PricingStatusModeMismatch, status)
+		require.False(t, free)
+
+		withDefaultPrice := &ResolvedPricing{
+			Mode:                   BillingModeVideo,
+			Source:                 PricingSourceGroup,
+			DefaultPerRequestPrice: 0.2,
+			channelPricing: &ChannelModelPricing{
+				BillingMode:     BillingModeVideo,
+				PerRequestPrice: f(0.2),
+				VideoPricing:    &ChannelVideoPricing{DefaultDurationSeconds: 5},
+			},
+		}
+		status, free = classifyVideoChannelCard(withDefaultPrice, nil, "720p", false)
+		require.Equal(t, PricingStatusOK, status)
+		require.False(t, free)
+	})
+
+	t.Run("inflight estimate multiplies duration for legacy BillingModeVideo card only", func(t *testing.T) {
+		gw, _, _, _ := newMediaBillingServiceTest(t)
+		gw.resolver = NewModelPricingResolver(nil, nil)
+		groupID := int64(514)
+		group := &Group{
+			ID:             groupID,
+			Name:           "LegacyVideo",
+			Platform:       PlatformComposite,
+			Status:         StatusActive,
+			Hydrated:       true,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Models:          []string{"legacy-video-sec"},
+					Platform:        PlatformComposite,
+					BillingMode:     BillingModeVideo,
+					PerRequestPrice: f(0.15),
+				},
+				{
+					Models:          []string{"flat-per-req-video"},
+					Platform:        PlatformComposite,
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: f(0.50),
+				},
+			},
+		}
+		user := &User{ID: 104}
+		apiKey := &APIKey{ID: 205, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+		deps := inflightEstimateDeps{billing: gw.billingService, resolver: gw.resolver}
+
+		estSec, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "legacy-video-sec", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 1.20, estSec, 1e-8)
+
+		estFlat, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "flat-per-req-video", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 0.50, estFlat, 1e-8)
 	})
 }

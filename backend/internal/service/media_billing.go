@@ -901,7 +901,7 @@ func (s *OpenAIGatewayService) CreateGrokVideoBillingJob(ctx context.Context, in
 	result.VideoMode = pending.VideoMode
 	useSeparateRefPrice := false
 	if vp != nil && pending.VideoReferenceDurationSeconds > 0 && len(vp.ReferenceVideoSecondPrices) > 0 {
-		if refSecPrice, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, result.VideoResolution); ok && refSecPrice > 0 {
+		if _, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, result.VideoResolution); ok {
 			useSeparateRefPrice = true
 		}
 	}

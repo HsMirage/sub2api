@@ -151,6 +151,20 @@ func (v *ChannelVideoPricing) IsEmpty() bool {
 		len(v.ReferenceVideoSecondPrices) == 0
 }
 
+// HasPriceRules reports whether the video pricing config defines any price rule
+// (duration tiers, mode prices, audio surcharge, or reference video second prices).
+// Metadata-only fields such as default_resolution, default_duration_seconds, or unit
+// alone do not establish a price.
+func (v *ChannelVideoPricing) HasPriceRules() bool {
+	if v == nil {
+		return false
+	}
+	return v.AudioPrice != nil ||
+		len(v.DurationTiers) > 0 ||
+		len(v.ModePrices) > 0 ||
+		len(v.ReferenceVideoSecondPrices) > 0
+}
+
 // RequiresReferenceVideoDurationProbe reports whether this pricing config charges for reference video duration.
 func (v *ChannelVideoPricing) RequiresReferenceVideoDurationProbe() bool {
 	if v == nil {
@@ -1173,9 +1187,12 @@ func (s *BillingService) calculateChannelVideoCost(resolved *ResolvedPricing, in
 	} else {
 		outputCost := unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * int64(durationSeconds)))
 		if input.VideoReferenceDurationSeconds > 0 && len(vp.ReferenceVideoSecondPrices) > 0 {
-			if refSecPrice, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, resolution); ok && refSecPrice > 0 {
-				refSurcharge := decimal.NewFromFloat(refSecPrice).Mul(decimal.NewFromInt(int64(input.VideoReferenceDurationSeconds) * int64(videoCount)))
-				totalCostDec = outputCost.Add(refSurcharge)
+			if refSecPrice, ok := lookupVideoResolutionFloat(vp.ReferenceVideoSecondPrices, resolution); ok {
+				totalCostDec = outputCost
+				if refSecPrice > 0 {
+					refSurcharge := decimal.NewFromFloat(refSecPrice).Mul(decimal.NewFromInt(int64(input.VideoReferenceDurationSeconds) * int64(videoCount)))
+					totalCostDec = totalCostDec.Add(refSurcharge)
+				}
 			} else if vp.ChargeReferenceVideoDuration {
 				billedSeconds := int64(durationSeconds) + int64(input.VideoReferenceDurationSeconds)
 				totalCostDec = unitPriceDec.Mul(decimal.NewFromInt(int64(videoCount) * billedSeconds))

@@ -88,6 +88,7 @@ type GrokMediaRequestInfo struct {
 	ImageResolution string
 	Resolution      string
 	DurationSeconds int
+	DurationOmitted bool
 	WithAudio       bool
 	VideoMode       string
 	InputImageURLs  []string
@@ -215,6 +216,7 @@ func ParseGrokMediaRequest(contentType string, body []byte) GrokMediaRequestInfo
 	info.AspectRatio = strings.TrimSpace(info.AspectRatio)
 	info.ImageResolution = grokImagineImageResolution(info.ImageResolution)
 	info.Resolution = NormalizeVideoBillingResolutionForModel(info.Model, info.Resolution)
+	info.DurationOmitted = info.DurationSeconds <= 0
 	info.DurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(info.DurationSeconds)
 	if info.N <= 0 {
 		info.N = 1
@@ -1232,6 +1234,9 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 				pending.UpstreamModel = upstreamModel
 				pending.VideoResolution = usage.VideoResolution
 				pending.VideoDurationSeconds = usage.VideoDurationSeconds
+				if requestInfo.DurationOmitted && pending.MiniMaxH3BaseCost == nil {
+					pending.VideoDurationSeconds = 0
+				}
 				// Publish billing identity before the task ID reaches the client.
 				// The accepted job survives client cancellation and cross-host polling.
 				storeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

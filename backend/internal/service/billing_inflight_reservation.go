@@ -758,6 +758,14 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}); err == nil && b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
+			} else if resolved.Mode == BillingModeVideo {
+				durationProvider := req.VideoProvider
+				if durationProvider == VideoProviderMiniMaxH3 &&
+					(apiKey == nil || apiKey.Group == nil || len(apiKey.Group.VideoModelPrices[MiniMaxH3PriceFamily]) == 0) {
+					durationProvider = VideoProviderSeedance
+				}
+				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(req.VideoDurationSeconds, resolved))
+				cost = maxPerRequestPrice(resolved) * float64(units*dur) * videoRate
 			} else {
 				cost = maxPerRequestPrice(resolved) * float64(units) * videoRate
 			}
