@@ -21,6 +21,7 @@ export interface ChannelVideoDurationTier {
 
 export interface ChannelVideoPricing {
   default_resolution?: string
+  default_duration_seconds?: number | null
   mode_prices?: Record<string, Record<string, number>>
   charge_reference_video_duration?: boolean
   reference_video_second_prices?: Record<string, number>

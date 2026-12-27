@@ -132,7 +132,9 @@ export function formVideoPricingToAPI(
       unit: (tier.unit || '') as ChannelVideoUnit | '',
     }))
   const hasCustomUnit = value.unit === 'per_request'
-  const hasVideoRules = value.default_resolution || value.charge_reference_video_duration ||
+  const hasVideoRules = value.default_resolution ||
+    Boolean(value.default_duration_seconds && value.default_duration_seconds > 0) ||
+    value.charge_reference_video_duration ||
     Object.keys(value.mode_prices ?? {}).length || Object.keys(value.reference_video_second_prices ?? {}).length
   if (!hasVideoRules && !hasCustomUnit && audioPrice === null && audioMultiplier === null && durationTiers.length === 0) {
     return null

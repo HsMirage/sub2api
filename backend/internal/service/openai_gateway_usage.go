@@ -721,7 +721,11 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if durationProvider == VideoProviderMiniMaxH3 && result.MiniMaxH3BaseCost == nil {
 			durationProvider = VideoProviderSeedance
 		}
-		videoDurationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, result.VideoDurationSeconds)
+		rawDuration := result.VideoDurationSeconds
+		if rawDuration <= 0 {
+			rawDuration = resolveCardDefaultVideoDuration(rawDuration, s.resolveOpenAIChannelPricing(ctx, firstNonEmptyString(result.BillingModel, result.Model), apiKey))
+		}
+		videoDurationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, rawDuration)
 		usageLog.VideoDurationSeconds = &videoDurationSeconds
 	}
 	if cost != nil {
@@ -1448,6 +1452,14 @@ func resolveCardDefaultVideoResolution(billingModel, rawResolution string, resol
 	return NormalizeVideoBillingResolutionForModel(billingModel, res)
 }
 
+func resolveCardDefaultVideoDuration(durationSeconds int, resolved *ResolvedPricing) int {
+	if durationSeconds <= 0 && resolved != nil && resolved.channelPricing != nil && resolved.channelPricing.VideoPricing != nil &&
+		resolved.channelPricing.VideoPricing.DefaultDurationSeconds > 0 {
+		return resolved.channelPricing.VideoPricing.DefaultDurationSeconds
+	}
+	return durationSeconds
+}
+
 func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	ctx context.Context,
 	billingModel string,
@@ -1472,7 +1484,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	if durationProvider == VideoProviderMiniMaxH3 && resolved != nil && resolved.Mode == BillingModeVideo {
 		durationProvider = VideoProviderSeedance
 	}
-	durationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, result.VideoDurationSeconds)
+	durationSeconds := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(result.VideoDurationSeconds, resolved))
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
 		gid := apiKey.Group.ID
 		cost, err := s.billingService.CalculateCostUnified(CostInput{
