@@ -1055,4 +1055,141 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 		require.True(t, ok)
 		require.InDelta(t, 0.50, estFlat, 1e-8)
 	})
+
+	t.Run("Seedance and MiniMax parsers set DurationOmitted accurately", func(t *testing.T) {
+		seedOmitted, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","content":[{"type":"text","text":"waves"}]}`))
+		require.NoError(t, err)
+		require.True(t, seedOmitted.DurationOmitted)
+		require.Equal(t, 0, seedOmitted.DurationSeconds)
+
+		seedZero, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","duration":0,"content":[{"type":"text","text":"waves"}]}`))
+		require.NoError(t, err)
+		require.True(t, seedZero.DurationOmitted)
+		require.Equal(t, 0, seedZero.DurationSeconds)
+
+		seedExplicit, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","duration":5,"content":[{"type":"text","text":"waves"}]}`))
+		require.NoError(t, err)
+		require.False(t, seedExplicit.DurationOmitted)
+		require.Equal(t, 5, seedExplicit.DurationSeconds)
+
+		seedFlag, err := ParseSeedanceRequest([]byte(`{"model":"doubao-seedance-1-0-pro","content":[{"type":"text","text":"waves --dur 6"}]}`))
+		require.NoError(t, err)
+		require.False(t, seedFlag.DurationOmitted)
+		require.Equal(t, 6, seedFlag.DurationSeconds)
+
+		mmJSONOmitted, err := ParseMiniMaxH3RequestWithOptions("application/json", []byte(`{"model":"minimax-ext","prompt":"waves"}`), SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		require.NoError(t, err)
+		require.True(t, mmJSONOmitted.DurationOmitted)
+		require.Equal(t, 0, mmJSONOmitted.DurationSeconds)
+
+		mmJSONExplicit, err := ParseMiniMaxH3RequestWithOptions("application/json", []byte(`{"model":"minimax-ext","prompt":"waves","duration":7}`), SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		require.NoError(t, err)
+		require.False(t, mmJSONExplicit.DurationOmitted)
+		require.Equal(t, 7, mmJSONExplicit.DurationSeconds)
+
+		buildMultipart := func(fields map[string]string) (string, []byte) {
+			var buf bytes.Buffer
+			mw := multipart.NewWriter(&buf)
+			for k, v := range fields {
+				require.NoError(t, mw.WriteField(k, v))
+			}
+			require.NoError(t, mw.Close())
+			return mw.FormDataContentType(), buf.Bytes()
+		}
+		ctOmit, bodyOmit := buildMultipart(map[string]string{"model": "minimax-ext", "prompt": "waves"})
+		mmMPOmitted, err := ParseMiniMaxH3RequestWithOptions(ctOmit, bodyOmit, SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		require.NoError(t, err)
+		require.True(t, mmMPOmitted.DurationOmitted)
+		require.Equal(t, 0, mmMPOmitted.DurationSeconds)
+
+		ctExp, bodyExp := buildMultipart(map[string]string{"model": "minimax-ext", "prompt": "waves", "seconds": "9"})
+		mmMPExplicit, err := ParseMiniMaxH3RequestWithOptions(ctExp, bodyExp, SeedanceVideoBillingMaxDurationSeconds, 50000, true)
+		require.NoError(t, err)
+		require.False(t, mmMPExplicit.DurationOmitted)
+		require.Equal(t, 9, mmMPExplicit.DurationSeconds)
+	})
+
+	t.Run("inflight estimate includes reference video surcharge and duration", func(t *testing.T) {
+		gw, _, _, _ := newMediaBillingServiceTest(t)
+		gw.resolver = NewModelPricingResolver(nil, nil)
+		groupID := int64(707)
+		group := &Group{
+			ID:             groupID,
+			Name:           "RefVideoInflight",
+			Platform:       PlatformComposite,
+			Status:         StatusActive,
+			Hydrated:       true,
+			RateMultiplier: 1.0,
+			ModelPricing: []ChannelModelPricing{
+				{
+					Models:          []string{"ref-surcharge-sec"},
+					Platform:        PlatformComposite,
+					BillingMode:     BillingModeVideo,
+					PerRequestPrice: f(0.65),
+					VideoPricing: &ChannelVideoPricing{
+						Unit:                         ChannelVideoUnitPerSecond,
+						ChargeReferenceVideoDuration: false,
+						ReferenceVideoSecondPrices:   map[string]float64{"720p": 0.60},
+					},
+				},
+				{
+					Models:          []string{"ref-charge-dur"},
+					Platform:        PlatformComposite,
+					BillingMode:     BillingModeVideo,
+					PerRequestPrice: f(0.65),
+					VideoPricing: &ChannelVideoPricing{
+						Unit:                         ChannelVideoUnitPerSecond,
+						ChargeReferenceVideoDuration: true,
+					},
+				},
+				{
+					Models:          []string{"ref-per-req"},
+					Platform:        PlatformComposite,
+					BillingMode:     BillingModeVideo,
+					PerRequestPrice: f(2.00),
+					VideoPricing: &ChannelVideoPricing{
+						Unit:                       ChannelVideoUnitPerRequest,
+						ReferenceVideoSecondPrices: map[string]float64{"720p": 0.50},
+					},
+				},
+			},
+		}
+		user := &User{ID: 105}
+		apiKey := &APIKey{ID: 206, UserID: user.ID, User: user, GroupID: &groupID, Group: group}
+		deps := inflightEstimateDeps{billing: gw.billingService, resolver: gw.resolver}
+
+		// Separate ref price (0.65/s output + 0.60/s ref, ChargeReferenceVideoDuration=false)
+		estNoRef, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-surcharge-sec", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 5,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 3.25, estNoRef, 1e-8)
+
+		estWithRef, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-surcharge-sec", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 5,
+			VideoReferenceDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 8.05, estWithRef, 1e-8)
+
+		// ChargeReferenceVideoDuration=true: (5+8)*0.65 = 8.45
+		estDur, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-charge-dur", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 5,
+			VideoReferenceDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 8.45, estDur, 1e-8)
+
+		// Per-request + ReferenceVideoSecondPrices: 2.00 + 8*0.50 = 6.00
+		estReqRef, ok := deps.estimate(ctx, apiKey, InflightEstimateRequest{
+			Model: "ref-per-req", Kind: InflightEstimateVideo, Units: 1,
+			VideoProvider: VideoProviderSeedance, VideoResolution: "720p", VideoDurationSeconds: 5,
+			VideoReferenceDurationSeconds: 8,
+		})
+		require.True(t, ok)
+		require.InDelta(t, 6.00, estReqRef, 1e-8)
+	})
 }

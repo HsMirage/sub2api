@@ -185,3 +185,170 @@ func TestGrokMediaInflightEstimateUsesCardDefaultForOmittedDuration(t *testing.T
 	require.NotNil(t, merged)
 	require.Equal(t, 5, merged.VideoDurationSeconds)
 }
+
+func TestVideoProviderCompletionBilling_ExtendedAndSeedanceNonDurableDefaults(t *testing.T) {
+	t.Parallel()
+	groupID := int64(516)
+	price := 0.2
+	cache := &videoRouteBillingCache{billed: map[string]bool{}}
+	billing := service.NewBillingService(&config.Config{}, nil)
+	resolver := service.NewModelPricingResolver(nil, billing)
+	gateway := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil, cache, &config.Config{}, nil, nil,
+		billing, nil, nil, nil, nil, nil, nil, resolver, nil, nil, nil, nil,
+	)
+	h := &OpenAIGatewayHandler{gatewayService: gateway}
+
+	cardAPIKey := &service.APIKey{
+		ID:      201,
+		UserID:  42,
+		GroupID: &groupID,
+		Group: &service.Group{
+			ID:       groupID,
+			Name:     "VideoCard",
+			Platform: service.PlatformOpenAI,
+			Status:   service.StatusActive,
+			Hydrated: true,
+			ModelPricing: []service.ChannelModelPricing{{
+				Models:          []string{"seedance-card", "minimax-ext-card"},
+				Platform:        service.PlatformOpenAI,
+				BillingMode:     service.BillingModeVideo,
+				PerRequestPrice: &price,
+				VideoPricing: &service.ChannelVideoPricing{
+					Unit:                   service.ChannelVideoUnitPerSecond,
+					DefaultDurationSeconds: 10,
+				},
+			}},
+		},
+	}
+
+	// Seedance non-durable path keeps create-time frozen 5s when completion omits duration
+	// even after admin edits card default from 5s to 10s.
+	seedanceMerged := prepareVideoProviderCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		cardAPIKey,
+		middleware2.AuthSubject{UserID: 42},
+		"seedance-task-5s",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 0},
+		&service.GrokVideoPendingBilling{
+			Provider:                      service.VideoProviderSeedance,
+			GroupID:                       groupID,
+			Model:                         "seedance-card",
+			BillingModel:                  "seedance-card",
+			VideoResolution:               "720p",
+			VideoDurationSeconds:          5,
+			VideoMode:                     "r2v",
+			VideoReferenceDurationSeconds: 8,
+		},
+		service.VideoProviderSeedance,
+	)
+	require.NotNil(t, seedanceMerged)
+	require.Equal(t, service.VideoProviderSeedance, seedanceMerged.VideoProvider)
+	require.Equal(t, 5, seedanceMerged.VideoDurationSeconds)
+	require.Equal(t, "720p", seedanceMerged.VideoResolution)
+	require.Equal(t, "r2v", seedanceMerged.VideoMode)
+	require.Equal(t, 8, seedanceMerged.VideoReferenceDurationSeconds)
+
+	// Seedance created with no card default (frozen 8s fallback) keeps 8s after default changes to 10s.
+	seedanceFallback := prepareVideoProviderCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		cardAPIKey,
+		middleware2.AuthSubject{UserID: 42},
+		"seedance-task-8s",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 0},
+		&service.GrokVideoPendingBilling{
+			Provider:             service.VideoProviderSeedance,
+			GroupID:              groupID,
+			Model:                "seedance-card",
+			BillingModel:         "seedance-card",
+			VideoResolution:      "720p",
+			VideoDurationSeconds: 8,
+		},
+		service.VideoProviderSeedance,
+	)
+	require.NotNil(t, seedanceFallback)
+	require.Equal(t, 8, seedanceFallback.VideoDurationSeconds)
+
+	// Extended /v1/videos card (MiniMaxH3 provider without legacy BaseCost) uses frozen 5s when
+	// completion omits duration, preserves explicit upstream duration, and carries ref duration/mode.
+	extOmitted := prepareVideoProviderCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		cardAPIKey,
+		middleware2.AuthSubject{UserID: 42},
+		"minimax-ext-task-omitted",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 0},
+		&service.GrokVideoPendingBilling{
+			Provider:                      service.VideoProviderMiniMaxH3,
+			GroupID:                       groupID,
+			Model:                         "minimax-ext-card",
+			BillingModel:                  "minimax-ext-card",
+			VideoResolution:               "1080p",
+			VideoDurationSeconds:          5,
+			VideoMode:                     "r2v",
+			VideoReferenceDurationSeconds: 6,
+		},
+		service.VideoProviderMiniMaxH3,
+	)
+	require.NotNil(t, extOmitted)
+	require.Equal(t, service.VideoProviderMiniMaxH3, extOmitted.VideoProvider)
+	require.Equal(t, 5, extOmitted.VideoDurationSeconds)
+	require.Equal(t, "1080p", extOmitted.VideoResolution)
+	require.Equal(t, "r2v", extOmitted.VideoMode)
+	require.Equal(t, 6, extOmitted.VideoReferenceDurationSeconds)
+	require.Nil(t, extOmitted.MiniMaxH3BaseCost)
+
+	extExplicit := prepareVideoProviderCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		cardAPIKey,
+		middleware2.AuthSubject{UserID: 42},
+		"minimax-ext-task-explicit",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 7, VideoResolution: "720p"},
+		&service.GrokVideoPendingBilling{
+			Provider:             service.VideoProviderMiniMaxH3,
+			GroupID:              groupID,
+			Model:                "minimax-ext-card",
+			BillingModel:         "minimax-ext-card",
+			VideoResolution:      "1080p",
+			VideoDurationSeconds: 5,
+		},
+		service.VideoProviderMiniMaxH3,
+	)
+	require.NotNil(t, extExplicit)
+	require.Equal(t, 7, extExplicit.VideoDurationSeconds)
+	require.Equal(t, "720p", extExplicit.VideoResolution)
+
+	// Legacy MiniMax-H3 without BaseCost and without a group video pricing card still returns nil.
+	legacyGroupID := int64(517)
+	legacyKey := &service.APIKey{
+		ID:      202,
+		UserID:  42,
+		GroupID: &legacyGroupID,
+		Group:   &service.Group{ID: legacyGroupID, Platform: service.PlatformOpenAI},
+	}
+	legacyNil := prepareVideoProviderCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		legacyKey,
+		middleware2.AuthSubject{UserID: 42},
+		"minimax-legacy-missing-base",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 5},
+		&service.GrokVideoPendingBilling{
+			Provider:             service.VideoProviderMiniMaxH3,
+			GroupID:              legacyGroupID,
+			Model:                "MiniMax-H3",
+			BillingModel:         "MiniMax-H3",
+			VideoDurationSeconds: 5,
+		},
+		service.VideoProviderMiniMaxH3,
+	)
+	require.Nil(t, legacyNil)
+}

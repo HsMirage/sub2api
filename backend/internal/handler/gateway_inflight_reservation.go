@@ -211,6 +211,38 @@ func adjustInflightReservationForKeyRoute(
 	selected *service.APIKey,
 	subscription *service.UserSubscription,
 ) (context.Context, func(), error) {
+	return adjustInflightReservation(ctx, c, billing, estimator, selected, subscription, nil, false)
+}
+
+// topUpInflightReservationForVideoReference 在探测到参考视频时长后、创建计费任务与转发前，
+// 按包含参考视频时长的估算原子补足在途余额/配额预留差额。无参考视频时直接 no-op。
+func topUpInflightReservationForVideoReference(
+	ctx context.Context,
+	c *gin.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	selected *service.APIKey,
+	subscription *service.UserSubscription,
+	refDurationSeconds int,
+) (context.Context, func(), error) {
+	if refDurationSeconds <= 0 {
+		return ctx, nil, nil
+	}
+	return adjustInflightReservation(ctx, c, billing, estimator, selected, subscription, func(req *service.InflightEstimateRequest) {
+		req.VideoReferenceDurationSeconds = refDurationSeconds
+	}, true)
+}
+
+func adjustInflightReservation(
+	ctx context.Context,
+	c *gin.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	selected *service.APIKey,
+	subscription *service.UserSubscription,
+	mutateReq func(*service.InflightEstimateRequest),
+	syncContextOnPrimary bool,
+) (context.Context, func(), error) {
 	if c == nil || billing == nil || estimator == nil || selected == nil || selected.User == nil {
 		return ctx, nil, nil
 	}
@@ -238,10 +270,15 @@ func adjustInflightReservationForKeyRoute(
 		state.mu.Unlock()
 		return ctx, nil, nil
 	}
+	prevReq := state.req
 	req := state.req
 	prevQuota := state.reservedQuota
 	prevBalance := state.reservedBalance
 	state.mu.Unlock()
+
+	if mutateReq != nil {
+		mutateReq(&req)
+	}
 
 	estimate, priced := estimator.EstimateInflightReservation(ctx, selected, req)
 	if !priced {
@@ -290,6 +327,9 @@ func adjustInflightReservationForKeyRoute(
 	}
 	state.reservedQuota += addedQuota
 	state.reservedBalance += addedBalance
+	if mutateReq != nil {
+		state.req = req
+	}
 	if state.primary == nil {
 		state.primary = deltaRes
 		installedAsPrimary = true
@@ -300,6 +340,11 @@ func adjustInflightReservationForKeyRoute(
 
 	if installedAsPrimary {
 		ctx = service.WithInflightReservation(ctx, deltaRes)
+		if syncContextOnPrimary && c.Request != nil {
+			reqCtx := service.WithInflightReservation(c.Request.Context(), deltaRes)
+			c.Request = c.Request.WithContext(reqCtx)
+			c.Set(service.UsageInflightRequestContextKey, reqCtx)
+		}
 	}
 
 	rollback := func() {
@@ -314,6 +359,9 @@ func adjustInflightReservationForKeyRoute(
 			state.reservedBalance -= addedBalance
 		} else {
 			state.reservedBalance = 0
+		}
+		if mutateReq != nil {
+			state.req = prevReq
 		}
 		if installedAsPrimary && state.primary == deltaRes {
 			state.primary = nil

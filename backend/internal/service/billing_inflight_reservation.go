@@ -468,11 +468,12 @@ type InflightEstimateRequest struct {
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
-	// 视频：提供方、分辨率、时长（秒）与音频开关。
-	VideoProvider        string
-	VideoResolution      string
-	VideoDurationSeconds int
-	VideoWithAudio       bool
+	// 视频：提供方、分辨率、时长（秒）、参考视频时长（秒）与音频开关。
+	VideoProvider                 string
+	VideoResolution               string
+	VideoDurationSeconds          int
+	VideoReferenceDurationSeconds int
+	VideoWithAudio                bool
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
@@ -743,18 +744,19 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}
 				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(req.VideoDurationSeconds, resolved))
 				if b, err := d.billing.CalculateCostUnified(CostInput{
-					Ctx:                  ctx,
-					Model:                model,
-					GroupID:              apiKey.GroupID,
-					Group:                apiKey.Group,
-					RequestCount:         units,
-					UsageUnits:           float64(units * dur),
-					SizeTier:             resolveCardDefaultVideoResolution(model, req.VideoResolution, resolved),
-					VideoDurationSeconds: dur,
-					VideoWithAudio:       req.VideoWithAudio,
-					RateMultiplier:       videoRate,
-					Resolver:             d.resolver,
-					Resolved:             resolved,
+					Ctx:                           ctx,
+					Model:                         model,
+					GroupID:                       apiKey.GroupID,
+					Group:                         apiKey.Group,
+					RequestCount:                  units,
+					UsageUnits:                    float64(units * dur),
+					SizeTier:                      resolveCardDefaultVideoResolution(model, req.VideoResolution, resolved),
+					VideoDurationSeconds:          dur,
+					VideoReferenceDurationSeconds: req.VideoReferenceDurationSeconds,
+					VideoWithAudio:                req.VideoWithAudio,
+					RateMultiplier:                videoRate,
+					Resolver:                      d.resolver,
+					Resolved:                      resolved,
 				}); err == nil && b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
