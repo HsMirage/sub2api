@@ -1189,7 +1189,7 @@ const groupForm = reactive({
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
-  long_context_pricing_enabled: false,
+  long_context_pricing_enabled: true,
   auto_priority_by_rate_enabled: false,
   cross_protocol_conversion_enabled: false,
   allow_messages_dispatch: false,
@@ -1595,7 +1595,7 @@ function openCreateGroupDialog() {
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
-  groupForm.long_context_pricing_enabled = false
+  groupForm.long_context_pricing_enabled = true
   groupForm.auto_priority_by_rate_enabled = false
   groupForm.cross_protocol_conversion_enabled = false
   groupForm.allow_messages_dispatch = false

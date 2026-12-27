@@ -58,6 +58,39 @@ func TestAdminCreateGroupRedactUpstreamErrorsDefaultsOpenAIOnly(t *testing.T) {
 	require.True(t, createdAnthropic.RedactUpstreamErrors)
 }
 
+func TestAdminCreateGroupLongContextPricingDefaultsTrueAndHonorsExplicitFalse(t *testing.T) {
+	repoOmitted := &groupRepoStubForAdmin{}
+	svcOmitted := &adminServiceImpl{groupRepo: repoOmitted}
+	createdOmitted, err := svcOmitted.CreateGroup(t.Context(), &CreateGroupInput{
+		Name: "default-long-ctx", Platform: PlatformAnthropic, RateMultiplier: 1,
+	})
+	require.NoError(t, err)
+	require.True(t, createdOmitted.LongContextPricingEnabled)
+	require.True(t, repoOmitted.created.LongContextPricingEnabled)
+
+	explicitFalse := false
+	repoFalse := &groupRepoStubForAdmin{}
+	svcFalse := &adminServiceImpl{groupRepo: repoFalse}
+	createdFalse, err := svcFalse.CreateGroup(t.Context(), &CreateGroupInput{
+		Name: "disable-long-ctx", Platform: PlatformAnthropic, RateMultiplier: 1,
+		LongContextPricingEnabled: &explicitFalse,
+	})
+	require.NoError(t, err)
+	require.False(t, createdFalse.LongContextPricingEnabled)
+	require.False(t, repoFalse.created.LongContextPricingEnabled)
+
+	explicitTrue := true
+	repoTrue := &groupRepoStubForAdmin{}
+	svcTrue := &adminServiceImpl{groupRepo: repoTrue}
+	createdTrue, err := svcTrue.CreateGroup(t.Context(), &CreateGroupInput{
+		Name: "enable-long-ctx", Platform: PlatformAnthropic, RateMultiplier: 1,
+		LongContextPricingEnabled: &explicitTrue,
+	})
+	require.NoError(t, err)
+	require.True(t, createdTrue.LongContextPricingEnabled)
+	require.True(t, repoTrue.created.LongContextPricingEnabled)
+}
+
 func TestAdminUpdateGroupRedactUpstreamErrorsPreservesOmittedAndInvalidatesCache(t *testing.T) {
 	enabled, disabled := true, false
 	for _, tc := range []struct {

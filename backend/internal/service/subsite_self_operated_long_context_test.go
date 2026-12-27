@@ -64,13 +64,23 @@ func TestSubsiteSelfOperatedGroup_LongContextPricingEnabled(t *testing.T) {
 	}
 	subsiteA := &Subsite{ID: subA, Status: SubsiteStatusActive}
 
-	// Default omitted -> false (backward compatible).
+	// Default omitted -> true (enabled by default to prevent underbilling).
 	createdDefault, err := svc.CreateOwnerSelfOperatedGroup(context.Background(), subsiteA, SubsiteSelfOperatedGroupCreateInput{
 		Name:     "sub-default",
 		Platform: PlatformAnthropic,
 	})
 	require.NoError(t, err)
-	require.False(t, createdDefault.LongContextPricingEnabled)
+	require.True(t, createdDefault.LongContextPricingEnabled)
+
+	// Explicit false on create.
+	falseVal := false
+	createdDisabled, err := svc.CreateOwnerSelfOperatedGroup(context.Background(), subsiteA, SubsiteSelfOperatedGroupCreateInput{
+		Name:                      "sub-long-ctx-off",
+		Platform:                  PlatformAnthropic,
+		LongContextPricingEnabled: &falseVal,
+	})
+	require.NoError(t, err)
+	require.False(t, createdDisabled.LongContextPricingEnabled)
 
 	// Explicit true on create.
 	trueVal := true
@@ -84,11 +94,20 @@ func TestSubsiteSelfOperatedGroup_LongContextPricingEnabled(t *testing.T) {
 
 	// Update toggles false -> true and fires notifySelfOperatedGroupChanged.
 	invalidator.groupIDs = nil
-	updated, err := svc.UpdateOwnerSelfOperatedGroup(context.Background(), subsiteA, createdDefault.ID, SubsiteSelfOperatedGroupUpdateInput{
+	updated, err := svc.UpdateOwnerSelfOperatedGroup(context.Background(), subsiteA, createdDisabled.ID, SubsiteSelfOperatedGroupUpdateInput{
 		LongContextPricingEnabled: &trueVal,
 	})
 	require.NoError(t, err)
 	require.True(t, updated.LongContextPricingEnabled)
+	require.Contains(t, invalidator.groupIDs, createdDisabled.ID)
+
+	// Update toggles true -> false and fires notifySelfOperatedGroupChanged.
+	invalidator.groupIDs = nil
+	updatedOff, err := svc.UpdateOwnerSelfOperatedGroup(context.Background(), subsiteA, createdDefault.ID, SubsiteSelfOperatedGroupUpdateInput{
+		LongContextPricingEnabled: &falseVal,
+	})
+	require.NoError(t, err)
+	require.False(t, updatedOff.LongContextPricingEnabled)
 	require.Contains(t, invalidator.groupIDs, createdDefault.ID)
 
 	// Update rejects main-site group and other subsite's group.

@@ -893,7 +893,7 @@ describe('SubsiteSelfOperatedPanel', () => {
       expect.objectContaining({
         name: 'DecimalRateGroup',
         rate_multiplier: 0.09,
-        long_context_pricing_enabled: false,
+        long_context_pricing_enabled: true,
       }),
     )
 
@@ -956,21 +956,21 @@ describe('SubsiteSelfOperatedPanel', () => {
     await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
     await flushPromises()
 
-    // Create with checkbox checked -> submits long_context_pricing_enabled: true
+    // Create defaults to checked; unchecking submits long_context_pricing_enabled: false
     await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
     await flushPromises()
     const checkboxBtn = wrapper.get('[data-testid="self-operated-group-long-context-checkbox"]')
-    expect(checkboxBtn.attributes('aria-checked')).toBe('false')
+    expect(checkboxBtn.attributes('aria-checked')).toBe('true')
     await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('LongCtxGroup')
     await checkboxBtn.trigger('click')
     await flushPromises()
-    expect(checkboxBtn.attributes('aria-checked')).toBe('true')
+    expect(checkboxBtn.attributes('aria-checked')).toBe('false')
     await wrapper.get('#self-operated-group-form').trigger('submit')
     await flushPromises()
     expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'LongCtxGroup',
-        long_context_pricing_enabled: true,
+        long_context_pricing_enabled: false,
       }),
     )
 
