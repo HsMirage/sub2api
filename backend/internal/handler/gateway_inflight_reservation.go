@@ -333,6 +333,10 @@ func grokMediaInflightEstimate(endpoint service.GrokMediaEndpoint, model string,
 	case service.GrokMediaEndpointImagesGenerations, service.GrokMediaEndpointImagesEdits:
 		return service.InflightEstimateRequest{Model: model, BodyBytes: len(body), Kind: service.InflightEstimateImage, Units: info.N}
 	default:
+		videoDuration := info.DurationSeconds
+		if info.DurationOmitted {
+			videoDuration = 0
+		}
 		return service.InflightEstimateRequest{
 			Model:                model,
 			BodyBytes:            len(body),
@@ -340,7 +344,7 @@ func grokMediaInflightEstimate(endpoint service.GrokMediaEndpoint, model string,
 			Units:                1,
 			VideoProvider:        endpoint.VideoProvider(),
 			VideoResolution:      info.Resolution,
-			VideoDurationSeconds: info.DurationSeconds,
+			VideoDurationSeconds: videoDuration,
 			VideoWithAudio:       info.WithAudio,
 		}
 	}

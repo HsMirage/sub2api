@@ -1233,9 +1233,12 @@ func (s *OpenAIGatewayService) ForwardGrokMedia(
 				pending.BillingModel = requestModel
 				pending.UpstreamModel = upstreamModel
 				pending.VideoResolution = usage.VideoResolution
-				pending.VideoDurationSeconds = usage.VideoDurationSeconds
 				if requestInfo.DurationOmitted && pending.MiniMaxH3BaseCost == nil {
-					pending.VideoDurationSeconds = 0
+					if pending.VideoDurationSeconds < 0 {
+						pending.VideoDurationSeconds = 0
+					}
+				} else {
+					pending.VideoDurationSeconds = usage.VideoDurationSeconds
 				}
 				// Publish billing identity before the task ID reaches the client.
 				// The accepted job survives client cancellation and cross-host polling.

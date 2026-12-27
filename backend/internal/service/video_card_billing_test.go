@@ -932,7 +932,7 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 
 	t.Run("ParseGrokMediaRequest preserves omitted duration for pending billing and card default", func(t *testing.T) {
 		gin.SetMode(gin.TestMode)
-		runForward := func(rawBody string) (GrokMediaRequestInfo, GrokVideoPendingBilling, []byte) {
+		runForward := func(rawBody string, initialPendingDuration int) (GrokMediaRequestInfo, GrokVideoPendingBilling, []byte) {
 			info := ParseGrokMediaRequest("application/json", []byte(rawBody))
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
@@ -947,7 +947,7 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 			var captured GrokVideoPendingBilling
 			owner := GrokVideoBindOwner{
 				UserID: 1, APIKeyID: 2,
-				PendingBilling: &GrokVideoPendingBilling{Model: "muse-default-5s"},
+				PendingBilling: &GrokVideoPendingBilling{Model: "muse-default-5s", VideoDurationSeconds: initialPendingDuration},
 				OnAccepted: func(_ context.Context, _ string, pending GrokVideoPendingBilling) error {
 					captured = pending
 					return nil
@@ -964,15 +964,18 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 		}
 
 		omittedBody := `{"model":"muse-default-5s","prompt":"waves","resolution":"720p"}`
-		omittedInfo, omittedPending, omittedUpstream := runForward(omittedBody)
+		omittedInfo, omittedPending, omittedUpstream := runForward(omittedBody, 0)
 		require.Equal(t, "muse-default-5s", omittedPending.Model)
 		require.True(t, omittedInfo.DurationOmitted)
 		require.Equal(t, 8, omittedInfo.DurationSeconds)
 		require.Equal(t, 0, omittedPending.VideoDurationSeconds)
 		require.JSONEq(t, omittedBody, string(omittedUpstream))
 
+		_, frozenPending, _ := runForward(omittedBody, 5)
+		require.Equal(t, 5, frozenPending.VideoDurationSeconds)
+
 		explicitBody := `{"model":"muse-default-5s","prompt":"waves","resolution":"720p","duration":4}`
-		explicitInfo, explicitPending, explicitUpstream := runForward(explicitBody)
+		explicitInfo, explicitPending, explicitUpstream := runForward(explicitBody, 5)
 		require.Equal(t, "muse-default-5s", explicitPending.Model)
 		require.False(t, explicitInfo.DurationOmitted)
 		require.Equal(t, 4, explicitInfo.DurationSeconds)

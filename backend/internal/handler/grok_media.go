@@ -706,8 +706,9 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					miniMaxH3BaseCost = &quote
 				}
 			}
+			vp := h.gatewayService.ResolveVideoPricingCard(requestCtx, routingModel, apiKey)
 			refVideoSeconds := 0
-			if vp := h.gatewayService.ResolveVideoPricingCard(requestCtx, routingModel, apiKey); vp != nil &&
+			if vp != nil &&
 				vp.RequiresReferenceVideoDurationProbe() &&
 				(len(requestInfo.InputVideoURLs) > 0 || len(requestInfo.InputVideoBlobs) > 0) {
 				probedSec, probeErr := h.gatewayService.ProbeReferenceVideoDurationSeconds(requestCtx, account, requestInfo.InputVideoURLs, requestInfo.InputVideoBlobs)
@@ -719,7 +720,12 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 			pendingDuration := requestInfo.DurationSeconds
 			if requestInfo.DurationOmitted && miniMaxH3BaseCost == nil {
-				pendingDuration = 0
+				// Freeze the create-time effective default duration (card override or
+				// normalized 8s fallback) so later admin edits cannot alter in-flight
+				// tasks on either durable or non-durable completion paths.
+				if vp != nil && vp.DefaultDurationSeconds > 0 {
+					pendingDuration = vp.DefaultDurationSeconds
+				}
 			}
 			pending := &service.GrokVideoPendingBilling{
 				Provider: provider, MiniMaxH3BaseCost: miniMaxH3BaseCost,

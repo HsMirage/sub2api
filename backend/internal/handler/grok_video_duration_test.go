@@ -126,3 +126,62 @@ func TestPrepareGrokVideoCompletionBillingDurationCeilings(t *testing.T) {
 		})
 	}
 }
+
+func TestGrokMediaInflightEstimateUsesCardDefaultForOmittedDuration(t *testing.T) {
+	t.Parallel()
+	omittedBody := []byte(`{"model":"muse-default-5s","prompt":"waves","resolution":"720p"}`)
+	omittedInfo := service.ParseGrokMediaRequest("application/json", omittedBody)
+	require.True(t, omittedInfo.DurationOmitted)
+	estOmitted := grokMediaInflightEstimate(service.GrokMediaEndpointVideosGenerations, "muse-default-5s", omittedInfo, omittedBody)
+	require.Equal(t, 0, estOmitted.VideoDurationSeconds)
+
+	explicitBody := []byte(`{"model":"muse-default-5s","prompt":"waves","resolution":"720p","duration":4}`)
+	explicitInfo := service.ParseGrokMediaRequest("application/json", explicitBody)
+	require.False(t, explicitInfo.DurationOmitted)
+	estExplicit := grokMediaInflightEstimate(service.GrokMediaEndpointVideosGenerations, "muse-default-5s", explicitInfo, explicitBody)
+	require.Equal(t, 4, estExplicit.VideoDurationSeconds)
+
+	// Verify frozen create-time duration (5s) wins over mutated completion-time card default (10s).
+	groupID := int64(515)
+	price := 1.0
+	cache := &videoRouteBillingCache{billed: map[string]bool{}}
+	gateway := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil, cache, &config.Config{}, nil, nil,
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	h := &OpenAIGatewayHandler{gatewayService: gateway}
+	apiKey := &service.APIKey{
+		ID:      101,
+		UserID:  42,
+		GroupID: &groupID,
+		Group: &service.Group{
+			ID:       groupID,
+			Platform: service.PlatformGrok,
+			ModelPricing: []service.ChannelModelPricing{{
+				Models:          []string{"muse-default-5s"},
+				Platform:        service.PlatformGrok,
+				BillingMode:     service.BillingModeVideo,
+				PerRequestPrice: &price,
+				VideoPricing:    &service.ChannelVideoPricing{Unit: service.ChannelVideoUnitPerSecond, DefaultDurationSeconds: 10},
+			}},
+		},
+	}
+	merged := prepareGrokVideoCompletionBilling(
+		context.Background(),
+		h,
+		zap.NewNop(),
+		apiKey,
+		middleware2.AuthSubject{UserID: 42},
+		"task-frozen-default",
+		&service.OpenAIForwardResult{VideoCount: 1, VideoDurationSeconds: 0},
+		&service.GrokVideoPendingBilling{
+			GroupID:              groupID,
+			Model:                "muse-default-5s",
+			BillingModel:         "muse-default-5s",
+			VideoResolution:      "720p",
+			VideoDurationSeconds: 5,
+		},
+	)
+	require.NotNil(t, merged)
+	require.Equal(t, 5, merged.VideoDurationSeconds)
+}
