@@ -101,7 +101,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		return
 	}
 
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, requestedModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, requestedModel)
 	forwardBody := openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
@@ -223,9 +223,9 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 		}
 
 		account := selection.Account
-		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+		setOpsSelectedAccountModel(c, account)
 		accountRelease, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
-		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, openAISlotSessionHash(sessionHash, selection), failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -329,7 +329,7 @@ func (h *OpenAIGatewayHandler) AlphaSearch(c *gin.Context) {
 			return
 		}
 		switchCount++
-		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+		if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
 			h.handleFailoverExhausted(c, lastFailoverErr, false)
 			return
 		}

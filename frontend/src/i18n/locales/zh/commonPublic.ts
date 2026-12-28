@@ -33,6 +33,8 @@ export default {
     update: '更新',
     confirm: '确认',
     reset: '重置',
+    resetFilters: '重置筛选',
+    retry: '重试',
     query: '查询',
     search: '搜索',
     filter: '筛选',
@@ -74,6 +76,13 @@ export default {
 	    frozenBalance: '冻结金额',
 	    totalBalance: '总余额',
 	    bonusBalance: '赠金余额',
+	    quickRecharge: {
+	      heading: '快捷充值',
+	      online: '在线充值',
+	      usdt: 'USDT 充值',
+	      redeemCode: '兑换码',
+	      billing: '账单',
+	    },
 	    available: '可用',
     copiedToClipboard: '已复制到剪贴板',
     copied: '已复制',
@@ -599,7 +608,7 @@ export default {
       security: '安全'
     },
     dialogTitle: '页面已更新，请先刷新',
-    dialogDescription: '你打开的是旧版本页面，继续操作可能失败或看不到最新功能。刷新只需要一秒。',
+    dialogDescription: '当前页面已过期，刷新后即可继续操作。',
     dialogHint: '刷新后仍看到这条？请强制刷新：Ctrl+F5，Mac 用 Cmd+Shift+R。',
     dialogAction: '刷新页面'
   },

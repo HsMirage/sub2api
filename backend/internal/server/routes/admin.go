@@ -99,12 +99,14 @@ func RegisterAdminRoutes(
 			upstreamMonitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
 			upstreamMonitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
 			upstreamMonitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
+			upstreamMonitor.POST("/alerts/ack-batch", h.Admin.UpstreamMonitor.AckAlertsBatch)
 			upstreamMonitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
 			upstreamMonitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
 			upstreamMonitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
 			upstreamMonitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
 			upstreamMonitor.GET("/export", h.Admin.UpstreamMonitor.Export)
 			upstreamMonitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
+			upstreamMonitor.POST("/probe-unhealthy", h.Admin.UpstreamMonitor.ProbeUnhealthy)
 		}
 
 		if h.Admin.UpstreamChannel != nil {
@@ -470,6 +472,8 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 		// 窗口）。限流挂在 step-up 之后、处理器之前：每个管理员每分钟 3 次、每小时 20 次
 		// （被自重置/新鲜度检查拒绝的请求也计数，那也是一次对这个高危接口的尝试）。
 		users.POST("/:id/reset-2fa", gin.HandlerFunc(stepUpAuth), panelRateLimiter.Admin2FAReset(), h.Admin.User.ResetUser2FA)
+		// 管理员发送一次性密码重置链接（仅邮件投递，不返回明文链接），必须过 step-up 2FA 与按管理员限流。
+		users.POST("/:id/send-password-reset", gin.HandlerFunc(stepUpAuth), panelRateLimiter.AdminPasswordReset(), h.Admin.User.SendPasswordResetLink)
 		// 解除账号登录失败锁定：清除该用户邮箱在 Redis 中的连续登录失败计数。
 		users.POST("/:id/unlock-login", gin.HandlerFunc(stepUpAuth), h.Admin.User.UnlockUserLogin)
 
@@ -537,12 +541,17 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/:id/custom-usage-query", customUsage.Query)
 		accounts.POST("/custom-usage-batch", customUsage.Batch)
 		accounts.GET("", h.Admin.Account.List)
+		accounts.GET("/upstream-hosts", h.Admin.Account.ListUpstreamHosts)
 		accounts.GET("/upstream-billing-rates", h.Admin.Account.GetUpstreamBillingRates)
+		accounts.GET("/create-defaults", h.Admin.Account.GetAPIKeyAccountCreateDefaults)
+		accounts.PUT("/create-defaults", h.Admin.Account.UpdateAPIKeyAccountCreateDefaults)
 		accounts.GET("/upstream-billing-probe/settings", h.Admin.Account.GetUpstreamBillingProbeSettings)
 		accounts.PUT("/upstream-billing-probe/settings", h.Admin.Account.UpdateUpstreamBillingProbeSettings)
+		accounts.POST("/upstream-billing-probe/apply-defaults", h.Admin.Account.ApplyUpstreamBillingProbeDefaults)
 		accounts.POST("/upstream-billing-probe/batch", h.Admin.Account.ProbeUpstreamBillingBatch)
 		accounts.GET("/model-whitelist-auto-sync/settings", h.Admin.Account.GetModelWhitelistAutoSyncSettings)
 		accounts.PUT("/model-whitelist-auto-sync/settings", h.Admin.Account.UpdateModelWhitelistAutoSyncSettings)
+		accounts.POST("/model-whitelist-auto-sync/apply-defaults", h.Admin.Account.ApplyModelWhitelistAutoSyncDefaults)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)

@@ -65,7 +65,7 @@
       v-if="!eventOptions.length || !localeOptions.length"
       color="warning"
       variant="subtle"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       :description="t('admin.settings.emailTemplates.empty')"
     />
     <template v-else>
@@ -79,7 +79,7 @@
           class="w-full"
         />
       </UFormField>
-      <UFormField :label="t('admin.settings.emailTemplates.html')" :description="t('admin.settings.emailTemplates.placeholdersHelp')">
+      <HintFormField :label="t('admin.settings.emailTemplates.html')" :hint="t('admin.settings.emailTemplates.placeholdersHelp')">
         <div class="mb-2 flex flex-wrap gap-1.5" :aria-label="t('admin.settings.emailTemplates.placeholders')">
           <UButton
             v-for="placeholder in placeholderList"
@@ -101,8 +101,8 @@
           :placeholder="t('admin.settings.emailTemplates.htmlPlaceholder')"
           class="w-full font-mono"
         />
-      </UFormField>
-      <UFormField :help="t('admin.settings.emailTemplates.previewSecurityHint')">
+      </HintFormField>
+      <UFormField>
         <template #label>
           <span class="flex items-center gap-2">
             {{ t("admin.settings.emailTemplates.livePreview") }}
@@ -132,9 +132,11 @@ import type {
 } from "@/api/admin/settings";
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Select from "@/components/common/Select.vue";
 import SettingsSection from "./SettingsSection.vue";
 import { confirm } from '@/composables/useConfirmation'
+import { writeClipboardText } from '@/utils/clipboard'
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();
@@ -643,11 +645,10 @@ async function restoreOfficial() {
 }
 
 async function copyPlaceholder(placeholder: string) {
-  try {
-    await navigator.clipboard.writeText(placeholder);
+  if (await writeClipboardText(placeholder)) {
     appStore.showSuccess(t("admin.settings.emailTemplates.placeholderCopied"));
-  } catch {
-    appStore.showError(t("common.error"));
+  } else {
+    appStore.showError(t("common.copyFailed"));
   }
 }
 

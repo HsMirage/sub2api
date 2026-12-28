@@ -429,6 +429,12 @@ type APIKeyService struct {
 	// blacklist. nil means ipquality.ClassifyDatacenterIPs; tests inject a
 	// deterministic classifier instead of standing up the lookup endpoint.
 	datacenterClassifier datacenterIPClassifier
+	// Per-key anti-amplification guard for manual BlockDatacenterIPs requests.
+	datacenterBlockMu       sync.Mutex
+	datacenterBlockInFlight map[int64]struct{}
+	datacenterBlockLastAt   map[int64]time.Time
+	datacenterBlockCooldown time.Duration
+	datacenterBlockNow      func() time.Time
 }
 
 type APIKeyAuthLookupMetrics struct {
@@ -673,6 +679,9 @@ func (s *APIKeyService) overlaySubsiteGroupForUser(ctx context.Context, user *Us
 		cloned.Name = proj.DisplayName
 		cloned.Description = proj.Description
 		cloned.RateMultiplier = proj.L1Rate
+		if proj.CCSPreferredModel != "" {
+			cloned.CCSPreferredModel = proj.CCSPreferredModel
+		}
 	}
 	if proj.AllowImageGeneration != nil && !*proj.AllowImageGeneration {
 		cloned.AllowImageGeneration = false
@@ -836,6 +845,9 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 					pg.Name = proj.DisplayName
 					pg.Description = proj.Description
 					pg.RateMultiplier = proj.L1Rate
+					if proj.CCSPreferredModel != "" {
+						pg.CCSPreferredModel = proj.CCSPreferredModel
+					}
 					if proj.HasCustomImageRate {
 						pg.ImageRateIndependent = true
 						pg.ImageRateMultiplier = proj.EffectiveImageRate
@@ -884,6 +896,7 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 				ImageRateMultiplier:     pg.ImageRateMultiplier,
 				SubsiteID:               pg.SubsiteID,
 				SelfOperatedFundingMode: pg.SelfOperatedFundingMode,
+				CCSPreferredModel:       pg.CCSPreferredModel,
 				SortOrder:               pg.SortOrder,
 			})
 			if !allowed {
@@ -897,6 +910,7 @@ func (s *APIKeyService) FilterAndOverlaySubsitePlazaGroups(
 			}
 			pg.Name = overlaid.Name
 			pg.Description = overlaid.Description
+			pg.CCSPreferredModel = overlaid.CCSPreferredModel
 			pg.RateMultiplier = overlaid.RateMultiplier
 			pg.ImageRateIndependent = overlaid.ImageRateIndependent
 			pg.ImageRateMultiplier = overlaid.ImageRateMultiplier

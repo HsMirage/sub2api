@@ -43,6 +43,7 @@ var _ service.SubsiteGroupAutoSyncRepository = (*subsiteRepository)(nil)
 var _ service.SubsiteGroupRateHistoryReader = (*subsiteRepository)(nil)
 var _ service.SubsiteUserNoteWriter = (*subsiteRepository)(nil)
 var _ service.SubsiteUserNoteReader = (*subsiteRepository)(nil)
+var _ service.SubsiteTimezoneOverviewRepository = (*subsiteRepository)(nil)
 var _ service.SubsiteUserEmailResolver = (*subsiteRepository)(nil)
 var _ service.SubsiteCommissionSubsiteThawer = (*subsiteRepository)(nil)
 
@@ -121,15 +122,15 @@ func (r *subsiteRepository) CreateSubsite(ctx context.Context, subsite *service.
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
 			owner_user_id, status, site_name, site_subtitle, logo_url, contact_url, footer_text, doc_url, doc_content,
-			model_plaza_description, show_main_announcements, show_self_operated_monitor, usage_ranking_public_enabled, phone_enabled, auto_approve_domains,
+			model_plaza_description, show_main_announcements, show_self_operated_monitor, show_rate_change_hints, usage_ranking_public_enabled, phone_enabled, auto_approve_domains,
 			rebate_mode, main_site_aff_policy, invite_rebate_enabled, invite_rebate_rate_percent,
 			max_markup_ratio, commission_freeze_days, daily_transfer_limit, admin_note,
 			approved_at, approved_by
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)
 		RETURNING id, created_at, updated_at`,
 		subsite.OwnerUserID, subsite.Status, subsite.SiteName, subsite.SiteSubtitle,
 		subsite.LogoURL, subsite.ContactURL, subsite.FooterText, subsite.DocURL, subsite.DocContent, subsite.ModelPlazaDescription,
-		subsite.ShowMainAnnouncements, subsite.ShowSelfOperatedMonitor, subsite.UsageRankingPublicEnabled, subsite.PhoneEnabled, subsite.AutoApproveDomains,
+		subsite.ShowMainAnnouncements, subsite.ShowSelfOperatedMonitor, subsite.ShouldShowRateChangeHints(), subsite.UsageRankingPublicEnabled, subsite.PhoneEnabled, subsite.AutoApproveDomains,
 		subsite.RebateMode, mainSiteAffPolicy, inviteRebateEnabled, subsite.InviteRebateRatePercent,
 		subsite.MaxMarkupRatio, subsite.CommissionFreezeDays,
 		subsite.DailyTransferLimit, subsite.AdminNote, subsite.ApprovedAt, subsite.ApprovedBy,
@@ -533,13 +534,14 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	var approvedAt, suspendedAt, closedAt sql.NullTime
 	var approvedBy sql.NullInt64
 	var inviteRebateEnabled bool
+	var showRateChangeHints bool
 	var inviteRebateRate sql.NullFloat64
 	var groupAutoSyncRuleRaw []byte
 	err := scanner.Scan(
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
 		&s.DocURL, &s.DocContent,
-		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &s.UsageRankingPublicEnabled, &s.PhoneEnabled, &s.AutoApproveDomains, &s.AllowOnlineBalanceClawback,
+		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &showRateChangeHints, &s.UsageRankingPublicEnabled, &s.PhoneEnabled, &s.AutoApproveDomains, &s.AllowOnlineBalanceClawback,
 		&s.RebateMode, &s.MainSiteAffPolicy, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
 		&groupAutoSyncRuleRaw,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
@@ -557,6 +559,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	}
 	s.GroupAutoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(parsedRule)
 	s.MainSiteAffPolicy = s.EffectiveMainSiteAffPolicy()
+	s.ShowRateChangeHints = &showRateChangeHints
 	s.InviteRebateEnabled = &inviteRebateEnabled
 	if inviteRebateRate.Valid {
 		v := inviteRebateRate.Float64
@@ -585,7 +588,7 @@ const subsiteSelectCols = `
 	SELECT s.id, s.owner_user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), s.status,
 	       s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 	       s.doc_url, s.doc_content,
-	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 	       s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
 	       s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -649,6 +652,9 @@ func (r *subsiteRepository) UpdateSubsiteBranding(ctx context.Context, id int64,
 	if input.ShowSelfOperatedMonitor != nil {
 		add("show_self_operated_monitor", *input.ShowSelfOperatedMonitor)
 	}
+	if input.ShowRateChangeHints != nil {
+		add("show_rate_change_hints", *input.ShowRateChangeHints)
+	}
 	if input.UsageRankingPublicEnabled != nil {
 		add("usage_ranking_public_enabled", *input.UsageRankingPublicEnabled)
 	}
@@ -688,7 +694,7 @@ func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, 
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		            s.doc_url, s.doc_content,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -1409,6 +1415,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	var t service.SubsiteTenant
 	var showMain bool
 	var showSelfOpMonitor bool
+	var showRateChangeHints bool
 	var usageRankingPublic bool
 	var phoneEnabled bool
 	var inviteRate sql.NullFloat64
@@ -1417,7 +1424,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 		        COALESCE(d.domain_type, 'custom'), COALESCE(d.wildcard_base_domain, ''),
 		        s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		        s.doc_url, s.doc_content,
-		        s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.phone_enabled,
+		        s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.phone_enabled,
 		        s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		        s.max_markup_ratio::double precision, s.commission_freeze_days,
 		        s.daily_transfer_limit::double precision
@@ -1430,7 +1437,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 		&t.DomainType, &t.WildcardBaseDomain,
 		&t.SiteName, &t.SiteSubtitle, &t.LogoURL, &t.ContactURL, &t.FooterText,
 		&t.DocURL, &t.DocContent,
-		&t.ModelPlazaDescription, &showMain, &showSelfOpMonitor, &usageRankingPublic, &phoneEnabled,
+		&t.ModelPlazaDescription, &showMain, &showSelfOpMonitor, &showRateChangeHints, &usageRankingPublic, &phoneEnabled,
 		&t.RebateMode, &t.InviteRebateEnabled, &inviteRate,
 		&t.MaxMarkupRatio, &t.CommissionFreezeDays, &t.DailyTransferLimit,
 	)
@@ -1451,6 +1458,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	}
 	t.ShowMainAnnouncements = &showMain
 	t.ShowSelfOperatedMonitor = &showSelfOpMonitor
+	t.ShowRateChangeHints = &showRateChangeHints
 	t.UsageRankingPublicEnabled = &usageRankingPublic
 	t.PhoneEnabled = &phoneEnabled
 	if inviteRate.Valid {
@@ -1670,7 +1678,7 @@ func scanSubsiteGroupConfigRow(scanner interface{ Scan(...any) error }) (service
 	if err := scanner.Scan(
 		&c.ID, &c.SubsiteID, &c.GroupID, &c.Enabled,
 		&c.DisplayName, &c.Description, &c.HideDescription,
-		&c.RateMultiplier, &allowImg, &imgRate, &disabledModelsRaw, &c.SortOrder,
+		&c.RateMultiplier, &allowImg, &imgRate, &disabledModelsRaw, &c.CCSPreferredModel, &c.SortOrder,
 		&c.CreatedAt, &c.UpdatedAt,
 	); err != nil {
 		return c, err
@@ -1694,23 +1702,24 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 		disabledModelsRaw []byte
 	)
 	if err := r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, ccs_preferred_model, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = CASE WHEN $12::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
-		     image_rate_multiplier = CASE WHEN $13::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
-		     disabled_models = CASE WHEN $14::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
+		     allow_image_generation = CASE WHEN $13::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $14::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     disabled_models = CASE WHEN $15::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
+		     ccs_preferred_model = CASE WHEN $16::boolean THEN EXCLUDED.ccs_preferred_model ELSE subsite_group_configs.ccs_preferred_model END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models`,
-		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.SortOrder,
-		cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet,
-	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw); err != nil {
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models, ccs_preferred_model`,
+		cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.CCSPreferredModel, cfg.SortOrder,
+		cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet, cfg.CCSPreferredModelSet,
+	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw, &cfg.CCSPreferredModel); err != nil {
 		return err
 	}
 	if allowImage.Valid {
@@ -1730,9 +1739,10 @@ func (r *subsiteRepository) UpsertGroupConfig(ctx context.Context, cfg *service.
 }
 
 // UpsertGroupDisplay atomically updates only the specified display metadata fields
-// (display_name, description, hide_description) on an existing subsite_group_configs row
-// without touching enabled, rate_multiplier, allow_image_generation, image_rate_multiplier,
-// disabled_models, sort_order, or unspecified display columns (or inserts a hidden floor-rate default row when absent).
+// (display_name, description, hide_description, ccs_preferred_model) on an existing
+// subsite_group_configs row without touching enabled, rate_multiplier, allow_image_generation,
+// image_rate_multiplier, disabled_models, sort_order, or unspecified display columns
+// (or inserts a hidden floor-rate default row when absent).
 func (r *subsiteRepository) UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch service.SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*service.SubsiteGroupConfig, error) {
 	setDisplayName := patch.DisplayName != nil
 	displayName := ""
@@ -1749,16 +1759,22 @@ func (r *subsiteRepository) UpsertGroupDisplay(ctx context.Context, subsiteID, g
 	if setHideDescription {
 		hideDescription = *patch.HideDescription
 	}
+	setCCSPreferredModel := patch.CCSPreferredModel != nil
+	ccsPreferredModel := ""
+	if setCCSPreferredModel {
+		ccsPreferredModel = *patch.CCSPreferredModel
+	}
 	c, err := scanSubsiteGroupConfigRow(r.db.QueryRowContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, sort_order)
-		 VALUES ($1, $2, FALSE, $3, $4, $5, $6, 0)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, ccs_preferred_model, rate_multiplier, sort_order)
+		 VALUES ($1, $2, FALSE, $3, $4, $5, $6, $7, 0)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
-		     display_name = CASE WHEN $7 THEN EXCLUDED.display_name ELSE subsite_group_configs.display_name END,
-		     description = CASE WHEN $8 THEN EXCLUDED.description ELSE subsite_group_configs.description END,
-		     hide_description = CASE WHEN $9 THEN EXCLUDED.hide_description ELSE subsite_group_configs.hide_description END,
+		     display_name = CASE WHEN $8 THEN EXCLUDED.display_name ELSE subsite_group_configs.display_name END,
+		     description = CASE WHEN $9 THEN EXCLUDED.description ELSE subsite_group_configs.description END,
+		     hide_description = CASE WHEN $10 THEN EXCLUDED.hide_description ELSE subsite_group_configs.hide_description END,
+		     ccs_preferred_model = CASE WHEN $11 THEN EXCLUDED.ccs_preferred_model ELSE subsite_group_configs.ccs_preferred_model END,
 		     updated_at = NOW()
-		 RETURNING id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at`,
-		subsiteID, groupID, displayName, description, hideDescription, defaultRateMultiplier, setDisplayName, setDescription, setHideDescription,
+		 RETURNING id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, ccs_preferred_model, sort_order, created_at, updated_at`,
+		subsiteID, groupID, displayName, description, hideDescription, ccsPreferredModel, defaultRateMultiplier, setDisplayName, setDescription, setHideDescription, setCCSPreferredModel,
 	))
 	if err != nil {
 		return nil, err
@@ -1777,20 +1793,21 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, sort_order)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11)
+		`INSERT INTO subsite_group_configs (subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier, allow_image_generation, image_rate_multiplier, disabled_models, ccs_preferred_model, sort_order)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
 		 ON CONFLICT (subsite_id, group_id) DO UPDATE SET
 		     enabled = EXCLUDED.enabled,
 		     display_name = EXCLUDED.display_name,
 		     description = EXCLUDED.description,
 		     hide_description = EXCLUDED.hide_description,
 		     rate_multiplier = EXCLUDED.rate_multiplier,
-		     allow_image_generation = CASE WHEN $12::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
-		     image_rate_multiplier = CASE WHEN $13::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
-		     disabled_models = CASE WHEN $14::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
+		     allow_image_generation = CASE WHEN $13::boolean THEN EXCLUDED.allow_image_generation ELSE subsite_group_configs.allow_image_generation END,
+		     image_rate_multiplier = CASE WHEN $14::boolean THEN EXCLUDED.image_rate_multiplier ELSE subsite_group_configs.image_rate_multiplier END,
+		     disabled_models = CASE WHEN $15::boolean THEN EXCLUDED.disabled_models ELSE subsite_group_configs.disabled_models END,
+		     ccs_preferred_model = CASE WHEN $16::boolean THEN EXCLUDED.ccs_preferred_model ELSE subsite_group_configs.ccs_preferred_model END,
 		     sort_order = EXCLUDED.sort_order,
 		     updated_at = NOW()
-		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models`,
+		 RETURNING id, created_at, updated_at, allow_image_generation, image_rate_multiplier, disabled_models, ccs_preferred_model`,
 	)
 	if err != nil {
 		return err
@@ -1804,9 +1821,9 @@ func (r *subsiteRepository) BatchUpsertGroupConfigs(ctx context.Context, cfgs []
 			disabledModelsRaw []byte
 		)
 		if err := stmt.QueryRowContext(ctx,
-			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.SortOrder,
-			cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet,
-		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw); err != nil {
+			cfg.SubsiteID, cfg.GroupID, cfg.Enabled, cfg.DisplayName, cfg.Description, cfg.HideDescription, cfg.RateMultiplier, cfg.AllowImageGeneration, cfg.ImageRateMultiplier, marshalSubsiteDisabledModels(cfg.DisabledModels), cfg.CCSPreferredModel, cfg.SortOrder,
+			cfg.AllowImageGenerationSet, cfg.ImageRateMultiplierSet, cfg.DisabledModelsSet, cfg.CCSPreferredModelSet,
+		).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt, &allowImage, &imageRate, &disabledModelsRaw, &cfg.CCSPreferredModel); err != nil {
 			return err
 		}
 		if allowImage.Valid {
@@ -1938,7 +1955,7 @@ func (r *subsiteRepository) InsertGroupConfigsIfAbsent(ctx context.Context, cfgs
 
 func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, groupID int64) (*service.SubsiteGroupConfig, error) {
 	c, err := scanSubsiteGroupConfigRow(r.db.QueryRowContext(ctx,
-		`SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at
+		`SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, ccs_preferred_model, sort_order, created_at, updated_at
 		   FROM subsite_group_configs
 		  WHERE subsite_id = $1 AND group_id = $2`,
 		subsiteID, groupID,
@@ -1953,7 +1970,7 @@ func (r *subsiteRepository) GetGroupConfig(ctx context.Context, subsiteID, group
 }
 
 func (r *subsiteRepository) listGroupConfigs(ctx context.Context, subsiteID int64, enabledOnly bool) ([]service.SubsiteGroupConfig, error) {
-	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, sort_order, created_at, updated_at
+	query := `SELECT id, subsite_id, group_id, enabled, display_name, description, hide_description, rate_multiplier::double precision, allow_image_generation, image_rate_multiplier::double precision, disabled_models, ccs_preferred_model, sort_order, created_at, updated_at
 	            FROM subsite_group_configs WHERE subsite_id = $1`
 	if enabledOnly {
 		query += ` AND enabled = TRUE`
@@ -4522,39 +4539,238 @@ func (r *subsiteRepository) QueryUsageDaily(ctx context.Context, subsiteID int64
 	return out, rows.Err()
 }
 
+func (r *subsiteRepository) QueryUsageDailyByTimezone(
+	ctx context.Context,
+	subsiteID int64,
+	startLocalDay, endLocalDay time.Time,
+	tzName string,
+	loc *time.Location,
+) ([]service.SubsiteUsageDaily, error) {
+	resolvedTZ, resolvedLoc := service.ResolveSubsiteOverviewTimezone(tzName)
+	if loc != nil && resolvedTZ == tzName {
+		resolvedLoc = loc
+	}
+	startDay := time.Date(startLocalDay.Year(), startLocalDay.Month(), startLocalDay.Day(), 0, 0, 0, 0, resolvedLoc)
+	endDay := time.Date(endLocalDay.Year(), endLocalDay.Month(), endLocalDay.Day(), 0, 0, 0, 0, resolvedLoc)
+	rangeStartUTC := startDay.UTC()
+	rangeEndUTC := endDay.AddDate(0, 0, 1).UTC()
+	startDateStr := startDay.Format("2006-01-02")
+	endDateStr := endDay.Format("2006-01-02")
+
+	rows, err := r.db.QueryContext(ctx,
+		`WITH hourly_bounds AS (
+		     SELECT MIN(bucket_time) AS min_bucket_time
+		       FROM subsite_usage_hourly
+		      WHERE subsite_id = $1
+		 ),
+		 cutoff AS (
+		     SELECT CASE
+		                WHEN min_bucket_time IS NULL THEN NULL::date
+		                ELSE LEAST((min_bucket_time AT TIME ZONE 'UTC')::date, (min_bucket_time AT TIME ZONE $6)::date)
+		            END AS cutoff_date
+		       FROM hourly_bounds
+		 ),
+		 hourly_daily AS (
+		     SELECT (bucket_time AT TIME ZONE $6)::date AS bucket_date,
+		            COALESCE(SUM(requests), 0)::bigint AS requests,
+		            COALESCE(SUM(tokens), 0)::bigint AS tokens,
+		            COALESCE(SUM(billed_amount), 0)::double precision AS billed_amount,
+		            COALESCE(SUM(platform_cost), 0)::double precision AS platform_cost,
+		            COALESCE(SUM(spread_amount), 0)::double precision AS spread_amount,
+		            COALESCE(SUM(recharge_amount), 0)::double precision AS recharge_amount,
+		            MAX(updated_at) AS updated_at
+		       FROM subsite_usage_hourly
+		      WHERE subsite_id = $1
+		        AND bucket_time >= $2
+		        AND bucket_time < $3
+		      GROUP BY 1
+		 ),
+		 daily_window AS (
+		     SELECT bucket_date,
+		            requests,
+		            tokens,
+		            billed_amount::double precision AS billed_amount,
+		            platform_cost::double precision AS platform_cost,
+		            spread_amount::double precision AS spread_amount,
+		            recharge_amount::double precision AS recharge_amount,
+		            new_users,
+		            updated_at
+		       FROM subsite_usage_daily
+		      WHERE subsite_id = $1
+		        AND bucket_date >= $4::date
+		        AND bucket_date <= $5::date
+		 )
+		 SELECT $1::bigint AS subsite_id,
+		        COALESCE(h.bucket_date, d.bucket_date) AS bucket_date,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.requests
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.requests, 0)
+		            ELSE 0
+		        END AS requests,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.tokens
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.tokens, 0)
+		            ELSE 0
+		        END AS tokens,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.billed_amount
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.billed_amount, 0)
+		            ELSE 0
+		        END::double precision AS billed_amount,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.platform_cost
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.platform_cost, 0)
+		            ELSE 0
+		        END::double precision AS platform_cost,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.spread_amount
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.spread_amount, 0)
+		            ELSE 0
+		        END::double precision AS spread_amount,
+		        CASE
+		            WHEN h.bucket_date IS NOT NULL THEN h.recharge_amount
+		            WHEN c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date THEN COALESCE(d.recharge_amount, 0)
+		            ELSE 0
+		        END::double precision AS recharge_amount,
+		        COALESCE(d.new_users, 0)::bigint AS new_users,
+		        COALESCE(h.updated_at, d.updated_at) AS updated_at
+		   FROM hourly_daily h
+		   FULL OUTER JOIN daily_window d ON d.bucket_date = h.bucket_date
+		  CROSS JOIN cutoff c
+		  WHERE h.bucket_date IS NOT NULL
+		     OR c.cutoff_date IS NULL
+		     OR d.bucket_date < c.cutoff_date
+		     OR COALESCE(d.new_users, 0) > 0
+		  ORDER BY bucket_date ASC`,
+		subsiteID, rangeStartUTC, rangeEndUTC, startDateStr, endDateStr, resolvedTZ,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.SubsiteUsageDaily, 0)
+	for rows.Next() {
+		var d service.SubsiteUsageDaily
+		if err := rows.Scan(&d.SubsiteID, &d.BucketDate, &d.Requests, &d.Tokens, &d.BilledAmount, &d.PlatformCost, &d.SpreadAmount, &d.RechargeAmount, &d.NewUsers, &d.UpdatedAt); err != nil {
+			return nil, err
+		}
+		d.BucketDate = time.Date(d.BucketDate.Year(), d.BucketDate.Month(), d.BucketDate.Day(), 0, 0, 0, 0, time.UTC)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 func (r *subsiteRepository) GetDashboardSummary(ctx context.Context, subsiteID int64, now time.Time) (*service.SubsiteDashboardSummary, error) {
+	return r.GetDashboardSummaryByTimezone(ctx, subsiteID, now, service.DefaultSubsiteOverviewTimezone, nil)
+}
+
+func (r *subsiteRepository) GetDashboardSummaryByTimezone(
+	ctx context.Context,
+	subsiteID int64,
+	now time.Time,
+	tzName string,
+	loc *time.Location,
+) (*service.SubsiteDashboardSummary, error) {
+	resolvedTZ, resolvedLoc := service.ResolveSubsiteOverviewTimezone(tzName)
+	if loc != nil && resolvedTZ == tzName {
+		resolvedLoc = loc
+	}
+	nowLocal := now.In(resolvedLoc)
+	localTodayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, resolvedLoc)
+	localTomorrowStart := localTodayStart.AddDate(0, 0, 1)
+	localD7Start := localTodayStart.AddDate(0, 0, -6)
+	localD30Start := localTodayStart.AddDate(0, 0, -29)
+
+	todayStartUTC := localTodayStart.UTC()
+	tomorrowStartUTC := localTomorrowStart.UTC()
+	d7StartUTC := localD7Start.UTC()
+	d30StartUTC := localD30Start.UTC()
+
+	todayDateStr := localTodayStart.Format("2006-01-02")
+	d7DateStr := localD7Start.Format("2006-01-02")
+	d30DateStr := localD30Start.Format("2006-01-02")
+
 	summary := &service.SubsiteDashboardSummary{SubsiteID: subsiteID}
-	todayStart := timezone.StartOfDay(now)
 	if err := r.db.QueryRowContext(ctx,
 		`SELECT COUNT(*),
 		        COUNT(*) FILTER (WHERE status = 'active'),
-		        COUNT(*) FILTER (WHERE created_at >= $2)
+		        COUNT(*) FILTER (WHERE created_at >= $2 AND created_at < $3)
 		   FROM users WHERE subsite_id = $1 AND deleted_at IS NULL`,
-		subsiteID, todayStart,
+		subsiteID, todayStartUTC, tomorrowStartUTC,
 	).Scan(&summary.TotalUsers, &summary.ActiveUsers, &summary.TodayNewUsers); err != nil {
 		return nil, err
 	}
 
-	today := now.UTC().Format("2006-01-02")
-	d7 := now.UTC().AddDate(0, 0, -6).Format("2006-01-02")
-	d30 := now.UTC().AddDate(0, 0, -29).Format("2006-01-02")
 	if err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(SUM(requests) FILTER (WHERE bucket_date = $2::date), 0),
-		        COALESCE(SUM(tokens) FILTER (WHERE bucket_date = $2::date), 0),
-		        COALESCE(SUM(billed_amount) FILTER (WHERE bucket_date = $2::date), 0)::double precision,
-		        COALESCE(SUM(spread_amount) FILTER (WHERE bucket_date = $2::date), 0)::double precision,
-		        COALESCE(SUM(recharge_amount) FILTER (WHERE bucket_date = $2::date), 0)::double precision,
-		        COALESCE(SUM(requests) FILTER (WHERE bucket_date >= $3::date), 0),
-		        COALESCE(SUM(billed_amount) FILTER (WHERE bucket_date >= $3::date), 0)::double precision,
-		        COALESCE(SUM(spread_amount) FILTER (WHERE bucket_date >= $3::date), 0)::double precision,
-		        COALESCE(SUM(recharge_amount) FILTER (WHERE bucket_date >= $3::date), 0)::double precision,
-		        COALESCE(SUM(requests), 0),
-		        COALESCE(SUM(billed_amount), 0)::double precision,
-		        COALESCE(SUM(spread_amount), 0)::double precision,
-		        COALESCE(SUM(recharge_amount), 0)::double precision
-		   FROM subsite_usage_daily
-		  WHERE subsite_id = $1 AND bucket_date >= $4::date`,
-		subsiteID, today, d7, d30,
+		`WITH hourly_bounds AS (
+		     SELECT MIN(bucket_time) AS min_bucket_time
+		       FROM subsite_usage_hourly
+		      WHERE subsite_id = $1
+		 ),
+		 cutoff AS (
+		     SELECT CASE
+		                WHEN min_bucket_time IS NULL THEN NULL::date
+		                ELSE LEAST((min_bucket_time AT TIME ZONE 'UTC')::date, (min_bucket_time AT TIME ZONE $9)::date)
+		            END AS cutoff_date
+		       FROM hourly_bounds
+		 ),
+		 hourly_agg AS (
+		     SELECT COALESCE(SUM(requests) FILTER (WHERE bucket_time >= $2 AND bucket_time < $3), 0)::bigint AS today_req,
+		            COALESCE(SUM(tokens) FILTER (WHERE bucket_time >= $2 AND bucket_time < $3), 0)::bigint AS today_tok,
+		            COALESCE(SUM(billed_amount) FILTER (WHERE bucket_time >= $2 AND bucket_time < $3), 0)::double precision AS today_bill,
+		            COALESCE(SUM(spread_amount) FILTER (WHERE bucket_time >= $2 AND bucket_time < $3), 0)::double precision AS today_spread,
+		            COALESCE(SUM(recharge_amount) FILTER (WHERE bucket_time >= $2 AND bucket_time < $3), 0)::double precision AS today_rech,
+		            COALESCE(SUM(requests) FILTER (WHERE bucket_time >= $4 AND bucket_time < $3), 0)::bigint AS d7_req,
+		            COALESCE(SUM(billed_amount) FILTER (WHERE bucket_time >= $4 AND bucket_time < $3), 0)::double precision AS d7_bill,
+		            COALESCE(SUM(spread_amount) FILTER (WHERE bucket_time >= $4 AND bucket_time < $3), 0)::double precision AS d7_spread,
+		            COALESCE(SUM(recharge_amount) FILTER (WHERE bucket_time >= $4 AND bucket_time < $3), 0)::double precision AS d7_rech,
+		            COALESCE(SUM(requests), 0)::bigint AS d30_req,
+		            COALESCE(SUM(billed_amount), 0)::double precision AS d30_bill,
+		            COALESCE(SUM(spread_amount), 0)::double precision AS d30_spread,
+		            COALESCE(SUM(recharge_amount), 0)::double precision AS d30_rech
+		       FROM subsite_usage_hourly
+		      WHERE subsite_id = $1
+		        AND bucket_time >= $5
+		        AND bucket_time < $3
+		 ),
+		 daily_fallback AS (
+		     SELECT COALESCE(SUM(d.requests) FILTER (WHERE d.bucket_date = $6::date), 0)::bigint AS today_req,
+		            COALESCE(SUM(d.tokens) FILTER (WHERE d.bucket_date = $6::date), 0)::bigint AS today_tok,
+		            COALESCE(SUM(d.billed_amount) FILTER (WHERE d.bucket_date = $6::date), 0)::double precision AS today_bill,
+		            COALESCE(SUM(d.spread_amount) FILTER (WHERE d.bucket_date = $6::date), 0)::double precision AS today_spread,
+		            COALESCE(SUM(d.recharge_amount) FILTER (WHERE d.bucket_date = $6::date), 0)::double precision AS today_rech,
+		            COALESCE(SUM(d.requests) FILTER (WHERE d.bucket_date >= $7::date), 0)::bigint AS d7_req,
+		            COALESCE(SUM(d.billed_amount) FILTER (WHERE d.bucket_date >= $7::date), 0)::double precision AS d7_bill,
+		            COALESCE(SUM(d.spread_amount) FILTER (WHERE d.bucket_date >= $7::date), 0)::double precision AS d7_spread,
+		            COALESCE(SUM(d.recharge_amount) FILTER (WHERE d.bucket_date >= $7::date), 0)::double precision AS d7_rech,
+		            COALESCE(SUM(d.requests), 0)::bigint AS d30_req,
+		            COALESCE(SUM(d.billed_amount), 0)::double precision AS d30_bill,
+		            COALESCE(SUM(d.spread_amount), 0)::double precision AS d30_spread,
+		            COALESCE(SUM(d.recharge_amount), 0)::double precision AS d30_rech
+		       FROM subsite_usage_daily d
+		      CROSS JOIN cutoff c
+		      WHERE d.subsite_id = $1
+		        AND d.bucket_date >= $8::date
+		        AND d.bucket_date <= $6::date
+		        AND (c.cutoff_date IS NULL OR d.bucket_date < c.cutoff_date)
+		 )
+		 SELECT h.today_req + f.today_req,
+		        h.today_tok + f.today_tok,
+		        (h.today_bill + f.today_bill)::double precision,
+		        (h.today_spread + f.today_spread)::double precision,
+		        (h.today_rech + f.today_rech)::double precision,
+		        h.d7_req + f.d7_req,
+		        (h.d7_bill + f.d7_bill)::double precision,
+		        (h.d7_spread + f.d7_spread)::double precision,
+		        (h.d7_rech + f.d7_rech)::double precision,
+		        h.d30_req + f.d30_req,
+		        (h.d30_bill + f.d30_bill)::double precision,
+		        (h.d30_spread + f.d30_spread)::double precision,
+		        (h.d30_rech + f.d30_rech)::double precision
+		   FROM hourly_agg h
+		  CROSS JOIN daily_fallback f`,
+		subsiteID, todayStartUTC, tomorrowStartUTC, d7StartUTC, d30StartUTC, todayDateStr, d7DateStr, d30DateStr, resolvedTZ,
 	).Scan(
 		&summary.TodayRequests, &summary.TodayTokens, &summary.TodayBilled, &summary.TodaySpread, &summary.TodayRecharge,
 		&summary.Last7DaysRequests, &summary.Last7DaysBilled, &summary.Last7DaysSpread, &summary.Last7DaysRecharge,
@@ -4791,11 +5007,14 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		args = append(args, service.StatusDisabled)
 		where = append(where, fmt.Sprintf("u.status <> $%d", len(args)))
 	}
+	if filter.ExcludeUnrecharged {
+		where = append(where, `(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) > 0 OR COALESCE(transfer_agg.owner_transfer_in, 0) > 0 OR COALESCE(redeem_agg.owner_redeem_in, 0) > 0)`)
+	}
 	if filter.BalanceDisabled != nil {
 		args = append(args, *filter.BalanceDisabled)
 		where = append(where, fmt.Sprintf("u.balance_disabled = $%d", len(args)))
 	}
-	joinSQL, baseOrderBy := subsiteUserListSortSQL(filter.SortBy, filter.SortOrder)
+	countJoinSQL, selectJoinSQL, baseOrderBy := subsiteUserListJoinsAndOrder(filter.SortBy, filter.SortOrder, filter.ExcludeUnrecharged)
 	orderBy := baseOrderBy
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
@@ -4813,7 +5032,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	whereSQL := strings.Join(where, " AND ")
 
 	var total int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users u WHERE `+whereSQL, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM users u%s WHERE %s`, countJoinSQL, whereSQL), args...).Scan(&total); err != nil {
 		return nil, nil, err
 	}
 	args = append(args, filter.Limit(), filter.Offset())
@@ -4826,7 +5045,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		               LEFT JOIN subsite_user_notes n ON n.subsite_id = $1 AND n.user_id = u.id%s
 		              WHERE %s
 		              ORDER BY %s
-		              LIMIT $%d OFFSET $%d`, joinSQL, whereSQL, orderBy, len(args)-1, len(args)),
+		              LIMIT $%d OFFSET $%d`, selectJoinSQL, whereSQL, orderBy, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {
@@ -5093,7 +5312,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 	}
 }
 
-func subsiteUserListSortSQL(sortBy, sortOrder string) (string, string) {
+func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged bool) (countJoinSQL, selectJoinSQL, orderBy string) {
 	dir := "DESC"
 	if strings.EqualFold(strings.TrimSpace(sortOrder), pagination.SortOrderAsc) {
 		dir = "ASC"
@@ -5146,30 +5365,40 @@ func subsiteUserListSortSQL(sortBy, sortOrder string) (string, string) {
 		                    GROUP BY udhu.user_id
 		               ) spend_agg ON spend_agg.user_id = u.id`
 
+	if excludeUnrecharged {
+		countJoinSQL = totalFundedJoinSQL
+	}
+
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
 	case "id":
-		return "", "u.id " + dir
+		return countJoinSQL, countJoinSQL, "u.id " + dir
 	case "email", "user":
-		return "", fmt.Sprintf("u.email %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.email %s, u.id %s", dir, dir)
 	case "username":
-		return "", fmt.Sprintf("COALESCE(u.username, '') %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("COALESCE(u.username, '') %s, u.id %s", dir, dir)
 	case "status":
-		return "", fmt.Sprintf("u.status %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.status %s, u.id %s", dir, dir)
 	case "balance":
-		return "", fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
 	case "created_at":
-		return "", fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
 	case "total_recharged":
 		expr := "GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0)"
-		return refundJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		if excludeUnrecharged {
+			return countJoinSQL, totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		}
+		return "", refundJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	case "total_funded", "funding_breakdown":
 		expr := "(GREATEST(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) - COALESCE(redeem_agg.owner_redeem_in, 0), 0) + COALESCE(transfer_agg.owner_transfer_in, 0) + COALESCE(redeem_agg.owner_redeem_in, 0))"
-		return totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		return countJoinSQL, totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	case "total_spent", "usage":
 		expr := "COALESCE(spend_agg.total_spent, 0)"
-		return totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		if excludeUnrecharged {
+			return countJoinSQL, totalFundedJoinSQL + totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		}
+		return "", totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	default:
-		return "", "u.id " + dir
+		return countJoinSQL, countJoinSQL, "u.id " + dir
 	}
 }
 
@@ -7511,7 +7740,7 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		            s.doc_url, s.doc_content,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.phone_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -8083,12 +8312,14 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 		approver := adminUserID
 		approvedByPtr = &approver
 	}
+	showRateHintsDefault := true
 	sub := &service.Subsite{
 		OwnerUserID:             applicantID,
 		Status:                  service.SubsiteStatusActive,
 		SiteName:                siteName,
 		ShowMainAnnouncements:   true,
 		ShowSelfOperatedMonitor: true,
+		ShowRateChangeHints:     &showRateHintsDefault,
 		PhoneEnabled:            true,
 		AutoApproveDomains:      autoApprove,
 		RebateMode:              rebateMode,
@@ -8101,14 +8332,14 @@ func (r *subsiteRepository) ApproveApplicationAtomic(ctx context.Context, appID,
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsites (
 			owner_user_id, status, site_name, site_subtitle, logo_url, contact_url, footer_text,
-			show_main_announcements, show_self_operated_monitor, phone_enabled, auto_approve_domains,
+			show_main_announcements, show_self_operated_monitor, show_rate_change_hints, phone_enabled, auto_approve_domains,
 			rebate_mode, invite_rebate_enabled, invite_rebate_rate_percent,
 			max_markup_ratio, commission_freeze_days, daily_transfer_limit, admin_note,
 			approved_at, approved_by
-		) VALUES ($1, $2, $3, '', '', '', '', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, '', $14, $15)
+		) VALUES ($1, $2, $3, '', '', '', '', $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, '', $15, $16)
 		RETURNING id, created_at, updated_at`,
 		sub.OwnerUserID, sub.Status, sub.SiteName,
-		sub.ShowMainAnnouncements, sub.ShowSelfOperatedMonitor, sub.PhoneEnabled, sub.AutoApproveDomains,
+		sub.ShowMainAnnouncements, sub.ShowSelfOperatedMonitor, sub.ShouldShowRateChangeHints(), sub.PhoneEnabled, sub.AutoApproveDomains,
 		sub.RebateMode, sub.IsInviteRebateEnabled(), sub.InviteRebateRatePercent,
 		sub.MaxMarkupRatio, sub.CommissionFreezeDays,
 		sub.DailyTransferLimit, sub.ApprovedAt, sub.ApprovedBy,

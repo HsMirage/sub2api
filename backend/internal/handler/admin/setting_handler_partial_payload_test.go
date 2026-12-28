@@ -314,23 +314,34 @@ func TestUpdateSettingsValidatesAPIBaseURL(t *testing.T) {
 func TestUpdateSettingsSubsiteEnabledDefaultToggleAndPartialOmit(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
 
-	// 1. Disabling subsite_enabled persists "false" and echoes false in response.
-	rec := doUpdateSettings(t, h, map[string]any{"subsite_enabled": false}, nil)
+	// 0. Unset default must be false (opt-in) when omitted on partial update.
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Fresh Site"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
+	require.Equal(t, "", repo.values[service.SettingKeySubsiteEnabled])
 	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
 
-	// 2. Partial update omitting subsite_enabled must preserve "false".
-	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Site"}, nil)
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
-	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
-
-	// 3. Re-enabling persists "true" and audit diff tracks "subsite_enabled".
+	// 1. Enabling subsite_enabled persists "true" and echoes true in response.
 	rec = doUpdateSettings(t, h, map[string]any{"subsite_enabled": true}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "true", repo.values[service.SettingKeySubsiteEnabled])
 	require.Contains(t, rec.Body.String(), `"subsite_enabled":true`)
+
+	// 2. Partial update omitting subsite_enabled must preserve "true".
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Site"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "true", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":true`)
+
+	// 3. Disabling persists "false", partial update preserves "false", and audit diff tracks "subsite_enabled".
+	rec = doUpdateSettings(t, h, map[string]any{"subsite_enabled": false}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
+
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Updated Again"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "false", repo.values[service.SettingKeySubsiteEnabled])
+	require.Contains(t, rec.Body.String(), `"subsite_enabled":false`)
 
 	changed := diffSettings(&service.SystemSettings{SubsiteEnabled: true}, &service.SystemSettings{SubsiteEnabled: false}, nil, nil, UpdateSettingsRequest{})
 	require.Contains(t, changed, "subsite_enabled")
@@ -489,27 +500,41 @@ func TestUpdateSettingsTicketMinBalanceAndDailyLimit(t *testing.T) {
 
 func TestUpdateSettingsAffiliateWithdrawalOmittedDoesNotClobberAndExplicitWrites(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-		service.SettingKeyAffiliateWithdrawalEnabled:   "true",
-		service.SettingKeyAffiliateMinWithdrawalAmount: "25",
+		service.SettingKeyAffiliateWithdrawalEnabled:     "true",
+		service.SettingKeyAffiliateWithdrawalAutoApprove: "true",
+		service.SettingKeyAffiliateMinWithdrawalAmount:   "25",
 	})
 
-	// 1. Unrelated PUT /api/v1/admin/settings omitting both pointer fields MUST NOT
-	// include either key in the persisted batch (never clobbers concurrent /admin/withdrawals/config writes).
+	// 1. Unrelated PUT /api/v1/admin/settings omitting all withdrawal pointer fields MUST NOT
+	// include any of them in the persisted batch (never clobbers concurrent /admin/withdrawals/config writes).
 	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateWithdrawalEnabled)
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateWithdrawalAutoApprove)
 	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateMinWithdrawalAmount)
 	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "25", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
 
 	// 2. Explicit false and valid min amount ARE written.
 	rec = doUpdateSettings(t, h, map[string]any{
-		"affiliate_withdrawal_enabled":    false,
-		"affiliate_min_withdrawal_amount": 15.5,
+		"affiliate_withdrawal_enabled":      false,
+		"affiliate_withdrawal_auto_approve": false,
+		"affiliate_min_withdrawal_amount":   15.5,
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.lastUpdates[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "false", repo.lastUpdates[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "15.5", repo.lastUpdates[service.SettingKeyAffiliateMinWithdrawalAmount])
 	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "15.5", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+
+	// 3. Audit diff tracks affiliate_withdrawal_auto_approve transitions.
+	changed := diffSettings(
+		&service.SystemSettings{AffiliateWithdrawalAutoApprove: false},
+		&service.SystemSettings{AffiliateWithdrawalAutoApprove: true},
+		nil, nil, UpdateSettingsRequest{},
+	)
+	require.Contains(t, changed, "affiliate_withdrawal_auto_approve")
 }

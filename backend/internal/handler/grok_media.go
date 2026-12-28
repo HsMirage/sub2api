@@ -296,7 +296,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, status, code, message)
 		return
 	}
-	grokMediaChannelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
+	grokMediaChannelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, routingModel)
 	grokMediaKind := service.BillingRequestKindVideo
 	if endpoint.IsImageGenerationRequest() {
 		grokMediaKind = service.BillingRequestKindImage
@@ -507,7 +507,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				apiKey = routedKey
 				if grokMediaRouteGroupChanged {
-					grokMediaChannelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, apiKey.GroupID, routingModel)
+					grokMediaChannelMapping = resolveChannelMappingPtr(requestCtx, h.gatewayService, apiKey.GroupID, routingModel)
 				}
 				requestCtx = service.ContextWithAPIKeyRoute(requestCtx, apiKey)
 				if balanceGuard != nil {
@@ -643,7 +643,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			return
 		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
-		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+		setOpsSelectedAccountModel(c, account)
 
 		admissionSessionHash := sessionHash
 		if boundLookupAccountID > 0 {
@@ -679,7 +679,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 			accountReleaseFunc = wrapReleaseOnDone(requestCtx, waitRelease)
 		} else {
-			switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, admissionSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
+			switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, openAISlotSessionHash(admissionSessionHash, selection), failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 			case openAISlotLoopStop:
 				return
 			case openAISlotLoopRotate:
@@ -942,7 +942,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					return
 				}
 				switchCount++
-				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
@@ -1349,10 +1349,19 @@ func recordGrokMediaUsage(
 		recordMediaSettlementResult(c, err)
 		return err
 	}
-	h.submitOpenAIUsageRecordTask(c.Request.Context(), result, func(ctx context.Context) {
+	// Async video/image completions are claimed before billing; always enqueue
+	// via the mandatory path so queue overflow never silently drops a bill.
+	if result != nil {
+		result.DetachRequestStrings()
+	}
+	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, input); err != nil {
 			if videoTaskID != "" {
-				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(ctx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
+				// A detached billing write can outlive the worker's deadline.
+				// Give claim cleanup its own short, bounded retry window.
+				releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				defer cancel()
+				if releaseErr := h.gatewayService.ReleaseGrokVideoBilling(releaseCtx, videoTaskID, subject.UserID, apiKey.ID); releaseErr != nil {
 					reqLog.Warn("grok_media.video_billing_claim_release_failed",
 						zap.String("request_id", videoTaskID),
 						zap.Error(releaseErr),

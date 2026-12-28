@@ -18,7 +18,7 @@
             size="xs"
             color="neutral"
             variant="outline"
-            :icon="ticketSettingsOpen ? 'i-lucide-chevron-up' : 'i-lucide-sliders-horizontal'"
+            :icon="ticketSettingsOpen ? 'i-kubai-chevron-up' : 'i-kubai-sliders'"
             :label="t(ticketSettingsOpen ? 'subsiteAdmin.tickets.settings.collapse' : 'subsiteAdmin.tickets.settings.configure')"
             data-testid="subsite-ticket-settings-toggle"
             @click="() => toggleTicketSettings()"
@@ -49,9 +49,10 @@
             />
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <UFormField
+            <HintFormField
               :label="t('subsiteAdmin.tickets.settings.minBalanceLabel')"
-              :help="t('subsiteAdmin.tickets.settings.minBalanceHint', { defaultVal: ticketSettingsGlobalMinDisplay })"
+              :hint="t('subsiteAdmin.tickets.settings.minBalanceHint', { defaultVal: ticketSettingsGlobalMinDisplay })"
+              hint-width-class="w-72"
             >
               <UInput
                 v-model="ticketSettingsForm.min_balance"
@@ -65,10 +66,11 @@
                 data-testid="subsite-ticket-min-balance-input"
                 @update:model-value="() => { ticketSettingsDirty = true }"
               />
-            </UFormField>
-            <UFormField
+            </HintFormField>
+            <HintFormField
               :label="t('subsiteAdmin.tickets.settings.dailyLimitLabel')"
-              :help="t('subsiteAdmin.tickets.settings.dailyLimitHint', { defaultVal: ticketSettingsGlobalDailyDisplay })"
+              :hint="t('subsiteAdmin.tickets.settings.dailyLimitHint', { defaultVal: ticketSettingsGlobalDailyDisplay })"
+              hint-width-class="w-72"
             >
               <UInput
                 v-model="ticketSettingsForm.daily_limit"
@@ -82,7 +84,7 @@
                 data-testid="subsite-ticket-daily-limit-input"
                 @update:model-value="() => { ticketSettingsDirty = true }"
               />
-            </UFormField>
+            </HintFormField>
           </div>
           <div class="flex flex-wrap items-center justify-end gap-2">
             <UButton
@@ -135,7 +137,7 @@
         </div>
         <UButton
           color="primary"
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           class="w-full shrink-0 justify-center sm:w-auto"
           :label="t('subsiteAdmin.tickets.newTicket')"
           data-testid="open-create-ticket-btn"
@@ -152,7 +154,7 @@
             size="xs"
             color="success"
             variant="subtle"
-            icon="i-lucide-check-circle-2"
+            icon="i-kubai-circle-check"
             :loading="batchRunningTickets"
             :label="t('subsiteAdmin.batch.resolve')"
             data-testid="tickets-batch-resolve"
@@ -162,7 +164,7 @@
             size="xs"
             color="neutral"
             variant="subtle"
-            icon="i-lucide-lock"
+            icon="i-kubai-lock"
             :loading="batchRunningTickets"
             :label="t('subsiteAdmin.batch.close')"
             data-testid="tickets-batch-close"
@@ -241,7 +243,7 @@
 
           <template #empty>
             <EmptyState
-              icon="i-lucide-message-circle"
+              icon="i-kubai-message-circle"
               :title="t('subsiteAdmin.tickets.empty')"
               :action-text="t('subsiteAdmin.tickets.newTicket')"
               @action="openCreateTicketDialog()"
@@ -294,7 +296,7 @@
       <div class="max-h-[52dvh] min-h-48 space-y-3 overflow-y-auto overscroll-contain pr-1">
         <EmptyState
           v-if="!activeTicket.messages?.length"
-          icon="i-lucide-messages-square"
+          icon="i-kubai-messages-square"
           :title="t('subsiteAdmin.tickets.noMessages')"
         />
         <div
@@ -342,14 +344,14 @@
         </div>
       </div>
 
-      <UAlert
+      <p
         v-if="activeTicket.status === 'closed'"
-        color="neutral"
-        variant="subtle"
-        icon="i-lucide-lock"
-        :title="t('subsiteAdmin.tickets.closedReplyHint')"
+        class="flex items-center gap-1.5 text-xs text-muted"
         data-testid="ticket-closed-reply-hint"
-      />
+      >
+        <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('subsiteAdmin.tickets.closedReplyHint') }}</span>
+      </p>
 
       <form
         class="space-y-3 rounded-lg transition-colors"
@@ -487,6 +489,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'

@@ -11,6 +11,12 @@ import type {
 import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelMonitorV2'
 import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
 import { parsePositiveSearchId } from '../src/utils/searchId'
+import {
+  accountMatchesUpstreamUrlSearch,
+  buildUpstreamHostSummariesFromAccounts,
+  normalizeUpstreamHostFilterInput,
+  resolveAccountUpstreamGroup,
+} from '../src/utils/accountUpstreamGroup'
 import { isSolanaChain, isValidDepositTxHash, normalizeDepositTxHash } from '../src/utils/cryptoValidation'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
@@ -40,10 +46,10 @@ import type {
   ContentModerationConfig,
   ContentModerationRuntimeStatus,
 } from '../src/api/admin/riskControl'
-import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
 import type { OpsErrorDetail } from '../src/api/admin/ops'
 import { operationsPreviewRead } from './operations-fixtures'
+import { createUpstreamMonitorMock } from './upstream-monitor-mock'
 
 const DEMO_RELEASE_CHANGELOG = {
   published_at: '2026-12-16',
@@ -269,9 +275,6 @@ const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/promo-codes',
   '/api/v1/admin/audit-logs',
   '/api/v1/admin/risk-control/logs',
-  '/api/v1/admin/upstream-monitor/accounts',
-  '/api/v1/admin/upstream-monitor/rate-changes',
-  '/api/v1/admin/upstream-monitor/alerts',
   '/api/v1/admin/ops/system-logs',
   '/api/v1/user/security/events',
 ])
@@ -281,7 +284,6 @@ const EMPTY_ITEMS_ROUTES = new Set([
   '/api/v1/admin/settings/ip-risk/bans',
   '/api/v1/admin/settings/ip-risk/anonymous-bans',
   '/api/v1/admin/excel-grants',
-  '/api/v1/admin/upstream-monitor/alert-rules',
 ])
 
 const EMPTY_DATA_ARRAY_ROUTES = new Set([
@@ -308,9 +310,29 @@ export function createMockApi(now = new Date()) {
   const data = createFixtures(now)
   const subsiteMock = createSubsiteMock(now, data.user, data.groups, data.affiliateDetail)
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
+  const upstreamMonitorMock = createUpstreamMonitorMock(now)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
-  let demoModelWhitelistAutoSyncSettings = { enabled: true, default_interval_hours: 6 }
+  let demoModelWhitelistAutoSyncSettings = { enabled: true, default_enabled: true, default_interval_hours: 6 }
+  let demoAPIKeyAccountCreateDefaults = {
+    pool_mode_enabled: true,
+    pool_mode_retry_count: 3,
+    upstream_billing_probe_enabled: true,
+    upstream_billing_rate_sync_enabled: true,
+    upstream_balance_alert_enabled: true,
+    upstream_balance_alert_threshold: 10,
+    upstream_balance_alert_cooldown_minutes: 60,
+    upstream_balance_alert_notify_email: true,
+    upstream_balance_alert_notify_bark: true,
+    upstream_balance_auto_pause_enabled: false,
+    upstream_balance_auto_pause_threshold: null as number | null,
+    upstream_balance_auto_pause_confirm_count: 2,
+    upstream_balance_auto_resume_enabled: false,
+    upstream_rate_guard_enabled: false,
+    upstream_rate_guard_mode: 'selling_price' as 'selling_price' | 'custom' | 'both',
+    upstream_rate_guard_max_rate_multiplier: null as number | null,
+    upstream_rate_guard_auto_resume: true,
+  }
   const demoAdminAnnouncements: Array<{
     id: number
     title: string
@@ -394,6 +416,7 @@ export function createMockApi(now = new Date()) {
     bsc: { USDT: '0x55d398326f99059ff775485246999027b3197955', USDC: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d' },
     ethereum: { USDT: '0xdac17f958d2ee523a2206206994597c13d831ec7', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
     polygon: { USDT: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', USDC: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359' },
+    plasma: { USDT: '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', USDC: '0x2d661c89d812261039af9764eceaaee884f5f67f' },
     base: { USDC: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
   }
   const sharedMeta: Record<string, { conf: number; eta: number }> = {
@@ -401,21 +424,21 @@ export function createMockApi(now = new Date()) {
     plasma: { conf: 5, eta: 45 }, arbitrum: { conf: 5, eta: 40 }, base: { conf: 5, eta: 40 }, xlayer: { conf: 5, eta: 45 },
   }
   const demoCryptoConfig: CryptoConfig = {
-    enabled: true, chains: ['ethereum', 'bsc', 'polygon', 'solana'], rpc: {}, rpc_configured: ['ethereum', 'bsc', 'polygon', 'solana'],
-    sweep_global_threshold: 50, sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5, solana: 5 },
-    gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: demoSolanaHotAddress,
+    enabled: true, chains: ['bsc', 'ethereum', 'polygon', 'plasma', 'solana'], rpc: {}, rpc_configured: ['bsc', 'ethereum', 'polygon', 'plasma', 'solana'],
+    sweep_global_threshold: 50, sweep_min_per_address: { bsc: 5, ethereum: 10, polygon: 5, plasma: 5, solana: 5 },
+    gas_topup: { bsc: 0.002, ethereum: 0.008, polygon: 0.5, plasma: 0.01 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: demoSolanaHotAddress,
     hot_index: 0, sweep_auto: false, auto_gas_on_deposit: true, sweep_concurrency: 4,
-    confirmations: { ethereum: 12, bsc: 3, polygon: 30, solana: 1 }, scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
-    scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2, solana: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
+    confirmations: { bsc: 3, ethereum: 12, polygon: 30, plasma: 5, solana: 1 }, scan_range: { bsc: 1000, ethereum: 500, polygon: 1000, plasma: 1000 },
+    scan_concurrency: { bsc: 2, ethereum: 2, polygon: 2, plasma: 2, solana: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
     observe_head_enabled: true, observe_head_interval_seconds: 5, recent_replay_interval_seconds: 20,
     recent_replay_window: 2000, recent_replay_batch_blocks: 500, get_logs_address_batch_size: 200,
     credited_recheck_interval_seconds: 60, provisional_recheck_interval_seconds: 10, credited_recheck_window_minutes: 60,
     idle_guard_interval_seconds: 5, chain_proof_ttl_seconds: 300, node_status_tick_seconds: 15, node_status_cache_ttl_seconds: 5,
     credit_min_amount: 0.001, credit_max_amount: 10000, credit_multiplier: 6.7, credit_bonus_percent: 1,
-    credit_rate_mode: 'okx_c2c', okx_c2c_price_url: '', native_price_url: '',
+    credit_rate_mode: 'okx_c2c', okx_c2c_price_url: '', binance_c2c_price_url: '', native_price_url: '',
     shared_address: {
       enabled: true,
-      chains: Object.fromEntries(['bsc', 'ethereum', 'polygon'].map(c => [c, { enabled: true, receive_address: demoSharedReceiveAddress, tokens: ['USDT', 'USDC'] }])),
+      chains: Object.fromEntries(['bsc', 'ethereum', 'polygon', 'plasma'].map(c => [c, { enabled: true, receive_address: demoSharedReceiveAddress, tokens: ['USDT', 'USDC'] }])),
       min_amount: 10, max_amount: 5000, order_ttl_minutes: 15, amount_step: '0.01',
       max_active_orders_per_user: 1, user_cooldown_seconds: 60, slot_reuse_cooldown_minutes: 15,
     },
@@ -746,6 +769,8 @@ export function createMockApi(now = new Date()) {
     invoice_cny_to_balance_rate: 0,
     invoice_default_item: '技术服务费',
     invoice_min_amount_cny: 0.01,
+    invoice_auto_approve_enabled: false,
+    invoice_auto_approve_max_amount_cny: 0,
     invoice_webhook_url: 'https://preview.example.com/api/v1/payment/webhook/invoice',
     invoice_webhook_secret_configured: true,
   }
@@ -785,6 +810,7 @@ export function createMockApi(now = new Date()) {
     ...demoMaxOutputTokensCapSettings,
     ...demoRegistrationIPLimitSettings,
     affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+    affiliate_withdrawal_auto_approve: subsiteMock.getAffiliateWithdrawalAutoApprove(),
     affiliate_min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
     billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
@@ -1201,11 +1227,13 @@ export function createMockApi(now = new Date()) {
     const timezone = timezoneOf(query)
     const start = query.get('start_date'), end = query.get('end_date')
     for (const date of [start, end]) {
-      if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)))) {
+      if (date && (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2})?$/.test(date) || !Number.isFinite(Date.parse(date)))) {
         throw new PreviewError(400, '无效的日期')
       }
     }
-    if (start && end && start > end) throw new PreviewError(400, '开始日期不能晚于结束日期')
+    const startBound = start ? (start.includes('T') ? start : `${start}T00:00:00`) : null
+    const endBound = end ? (end.includes('T') ? end : `${end}T23:59:59`) : null
+    if (startBound && endBound && startBound > endBound) throw new PreviewError(400, '开始日期不能晚于结束日期')
     const teamIdRaw = query.get('team_id')
     let sourceUsage = data.usage
     if (teamIdRaw !== null && teamIdRaw !== '') {
@@ -1223,9 +1251,9 @@ export function createMockApi(now = new Date()) {
       if (!matchesUsageRequestId(row, query.get('request_id'), false)) return false
       const model = query.get('model')?.toLowerCase()
       if (model && !row.model.toLowerCase().includes(model)) return false
-      if (start || end) {
-        const date = dateLabel(row.created_at, timezone)
-        if ((start && date < start) || (end && date > end)) return false
+      if (startBound || endBound) {
+        const date = dateLabel(row.created_at, timezone, false, true)
+        if ((startBound && date < startBound) || (endBound && date > endBound)) return false
       }
       return true
     })
@@ -1817,7 +1845,6 @@ export function createMockApi(now = new Date()) {
     '/api/v1/admin/system/check-updates': { current_version: 'local-preview', latest_version: 'local-preview', has_update: false, cached: true, build_type: 'source' },
     '/api/v1/admin/risk-control/config': { engine: 'openai', enabled: false, mode: 'off', base_url: 'https://api.openai.com', model: 'omni-moderation-latest', proxy_id: null, api_key_configured: false, api_key_masked: '', api_key_count: 0, api_key_masks: [], api_key_statuses: [], timeout_ms: 3000, sample_rate: 100, all_groups: true, group_ids: [], record_non_hits: false, thresholds: {}, worker_count: 4, queue_size: 32768, block_status: 403, block_message: 'Content rejected by moderation policy', email_on_hit: false, auto_ban_enabled: false, ban_threshold: 10, violation_window_hours: 720, retry_count: 2, hit_retention_days: 180, non_hit_retention_days: 3, pre_hash_check_enabled: false, blocked_keywords: [], keyword_blocking_mode: 'keyword_and_api', model_filter: { type: 'all', models: [] }, cyber_policy_exclude_from_ban_count: true } satisfies ContentModerationConfig,
     '/api/v1/admin/risk-control/status': { engine: 'openai', enabled: false, risk_control_enabled: true, mode: 'off', keyword_blocking_mode: 'keyword_and_api', worker_count: 4, max_workers: 8, active_workers: 0, idle_workers: 4, queue_size: 32768, queue_length: 0, queue_usage_percent: 0, enqueued: 0, dropped: 0, processed: 0, errors: 0, pre_block_active: 0, pre_block_checked: 0, pre_block_allowed: 0, pre_block_blocked: 0, pre_block_errors: 0, pre_block_avg_latency_ms: 0, pre_block_api_key_active: 0, pre_block_api_key_available_count: 0, pre_block_api_key_total_calls: 0, pre_block_api_key_loads: [], api_key_statuses: [], flagged_hash_count: 0, last_cleanup_deleted_hit: 0, last_cleanup_deleted_non_hit: 0 } satisfies ContentModerationRuntimeStatus,
-    '/api/v1/admin/upstream-monitor/overview': { generated_at: data.now, total_accounts: 0, with_balance: 0, healthy: 0, stale: 0, failed: 0, unsupported: 0, rate_known: 0, rate_changes_24h: 0, currencies: [], attention: [], last_sample_at: null, spend: [], open_alerts: 0 } satisfies UpstreamMonitorOverview,
     '/api/v1/admin/crypto/security/status': { enabled: true, feature_enabled: true, can_setup: true, read_only: false },
     '/api/v1/admin/crypto/wallet/status': { data: { ok: true, configured: true, ready: true, enabled: true, signer_locked: false } satisfies WalletStatus },
     '/api/v1/admin/crypto/wallet/security': { enabled: true, initialized: true, locked: false, deposits_paused: false, alert_pending: false } satisfies WalletSecurityStatus,
@@ -2134,17 +2161,61 @@ export function createMockApi(now = new Date()) {
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
       }
+      if (path === '/api/v1/admin/accounts/create-defaults') {
+        if (method === 'GET') return copy(demoAPIKeyAccountCreateDefaults)
+        if (method === 'PUT') {
+          demoAPIKeyAccountCreateDefaults = {
+            ...demoAPIKeyAccountCreateDefaults,
+            ...(body as Record<string, unknown>),
+          } as typeof demoAPIKeyAccountCreateDefaults
+          return copy(demoAPIKeyAccountCreateDefaults)
+        }
+      }
+      if (path === '/api/v1/admin/accounts/upstream-billing-probe/apply-defaults' && method === 'POST') {
+        const resetOverrides = body.reset_overrides === true
+        let affected = 0
+        for (const acc of data.adminAccounts) {
+          if (acc.type !== 'apikey') continue
+          if (resetOverrides && acc.extra) {
+            const extra = acc.extra as Record<string, unknown>
+            if ('upstream_billing_probe_interval_minutes' in extra || 'upstream_billing_probe_balance_interval_minutes' in extra) {
+              delete extra.upstream_billing_probe_interval_minutes
+              delete extra.upstream_billing_probe_balance_interval_minutes
+              affected++
+            }
+          }
+        }
+        return { affected }
+      }
       if (path === '/api/v1/admin/accounts/model-whitelist-auto-sync/settings') {
         if (method === 'GET') return copy(demoModelWhitelistAutoSyncSettings)
         if (method === 'PUT') {
           const enabled = typeof body.enabled === 'boolean' ? body.enabled : demoModelWhitelistAutoSyncSettings.enabled
+          const defaultEnabled =
+            typeof body.default_enabled === 'boolean' ? body.default_enabled : demoModelWhitelistAutoSyncSettings.default_enabled
           const rawHours = Number(body.default_interval_hours)
           if (!Number.isInteger(rawHours) || rawHours < 1 || rawHours > 720) {
             throw new PreviewError(400, 'default_interval_hours must be between 1 and 720')
           }
-          demoModelWhitelistAutoSyncSettings = { enabled, default_interval_hours: rawHours }
+          demoModelWhitelistAutoSyncSettings = {
+            enabled,
+            default_enabled: defaultEnabled,
+            default_interval_hours: rawHours,
+          }
           return copy(demoModelWhitelistAutoSyncSettings)
         }
+      }
+      if (path === '/api/v1/admin/accounts/model-whitelist-auto-sync/apply-defaults' && method === 'POST') {
+        const resetOverrides = body.reset_overrides === true
+        let affected = 0
+        for (const acc of data.adminAccounts) {
+          if (acc.type !== 'apikey') continue
+          if (resetOverrides && acc.extra && 'model_whitelist_auto_sync' in (acc.extra as Record<string, unknown>)) {
+            delete (acc.extra as Record<string, unknown>).model_whitelist_auto_sync
+            affected++
+          }
+        }
+        return { affected, settings: copy(demoModelWhitelistAutoSyncSettings) }
       }
       const autoSyncStatusMatch = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/model-whitelist-auto-sync$/)
       if (autoSyncStatusMatch && method === 'GET') {
@@ -2347,6 +2418,8 @@ export function createMockApi(now = new Date()) {
       }
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
+      const upstreamMonitorResult = upstreamMonitorMock.handle(method, path, query, body)
+      if (upstreamMonitorResult !== undefined) return upstreamMonitorResult
       if (method === 'GET') {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations
@@ -2420,6 +2493,7 @@ export function createMockApi(now = new Date()) {
         if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) {
           return {
             ...data.user,
+            email_password_reset_eligible: data.user.role !== 'admin',
             run_mode: 'standard',
             is_subsite_user: Boolean(data.user.subsite_id && data.user.subsite_id > 0),
           }
@@ -2603,21 +2677,19 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/usage/connections') {
           return { items: [] as ConnectionTrace[], has_more: false, page: integer(query.get('page'), 1, 1_000_000), page_size: integer(query.get('page_size'), 20, 100), retention_days: 7 }
         }
-        if (path === '/api/v1/admin/upstream-monitor/trend') {
-          return { days: integer(query.get('days'), 7, 90), points: [] }
-        }
         // Admin crypto endpoints: security + signer endpoints use the standard envelope,
         // while legacy crypto endpoints return `{ data: ... }` because `admin/crypto.ts` reads `data.data`.
         if (path === '/api/v1/admin/crypto/chains/status') {
           const specs = [
-            { chain: 'ethereum', state: 'synced' as const, conf: 12, scanRange: 500, head: 21_480_120, cursor: 21_480_108, unscanned: 0, pct: 100, scanBpm: 18, headBpm: 5, eta: 0, stalled: 4, pending: 0, label: 'eth-primary#1', host: 'rpc-eth.example.test', latency: 42 },
             { chain: 'bsc', state: 'synced' as const, conf: 3, scanRange: 1000, head: 49_812_010, cursor: 49_812_007, unscanned: 0, pct: 100, scanBpm: 45, headBpm: 20, eta: 0, stalled: 2, pending: 1, label: 'bsc-primary#1', host: 'rpc-bsc.example.test', latency: 28 },
+            { chain: 'ethereum', state: 'synced' as const, conf: 12, scanRange: 500, head: 21_480_120, cursor: 21_480_108, unscanned: 0, pct: 100, scanBpm: 18, headBpm: 5, eta: 0, stalled: 4, pending: 0, label: 'eth-primary#1', host: 'rpc-eth.example.test', latency: 42 },
             { chain: 'polygon', state: 'catching_up' as const, conf: 30, scanRange: 1000, head: 64_120_500, cursor: 64_120_350, unscanned: 120, pct: 99.2, scanBpm: 60, headBpm: 30, eta: 180, stalled: 6, pending: 0, label: 'polygon-primary#1', host: 'rpc-polygon.example.test', latency: 65 },
+            { chain: 'plasma', state: 'synced' as const, conf: 5, scanRange: 1000, head: 18_340_900, cursor: 18_340_895, unscanned: 0, pct: 100, scanBpm: 80, headBpm: 60, eta: 0, stalled: 2, pending: 0, label: 'plasma-primary#1', host: 'rpc-plasma.example.test', latency: 31 },
             { chain: 'solana', state: 'synced' as const, conf: 1, scanRange: 0, head: 320_450_120, cursor: 320_450_119, unscanned: 0, pct: 100, scanBpm: 150, headBpm: 150, eta: 0, stalled: 3, pending: 0, label: 'solana-primary#1', host: 'rpc-solana.example.test', latency: 54 },
           ]
           const report: ChainStatusReport = {
             generated_at: data.now,
-            summary: { enabled: 4, lagging: 0, stalled: 0, error: 0 },
+            summary: { enabled: 5, lagging: 0, stalled: 0, error: 0 },
             chains: specs.map((s) => ({
               chain: s.chain, enabled: true, state: s.state, confirmations: s.conf, scan_range: s.scanRange,
               head: s.head, confirmed_head: s.head - s.conf, cursor: s.cursor, unscanned: s.unscanned,
@@ -2667,14 +2739,18 @@ export function createMockApi(now = new Date()) {
                 bonus_percent: 1,
                 base_rate: 6.617,
                 effective_rate: 6.68317,
+                okx_rate: 6.622,
+                binance_rate: 6.612,
+                okx_sample_count: 3,
+                binance_sample_count: 3,
                 source: 'okx_c2c',
                 cached: !refresh,
                 cache_ttl_seconds: 600,
                 observed_at: new Date(observedMs).toISOString(),
                 expires_at: new Date(observedMs + 10 * 60_000).toISOString(),
-                sample_count: 10,
-                total_orders: 190,
-                sample_prices: ['6.61', '6.61', '6.61', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62'],
+                sample_count: 6,
+                total_orders: 40,
+                sample_prices: ['6.63', '6.62', '6.62', '6.616', '6.61', '6.606'],
               }
           return { data: preview }
         }
@@ -2727,18 +2803,35 @@ export function createMockApi(now = new Date()) {
             cost: item.actual_cost, actual_cost: item.actual_cost, account_cost: item.actual_cost * 0.82,
           })), start_date: ranking.start_date, end_date: ranking.end_date }
         }
-        if (path === '/api/v1/admin/accounts') {
+        const filterDemoAdminAccounts = (includeUpstreamHost: boolean) => {
           const rawSearch = query.get('search')?.trim() ?? ''
           const search = rawSearch.toLowerCase()
           const searchId = parsePositiveSearchId(rawSearch)
-          const items = data.adminAccounts.filter(account =>
-            (!search || (searchId !== null && account.id === searchId) || `${account.name} ${account.notes ?? ''}`.toLowerCase().includes(search)) &&
+          const normalizedUpstreamHost = includeUpstreamHost
+            ? normalizeUpstreamHostFilterInput(query.get('upstream_host'))
+            : ''
+          const groupParam = query.get('group')
+          return data.adminAccounts.filter(account =>
+            (!search || (searchId !== null && account.id === searchId) || `${account.name} ${account.notes ?? ''}`.toLowerCase().includes(search) || accountMatchesUpstreamUrlSearch(account, rawSearch)) &&
             (!query.get('platform') || account.platform === query.get('platform')) &&
             (!query.get('type') || account.type === query.get('type')) &&
             (!query.get('status') || account.status === query.get('status')) &&
-            (!query.get('group') || account.group_ids?.includes(Number(query.get('group')))))
+            (!groupParam || (groupParam === 'ungrouped'
+              ? !(account.group_ids && account.group_ids.length > 0)
+              : account.group_ids?.includes(Number(groupParam)))) &&
+            (!normalizedUpstreamHost || resolveAccountUpstreamGroup(account).key === normalizedUpstreamHost))
+        }
+        if (path === '/api/v1/admin/accounts') {
+          const rawSearch = query.get('search')?.trim() ?? ''
+          const searchId = parsePositiveSearchId(rawSearch)
+          const items = filterDemoAdminAccounts(true)
           const sorted = sort(items, query, ['id', 'name', 'platform', 'type', 'status', 'priority', 'created_at', 'last_used_at'], 'id')
           return page(prioritizeExactId(sorted, searchId), query)
+        }
+        if (path === '/api/v1/admin/accounts/upstream-hosts') {
+          const items = filterDemoAdminAccounts(false)
+          const summaries = buildUpstreamHostSummariesFromAccounts(items)
+          return { items: summaries, total: items.length }
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           return page(data.adminAccounts.map(account => ({
@@ -3500,9 +3593,10 @@ export function createMockApi(now = new Date()) {
           return { data: {
             enabled: hdActive || sharedActive, hd_enabled: hdActive,
             chains: hdActive ? [
+              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], instant_credit: true, assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
-              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'plasma', address: demoDepositAddress, tokens: ['USDT', 'USDC'], instant_credit: true, assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'solana', address: demoSolanaDepositAddress, tokens: ['USDT', 'USDC', 'SOL'], assets: [{ symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
             ] : [],
             shared_address: {
@@ -3514,6 +3608,25 @@ export function createMockApi(now = new Date()) {
             min_amount: demoCryptoConfig.credit_min_amount, max_amount: demoCryptoConfig.credit_max_amount,
             rate_source: demoCryptoConfig.credit_rate_mode ?? 'okx_c2c', rate_updated_at: rateUpdatedAt, bonus_percent: demoCryptoConfig.credit_bonus_percent ?? 0
           } }
+        }
+        if (path === '/api/v1/crypto/credit-rate') {
+          const mode = demoCryptoConfig.credit_rate_mode ?? 'okx_c2c'
+          const baseRate = mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+          const bonusPercent = demoCryptoConfig.credit_bonus_percent ?? 0
+          const effectiveRate = Number((baseRate * (1 + bonusPercent / 100)).toFixed(5))
+          const observedAt = new Date(Math.max(now.getTime(), Date.now()) - 2 * 60_000).toISOString()
+          return {
+            data: {
+              enabled: true,
+              mode,
+              source: mode,
+              base_rate: baseRate,
+              effective_rate: effectiveRate,
+              bonus_percent: bonusPercent,
+              observed_at: observedAt,
+              custom_rate: demoCryptoConfig.credit_multiplier,
+            },
+          }
         }
         if (path === '/api/v1/crypto/shared-orders/active') {
           expireDemoSharedOrders()
@@ -3540,7 +3653,7 @@ export function createMockApi(now = new Date()) {
           const observed_at = new Date(baseMs - 30_000).toISOString()
           const expires_at = new Date(baseMs + 5 * MIN_MS).toISOString()
           const networks: DepositNetworkStatus[] = (
-            [['ethereum', 'available', 90, 12, 12], ['bsc', 'available', 35, 3, 3], ['polygon', 'slow', 180, 48, 30], ['solana', 'available', 15, 2, 1]] as const
+            [['bsc', 'available', 35, 3, 3], ['ethereum', 'available', 90, 12, 12], ['polygon', 'slow', 180, 48, 30], ['plasma', 'available', 15, 2, 5], ['solana', 'available', 15, 2, 1]] as const
           ).map(([chain, status, eta_seconds, backlog_seconds, required_confirmations]) => ({
             chain, status, observed_at, expires_at, eta_seconds, backlog_seconds, required_confirmations,
           }))
@@ -4519,7 +4632,7 @@ export function createMockApi(now = new Date()) {
         const existingDeposit = [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()].find(
           row => row.chain === chain && (isSolanaChain(chain) ? row.tx_hash === txHash : row.tx_hash.toLowerCase() === txHash)
         )
-        const defaultRequiredConfs = isSolanaChain(chain) ? 1 : chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3
+        const defaultRequiredConfs = isSolanaChain(chain) ? 1 : chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : chain === 'plasma' ? (demoCryptoConfig.confirmations.plasma ?? 5) : 3
         if (existingDeposit) {
           const reqConfs = existingDeposit.required_confirmations ?? defaultRequiredConfs
           if (existingDeposit.status === 'pending') {
@@ -5170,7 +5283,9 @@ export function createMockApi(now = new Date()) {
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
         const hasRegistrationIPLimitPatch = Object.keys(body).some(k => k.startsWith('registration_ip_limit_'))
         const hasAffiliateWithdrawalPatch =
-          'affiliate_withdrawal_enabled' in body || 'affiliate_min_withdrawal_amount' in body
+          'affiliate_withdrawal_enabled' in body ||
+          'affiliate_withdrawal_auto_approve' in body ||
+          'affiliate_min_withdrawal_amount' in body
         const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
         if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasAffiliateWithdrawalPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
         if (hasAffiliateWithdrawalPatch) {
@@ -5180,6 +5295,12 @@ export function createMockApi(now = new Date()) {
             }
             subsiteMock.setAffiliateWithdrawalSettings({ enabled: body.affiliate_withdrawal_enabled })
             settings.affiliate_withdrawal_enabled = body.affiliate_withdrawal_enabled
+          }
+          if ('affiliate_withdrawal_auto_approve' in body) {
+            if (typeof body.affiliate_withdrawal_auto_approve !== 'boolean') {
+              throw new PreviewError(422, 'affiliate_withdrawal_auto_approve 必须是布尔值')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ autoApprove: body.affiliate_withdrawal_auto_approve })
           }
           if ('affiliate_min_withdrawal_amount' in body) {
             const minAmt = Number(body.affiliate_min_withdrawal_amount)
@@ -5255,6 +5376,8 @@ export function createMockApi(now = new Date()) {
         if (typeof body.invoice_cny_to_balance_rate === 'number') demoInvoiceConfig.invoice_cny_to_balance_rate = body.invoice_cny_to_balance_rate
         if (typeof body.invoice_default_item === 'string') demoInvoiceConfig.invoice_default_item = body.invoice_default_item
         if (typeof body.invoice_min_amount_cny === 'number') demoInvoiceConfig.invoice_min_amount_cny = body.invoice_min_amount_cny
+        if (typeof body.invoice_auto_approve_enabled === 'boolean') demoInvoiceConfig.invoice_auto_approve_enabled = body.invoice_auto_approve_enabled
+        if (typeof body.invoice_auto_approve_max_amount_cny === 'number') demoInvoiceConfig.invoice_auto_approve_max_amount_cny = body.invoice_auto_approve_max_amount_cny
         return adminSettings()
       }
       const planWrite = path.match(/^\/api\/v1\/admin\/scheduled-test-plans(?:\/(\d+))?$/)
@@ -5299,6 +5422,21 @@ export function createMockApi(now = new Date()) {
         return data.user
       }
       if (method === 'PUT' && path === '/api/v1/user/password') return { message: '本地演示密码未写入任何账户' }
+      if (method === 'POST' && path === '/api/v1/user/password/email-code') {
+        return { email_masked: 'd***o@kedaya.demo', expires_in_minutes: 15, cooldown_seconds: 60 }
+      }
+      if (method === 'PUT' && path === '/api/v1/user/password/email') {
+        return { message: '本地演示密码未写入任何账户' }
+      }
+      const adminResetLinkMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)\/send-password-reset$/)
+      if (method === 'POST' && adminResetLinkMatch) {
+        const targetId = Number(adminResetLinkMatch[1])
+        const target = data.adminUsers.find((u) => u.id === targetId)
+        const email = target?.email || 'user@demo.test'
+        const atIdx = email.indexOf('@')
+        const masked = atIdx > 1 ? `${email[0]}***${email[atIdx - 1]}${email.slice(atIdx)}` : email
+        return { user_id: targetId, email_masked: masked, expires_in_minutes: 30 }
+      }
       if (method === 'PUT' && path === '/api/v1/user/bark') {
         if (typeof body.enabled !== 'boolean') throw new PreviewError(422, '无效的 Bark 推送开关')
         if ('device_key' in body) {
@@ -5358,6 +5496,9 @@ export function createMockApi(now = new Date()) {
         const id = Number(groupWatchNotifReadPath[1])
         const target = demoGroupWatchNotifications.find(item => item.id === id)
         if (target && !target.read_at) target.read_at = new Date().toISOString()
+        return { message: 'ok' }
+      }
+      if (method === 'POST' && path === '/api/v1/announcements/read-all') {
         return { message: 'ok' }
       }
       if (method === 'POST' && path === '/api/v1/group-watch/notifications/read-all') {

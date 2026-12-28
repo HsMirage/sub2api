@@ -2,13 +2,15 @@
   <BaseDialog
     :show="show"
     :title="t('subsiteAdmin.users.createTitle')"
+    :help="createDialogHelp"
+    help-width-class="w-72"
     width="normal"
     @close="emit('close')"
   >
     <UForm
       id="subsite-create-user-form"
       :state="form"
-      class="space-y-4"
+      class="space-y-3"
       data-testid="subsite-create-user-dialog"
       @submit="handleSubmit"
     >
@@ -25,9 +27,9 @@
         />
       </UFormField>
 
-      <UFormField
+      <HintFormField
         :label="t('subsiteAdmin.users.createPasswordLabel')"
-        :help="t('subsiteAdmin.users.createPasswordHint')"
+        :hint="t('subsiteAdmin.users.createPasswordHint')"
         required
       >
         <div class="flex gap-2">
@@ -46,7 +48,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+            :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="showPassword ? t('subsiteAdmin.users.createHidePassword') : t('subsiteAdmin.users.createShowPassword')"
@@ -59,7 +61,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="t('subsiteAdmin.users.createGeneratePassword')"
@@ -72,7 +74,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            icon="i-lucide-copy"
+            icon="i-kubai-copy"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="t('subsiteAdmin.users.createCopyPassword')"
@@ -82,7 +84,7 @@
             @click="copyPassword"
           />
         </div>
-      </UFormField>
+      </HintFormField>
 
       <UFormField :label="t('subsiteAdmin.users.createUsernameLabel')">
         <UInput
@@ -95,17 +97,6 @@
           data-testid="subsite-create-user-username"
         />
       </UFormField>
-
-      <div class="space-y-1.5 rounded-xl border border-default bg-elevated/45 p-3 text-xs text-muted">
-        <p class="flex items-start gap-2">
-          <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-primary" />
-          <span>{{ t('subsiteAdmin.users.createZeroBalanceNote') }}</span>
-        </p>
-        <p class="flex items-start gap-2">
-          <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0 text-warning" />
-          <span>{{ t('subsiteAdmin.users.createStepUpNote') }}</span>
-        </p>
-      </div>
     </UForm>
 
     <template #footer>
@@ -137,6 +128,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import { useAppStore } from '@/stores/app'
 import { useClipboard } from '@/composables/useClipboard'
 import { isStepUpCancelled } from '@/composables/useStepUp'
@@ -156,6 +148,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const createDialogHelp = computed(
+  () => `${t('subsiteAdmin.users.createZeroBalanceNote')} ${t('subsiteAdmin.users.createStepUpNote')}`,
+)
 const appStore = useAppStore()
 const { copyToClipboard } = useClipboard()
 

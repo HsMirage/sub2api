@@ -530,10 +530,8 @@ func hasModelFamilyPrefix(id, prefix string) bool {
 // non-DeepSeek models hosted on PlatformDeepseek groups (e.g. qwen4-max), and
 // vision-capable models return false so image inputs are never silently dropped.
 func isKnownTextOnlyDeepSeekModel(modelID string) bool {
-	id := strings.ToLower(strings.TrimSpace(modelID))
-	id = strings.TrimPrefix(id, "deepseek/")
-	id = strings.TrimPrefix(id, "deepseek-ai/")
-	if id == "" {
+	id := normalizeImageFilterModelID(modelID)
+	if id == "" || id == "deepseek-ocr" || strings.HasPrefix(id, "deepseek-ocr-") {
 		return false
 	}
 	if metadata, ok := builtinDeepSeekModelMetadata(id); ok {
@@ -557,10 +555,31 @@ func isKnownTextOnlyDeepSeekModel(modelID string) bool {
 	return false
 }
 
+func normalizeImageFilterModelID(modelID string) string {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	for strings.HasPrefix(id, "[") {
+		end := strings.IndexByte(id, ']')
+		if end <= 0 {
+			break
+		}
+		id = strings.TrimSpace(id[end+1:])
+	}
+	id = strings.TrimPrefix(id, "models/")
+	if slash := strings.LastIndexByte(id, '/'); slash >= 0 {
+		id = strings.TrimSpace(id[slash+1:])
+	}
+	id = normalizeClaudeCodeLongContextModel(id)
+	return id
+}
+
 // DeepSeekModelSupportsImageInput reports whether the built-in DeepSeek model
 // catalogue says this model accepts image input.
 func DeepSeekModelSupportsImageInput(modelID string) bool {
-	metadata, ok := builtinDeepSeekModelMetadata(modelID)
+	id := normalizeImageFilterModelID(modelID)
+	if id == "deepseek-ocr" || strings.HasPrefix(id, "deepseek-ocr-") {
+		return true
+	}
+	metadata, ok := builtinDeepSeekModelMetadata(id)
 	if !ok {
 		return false
 	}

@@ -159,6 +159,7 @@ export interface User {
   linuxdo_bound?: boolean
   oidc_bound?: boolean
   wechat_bound?: boolean
+  email_password_reset_eligible?: boolean
   role: 'admin' | 'user' // User role for authorization
   balance: number // User balance for API usage
   frozen_balance?: number // Balance currently held by async batch jobs
@@ -810,6 +811,7 @@ export interface Group {
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited
   max_reasoning_effort_over_limit?: string // downgrade (default) or deny when over the ceiling
+  ccs_preferred_model?: string // Optional preset default model ID for Import to CCS
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   is_exclusive: boolean
   status: 'active' | 'inactive'
@@ -929,6 +931,9 @@ export interface AdminGroup extends Group {
 
   // 上游倍率变动自动重排优先级开关（默认关闭）
   auto_priority_by_rate_enabled?: boolean
+
+  // /v1/messages 严格参数校验（含拒绝未知顶层字段，默认关闭）
+  strict_messages_validation?: boolean
 
   // MCP XML 协议注入（仅 antigravity 平台使用）
   mcp_xml_inject: boolean
@@ -1317,6 +1322,8 @@ export interface CreateGroupRequest {
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
+  strict_messages_validation?: boolean
+  ccs_preferred_model?: string
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1403,6 +1410,8 @@ export interface UpdateGroupRequest {
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
+  strict_messages_validation?: boolean
+  ccs_preferred_model?: string
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1661,6 +1670,31 @@ export interface UpstreamBillingProbeSettings {
   balance_interval_minutes?: number
 }
 
+export interface UpstreamBillingProbeApplyDefaultsResponse {
+  affected: number
+  settings?: UpstreamBillingProbeSettings | null
+}
+
+export interface APIKeyAccountCreateDefaults {
+  pool_mode_enabled: boolean
+  pool_mode_retry_count: number
+  upstream_billing_probe_enabled: boolean
+  upstream_billing_rate_sync_enabled: boolean
+  upstream_balance_alert_enabled: boolean
+  upstream_balance_alert_threshold: number
+  upstream_balance_alert_cooldown_minutes: number
+  upstream_balance_alert_notify_email: boolean
+  upstream_balance_alert_notify_bark: boolean
+  upstream_balance_auto_pause_enabled: boolean
+  upstream_balance_auto_pause_threshold?: number | null
+  upstream_balance_auto_pause_confirm_count: number
+  upstream_balance_auto_resume_enabled: boolean
+  upstream_rate_guard_enabled: boolean
+  upstream_rate_guard_mode: UpstreamRateGuardMode
+  upstream_rate_guard_max_rate_multiplier?: number | null
+  upstream_rate_guard_auto_resume: boolean
+}
+
 export interface UpstreamBillingProbeResult {
   account_id: number
   snapshot?: UpstreamBillingProbeSnapshot
@@ -1678,6 +1712,18 @@ export interface UpstreamBillingRatesResponse {
   total: number
   page: number
   page_size: number
+}
+
+export interface AccountUpstreamHostSummary {
+  key: string
+  host: string
+  is_default: boolean
+  account_count: number
+}
+
+export interface AccountUpstreamHostsResponse {
+  items: AccountUpstreamHostSummary[]
+  total: number
 }
 
 export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed'
@@ -1788,12 +1834,19 @@ export interface UpstreamBalancePause {
 
 export interface ModelWhitelistAutoSyncSettings {
   enabled: boolean
+  default_enabled?: boolean
   default_interval_hours: number
+}
+
+export interface ModelWhitelistAutoSyncApplyDefaultsResponse {
+  affected: number
+  settings?: ModelWhitelistAutoSyncSettings | null
 }
 
 export interface ModelWhitelistAutoSyncConfig {
   enabled: boolean
   interval_hours: number
+  use_global_default_interval?: boolean
   mode: 'whitelist'
 }
 
@@ -2224,6 +2277,7 @@ export interface CodexUsageSnapshot {
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIMultimodalMode = 'auto' | 'force_on' | 'force_off'
+export type OpenAIVideoReadBridgeMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions'
 export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'minimax_h3'
 
@@ -3280,6 +3334,8 @@ export interface TotpLogin2FARequest {
 
 // ==================== Scheduled Test Types ====================
 
+export type ProbeReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface TextProbe {
   id?: string
   prompt: string
@@ -3288,6 +3344,7 @@ export interface TextProbe {
   match: 'equals' | 'contains' | 'regex' | 'not_contains'
   case_sensitive?: boolean
   max_output_tokens?: number
+  reasoning_effort?: ProbeReasoningEffort | ''
   weight?: number
   critical?: boolean
 }

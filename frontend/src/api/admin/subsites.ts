@@ -40,6 +40,7 @@ export interface AdminSubsiteConfig {
   min_total_recharged?: number
   balance_fee?: number
   min_withdrawal_amount?: number
+  withdrawal_auto_approve?: boolean
   default_rebate_mode?: SubsiteRebateMode
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]
@@ -55,6 +56,7 @@ export interface UpdateAdminSubsiteConfigRequest {
   min_total_recharged?: number
   balance_fee?: number
   min_withdrawal_amount?: number
+  withdrawal_auto_approve?: boolean
   default_rebate_mode?: SubsiteRebateMode
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]
@@ -130,7 +132,7 @@ export interface UpdateAdminSubsitePolicyRequest {
   site_name?: string
   rebate_mode: SubsiteRebateMode
   main_site_aff_policy?: SubsiteMainSiteAffPolicy
-  max_markup_ratio: number
+  max_markup_ratio?: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
   allow_online_balance_clawback?: boolean

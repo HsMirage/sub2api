@@ -34,7 +34,7 @@
         <time v-if="isDailyLimitReached && stats.next_create_at">{{ t('tickets.nextCreate', { time: quotaTime(stats.next_create_at) }) }}</time>
       </div>
 
-      <nav class="tickets-status-tabs" :aria-label="t('tickets.status')">
+      <nav ref="statusTabsRef" v-bind="statusTabsFadeAttrs" class="tickets-status-tabs" :aria-label="t('tickets.status')">
         <button v-for="status in statusTabs" :key="status || 'all'" type="button" :aria-pressed="filters.status === status" :class="{ active: filters.status === status }" @click="filters.status = status">
           {{ t(statusTabLabel(status)) }}<span :class="{ 'tab-badge-unread': status === 'unread' && stats.unread > 0 }">{{ statusTabCount(status) }}</span>
         </button>
@@ -43,9 +43,16 @@
       <div class="tickets-workspace">
         <aside class="tickets-inbox" :aria-label="t(admin ? 'tickets.adminTitle' : 'tickets.title')">
           <div class="tickets-list-tools">
-            <label class="tickets-search"><Icon name="search" size="sm" /><input v-model="filters.search" type="search" maxlength="160" :aria-label="t('tickets.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" /></label>
+            <SearchInput
+              :model-value="filters.search ?? ''"
+              :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')"
+              :aria-label="t('tickets.search')"
+              :debounce-ms="0"
+              class="min-w-0 flex-1 max-sm:[&_input]:min-h-11"
+              @update:model-value="(val: string) => { filters.search = val }"
+            />
             <div class="tickets-list-filters">
-              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-[42px]" />
+              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-11" />
               <slot name="list-filters" />
             </div>
           </div>
@@ -79,7 +86,38 @@
 
         <section class="tickets-detail" :aria-label="t('tickets.selectDetail')" :aria-busy="detailLoading">
           <div v-if="!selectedID" class="tickets-welcome"><Icon name="chat" size="xl" /><h2>{{ t('tickets.selectTicket') }}</h2></div>
-          <div v-else-if="showDetailLoading" class="tickets-empty" role="status"><Icon name="refresh" size="lg" class="animate-spin motion-reduce:animate-none" /><p>{{ t('tickets.loading') }}</p></div>
+          <div
+            v-else-if="showDetailLoading"
+            class="flex flex-1 flex-col gap-4 p-5"
+            role="status"
+            :aria-label="t('tickets.loading')"
+            data-testid="ticket-detail-skeleton"
+          >
+            <div class="space-y-2 border-b border-default pb-4">
+              <div class="flex items-center gap-2">
+                <div class="h-5 w-14 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+                <div class="h-5 w-20 animate-pulse rounded-full bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+              <div class="h-6 w-2/3 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+              <div class="h-3.5 w-40 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none" />
+            </div>
+            <div class="flex flex-1 flex-col gap-4 py-2">
+              <div class="w-4/5 max-w-md space-y-2 rounded-2xl bg-elevated/55 p-4">
+                <div class="h-3.5 w-24 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+                <div class="h-4 w-full animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+                <div class="h-4 w-3/4 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+              <div class="ml-auto w-3/4 max-w-md space-y-2 rounded-2xl bg-primary/10 p-4">
+                <div class="h-3.5 w-20 animate-pulse rounded bg-primary/20 motion-reduce:animate-none" />
+                <div class="h-4 w-full animate-pulse rounded bg-primary/15 motion-reduce:animate-none" />
+                <div class="h-4 w-2/3 animate-pulse rounded bg-primary/15 motion-reduce:animate-none" />
+              </div>
+              <div class="w-3/5 max-w-sm space-y-2 rounded-2xl bg-elevated/55 p-4">
+                <div class="h-3.5 w-20 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+                <div class="h-4 w-5/6 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+            </div>
+          </div>
           <div v-else-if="detailLoading && !detail" class="min-h-40" />
           <div v-else-if="!detail" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ detailError || t('tickets.loadFailed') }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button><button type="button" class="ticket-text-button" @click="back">{{ t('tickets.back') }}</button></div>
           <template v-else>
@@ -201,6 +239,18 @@
     </section>
 
     <BaseDialog :show="newTicketOpen" :title="t('tickets.newTicket')" width="normal" :close-on-escape="!mutating" :show-close-button="!mutating" @close="closeNewTicket">
+      <template v-if="!admin && vendorActiveIncidents.length === 0" #title-extra>
+        <button
+          type="button"
+          class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border border-default bg-muted/50 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          :title="t('tickets.vendorStatusHint')"
+          data-testid="tickets-open-vendor-status"
+          @click="openVendorStatusDrawer"
+        >
+          <span>{{ t('tickets.vendorStatusAction') }}</span>
+          <Icon name="arrowRight" size="xs" />
+        </button>
+      </template>
       <form
         id="new-ticket-form"
         class="ticket-create-form"
@@ -213,27 +263,23 @@
       >
         <div v-if="newTicketUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
         <div
-          v-if="!admin"
+          v-if="!admin && vendorActiveIncidents.length > 0"
           class="relative flex flex-col gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
           :class="
-            vendorActiveIncidents.length > 0
-              ? vendorWorstSeverity === 'outage'
-                ? 'border-rose-500/30 bg-default text-highlighted dark:border-rose-400/25'
-                : 'border-amber-500/30 bg-default text-highlighted dark:border-amber-400/25'
-              : 'border-default bg-muted/45 text-muted'
+            vendorWorstSeverity === 'outage'
+              ? 'border-rose-500/30 bg-default text-highlighted dark:border-rose-400/25'
+              : 'border-amber-500/30 bg-default text-highlighted dark:border-amber-400/25'
           "
           data-testid="tickets-vendor-status-hint"
           role="status"
         >
           <span
-            v-if="vendorActiveIncidents.length > 0"
             class="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
             :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
             aria-hidden="true"
           />
           <div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             <span
-              v-if="vendorActiveIncidents.length > 0"
               class="relative mt-1 flex size-2 shrink-0 sm:mt-0"
               aria-hidden="true"
             >
@@ -246,13 +292,8 @@
                 :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
               />
             </span>
-            <Icon v-else name="infoCircle" size="sm" class="mt-0.5 shrink-0 sm:mt-0" />
             <span class="min-w-0 leading-relaxed break-words">
-              {{
-                vendorActiveIncidents.length > 0
-                  ? t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText })
-                  : t('tickets.vendorStatusHint')
-              }}
+              {{ t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText }) }}
             </span>
           </div>
           <button
@@ -278,7 +319,6 @@
           </router-link>
         </div>
         <div v-else-if="hasDailyTicketLimit && isDailyLimitReached" class="ticket-create-note tickets-quota-used"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
-        <div v-else-if="hasDailyTicketLimit" class="ticket-create-note"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
         <label for="ticket-subject">{{ t('tickets.subject') }}<input id="ticket-subject" v-model="newTicket.subject" class="input" maxlength="160" required :placeholder="t('tickets.subjectPlaceholder')" :disabled="mutating" /></label>
         <label for="ticket-category">{{ t('tickets.category') }}<Select id="ticket-category" v-model="newTicket.category" :options="newTicketCategoryOptions" :disabled="mutating" /></label>
         <label for="ticket-contact">{{ t('tickets.contact') }}<input id="ticket-contact" v-model="newTicket.contact" class="input" maxlength="200" :placeholder="t('tickets.contactPlaceholder')" :disabled="mutating" autocomplete="off" /></label>
@@ -307,6 +347,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
 import TicketStatusBadge from '@/components/tickets/TicketStatusBadge.vue'
@@ -317,6 +358,7 @@ import { TICKET_IMAGE_MAX_COUNT } from '@/components/tickets/ticketImages'
 import { useTicketImageDropZone, useTicketImageUpload } from '@/composables/useTicketImageUpload'
 import { useTicketWorkspace, type TicketWorkspaceOptions } from '@/composables/useTicketWorkspace'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import {
   getViewCache,
   invalidateViewCache,
@@ -568,6 +610,18 @@ const recalling = ref(false)
 const requesterExpanded = ref(false)
 const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
 const replyInput = ref<HTMLTextAreaElement | null>(null)
+const statusTabsRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: statusTabsFadeAttrs,
+  scrollActiveIntoView: scrollStatusTabsIntoView,
+} = useScrollFadeMask(statusTabsRef)
+watch(
+  () => filters.status,
+  () => {
+    void scrollStatusTabsIntoView('button.active')
+  },
+  { immediate: true, flush: 'post' },
+)
 const replyImagePicker = ref<InstanceType<typeof TicketImagePicker> | null>(null)
 const timeline = ref<InstanceType<typeof TicketTimeline> | null>(null)
 const atBottom = ref(true)

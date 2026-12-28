@@ -110,6 +110,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	AutoPriorityByRateEnabled      bool
 	CrossProtocolConversionEnabled bool
 	AllowMessagesDispatch          bool
+	CCSPreferredModel              string
 	SortOrder                      *int
 	AccountIDs                     []int64
 }
@@ -147,6 +148,7 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	AutoPriorityByRateEnabled      *bool
 	CrossProtocolConversionEnabled *bool
 	AllowMessagesDispatch          *bool
+	CCSPreferredModel              *string
 	SortOrder                      *int
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
@@ -230,6 +232,35 @@ func normalizeSelfOperatedModelMappingInCredentials(creds map[string]any) error 
 	}
 	creds["model_mapping"] = normalized
 	return nil
+}
+
+const maxSelfOperatedAccountLoadFactor = 10000
+
+// normalizeOptionalSelfOperatedLoadFactor aligns subsite account load_factor semantics
+// with main-site accounts: nil or <= 0 clears the override (NULL in DB -> inherit concurrency),
+// > 10000 is rejected with 400 BadRequest, and 1..10000 returns a defensive copy.
+func normalizeOptionalSelfOperatedLoadFactor(raw *int) (*int, error) {
+	if raw == nil || *raw <= 0 {
+		return nil, nil
+	}
+	if *raw > maxSelfOperatedAccountLoadFactor {
+		return nil, infraerrors.BadRequest("INVALID_LOAD_FACTOR", "load_factor must be <= 10000")
+	}
+	v := *raw
+	return &v, nil
+}
+
+// sanitizeLegacySelfOperatedLoadFactor clears legacy non-positive load_factor values (e.g. 0)
+// and bounds out-of-range legacy values without failing reads/duplicates/status updates.
+func sanitizeLegacySelfOperatedLoadFactor(raw *int) *int {
+	if raw == nil || *raw <= 0 {
+		return nil
+	}
+	v := *raw
+	if v > maxSelfOperatedAccountLoadFactor {
+		v = maxSelfOperatedAccountLoadFactor
+	}
+	return &v
 }
 
 func isValidSelfOperatedPlatform(raw string) bool {
@@ -738,6 +769,10 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 	if err := ValidateAccountSchedulingFields(&concurrency, &input.Priority); err != nil {
 		return nil, err
 	}
+	loadFactor, err := normalizeOptionalSelfOperatedLoadFactor(input.LoadFactor)
+	if err != nil {
+		return nil, err
+	}
 
 	creds, err := cloneAccountJSONMap(input.Credentials)
 	if err != nil {
@@ -792,6 +827,12 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 			}
 		}
 		if err := ValidateUpstreamRateGuardExtra(extra); err != nil {
+			return nil, err
+		}
+		if err := ValidateAccountCircuitBreakerExtra(extra); err != nil {
+			return nil, err
+		}
+		if err := ValidateCountTokensRateLimitFallbackExtra(extra); err != nil {
 			return nil, err
 		}
 		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
@@ -892,7 +933,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		Concurrency:        concurrency,
 		Priority:           input.Priority,
 		RateMultiplier:     input.RateMultiplier,
-		LoadFactor:         input.LoadFactor,
+		LoadFactor:         loadFactor,
 		Status:             StatusActive,
 		Schedulable:        true,
 		ExpiresAt:          expiresAt,
@@ -993,6 +1034,13 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	if input.RateMultiplier != nil && (math.IsNaN(*input.RateMultiplier) || math.IsInf(*input.RateMultiplier, 0) || *input.RateMultiplier < 0) {
 		return nil, infraerrors.BadRequest("INVALID_RATE_MULTIPLIER", "rate_multiplier must be >= 0")
+	}
+	var normalizedLoadFactor *int
+	if input.LoadFactor != nil {
+		normalizedLoadFactor, err = normalizeOptionalSelfOperatedLoadFactor(input.LoadFactor)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
@@ -1114,6 +1162,12 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		if err := ValidateUpstreamRateGuardExtra(clonedExtra); err != nil {
+			return nil, err
+		}
+		if err := ValidateAccountCircuitBreakerExtra(clonedExtra); err != nil {
+			return nil, err
+		}
+		if err := ValidateCountTokensRateLimitFallbackExtra(clonedExtra); err != nil {
 			return nil, err
 		}
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
@@ -1268,7 +1322,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		}
 	}
 	if input.LoadFactor != nil {
-		account.LoadFactor = input.LoadFactor
+		account.LoadFactor = normalizedLoadFactor
+	} else {
+		account.LoadFactor = sanitizeLegacySelfOperatedLoadFactor(account.LoadFactor)
 	}
 	if input.Status != nil {
 		st, stErr := normalizeSelfOperatedStatus(*input.Status)
@@ -1353,6 +1409,11 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
+	if !account.IsCircuitBreakerEnabled() && account.TempUnschedulableUntil != nil && isAutoCircuitBreakerTempUnschedReason(account.TempUnschedulableReason) {
+		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
+			slog.Warn("subsite_account_circuit_breaker_disable_clear_temp_unsched_failed", "account_id", account.ID, "error", clearErr)
+		}
+	}
 	if !equalBillingMultiplier(previousRate, account.BillingRateMultiplier()) {
 		effectiveGroupIDs := prevGroupIDs
 		if input.GroupIDs != nil {
@@ -1415,6 +1476,7 @@ func (s *SubsiteConsoleService) ToggleOwnerSelfOperatedAccountStatus(
 	}
 	subID := subsite.ID
 	account.SubsiteID = &subID
+	account.LoadFactor = sanitizeLegacySelfOperatedLoadFactor(account.LoadFactor)
 	if err := s.accountRepo.Update(ctx, account); err != nil {
 		return nil, err
 	}
@@ -1649,7 +1711,7 @@ func (s *SubsiteConsoleService) DuplicateOwnerSelfOperatedAccount(
 		Concurrency:        source.Concurrency,
 		Priority:           source.Priority,
 		RateMultiplier:     cloneAccountValuePointer(source.RateMultiplier),
-		LoadFactor:         cloneAccountValuePointer(source.LoadFactor),
+		LoadFactor:         sanitizeLegacySelfOperatedLoadFactor(source.LoadFactor),
 		Status:             StatusActive,
 		Schedulable:        false,
 		ExpiresAt:          cloneAccountValuePointer(source.ExpiresAt),
@@ -1773,6 +1835,9 @@ func (s *SubsiteConsoleService) BatchOwnerSelfOperatedAccounts(
 			continue
 		}
 		var opErr error
+		if act != "delete" {
+			acc.LoadFactor = sanitizeLegacySelfOperatedLoadFactor(acc.LoadFactor)
+		}
 		switch act {
 		case "enable":
 			acc.Status = StatusActive
@@ -2046,6 +2111,7 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerSelfOperatedAccounts(
 				}
 			}
 			acc.SubsiteID = &subID
+			acc.LoadFactor = sanitizeLegacySelfOperatedLoadFactor(acc.LoadFactor)
 
 			var updateErr error
 			persistBatchScalar := func(runCtx context.Context) error {
@@ -2457,6 +2523,10 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		}
 		sortOrder = *input.SortOrder
 	}
+	ccsPreferredModel, err := NormalizeCCSPreferredModel(input.CCSPreferredModel)
+	if err != nil {
+		return nil, err
+	}
 	group := &Group{
 		Name:                           name,
 		Description:                    SanitizeSubsitePlainText(input.Description, 500),
@@ -2487,6 +2557,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		AutoPriorityByRateEnabled:      input.AutoPriorityByRateEnabled,
 		CrossProtocolConversionEnabled: input.CrossProtocolConversionEnabled,
 		AllowMessagesDispatch:          input.AllowMessagesDispatch,
+		CCSPreferredModel:              ccsPreferredModel,
 		SortOrder:                      sortOrder,
 		SubsiteDistributable:           false,
 		SubsiteID:                      &subID,
@@ -2667,6 +2738,13 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.AllowMessagesDispatch != nil {
 		group.AllowMessagesDispatch = *input.AllowMessagesDispatch
+	}
+	if input.CCSPreferredModel != nil {
+		ccsModel, cErr := NormalizeCCSPreferredModel(*input.CCSPreferredModel)
+		if cErr != nil {
+			return nil, cErr
+		}
+		group.CCSPreferredModel = ccsModel
 	}
 	if input.SortOrder != nil {
 		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {
@@ -3246,6 +3324,7 @@ func (s *SubsiteConsoleService) AdminUpdateSelfOperatedAccountStatus(
 	if schedulable != nil {
 		account.Schedulable = *schedulable
 	}
+	account.LoadFactor = sanitizeLegacySelfOperatedLoadFactor(account.LoadFactor)
 	if err := s.accountRepo.Update(ctx, account); err != nil {
 		return nil, err
 	}

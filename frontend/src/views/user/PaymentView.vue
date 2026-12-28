@@ -14,7 +14,19 @@
         />
         <UserPageHeader v-if="paymentPhase === 'select' && !selectedPlan" flush :title="t('nav.buySubscription')">
           <template #actions>
-            <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="showTeamBillingNote"
+                :to="teamBillingTarget"
+                color="neutral"
+                variant="ghost"
+                icon="i-kubai-users-round"
+                data-test="payment-team-billing-hint"
+              >
+                {{ t('teams.adapters.goToTeamBilling') }}
+              </UButton>
+              <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('payment.orders.title') }}</UButton>
+            </div>
           </template>
         </UserPageHeader>
         <RechargeMethodNav
@@ -24,20 +36,6 @@
           :crypto-enabled="cryptoMethodEnabled"
           :redeem-enabled="redeemMethodEnabled"
         />
-        <div
-          v-if="showTeamBillingNote && paymentPhase === 'select' && !selectedPlan"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
-          data-test="payment-team-billing-hint"
-        >
-          <span class="inline-flex items-center gap-2">
-            <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-            {{ t('teams.adapters.fundTeamHint') }}
-          </span>
-          <router-link :to="teamBillingTarget" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-            {{ t('teams.adapters.goToTeamBilling') }}
-            <span aria-hidden="true">→</span>
-          </router-link>
-        </div>
         <div
           v-if="showSkeleton"
           class="space-y-4 py-2"
@@ -58,24 +56,22 @@
         />
         <template v-else>
         <!-- Tab Switcher (hide during payment and subscription confirm) -->
-        <p
-          v-if="isAdmin && tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
-          class="mb-2 text-xs text-muted"
-          data-test="payment-tabs-admin-hint"
-        >
-          {{ t('payment.tabAdmin.dragHint') }}
-        </p>
-        <ConsoleTabs v-if="tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
-          id="payment-view" class="signal-payment-tabs" :label="t('payment.title')"
-          :model-value="activeTab" :items="tabs"
-          :reorderable="isAdmin"
-          :default-key="defaultTab"
-          :default-label="t('payment.tabAdmin.defaultBadge')"
-          :set-default-label="t('payment.tabAdmin.setDefault')"
-          @reorder="onTabsReorder"
-          @set-default="onSetDefaultTab"
-          @update:model-value="onSelectPaymentTab"
-        />
+        <div v-if="tabs.length > 1 && paymentPhase === 'select' && !selectedPlan" class="flex items-center gap-1">
+          <ConsoleTabs
+            id="payment-view" class="signal-payment-tabs min-w-0 flex-1" :label="t('payment.title')"
+            :model-value="activeTab" :items="tabs"
+            :reorderable="isAdmin"
+            :default-key="defaultTab"
+            :default-label="t('payment.tabAdmin.defaultBadge')"
+            :set-default-label="t('payment.tabAdmin.setDefault')"
+            @reorder="onTabsReorder"
+            @set-default="onSetDefaultTab"
+            @update:model-value="onSelectPaymentTab"
+          />
+          <span v-if="isAdmin" class="shrink-0" data-test="payment-tabs-admin-hint">
+            <HelpTooltip trigger="auto" :content="t('payment.tabAdmin.dragHint')" :aria-label="t('payment.tabAdmin.dragHint')" />
+          </span>
+        </div>
         <!-- Payment in progress (shared by recharge and subscription) -->
         <template v-if="paymentPhase === 'paying'">
           <PaymentStatusPanel
@@ -101,8 +97,34 @@
           <section v-if="activeTab === 'recharge'" id="payment-view-panel-recharge"
             class="signal-payment-flow" role="tabpanel" :aria-labelledby="tabs.length > 1 ? 'payment-view-tab-recharge' : undefined" :aria-label="tabs.length <= 1 ? t('payment.tabTopUp') : undefined" tabindex="0">
             <div v-if="checkout.balance_disabled || enabledMethods.length === 0" class="pay-card pay-empty rounded-lg">
-              <UIcon name="i-lucide-wallet" class="mx-auto mb-3 size-8 text-dimmed" />
+              <UIcon name="i-kubai-wallet" class="mx-auto mb-3 size-8 text-dimmed" />
               <p class="text-sm text-muted">{{ t('payment.notAvailable') }}</p>
+              <div
+                v-if="!checkout.balance_disabled && (cryptoMethodEnabled || redeemMethodEnabled)"
+                class="mt-4 flex flex-wrap items-center justify-center gap-2"
+                data-test="payment-alternative-ctas"
+              >
+                <UButton
+                  v-if="cryptoMethodEnabled"
+                  to="/deposit"
+                  color="primary"
+                  variant="soft"
+                  icon="i-kubai-wallet"
+                  class="max-sm:min-h-11"
+                >
+                  {{ t('billing.rechargeChannels.usdtTitle') }}
+                </UButton>
+                <UButton
+                  v-if="redeemMethodEnabled"
+                  to="/redeem"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-kubai-gift"
+                  class="max-sm:min-h-11"
+                >
+                  {{ t('billing.rechargeChannels.redeemTitle') }}
+                </UButton>
+              </div>
             </div>
             <div v-else class="pay-layout">
               <div class="pay-card pay-fields rounded-lg">
@@ -115,7 +137,9 @@
                     :max="globalMaxAmount"
                     :currency="selectedCurrency"
                   />
-                  <p v-if="amountError" class="pay-warning">{{ amountError }}</p>
+                  <div class="min-h-6 pt-2" aria-live="polite">
+                    <p v-if="amountError" role="alert" class="pay-warning !mt-0">{{ amountError }}</p>
+                  </div>
                 </section>
                 <section v-if="enabledMethods.length >= 1" class="pay-section">
                   <h2 class="pay-section__title">{{ t('payment.paymentMethod') }}</h2>
@@ -181,7 +205,6 @@
               <div class="recharge-center-toolbar">
                 <div>
                   <p class="text-sm font-semibold text-highlighted">{{ t('payment.rechargeCenterTitle') }}</p>
-                  <p class="mt-1 text-xs text-muted">{{ t('payment.rechargeCenterDescription') }}</p>
                   <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ t('payment.rechargeCenterNetworkHint') }}</p>
                 </div>
                 <div v-if="rechargeCenterUrl" class="flex flex-wrap items-center gap-2">
@@ -189,7 +212,7 @@
                     color="neutral"
                     variant="outline"
                     size="sm"
-                    :icon="isRechargeCenterFullscreen ? 'i-lucide-minimize-2' : 'i-lucide-maximize-2'"
+                    :icon="isRechargeCenterFullscreen ? 'i-kubai-minimize' : 'i-kubai-maximize'"
                     class="signal-tool-button rounded-md"
                     :aria-label="isRechargeCenterFullscreen ? t('payment.rechargeCenterExitFullscreen') : t('payment.rechargeCenterFullscreen')"
                     @click="toggleRechargeCenterFullscreen"
@@ -202,7 +225,7 @@
                     rel="noopener noreferrer"
                     class="signal-tool-button rounded-md"
                   >
-                    <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
+                    <UIcon name="i-kubai-external-link" class="size-4" aria-hidden="true" />
                     {{ t('payment.rechargeCenterOpen') }}
                   </a>
                 </div>
@@ -241,7 +264,7 @@
                   rel="noopener noreferrer"
                   class="signal-tool-button mt-4 rounded-md"
                 >
-                  <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-4" aria-hidden="true" />
                   {{ t('payment.rechargeCenterOpen') }}
                 </a>
               </div>
@@ -250,9 +273,10 @@
                   :key="rechargeCenterUrl"
                   ref="rechargeCenterIframeRef"
                   :src="rechargeCenterUrl"
-                  title="Recharge Center"
+                  :title="t('payment.rechargeCenterTitle')"
                   class="h-[clamp(520px,calc(100dvh-210px),1080px)] min-h-[480px] w-full rounded-md border border-default bg-default sm:min-h-[640px]"
-                  allow="payment *; clipboard-write"
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                  allow="payment *"
                   allowfullscreen
                   @load="onRechargeCenterLoad"
                   @error="onRechargeCenterError"
@@ -355,8 +379,33 @@
             <!-- Plan list -->
             <template v-else>
               <div v-if="checkout.plans.length === 0" class="pay-card rounded-lg py-16 text-center">
-                <UIcon name="i-lucide-gift" class="mx-auto mb-3 size-10 text-dimmed" />
+                <UIcon name="i-kubai-gift" class="mx-auto mb-3 size-10 text-dimmed" />
                 <p class="text-sm text-muted">{{ t('payment.noPlans') }}</p>
+                <div
+                  v-if="cryptoMethodEnabled || redeemMethodEnabled"
+                  class="mt-4 flex flex-wrap items-center justify-center gap-2"
+                >
+                  <UButton
+                    v-if="cryptoMethodEnabled"
+                    to="/deposit"
+                    color="primary"
+                    variant="soft"
+                    icon="i-kubai-wallet"
+                    class="max-sm:min-h-11"
+                  >
+                    {{ t('billing.rechargeChannels.usdtTitle') }}
+                  </UButton>
+                  <UButton
+                    v-if="redeemMethodEnabled"
+                    to="/redeem"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-kubai-gift"
+                    class="max-sm:min-h-11"
+                  >
+                    {{ t('billing.rechargeChannels.redeemTitle') }}
+                  </UButton>
+                </div>
               </div>
               <div v-else :class="planGridClass">
                 <SubscriptionPlanCard v-for="plan in checkout.plans" :key="plan.id" :plan="plan" :active-subscriptions="activeSubscriptions" @select="selectPlan" />
@@ -457,6 +506,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
 import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'

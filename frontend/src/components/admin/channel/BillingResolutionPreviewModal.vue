@@ -2,14 +2,12 @@
   <BaseDialog
     :show="show"
     :title="t('admin.channels.billingDiagnostics.previewTitle', 'Billing Resolution Preview')"
+    :help="t('admin.channels.billingDiagnostics.previewDescription', 'Simulate the full billing model resolution chain, effective unit pricing, and missing-price guard action without modifying any configuration.')"
+    help-width-class="w-72"
     width="extra-wide"
     @close="emit('close')"
   >
     <div class="space-y-5">
-      <p class="text-sm text-muted">
-        {{ t('admin.channels.billingDiagnostics.previewDescription', 'Simulate the full billing model resolution chain, effective unit pricing, and missing-price guard action without modifying any configuration.') }}
-      </p>
-
       <!-- Query Form -->
       <div class="rounded-xl border border-default bg-elevated/40 p-4">
         <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -91,7 +89,7 @@
         <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
           <UButton
             color="primary"
-            icon="i-lucide-play"
+            icon="i-kubai-play"
             :loading="loading"
             :disabled="!canSubmit"
             data-testid="billing-preview-run-btn"
@@ -121,22 +119,22 @@
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageRequested', 'Requested') }}: {{ result.requested_model }}
             </span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageChannelMapped', 'Channel') }}: {{ result.channel_mapped_model || '-' }}
             </span>
             <template v-if="result.account_mapped_model">
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
               <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
                 {{ t('admin.channels.billingDiagnostics.stageAccountMapped', 'Account') }}: {{ result.account_mapped_model }}
               </span>
             </template>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageUpstream', 'Upstream') }}: {{ result.upstream_model || '-' }}
             </span>
             <template v-if="result.response_model">
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
               <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
                 {{ t('admin.channels.billingDiagnostics.stageResponse', 'Response') }}: {{ result.response_model }}
               </span>

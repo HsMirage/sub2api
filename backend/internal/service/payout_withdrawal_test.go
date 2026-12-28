@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,25 +22,26 @@ import (
 
 type fakePayoutWithdrawalRepo struct {
 	fakeSubsiteWithdrawalRepo
-	mu                 sync.Mutex
-	userAccounts       map[int64]*SubsitePayoutAccount
-	affiliateRequests  map[int64]*SubsiteWithdrawalRequest
-	idempotencyIndex   map[string]int64
-	preflight          *AffiliateWithdrawalPreflightState
-	snapshot           *AffiliateWithdrawalUserSnapshot
-	availQuota         decimal.Decimal
-	pendingWithdrawal  decimal.Decimal
-	nextID             int64
-	cancelBalanceOff   float64
-	cancelRoutedSubID  int64
-	rejectBalanceOff   float64
-	rejectRoutedSubID  int64
-	createCallCount    int
-	rejectCallCount    int
-	getUserSubsiteErr  error
-	summaryErr         error
-	ownedSubsite       *Subsite
-	summaryFilterCalls []SubsiteWithdrawalFilter
+	mu                    sync.Mutex
+	userAccounts          map[int64]*SubsitePayoutAccount
+	affiliateRequests     map[int64]*SubsiteWithdrawalRequest
+	idempotencyIndex      map[string]int64
+	preflight             *AffiliateWithdrawalPreflightState
+	snapshot              *AffiliateWithdrawalUserSnapshot
+	availQuota            decimal.Decimal
+	pendingWithdrawal     decimal.Decimal
+	nextID                int64
+	cancelBalanceOff      float64
+	cancelRoutedSubID     int64
+	rejectBalanceOff      float64
+	rejectRoutedSubID     int64
+	createCallCount       int
+	rejectCallCount       int
+	lastAffiliateCreateIn *CreateAffiliateWithdrawalAtomicInput
+	getUserSubsiteErr     error
+	summaryErr            error
+	ownedSubsite          *Subsite
+	summaryFilterCalls    []SubsiteWithdrawalFilter
 }
 
 func newFakePayoutWithdrawalRepo() *fakePayoutWithdrawalRepo {
@@ -189,6 +191,8 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createCallCount++
+	inCopy := input
+	r.lastAffiliateCreateIn = &inCopy
 	if input.IdempotencyKey != "" {
 		if existingID, ok := r.idempotencyIndex[input.IdempotencyKey]; ok {
 			ex := r.affiliateRequests[existingID]
@@ -217,6 +221,13 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 	r.nextID++
 	amtF, _ := input.Amount.Float64()
 	now := time.Now().UTC()
+	status := WithdrawalStatusPending
+	var reviewedAt *time.Time
+	if input.AutoApprove {
+		status = WithdrawalStatusApproved
+		ts := now
+		reviewedAt = &ts
+	}
 	req := &SubsiteWithdrawalRequest{
 		ID:                  r.nextID,
 		RequestNo:           input.RequestNo,
@@ -228,7 +239,9 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 		SnapshotUSDTAddress: acc.USDTAddress,
 		SnapshotUSDTLabel:   acc.USDTLabel,
 		OwnerNote:           input.OwnerNote,
-		Status:              WithdrawalStatusPending,
+		Status:              status,
+		ReviewedBy:          nil,
+		ReviewedAt:          reviewedAt,
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
@@ -390,6 +403,10 @@ func TestPayoutValidation_NeutralErrorsHaveZeroSubsitePrefix(t *testing.T) {
 
 	_, err = ValidateAlipayQRImage([]byte("<svg xmlns='http://www.w3.org/2000/svg'/>"))
 	require.ErrorIs(t, err, ErrAlipayQRUnsupported)
+	require.NotContains(t, err.Error(), "SUBSITE_")
+
+	_, err = ValidateAlipayQRImage(makeTestPNG(t, 4097, 1))
+	require.ErrorIs(t, err, ErrAlipayQRDimensionsTooLarge)
 	require.NotContains(t, err.Error(), "SUBSITE_")
 
 	_, err = ValidateWithdrawalIdempotencyKey("bad key with spaces")
@@ -863,4 +880,218 @@ func TestAffiliateWithdrawal_ReplaySurfacesSummaryErrorAndListSurvivesThawError(
 	replay, err := consoleSvc.buildAffiliateReplayResult(ctx, pRepo, &totpUserRepo.user, pRepo.affiliateRequests[1001])
 	require.Nil(t, replay)
 	require.Error(t, err)
+}
+
+func TestWithdrawalAutoApprove_ConfigDefaultsIndependenceAndPropagation(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeyAffiliateWithdrawalEnabled: "true",
+		SettingKeyTotpEnabled:                "true",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpUserRepo.user.ID = 88
+	totpUserRepo.user.Email = "autoapprove@example.test"
+	totpUserRepo.user.TotpEnabled = true
+	totpSvc.settingService = settingSvc
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	pRepo := newFakePayoutWithdrawalRepo()
+	pRepo.userAccounts[88] = &SubsitePayoutAccount{
+		UserID:      88,
+		USDTNetwork: PayoutUSDTNetworkTRC20,
+		USDTAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+		USDTLabel:   "Primary",
+	}
+	subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, nil, totpSvc, nil, &payoutAuthCacheRecorder{}, settingSvc)
+
+	// 1. Both auto-approve switches default to false (including nil SettingService).
+	var nilSettingSvc *SettingService
+	require.False(t, nilSettingSvc.IsAffiliateWithdrawalAutoApprove(ctx))
+	initCfg, err := consoleSvc.AdminGetWithdrawalConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, initCfg.AffiliateWithdrawalAutoApprove)
+	require.False(t, initCfg.SubsiteWithdrawalAutoApprove)
+	subSelfCfg, err := subSvc.ResolveSelfApplyConfigStrict(ctx)
+	require.NoError(t, err)
+	require.False(t, subSelfCfg.WithdrawalAutoApprove)
+
+	// 2. Enabling ONLY affiliate_withdrawal_auto_approve affects affiliate submit but NOT subsite submit.
+	tVal, fVal := true, false
+	updatedCfg, err := consoleSvc.AdminUpdateWithdrawalConfig(ctx, AdminWithdrawalConfigUpdate{
+		AffiliateWithdrawalAutoApprove: &tVal,
+	})
+	require.NoError(t, err)
+	require.True(t, updatedCfg.AffiliateWithdrawalAutoApprove)
+	require.False(t, updatedCfg.SubsiteWithdrawalAutoApprove)
+
+	affRes, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 88, CreateAffiliateWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: PayoutMethodUSDT,
+	}, func() bool { return true })
+	require.NoError(t, err)
+	require.NotNil(t, pRepo.lastAffiliateCreateIn)
+	require.True(t, pRepo.lastAffiliateCreateIn.AutoApprove)
+	require.Equal(t, WithdrawalStatusApproved, affRes.Withdrawal.Status)
+	require.Nil(t, affRes.Withdrawal.ReviewedBy)
+	require.NotNil(t, affRes.Withdrawal.ReviewedAt)
+
+	subsite := &Subsite{ID: 1, OwnerUserID: 88, Status: SubsiteStatusActive}
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, pRepo.lastCreateInput)
+	require.False(t, pRepo.lastCreateInput.AutoApprove, "subsite auto-approve must stay false when only affiliate auto-approve is true")
+
+	// 3. Flip: disable affiliate, enable subsite via AdminUpdateWithdrawalConfig -> only subsite auto-approves.
+	updatedCfg, err = consoleSvc.AdminUpdateWithdrawalConfig(ctx, AdminWithdrawalConfigUpdate{
+		AffiliateWithdrawalAutoApprove: &fVal,
+		SubsiteWithdrawalAutoApprove:   &tVal,
+	})
+	require.NoError(t, err)
+	require.False(t, updatedCfg.AffiliateWithdrawalAutoApprove)
+	require.True(t, updatedCfg.SubsiteWithdrawalAutoApprove)
+
+	subSelfCfg, err = subSvc.ResolveSelfApplyConfigStrict(ctx)
+	require.NoError(t, err)
+	require.True(t, subSelfCfg.WithdrawalAutoApprove)
+
+	affRes2, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 88, CreateAffiliateWithdrawalInput{
+		Amount:       15,
+		PayoutMethod: PayoutMethodUSDT,
+	}, func() bool { return true })
+	require.NoError(t, err)
+	require.False(t, pRepo.lastAffiliateCreateIn.AutoApprove)
+	require.Equal(t, WithdrawalStatusPending, affRes2.Withdrawal.Status)
+
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.NoError(t, err)
+	require.True(t, pRepo.lastCreateInput.AutoApprove)
+
+	// 4. Updating via SubsiteService.UpdateAdminSubsiteConfig syncs with AdminGetWithdrawalConfig.
+	subCfgRes, err := subSvc.UpdateAdminSubsiteConfig(ctx, nil, SubsiteSelfApplyConfigUpdate{
+		WithdrawalAutoApprove: &fVal,
+	})
+	require.NoError(t, err)
+	require.False(t, subCfgRes.SelfApplyConfig.WithdrawalAutoApprove)
+	finalCfg, err := consoleSvc.AdminGetWithdrawalConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, finalCfg.SubsiteWithdrawalAutoApprove)
+}
+
+func TestAffiliateWithdrawal_EnforcesStrictIntegerAmountAndCeilMinThreshold(t *testing.T) {
+	ctx := context.Background()
+	emailCache := newTestPayoutEmailCache()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySMTPHost:                     "smtp.example.test",
+		SettingKeyAffiliateWithdrawalEnabled:   "true",
+		SettingKeyAffiliateMinWithdrawalAmount: "12.5",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	emailSvc := NewEmailService(settingRepo, emailCache)
+
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpSvc.cache = &subsiteWithdrawalTestTotpCache{TotpCache: totpSvc.cache}
+	totpSvc.settingService = settingSvc
+	totpUserRepo.user.ID = 91
+	totpUserRepo.user.Email = "intuser@example.test"
+	totpUserRepo.user.TotpEnabled = false
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	pRepo := newFakePayoutWithdrawalRepo()
+	pRepo.userAccounts[91] = &SubsitePayoutAccount{
+		UserID:      91,
+		USDTNetwork: PayoutUSDTNetworkTRC20,
+		USDTAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+	}
+	subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, emailSvc, totpSvc, nil, &payoutAuthCacheRecorder{}, settingSvc)
+
+	wdKey := email.PayoutVerifyCodeCacheKey(email.PayoutVerifyPurposeWithdraw, 91, "intuser@example.test")
+	require.NoError(t, emailCache.SetVerificationCode(ctx, wdKey, &email.VerificationCodeData{
+		Code:      "778899",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(email.PayoutVerifyCodeTTL),
+	}, email.PayoutVerifyCodeTTL))
+
+	// 1. Fractional amounts are rejected with ErrWithdrawalAmountPrecision BEFORE burning email code.
+	for _, frac := range []float64{13.5, 25.01, 12.5, 0.5} {
+		_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+			Amount:       frac,
+			PayoutMethod: PayoutMethodUSDT,
+			VerifyCode:   "778899",
+		}, nil)
+		require.ErrorIs(t, err, ErrWithdrawalAmountPrecision)
+		require.Contains(t, err.Error(), "withdrawal amount must be a whole integer")
+	}
+
+	// 2. Non-positive or non-finite amounts are rejected with ErrWithdrawalAmountInvalid.
+	for _, bad := range []float64{0, -5, math.NaN(), math.Inf(1)} {
+		_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+			Amount:       bad,
+			PayoutMethod: PayoutMethodUSDT,
+			VerifyCode:   "778899",
+		}, nil)
+		require.ErrorIs(t, err, ErrWithdrawalAmountInvalid)
+	}
+
+	// 3. Configured min_withdrawal_amount=12.5 enforces ceil(12.5)=13: 12 rejected without burning code.
+	_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:       12,
+		PayoutMethod: PayoutMethodUSDT,
+		VerifyCode:   "778899",
+	}, nil)
+	require.ErrorIs(t, err, ErrWithdrawalAmountBelowMin)
+
+	// 4. Keyed idempotency replay of a pre-release 2-decimal withdrawal (19.21) succeeds,
+	// while a keyed miss (new 2-decimal submission) is rejected WITHOUT burning the email code.
+	pRepo.affiliateRequests[808] = &SubsiteWithdrawalRequest{
+		ID:           808,
+		RequestNo:    "AW-LEGACY-808",
+		SourceType:   WithdrawalSourceAffiliate,
+		OwnerUserID:  91,
+		Amount:       19.21,
+		PayoutMethod: PayoutMethodUSDT,
+		Status:       WithdrawalStatusPending,
+	}
+	pRepo.idempotencyIndex["idem-aff-legacy-decimal"] = 808
+
+	legacyReplay, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   PayoutMethodUSDT,
+		IdempotencyKey: "idem-aff-legacy-decimal",
+		VerifyCode:     "778899",
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, legacyReplay.IdempotentReplay)
+	require.Equal(t, int64(808), legacyReplay.Withdrawal.ID)
+	require.InDelta(t, 19.21, legacyReplay.Withdrawal.Amount, 1e-9)
+
+	_, err = consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   PayoutMethodUSDT,
+		IdempotencyKey: "idem-aff-new-decimal-miss",
+		VerifyCode:     "778899",
+	}, nil)
+	require.ErrorIs(t, err, ErrWithdrawalAmountPrecision)
+
+	// 5. Whole integer 13 succeeds using the still-unburned email code.
+	res, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:       13,
+		PayoutMethod: PayoutMethodUSDT,
+		VerifyCode:   "778899",
+	}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.NotNil(t, pRepo.lastAffiliateCreateIn)
+	require.True(t, pRepo.lastAffiliateCreateIn.Amount.Equal(decimal.NewFromInt(13)))
+	require.True(t, pRepo.lastAffiliateCreateIn.MinAmount.Equal(decimal.NewFromInt(13)))
 }

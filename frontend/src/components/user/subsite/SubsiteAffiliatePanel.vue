@@ -7,28 +7,39 @@
         data-testid="affiliate-config-form"
         @submit.prevent="handleSaveConfig"
       >
-        <div class="space-y-1">
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.title') }}</h2>
-          <p class="text-xs leading-5 text-muted">{{ t('subsiteAdmin.affiliate.description') }}</p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.affiliate.description')"
+            width-class="w-72"
+          />
         </div>
 
-        <UFormField
-          :label="t('subsiteAdmin.affiliate.enabledLabel')"
-          :description="t('subsiteAdmin.affiliate.enabledHint')"
-          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3"
-        >
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3">
+          <div class="flex items-center gap-1.5">
+            <span class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.affiliate.enabledLabel') }}</span>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.affiliate.enabledHint')"
+              width-class="w-72"
+            />
+          </div>
           <USwitch
             v-model="configForm.enabled"
             :disabled="readOnly || configLoading"
+            :aria-label="t('subsiteAdmin.affiliate.enabledLabel')"
             data-testid="affiliate-enabled-switch"
           />
-        </UFormField>
+        </div>
 
         <UAlert
           v-if="config?.platform_affiliate_enabled === false"
           color="error"
           variant="subtle"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :description="t('subsiteAdmin.affiliate.platformDisabledNotice')"
           data-testid="affiliate-platform-disabled-notice"
         />
@@ -37,7 +48,7 @@
           v-if="config && !config.enabled"
           color="warning"
           variant="subtle"
-          icon="i-lucide-pause-circle"
+          icon="i-kubai-circle-pause"
           :description="t('subsiteAdmin.affiliate.disabledNotice')"
           data-testid="affiliate-disabled-notice"
         />
@@ -96,7 +107,26 @@
       <div class="surface-card flex flex-col justify-between space-y-4 p-4 sm:p-5 lg:col-span-2">
         <div class="space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+            <div class="flex items-center gap-1.5">
+              <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-80"
+                :aria-label="t('subsiteAdmin.affiliate.fundingRulesTitle')"
+                data-testid="affiliate-funding-rules"
+              >
+                <template #content>
+                  <p class="font-medium text-white">{{ t('subsiteAdmin.affiliate.fundingRulesTitle') }}</p>
+                  <ul class="mt-1.5 space-y-1 text-xs leading-relaxed">
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule1', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule2', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule3', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule4') }}</li>
+                  </ul>
+                </template>
+              </HelpTooltip>
+            </div>
             <UBadge
               v-if="rebateFreezeHours > 0"
               color="neutral"
@@ -111,13 +141,13 @@
           <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
             <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
               <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.availableCommissionLabel') }}</p>
-              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg">
+              <p class="mt-1 whitespace-normal break-words text-base font-semibold tabular-nums text-highlighted sm:text-lg">
                 {{ formatSubsiteUsd(config?.available_commission ?? 0) }}
               </p>
             </div>
             <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
               <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.ownerSpendableBalanceLabel') }}</p>
-              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg" data-testid="affiliate-owner-spendable-balance">
+              <p class="mt-1 whitespace-normal break-words text-base font-semibold tabular-nums text-highlighted sm:text-lg" data-testid="affiliate-owner-spendable-balance">
                 {{ formatSubsiteUsd(ownerSpendableBalance) }}
               </p>
               <p v-if="ownerFrozenBalance > 0" class="mt-0.5 text-[11px] tabular-nums text-muted" data-testid="affiliate-owner-frozen-hint">
@@ -130,7 +160,7 @@
             v-if="debtBalance > 0"
             color="error"
             variant="subtle"
-            icon="i-lucide-alert-octagon"
+            icon="i-kubai-octagon-alert"
             :description="t('subsiteAdmin.affiliate.debtDowngradeAlert', { debt: formatSubsiteUsd(debtBalance), baseline: baselinePercent })"
             data-testid="affiliate-debt-block-alert"
           />
@@ -139,28 +169,11 @@
             v-else-if="showExcessLiquidityWarning"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
             data-testid="affiliate-liquidity-warning"
           />
         </div>
-
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-lucide-info"
-          :title="t('subsiteAdmin.affiliate.fundingRulesTitle')"
-          data-testid="affiliate-funding-rules"
-        >
-          <template #description>
-            <ul class="mt-1.5 space-y-1 text-xs leading-relaxed">
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule1', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule2', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule3', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule4') }}</li>
-            </ul>
-          </template>
-        </UAlert>
       </div>
     </div>
 
@@ -178,7 +191,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-users"
+            icon="i-kubai-users"
             :aria-selected="activeBottomTab === 'overrides' ? 'true' : 'false'"
             class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
             :class="activeBottomTab === 'overrides'
@@ -198,7 +211,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-receipt-text"
+            icon="i-kubai-receipt"
             :aria-selected="activeBottomTab === 'records' ? 'true' : 'false'"
             class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
             :class="activeBottomTab === 'records'
@@ -223,7 +236,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
             data-testid="subsite-affiliate-records-reset"
             @click="resetRecordsFilters"
@@ -232,7 +245,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="recordsLoading"
             :ui="{ leadingIcon: recordsLoading ? 'animate-spin motion-reduce:animate-none' : '' }"
@@ -247,9 +260,14 @@
       <!-- Bottom Tab 1: Per-User Invite Rebate Overrides -->
       <template v-if="activeBottomTab === 'overrides'">
         <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+          <div class="flex items-center gap-1.5">
             <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.userOverridesTitle') }}</h3>
-            <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.userOverridesDescription') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.affiliate.userOverridesDescription')"
+              width-class="w-72"
+            />
           </div>
           <div class="flex flex-wrap items-center gap-3">
             <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-default">
@@ -281,7 +299,7 @@
             size="xs"
             color="primary"
             variant="subtle"
-            icon="i-lucide-percent"
+            icon="i-kubai-percent"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.setRate')"
             data-testid="affiliate-batch-set-rate-btn"
@@ -291,7 +309,7 @@
             size="xs"
             color="error"
             variant="subtle"
-            icon="i-lucide-eraser"
+            icon="i-kubai-eraser"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.clearRate')"
             data-testid="affiliate-batch-clear-rate-btn"
@@ -414,7 +432,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-users" :title="t('subsiteAdmin.affiliate.empty')" />
+            <EmptyState icon="i-kubai-users" :title="t('subsiteAdmin.affiliate.empty')" />
           </template>
         </DataTable>
       </div>
@@ -431,9 +449,14 @@
 
       <!-- Bottom Tab 2: Subsite Rebate Details -->
       <div v-else class="space-y-4 p-4 sm:p-5" data-testid="subsite-affiliate-records-panel">
-        <div>
+        <div class="flex items-center gap-1.5">
           <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.records.title') }}</h3>
-          <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.description') }}</p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.affiliate.records.description')"
+            width-class="w-72"
+          />
         </div>
 
         <!-- Filter-scoped reconciliation summary strip -->
@@ -540,7 +563,7 @@
               variant="ghost"
               size="sm"
               square
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               :title="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
               :aria-label="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
               data-testid="subsite-affiliate-records-clear-date"
@@ -556,7 +579,7 @@
           color="error"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('subsiteAdmin.affiliate.records.loadFailed')"
           data-testid="subsite-affiliate-records-error"
         >
@@ -565,7 +588,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               @click="() => loadAffiliateRecords()"
             >
               {{ t('common.refresh') }}
@@ -819,7 +842,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-receipt-text"
+                icon="i-kubai-receipt"
                 :title="hasActiveRecordsFilter ? t('subsiteAdmin.affiliate.records.emptyFiltered') : t('subsiteAdmin.affiliate.records.empty')"
               >
                 <template v-if="hasActiveRecordsFilter" #action>
@@ -827,7 +850,7 @@
                     color="neutral"
                     variant="outline"
                     size="sm"
-                    icon="i-lucide-rotate-ccw"
+                    icon="i-kubai-rotate-ccw"
                     :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
                     @click="resetRecordsFilters"
                   />
@@ -855,10 +878,11 @@
       :title="editingUser ? t('subsiteAdmin.affiliate.dialogTitle', { email: editingUser.email }) : ''"
       @close="editingUser = null"
     >
-      <form v-if="editingUser" id="subsite-affiliate-user-form" class="space-y-4" @submit.prevent="handleSaveUserRate">
-        <UFormField
+      <form v-if="editingUser" id="subsite-affiliate-user-form" class="space-y-3" @submit.prevent="handleSaveUserRate">
+        <HintFormField
           :label="t('subsiteAdmin.affiliate.dialogRateLabel')"
-          :description="t('subsiteAdmin.affiliate.dialogRateHint')"
+          :hint="t('subsiteAdmin.affiliate.dialogRateHint')"
+          hint-width-class="w-72"
         >
           <UInput
             v-model="editingRateInput"
@@ -885,12 +909,12 @@
               {{ t('subsiteAdmin.affiliate.zeroRatePauseNote') }}
             </span>
           </div>
-        </UFormField>
+        </HintFormField>
         <UAlert
           v-if="editingRateExcess > 0 && (debtBalance > 0 || totalOwnerLiquidity <= 0)"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
         />
       </form>
@@ -978,6 +1002,7 @@ import DataTable from '@/components/common/DataTable.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

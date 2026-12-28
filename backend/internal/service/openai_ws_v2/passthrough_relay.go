@@ -86,6 +86,7 @@ type RelayOptions struct {
 	FirstMessageSent                bool
 	StartClientAfterFirstDownstream bool
 	OnUsageParseFailure             func(eventType string, usageRaw string)
+	OnUpstreamTextMessage           func(payload []byte)
 	OnTurnComplete                  func(turn RelayTurnResult)
 	BeforeWriteClient               func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error
 	BeforeClientWrite               func(msgType coderws.MessageType, payload []byte)
@@ -303,6 +304,7 @@ func Relay(
 			nowFn,
 			state,
 			options.OnUsageParseFailure,
+			options.OnUpstreamTextMessage,
 			options.OnTurnComplete,
 			options.BeforeWriteClient,
 			options.BeforeClientWrite,
@@ -524,6 +526,7 @@ func runUpstreamToClient(
 	nowFn func() time.Time,
 	state *relayState,
 	onUsageParseFailure func(eventType string, usageRaw string),
+	onUpstreamTextMessage func(payload []byte),
 	onTurnComplete func(turn RelayTurnResult),
 	beforeWriteClient func(msgType coderws.MessageType, payload []byte, wroteDownstream bool) error,
 	beforeClientWrite func(msgType coderws.MessageType, payload []byte),
@@ -592,6 +595,9 @@ func runUpstreamToClient(
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			if shouldFinalizePendingBareError(state, payload, eventType) {
 				emitTurnComplete(onTurnComplete, state, finalizePendingBareError(state, nowFn()))
+			}
+			if onUpstreamTextMessage != nil {
+				onUpstreamTextMessage(payload)
 			}
 			observedEvent = observeUpstreamMessage(state, payload, startAt, nowFn, onUsageParseFailure)
 		case coderws.MessageBinary:
@@ -1353,6 +1359,13 @@ func isTokenEventWithPayload(eventType string, message []byte) bool {
 		if len(message) > 0 {
 			d := gjson.GetBytes(message, "delta")
 			if d.Exists() && d.Type == gjson.String && strings.TrimSpace(d.Str) == "" {
+				return false
+			}
+		}
+	case "response.output_text.done":
+		if len(message) > 0 {
+			txt := gjson.GetBytes(message, "text")
+			if txt.Exists() && txt.Type == gjson.String && strings.TrimSpace(txt.Str) == "" {
 				return false
 			}
 		}

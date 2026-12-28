@@ -2,10 +2,12 @@
   <BaseDialog
     :show="show"
     :title="t('subsiteAdmin.users.clawbackTitle')"
+    :help="clawbackDialogHelp"
+    help-width-class="w-72"
     width="normal"
     @close="handleClose"
   >
-    <div class="space-y-4" data-testid="subsite-clawback-dialog">
+    <div class="space-y-3" data-testid="subsite-clawback-dialog">
       <!-- Target Customer (locked chip when preselected, searchable Select when opened from Finance) -->
       <div v-if="user" class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/45 px-3.5 py-2.5">
         <div class="min-w-0">
@@ -41,15 +43,15 @@
 
       <!-- Live Preview Loading / Error -->
       <div v-if="previewLoading" class="space-y-2.5 py-2" data-testid="clawback-preview-loading">
-        <Skeleton class="h-16 w-full rounded-xl" />
-        <Skeleton class="h-24 w-full rounded-xl" />
+        <USkeleton class="h-16 w-full rounded-xl" />
+        <USkeleton class="h-24 w-full rounded-xl" />
       </div>
 
       <UAlert
         v-else-if="previewError"
         color="error"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :title="t('subsiteAdmin.users.clawbackPreviewFailed')"
         :description="previewError"
         data-testid="clawback-preview-error"
@@ -69,11 +71,21 @@
       <template v-else-if="preview">
         <!-- Channel Switcher (Main Balance first since most subsite cards/transfers live here) -->
         <div class="space-y-2">
-          <p class="text-xs font-medium text-muted">{{ t('subsiteAdmin.users.clawbackChannelLabel') }}</p>
-          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div class="flex items-center gap-1">
+            <p class="text-xs font-medium text-muted">{{ t('subsiteAdmin.users.clawbackChannelLabel') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              width-class="w-72"
+              :aria-label="t('subsiteAdmin.users.clawbackChannelLabel')"
+            >
+              <span class="block">{{ t('subsiteAdmin.users.clawbackChannelBalanceDesc') }}</span>
+              <span class="mt-1 block">{{ t('subsiteAdmin.users.clawbackChannelBonusDesc') }}</span>
+            </HelpTooltip>
+          </div>
+          <div class="grid grid-cols-2 gap-2">
             <button
               type="button"
-              class="flex min-h-16 flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
+              class="flex min-h-11 flex-col items-start justify-center gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors"
               :class="
                 channel === 'balance'
                   ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
@@ -85,21 +97,18 @@
             >
               <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-primary" />
+                  <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-primary" />
                   <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBalance') }}</span>
                 </span>
                 <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-primary">
                   {{ formatSubsiteUsd(effectiveMaxBalanceClawback, 2) }}
                 </span>
               </span>
-              <span class="text-[11px] leading-4 text-muted">
-                {{ t('subsiteAdmin.users.clawbackChannelBalanceDesc') }}
-              </span>
             </button>
 
             <button
               type="button"
-              class="flex min-h-16 flex-col items-start gap-1 rounded-xl border p-3 text-left transition-colors"
+              class="flex min-h-11 flex-col items-start justify-center gap-0.5 rounded-xl border px-3 py-2 text-left transition-colors"
               :class="
                 channel === 'bonus'
                   ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
@@ -111,15 +120,12 @@
             >
               <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <UIcon name="i-lucide-sparkles" class="size-4 shrink-0 text-warning" />
+                  <UIcon name="i-kubai-sparkles" class="size-4 shrink-0 text-warning" />
                   <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBonus') }}</span>
                 </span>
                 <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-highlighted">
                   {{ formatSubsiteUsd(preview.bonus_balance, 2) }}
                 </span>
-              </span>
-              <span class="text-[11px] leading-4 text-muted">
-                {{ t('subsiteAdmin.users.clawbackChannelBonusDesc') }}
               </span>
             </button>
           </div>
@@ -128,7 +134,7 @@
         <UForm
           id="subsite-clawback-form"
           :state="formState"
-          class="space-y-4"
+          class="space-y-3"
           @submit="handleSubmit"
         >
           <!-- Channel A: Subsite Bonus Wallet -->
@@ -144,7 +150,7 @@
               v-if="preview.bonus_balance <= 0"
               color="warning"
               variant="subtle"
-              icon="i-lucide-info"
+              icon="i-kubai-info"
               :description="t('subsiteAdmin.users.clawbackEmptyBonus')"
               data-testid="clawback-empty-bonus"
             />
@@ -230,16 +236,18 @@
                 data-testid="clawback-online-reclaimable-box"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <dt class="font-medium text-highlighted">
-                    {{ t('subsiteAdmin.users.clawbackOnlineReclaimableTitle') }}
+                  <dt class="inline-flex items-center gap-1 font-medium text-highlighted">
+                    <span>{{ t('subsiteAdmin.users.clawbackOnlineReclaimableTitle') }}</span>
+                    <HelpTooltip
+                      trigger="auto"
+                      :content="t('subsiteAdmin.users.clawbackOnlineReclaimableHint')"
+                      :aria-label="t('subsiteAdmin.users.clawbackOnlineReclaimableTitle')"
+                    />
                   </dt>
                   <dd class="font-mono text-sm font-semibold tabular-nums text-primary" data-testid="clawback-online-reclaimable-val">
                     {{ formatSubsiteUsd(effectiveOnlineReclaimable, 4) }}
                   </dd>
                 </div>
-                <p class="mt-1 text-[11px] leading-4 text-muted">
-                  {{ t('subsiteAdmin.users.clawbackOnlineReclaimableHint') }}
-                </p>
               </div>
               <div class="col-span-2 flex items-center justify-between gap-2 border-t border-default pt-2.5">
                 <dt class="font-medium text-default">{{ t('subsiteAdmin.users.clawbackMaxBalance') }}</dt>
@@ -255,19 +263,11 @@
               </div>
             </dl>
 
-            <p class="text-xs leading-5 text-muted">
-              {{
-                showOnlineReclaimableSection
-                  ? t('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
-                  : t('subsiteAdmin.users.clawbackMaxCapNote')
-              }}
-            </p>
-
             <UAlert
               v-if="effectiveMaxBalanceClawback <= 0"
               color="warning"
               variant="subtle"
-              icon="i-lucide-info"
+              icon="i-kubai-info"
               :description="t('subsiteAdmin.users.clawbackEmptyBalanceNoFunds')"
               data-testid="clawback-empty-balance"
             />
@@ -323,7 +323,7 @@
               v-if="effectiveBalanceTargetAmount > 0"
               :color="projectedForfeited > 0 ? 'warning' : 'info'"
               variant="subtle"
-              icon="i-lucide-calculator"
+              icon="i-kubai-calculator"
               :title="t('subsiteAdmin.users.clawbackDebtPreviewTitle')"
               :description="projectedBalanceSettlementText"
               data-testid="clawback-debt-preview"
@@ -333,7 +333,7 @@
           <UFormField :label="t('subsiteAdmin.users.clawbackReasonLabel')" required>
             <UTextarea
               v-model="reason"
-              :rows="3"
+              :rows="2"
               maxlength="500"
               required
               :disabled="readOnly"
@@ -342,11 +342,6 @@
               data-testid="clawback-reason-input"
             />
           </UFormField>
-
-          <p class="flex items-center gap-1.5 text-xs text-muted">
-            <UIcon name="i-lucide-shield-alert" class="size-4 shrink-0 text-warning" />
-            <span>{{ t('subsiteAdmin.users.clawbackStepUpNote') }}</span>
-          </p>
         </UForm>
       </template>
     </div>
@@ -380,8 +375,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
-import Skeleton from '@/components/common/Skeleton.vue'
 import { useAppStore } from '@/stores/app'
 import {
   subsiteAdminAPI,
@@ -419,6 +414,15 @@ const emit = defineEmits<{
 
 const { t, te } = useI18n()
 const appStore = useAppStore()
+
+const clawbackDialogHelp = computed(() => {
+  if (channel.value === 'bonus') {
+    return t('subsiteAdmin.users.clawbackChannelBonusDesc')
+  }
+  return showOnlineReclaimableSection.value
+    ? t('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
+    : t('subsiteAdmin.users.clawbackMaxCapNote')
+})
 
 const selectedUserId = ref<number | null>(null)
 const userList = ref<SubsiteDownstreamUser[]>([])

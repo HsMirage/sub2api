@@ -28,6 +28,15 @@ type upstreamBillingProbeBatchRequest struct {
 	AccountIDs []int64 `json:"account_ids" binding:"required"`
 }
 
+// UpstreamBillingProbeService exposes the attached probe service for reuse by
+// sibling admin handlers (for example the operations center monitor).
+func (h *AccountHandler) UpstreamBillingProbeService() *service.UpstreamBillingProbeService {
+	if h == nil {
+		return nil
+	}
+	return h.upstreamBillingProbe
+}
+
 func (h *AccountHandler) GetUpstreamBillingProbeSettings(c *gin.Context) {
 	if h.upstreamBillingProbe == nil {
 		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)
@@ -61,6 +70,38 @@ func (h *AccountHandler) UpdateUpstreamBillingProbeSettings(c *gin.Context) {
 		return
 	}
 	response.Success(c, settings)
+}
+
+type applyUpstreamBillingProbeDefaultsRequest struct {
+	ResetOverrides bool `json:"reset_overrides"`
+}
+
+// ApplyUpstreamBillingProbeDefaults applies global rate/balance probe intervals
+// to existing main-site API-key accounts (optionally clearing per-account
+// custom interval overrides).
+// POST /api/v1/admin/accounts/upstream-billing-probe/apply-defaults
+func (h *AccountHandler) ApplyUpstreamBillingProbeDefaults(c *gin.Context) {
+	if h.upstreamBillingProbe == nil {
+		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)
+		return
+	}
+	var req applyUpstreamBillingProbeDefaultsRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.BadRequest(c, "Invalid request: "+err.Error())
+			return
+		}
+	}
+	affected, err := h.upstreamBillingProbe.ApplyGlobalDefaults(c.Request.Context(), req.ResetOverrides)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	settings, _ := h.upstreamBillingProbe.GetSettings(c.Request.Context())
+	response.Success(c, gin.H{
+		"affected": affected,
+		"settings": settings,
+	})
 }
 
 func (h *AccountHandler) SetUpstreamBillingProbeEnabled(c *gin.Context) {

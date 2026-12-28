@@ -309,7 +309,7 @@ func stripKnownGeminiProviderPrefix(model string) (string, bool) {
 	return id, true
 }
 
-// isGemini4ArgonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// isGemini4ArgonModel 只接受基础型号与上游公布的 minimal/low/medium/high/xhigh/max/tiered 档位，
 // 不认识的档位或未知命名空间一律不兜底，避免把未公布型号按已知价计费。
 func isGemini4ArgonModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
@@ -319,7 +319,7 @@ func isGemini4ArgonModel(model string) bool {
 	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-argon"
 }
 
-// isGemini4CarbonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// isGemini4CarbonModel 只接受基础型号与上游公布的 minimal/low/medium/high/xhigh/max/tiered 档位，
 // 拒绝未知命名空间与未公布后缀。
 func isGemini4CarbonModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
@@ -329,13 +329,13 @@ func isGemini4CarbonModel(model string) bool {
 	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-carbon"
 }
 
-// isGemini4HydrogenModel 匹配官方 gemini-4-hydrogen 及已知提供商前缀。
+// isGemini4HydrogenModel 匹配官方 gemini-4-hydrogen 及其思考档位变体与已知提供商前缀。
 func isGemini4HydrogenModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
 	if !ok {
 		return false
 	}
-	return id == "gemini-4-hydrogen"
+	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-hydrogen"
 }
 
 // isGemini4ArgonCyberModel 匹配 Vertex 价的 Cyber 变体。
@@ -1201,6 +1201,9 @@ func (s *BillingService) initFallbackPricing() {
 		InputPricePerToken:  0.042 / 1_000_000,
 		OutputPricePerToken: 0,
 	}
+	// OpenRouter decision models (https://openrouter.ai/models?output_modalities=decisions)
+	// seeded as offline fallback without overriding bare "jev-latest".
+	initOpenRouterDecisionFallbackPrices(s.fallbackPrices)
 
 	// xAI Grok 4.5: $2 input / $0.30 cached input / $6 output below 200k;
 	// long-context rates are $4 / $0.60 / $12 (>=200k prompt tokens).
@@ -1316,6 +1319,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if modelLower == "jev-latest" {
 		return s.fallbackPrices["jev-latest"]
 	}
+	if decisionPricing := lookupOpenRouterDecisionFallbackPrice(s.fallbackPrices, modelLower); decisionPricing != nil {
+		return decisionPricing
+	}
 
 	// 按模型系列匹配
 	// 5.2 必须先精确拦截：它同时命中下面的 "fable-5"/"mythos-5" 子串，
@@ -1392,7 +1398,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["gemini-3.8-flash"]
 	}
 	// Cyber 变体按独立条目匹配，须先于基础型号判断。
-	// 只认白名单后缀与已知命名空间：`gemini-4-argon-image` / `-xhigh` / `other/gemini-4-carbon`
+	// 只认白名单思考档位后缀与已知命名空间：`gemini-4-argon-image` / `-turbo` / `other/gemini-4-carbon`
 	// 这类未公布型号或未知命名空间必须继续返回「无定价」。
 	if isGemini4CarbonModel(modelLower) {
 		return s.fallbackPrices["gemini-4-carbon"]
@@ -1884,8 +1890,14 @@ func (s *BillingService) GetModelPricingWithChannel(model string, channelPricing
 	cloned := *pricing
 	pricing = &cloned
 	applyChannelTokenPriceOverrides(pricing, channelPricing)
-	pricing.FastMultiplier = channelPricing.FastMultiplier
-	pricing.FlexMultiplier = channelPricing.FlexMultiplier
+	if channelPricing.FastMultiplier != nil {
+		fast := *channelPricing.FastMultiplier
+		pricing.FastMultiplier = &fast
+	}
+	if channelPricing.FlexMultiplier != nil {
+		flex := *channelPricing.FlexMultiplier
+		pricing.FlexMultiplier = &flex
+	}
 	// Ultrafast is normally model-owned, but an operator may override it per
 	// channel: providers price the tier differently and a fixed 6x is wrong for
 	// some upstreams. A nil or non-positive override keeps the model default.
@@ -2194,7 +2206,7 @@ func (s *BillingService) computeTokenBreakdownWithCacheTTL(
 	longContextPricingEligible := applyLongCtx && s.shouldApplySessionLongContextPricing(tokens, pricing)
 	var baselineCost *CostBreakdown
 	if longContextPricingEligible {
-		baselineCost = s.computeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, false)
+		baselineCost = s.computeTokenBreakdownWithCacheTTL(pricing, tokens, rateMultiplier, serviceTier, false, cacheTTLHint)
 		// 倍率 ≤0 表示该项未配置（目录/覆写条目可能只写了 input 或 output 一侧），
 		// 按 1 计而不是乘 0：乘 0 会把超阈值请求的对应分项算成免费。
 		longCtxInputMultiplier := longContextMultiplierOrOne(pricing.LongContextInputMultiplier)

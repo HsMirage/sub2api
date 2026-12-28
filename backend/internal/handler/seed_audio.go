@@ -326,7 +326,7 @@ func (h *OpenAIGatewayHandler) SeedAudioTaskCreate(c *gin.Context) {
 		return
 	}
 
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, publicModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, publicModel)
 	routingModel := publicModel
 	if mapped := strings.TrimSpace(channelMapping.MappedModel); mapped != "" {
 		routingModel = mapped
@@ -640,7 +640,7 @@ func (h *OpenAIGatewayHandler) SeedAudioSpeech(c *gin.Context) {
 		return
 	}
 
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, publicModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, publicModel)
 	routingModel := publicModel
 	if mapped := strings.TrimSpace(channelMapping.MappedModel); mapped != "" {
 		routingModel = mapped

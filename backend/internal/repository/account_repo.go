@@ -383,6 +383,34 @@ func accountUpstreamHostNormalizedSQLExpr(credCol, extraCol string) string {
 		"ELSE '' END"
 }
 
+// accountUpstreamURLSearchExprs returns strictly allowlisted non-secret
+// upstream URL expressions for account search. Never search raw credentials
+// JSON or secret fields such as api_key, tokens, session_key, or password.
+func accountUpstreamURLSearchExprs(isPostgres bool) []string {
+	if isPostgres {
+		return []string{
+			"COALESCE(credentials ->> 'base_url', '')",
+			"COALESCE(credentials ->> 'custom_base_url', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'chat_completions', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'responses', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'anthropic', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'gemini', '')",
+			"COALESCE(extra ->> 'custom_base_url', '')",
+			"COALESCE(extra ->> 'upstream_billing_site', '')",
+		}
+	}
+	return []string{
+		"COALESCE(CAST(json_extract(credentials, '$.base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.custom_base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.chat_completions') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.responses') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.anthropic') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.gemini') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(extra, '$.custom_base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(extra, '$.upstream_billing_site') AS TEXT), '')",
+	}
+}
+
 func applyAccountUpstreamHostFilterSQL(ctx context.Context, wb *sqlCondBuilder) {
 	upstreamHost := service.AccountListUpstreamHostFromContext(ctx)
 	if upstreamHost == "" || wb == nil {
@@ -2046,14 +2074,18 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 		}
 	}
 	if search = strings.TrimSpace(search); search != "" {
+		isPostgres := isEntPostgresClient(r.client)
 		pat := sqlLikeContainsPattern(search)
+		clauses := make([]string, 0, 10)
 		if parsedID, ok := parsePositiveSearchID(search); ok {
-			pID := wb.arg(parsedID)
-			pName := wb.arg(pat)
-			wb.add("(id = " + pID + " OR " + sqlContainsFoldExpr("name", pName) + ")")
-		} else {
-			wb.add(sqlContainsFoldExpr("name", wb.arg(pat)))
+			clauses = append(clauses, "id = "+wb.arg(parsedID))
 		}
+		pPat := wb.arg(pat)
+		clauses = append(clauses, sqlContainsFoldExpr("name", pPat))
+		for _, expr := range accountUpstreamURLSearchExprs(isPostgres) {
+			clauses = append(clauses, sqlContainsFoldExpr(expr, pPat))
+		}
+		wb.add("(" + strings.Join(clauses, " OR ") + ")")
 	}
 	if groupID == service.AccountListGroupUngrouped {
 		wb.add("NOT " + accountHasAnyGroupSQL("accounts.id"))
@@ -2134,6 +2166,71 @@ func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, ac
 		return nil, err
 	}
 	return r.accountsToService(ctx, accounts)
+}
+
+// ListUpstreamHostsWithFilters aggregates distinct canonical upstream host
+// buckets across matching main-site accounts without loading full rows or
+// touching encrypted credential columns. It deliberately omits upstream_host
+// filtering so callers can switch directly between upstreams in the active
+// filter scope.
+func (r *accountRepository) ListUpstreamHostsWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.AccountUpstreamHostSummary, error) {
+	wb := r.accountListFilteredBuilder(ctx, platform, accountType, status, search, groupID, privacyMode)
+	applyAccountOwnerScopeSQL(ctx, wb)
+	applyAccountHasUpstreamBalanceFilterSQL(ctx, wb)
+
+	client := clientFromContext(ctx, r.client)
+	isPostgres := isEntPostgresClient(client)
+
+	var hostExpr string
+	if isPostgres {
+		hostExpr = accountUpstreamHostNormalizedSQLExpr(`"accounts"."credentials"`, `"accounts"."extra"`)
+	} else {
+		hostExpr = `COALESCE(` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.base_url') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.chat_completions') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.responses') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(extra, '$.upstream_billing_site') AS TEXT)), ''), ` +
+			`''` +
+			`)`
+	}
+
+	query := `SELECT ` + hostExpr + ` AS upstream_host, COUNT(*) AS account_count FROM accounts` + wb.whereSQL() + ` GROUP BY 1`
+	rows, err := client.QueryContext(ctx, query, wb.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	counts := make(map[string]int64)
+	for rows.Next() {
+		var (
+			rawHost sql.NullString
+			count   int64
+		)
+		if scanErr := rows.Scan(&rawHost, &count); scanErr != nil {
+			return nil, scanErr
+		}
+		if count <= 0 {
+			continue
+		}
+		rawValue := strings.TrimSpace(rawHost.String)
+		if !isPostgres {
+			lower := strings.ToLower(rawValue)
+			if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+				rawValue = ""
+			}
+		}
+		canonical := service.NormalizeAccountUpstreamHostDisplay(rawValue)
+		key := service.AccountListUpstreamHostDefaultFilter
+		if canonical != "" {
+			key = canonical
+		}
+		counts[key] += count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return service.BuildAccountUpstreamHostSummaries(counts), nil
 }
 
 func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platformFilter string, groupIDFilter *int64) ([]service.Account, error) {
@@ -3774,11 +3871,21 @@ func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64,
 // by a successful request. Matching both timestamps prevents a stale success
 // from erasing a later clear/re-arm generation with an equal or shorter reset.
 func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, service.PlatformGrok, observedLimitedAt, observedResetAt, "observed rate-limit clear")
+}
+
+// ClearAnthropicOAuthRateLimitIfObserved clears exactly the Anthropic OAuth
+// account-level rate-limit generation observed by a successful usage refresh.
+func (r *accountRepository) ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, service.PlatformAnthropic, observedLimitedAt, observedResetAt, "Anthropic rate-limit clear")
+}
+
+func (r *accountRepository) clearOAuthRateLimitIfObserved(ctx context.Context, id int64, platform string, observedLimitedAt, observedResetAt time.Time, logLabel string) (bool, error) {
 	res, err := clientFromContext(ctx, r.client).ExecContext(
 		ctx,
 		`UPDATE accounts SET rate_limited_at = NULL, rate_limit_reset_at = NULL, updated_at = $1
 		 WHERE id = $2 AND platform = $3 AND type = $4 AND rate_limited_at = $5 AND rate_limit_reset_at = $6 AND deleted_at IS NULL`,
-		time.Now(), id, service.PlatformGrok, service.AccountTypeOAuth, observedLimitedAt, observedResetAt,
+		time.Now(), id, platform, service.AccountTypeOAuth, observedLimitedAt, observedResetAt,
 	)
 	if err != nil {
 		return false, err
@@ -3792,7 +3899,7 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 		return false, nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue observed rate-limit clear failed: account=%d err=%v", id, err)
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue %s failed: account=%d err=%v", logLabel, id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return true, nil
@@ -4571,7 +4678,16 @@ func isSchedulerNeutralExtraKey(key string) bool {
 func modelAvailabilityExtraUpdatesRelevant(updates map[string]any) bool {
 	for key := range updates {
 		switch strings.TrimSpace(key) {
-		case "openai_passthrough", "openai_oauth_passthrough", "openai_passthrough_model_filter", "mixed_scheduling":
+		case "openai_passthrough",
+			"openai_oauth_passthrough",
+			"openai_passthrough_model_filter",
+			"mixed_scheduling",
+			"openai_copilot_sdk",
+			"codex_video_read_bridge",
+			"codex_video_read_bridge_enabled",
+			"video_read_bridge_mode",
+			"openai_responses_mode",
+			"openai_responses_supported":
 			return true
 		}
 	}
@@ -5120,13 +5236,23 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			delete(patchExtra, accounttimer.RateGuardPauseExtraKey)
 			delete(patchExtra, accounttimer.BalancePauseExtraKey)
 			delete(patchExtra, service.UpstreamBalanceAlertStateExtraKey)
-			payload, err := json.Marshal(patchExtra)
-			if err != nil {
-				return 0, err
+			clearModelAutoSync := false
+			if raw, exists := patchExtra[service.ModelWhitelistAutoSyncExtraKey]; exists && raw == nil {
+				clearModelAutoSync = true
+				delete(patchExtra, service.ModelWhitelistAutoSyncExtraKey)
 			}
-			extraExpression += " || $" + itoa(idx) + "::jsonb"
-			args = append(args, payload)
-			idx++
+			if len(patchExtra) > 0 {
+				payload, err := json.Marshal(patchExtra)
+				if err != nil {
+					return 0, err
+				}
+				extraExpression += " || $" + itoa(idx) + "::jsonb"
+				args = append(args, payload)
+				idx++
+			}
+			if clearModelAutoSync {
+				extraExpression = "(" + extraExpression + ") - '" + service.ModelWhitelistAutoSyncExtraKey + "'"
+			}
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_balance_alert_state'"
 			} else if service.UpstreamBalanceAlertExplicitlyDisabled(updates.Extra) {
@@ -6088,6 +6214,129 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		}
 	}
 	return out, nil
+}
+
+// ApplyUpstreamBillingProbeGlobalIntervals applies global rate/balance probe
+// intervals to existing main-site API-key accounts without touching unrelated
+// extra keys. When resetOverrides is true, per-account custom rate/balance
+// interval keys are cleared; in both modes, future non-backoff deadlines in
+// existing snapshots are clamped so lowered global intervals take effect
+// immediately.
+func (r *accountRepository) ApplyUpstreamBillingProbeGlobalIntervals(
+	ctx context.Context,
+	now time.Time,
+	rateMinutes, balanceMinutes int,
+	resetOverrides bool,
+) (int64, error) {
+	if r.sql == nil {
+		return 0, errors.New("account repository SQL executor not configured")
+	}
+	filterClause := `extra ? 'upstream_billing_probe'`
+	if resetOverrides {
+		filterClause = `(
+			extra ? 'upstream_billing_probe'
+			OR extra ? 'upstream_billing_probe_interval_minutes'
+			OR extra ? 'upstream_billing_probe_balance_interval_minutes'
+		)`
+	}
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT id, COALESCE(extra, '{}'::jsonb)
+		FROM accounts
+		WHERE deleted_at IS NULL
+			AND type = 'apikey'
+			AND subsite_id IS NULL
+			AND `+filterClause+`
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		id    int64
+		extra map[string]any
+	}
+	candidates := make([]candidate, 0, 64)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if scanErr := rows.Scan(&id, &raw); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		extra := map[string]any{}
+		if len(raw) > 0 {
+			if unmarshalErr := json.Unmarshal(raw, &extra); unmarshalErr != nil {
+				continue
+			}
+		}
+		candidates = append(candidates, candidate{id: id, extra: extra})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	var affected int64
+	for _, item := range candidates {
+		_, hasRateKey := item.extra[service.UpstreamBillingProbeIntervalMinutesExtraKey]
+		_, hasBalKey := item.extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey]
+		clearRateOverride := resetOverrides && hasRateKey
+		clearBalOverride := resetOverrides && hasBalKey
+
+		effRate := rateMinutes
+		if !resetOverrides {
+			if _, hasOverride := service.ExtractUpstreamBillingProbeIntervalOverride(item.extra, service.UpstreamBillingProbeIntervalMinutesExtraKey); hasOverride {
+				effRate = 0
+			}
+		}
+		effBal := balanceMinutes
+		if !resetOverrides {
+			if _, hasOverride := service.ExtractUpstreamBillingProbeIntervalOverride(item.extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey); hasOverride {
+				effBal = 0
+			}
+		}
+
+		var clampedSnap any
+		snapChanged := false
+		if rawSnap := item.extra[service.UpstreamBillingProbeExtraKey]; rawSnap != nil && (effRate > 0 || effBal > 0) {
+			clampedSnap, snapChanged = service.ClampUpstreamBillingProbeSnapshotDeadlines(rawSnap, effRate, effBal, now)
+		}
+		if !clearRateOverride && !clearBalOverride && !snapChanged {
+			continue
+		}
+
+		expr := "COALESCE(extra, '{}'::jsonb)"
+		args := make([]any, 0, 2)
+		argIdx := 1
+		if clearRateOverride {
+			expr = "(" + expr + ") - '" + service.UpstreamBillingProbeIntervalMinutesExtraKey + "'"
+		}
+		if clearBalOverride {
+			expr = "(" + expr + ") - '" + service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey + "'"
+		}
+		if snapChanged {
+			snapJSON, marshalErr := json.Marshal(clampedSnap)
+			if marshalErr != nil {
+				return affected, marshalErr
+			}
+			expr = fmt.Sprintf("jsonb_set(%s, '{%s}', $%d::jsonb, true)", expr, service.UpstreamBillingProbeExtraKey, argIdx)
+			args = append(args, string(snapJSON))
+			argIdx++
+		}
+		args = append(args, item.id)
+		res, execErr := r.sql.ExecContext(ctx, fmt.Sprintf(`
+			UPDATE accounts
+			SET extra = %s, updated_at = NOW()
+			WHERE id = $%d AND deleted_at IS NULL AND type = 'apikey' AND subsite_id IS NULL
+		`, expr, argIdx), args...)
+		if execErr != nil {
+			return affected, execErr
+		}
+		n, _ := res.RowsAffected()
+		affected += n
+	}
+	return affected, nil
 }
 
 // nowUTC is a SQL expression to generate a UTC RFC3339 timestamp string.

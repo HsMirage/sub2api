@@ -3,7 +3,7 @@
     <!-- Title + shield: the card answers "which account is being verified" first. -->
     <div class="text-center">
       <div class="icon-orb-primary mx-auto mb-3 flex size-12 items-center justify-center" aria-hidden="true">
-        <UIcon name="i-lucide-shield-check" class="size-6" />
+        <UIcon name="i-kubai-shield-check" class="size-6" />
       </div>
       <h2 class="auth-heading">
         {{ t('auth.verifyYourEmail') }}
@@ -21,7 +21,7 @@
     >
       <div class="flex items-start gap-3">
         <div class="shrink-0">
-          <UIcon name="i-lucide-circle-alert" class="size-5 text-warning" aria-hidden="true" />
+          <UIcon name="i-kubai-circle-alert" class="size-5 text-warning" aria-hidden="true" />
         </div>
         <div class="text-sm text-warning">
           <p class="font-medium">{{ t('auth.sessionExpired') }}</p>
@@ -45,7 +45,6 @@
         :disabled="isLoading"
         :invalid="Boolean(errors.code)"
         :label="t('auth.verificationCode')"
-        :hint="t('auth.verificationCodeHint')"
         :auto-submit="canAutoSubmitCode"
         autocomplete="one-time-code"
         @complete="onCodeComplete"
@@ -79,19 +78,14 @@
       </VerificationCodeInput>
 
       <!-- Code Status -->
-      <div
+      <p
         v-if="codeSent"
-        class="rounded-xl border border-success/25 bg-success/10 p-4"
+        role="status"
+        class="flex items-center justify-center gap-1.5 text-xs text-success"
       >
-        <div class="flex items-start gap-3">
-          <div class="shrink-0">
-            <UIcon name="i-lucide-circle-check" class="size-5 text-success" aria-hidden="true" />
-          </div>
-          <p class="text-sm text-success">
-            {{ t('auth.codeSentSuccess') }}
-          </p>
-        </div>
-      </div>
+        <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('auth.codeSentSuccess') }}</span>
+      </p>
 
       <!-- Turnstile Widget for Resend -->
       <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile)">
@@ -137,7 +131,7 @@
         type="submit"
         block
         size="lg"
-        icon="i-lucide-check-circle"
+        icon="i-kubai-circle-check"
         :loading="isLoading"
         :disabled="isLoading || !verifyCode || (pendingOAuthCreateTurnstileRequired && !createAccountTurnstileToken)"
         :label="isLoading ? t('auth.verifying') : t('auth.verifyAndCreate')"

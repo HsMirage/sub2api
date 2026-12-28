@@ -477,6 +477,55 @@ describe('subsiteAccountsAdapter', () => {
       undefined,
     )
   })
+
+  it('normalizes legacy non-positive load_factor to null on read and omits non-positive load_factor on create', async () => {
+    const { normalizeSubsiteAccountToAccount } = await import('../subsiteAccountsAdapter')
+    const baseRaw = {
+      id: 9502,
+      name: 'LF Test',
+      platform: 'openai',
+      type: 'apikey',
+      concurrency: 5,
+      priority: 50,
+      status: 'active',
+      schedulable: true,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    }
+    expect(normalizeSubsiteAccountToAccount({ ...baseRaw, load_factor: 0 }).load_factor).toBeNull()
+    expect(normalizeSubsiteAccountToAccount({ ...baseRaw, load_factor: -2 }).load_factor).toBeNull()
+    expect(normalizeSubsiteAccountToAccount({ ...baseRaw, load_factor: null }).load_factor).toBeNull()
+    expect(normalizeSubsiteAccountToAccount({ ...baseRaw, load_factor: 16 }).load_factor).toBe(16)
+
+    const adapter = createSubsiteAccountsAdapter((key) => key)
+    apiMock.createSelfOperatedAccount.mockResolvedValueOnce({ ...baseRaw, load_factor: 0 })
+    const createdZero = await adapter.createAccount({
+      name: 'LF Zero Create',
+      platform: 'openai',
+      type: 'apikey',
+      credentials: { api_key: 'test-key' },
+      load_factor: 0,
+    })
+    expect(apiMock.createSelfOperatedAccount.mock.calls[0][0].load_factor).toBeUndefined()
+    expect(createdZero.load_factor).toBeNull()
+
+    apiMock.createSelfOperatedAccount.mockResolvedValueOnce({ ...baseRaw, load_factor: 20 })
+    const createdPos = await adapter.createAccount({
+      name: 'LF Pos Create',
+      platform: 'openai',
+      type: 'apikey',
+      credentials: { api_key: 'test-key' },
+      load_factor: 20,
+    })
+    expect(apiMock.createSelfOperatedAccount.mock.calls[1][0].load_factor).toBe(20)
+    expect(createdPos.load_factor).toBe(20)
+
+    // Update must still forward explicit 0 clear sentinel so backend resets DB column to NULL.
+    apiMock.updateSelfOperatedAccount.mockResolvedValueOnce({ ...baseRaw, load_factor: null })
+    const cleared = await adapter.updateAccount(9502, { load_factor: 0 })
+    expect(apiMock.updateSelfOperatedAccount.mock.calls[0][1].load_factor).toBe(0)
+    expect(cleared.load_factor).toBeNull()
+  })
 })
 
 describe('SubsiteAccountBatchEditModal', () => {
@@ -1465,6 +1514,30 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
       rate_sync_enabled: false,
     })
     expect(apiMock.listSelfOperatedAccounts.mock.calls.length).toBeGreaterThan(listCallsBefore)
+    wrapper.unmount()
+  })
+
+  it('applyExternalFilter forwards upstream_host and has_upstream_balance to the account query', async () => {
+    const wrapper = mountTab()
+    await flushPromises()
+    apiMock.listSelfOperatedAccounts.mockClear()
+
+    await (wrapper.vm as unknown as {
+      applyExternalFilter: (preset: { upstream_host?: string; has_upstream_balance?: boolean }) => Promise<void>
+    }).applyExternalFilter({
+      upstream_host: 'api.vendor-b.example',
+      has_upstream_balance: true,
+    })
+    await flushPromises()
+
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        upstream_host: 'api.vendor-b.example',
+        has_upstream_balance: true,
+        page: 1,
+      }),
+      undefined,
+    )
     wrapper.unmount()
   })
 

@@ -282,6 +282,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		SaveResponseMsgID:               g.SaveResponseMsgID,
 		RedactUpstreamErrors:            g.RedactUpstreamErrors,
 		AutoPriorityByRateEnabled:       g.AutoPriorityByRateEnabled,
+		StrictMessagesValidation:        g.StrictMessagesValidation,
 		SearchProviderBaseURL:           g.SearchProviderBaseURL,
 		SearchProviderAPIKeySet:         g.SearchProviderAPIKey != nil && *g.SearchProviderAPIKey != "",
 		ForceOpenAIFast:                 g.ForceOpenAIFast,
@@ -372,6 +373,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		RPMLimit:                       g.RPMLimit,
 		MaxReasoningEffort:             g.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:    g.MaxReasoningEffortOverLimit,
+		CCSPreferredModel:              g.CCSPreferredModel,
 		CreatedAt:                      g.CreatedAt,
 		UpdatedAt:                      g.UpdatedAt,
 	}
@@ -405,7 +407,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		ProxyFallbackOriginID:   a.ProxyFallbackOriginID,
 		ProxyFallbackOriginName: a.ProxyFallbackOriginName,
 		Concurrency:             a.Concurrency,
-		LoadFactor:              a.LoadFactor,
+		LoadFactor:              normalizePositiveIntPtr(a.LoadFactor),
 		Priority:                a.Priority,
 		RateMultiplier:          a.BillingRateMultiplier(),
 		Status:                  a.Status,
@@ -577,6 +579,14 @@ func redactAccountManagedExtra(extra map[string]any) map[string]any {
 		}
 	}
 	return redacted
+}
+
+func normalizePositiveIntPtr(v *int) *int {
+	if v == nil || *v <= 0 {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func AccountFromService(a *service.Account) *Account {

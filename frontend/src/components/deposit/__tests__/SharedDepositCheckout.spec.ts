@@ -109,8 +109,9 @@ describe('SharedDepositCheckout', () => {
     })
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).toMatch(/deposit\.eta\.seconds[^0-9]*35\b/)
-    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
+    expect(wrapper.get('[data-testid="shared-selected-network-status"]').text()).toMatch(/deposit\.eta\.seconds[^0-9]*35\b/)
+    expect(wrapper.get('[data-testid="shared-selected-network-status"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
+    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').find('[data-testid="shared-chain-chip-alert"]').exists()).toBe(false)
 
     await wrapper.get('[data-testid="shared-chain-chip-base"]').trigger('click')
     expect(wrapper.find('[data-testid="shared-token-USDT"]').exists()).toBe(false)
@@ -128,7 +129,10 @@ describe('SharedDepositCheckout', () => {
 
     expect(wrapper.get('[data-testid="shared-pay-exact-amount"]').text()).toContain('50')
     expect(wrapper.get('[data-testid="shared-pay-decimal-tail"]').text().trim()).toBe('02')
-    expect(wrapper.get('[data-testid="shared-pay-warnings"]').findAll('li')).toHaveLength(4)
+    const warningsHelpTrigger = wrapper.get('[data-testid="shared-pay-warnings"] button')
+    await warningsHelpTrigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="shared-pay-warnings"]').findAll('ol li')).toHaveLength(4)
 
     await wrapper.get('[data-testid="shared-pay-copy-amount"]').trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith('50.02')
@@ -251,7 +255,7 @@ describe('SharedDepositCheckout', () => {
     })
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
+    expect(wrapper.get('[data-testid="shared-selected-network-status"]').text()).not.toMatch(/deposit\.eta\.seconds[^0-9]*5\b/)
     expect(wrapper.get('[data-testid="shared-chain-chip-bsc"]').text()).not.toContain('deposit.eta.card')
   })
 

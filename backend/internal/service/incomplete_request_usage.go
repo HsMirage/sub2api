@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -705,6 +706,96 @@ func clampEstimatedInputWithSpans(raw int, body []byte, spans incompleteRequestS
 	return clampIncompleteInputTokensForModels(raw, models...)
 }
 
+type mediaInputTokenFloorCtxKey struct{}
+
+// WithMediaInputTokenFloor attaches a calibrated lower-bound input token count
+// for locally expanded media (e.g. FFmpeg-extracted video frames and MP3 audio)
+// to ctx so balance preauthorization and incomplete-stream / disconnect billing
+// never under-bill when base64 media payloads are folded by text estimators.
+func WithMediaInputTokenFloor(ctx context.Context, floor int) context.Context {
+	if floor <= 0 {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if existing := MediaInputTokenFloorFromContext(ctx); existing > floor {
+		floor = existing
+	}
+	return context.WithValue(ctx, mediaInputTokenFloorCtxKey{}, floor)
+}
+
+// WithReplacedMediaInputTokenFloor unconditionally sets the calibrated media
+// input token floor on ctx (including lowering or clearing it to 0 when bridged
+// audio is stripped during frames-only fallback).
+func WithReplacedMediaInputTokenFloor(ctx context.Context, floor int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if floor < 0 {
+		floor = 0
+	}
+	return context.WithValue(ctx, mediaInputTokenFloorCtxKey{}, floor)
+}
+
+// MediaInputTokenFloorFromContext returns the calibrated media input token
+// floor attached to ctx, or 0 when absent.
+func MediaInputTokenFloorFromContext(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	floor, _ := ctx.Value(mediaInputTokenFloorCtxKey{}).(int)
+	if floor < 0 {
+		return 0
+	}
+	return floor
+}
+
+func applyMediaInputTokenFloorForModels(ctx context.Context, baseTokens int, body []byte, models ...string) int {
+	floor := MediaInputTokenFloorFromContext(ctx)
+	if floor <= 0 {
+		return baseTokens
+	}
+	if baseTokens < 0 {
+		baseTokens = 0
+	}
+	total := baseTokens
+	if floor > maxIncompleteInputTokens-total {
+		total = maxIncompleteInputTokens
+	} else {
+		total += floor
+	}
+	if total < maxIncompleteInputTokens {
+		return total
+	}
+	if bodyModel := extractJSONModelFromBody(body); bodyModel != "" {
+		if len(models) == 0 {
+			return clampIncompleteInputTokensForModels(total, bodyModel)
+		}
+		allModels := make([]string, 0, len(models)+1)
+		allModels = append(allModels, models...)
+		allModels = append(allModels, bodyModel)
+		return clampIncompleteInputTokensForModels(total, allModels...)
+	}
+	return clampIncompleteInputTokensForModels(total, models...)
+}
+
+func estimateRequestInputTokensForProtocolWithContext(ctx context.Context, body []byte, protocol incompleteRequestProtocol, models ...string) int {
+	raw := estimateRequestInputTokensForProtocol(body, protocol, models...)
+	return applyMediaInputTokenFloorForModels(ctx, raw, body, models...)
+}
+
+func estimateIncompleteResponsesInputForContext(ctx context.Context, body []byte, models ...string) (int, error) {
+	raw, err := estimateIncompleteResponsesInput(body, models...)
+	if err != nil {
+		if floor := MediaInputTokenFloorFromContext(ctx); floor > 0 {
+			return applyMediaInputTokenFloorForModels(ctx, 0, body, models...), nil
+		}
+		return 0, err
+	}
+	return applyMediaInputTokenFloorForModels(ctx, raw, body, models...), nil
+}
+
 func estimateRequestInputTokensForProtocol(body []byte, protocol incompleteRequestProtocol, models ...string) int {
 	spans, ok := scanIncompleteRequestSpans(body)
 	if !ok {
@@ -738,9 +829,9 @@ func estimateIncompleteResponsesInput(body []byte, models ...string) (int, error
 // invented). It dispatches by the request shape: Gemini (contents / systemInstruction),
 // OpenAI Responses (input), Anthropic and Chat Completions (messages). History that is
 // not in the body, such as the context behind previous_response_id, is not counted, so
-// the result is a lower bound. Billing must use estimateRequestInputTokens instead:
-// this one counts base64 payloads as text. The balance preauthorization reserve keeps
-// it on purpose, it only sizes a hold and is a conservative upper bound.
+// the result is a lower bound. Production billing and preauthorization use the folded
+// fast estimator instead; this unfolded tiktoken helper is kept as a calibration
+// reference for tests.
 func estimateRequestInputTokensRaw(body []byte) int {
 	if len(body) == 0 {
 		return 0

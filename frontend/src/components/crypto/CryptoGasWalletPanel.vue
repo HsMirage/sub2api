@@ -1,7 +1,12 @@
 <template>
   <section class="gas-wallet" aria-labelledby="gas-wallet-title" data-testid="crypto-gas-wallet">
-    <UPageCard :description="t('admin.crypto.gasFundingHint')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4">
-      <template #title><h2 id="gas-wallet-title">{{ t('admin.crypto.gasFundingTitle') }}</h2></template>
+    <UPageCard variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4">
+      <template #title>
+        <h2 id="gas-wallet-title" class="inline-flex items-center">
+          <span>{{ t('admin.crypto.gasFundingTitle') }}</span>
+          <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.gasFundingHint')" :aria-label="t('admin.crypto.gasFundingTitle')" />
+        </h2>
+      </template>
       <UButton color="neutral" variant="outline" size="sm" class="w-fit lg:ms-auto" :disabled="loading || !available" @click="refresh">
         {{ loading ? t('common.loading') : t('common.refresh') }}
       </UButton>
@@ -13,7 +18,7 @@
         <UFormField :label="t('admin.crypto.gasFundingNetwork')" class="flex max-sm:flex-col justify-between sm:items-center gap-4">
           <USelect v-model="selectedChain" :items="networkItems" class="w-56" data-testid="crypto-gas-network" />
         </UFormField>
-        <UAlert v-if="addressError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="addressError" />
+        <UAlert v-if="addressError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="addressError" />
         <template v-if="address">
           <USeparator />
           <div class="flex items-center justify-between gap-5 max-sm:flex-col max-sm:items-stretch">
@@ -22,7 +27,7 @@
                 <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.gasFundingAddress') }}</p>
                 <code class="mt-1 block select-all font-mono text-sm leading-relaxed wrap-anywhere text-default" data-testid="crypto-gas-address">{{ address }}</code>
               </div>
-              <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-copy" data-testid="crypto-gas-copy" @click="copyToClipboard(address)">{{ t('admin.crypto.gasFundingCopy') }}</UButton>
+              <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-copy" data-testid="crypto-gas-copy" @click="copyToClipboard(address)">{{ t('admin.crypto.gasFundingCopy') }}</UButton>
               <p class="gas-wallet__warning text-xs leading-relaxed text-muted">{{ t('admin.crypto.gasFundingWarning', { network: selectedNetwork?.label, symbol: selectedNetwork?.symbol }) }}</p>
               <p class="text-sm" role="status">
                 <span class="text-muted">{{ t('admin.crypto.gasFundingBalance') }}:</span>
@@ -50,6 +55,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import QRCode from 'qrcode'
 import { getHotWalletAddress, getHotWalletStatus, type HotWalletStatus } from '@/api/admin/crypto'
 import { useClipboard } from '@/composables/useClipboard'

@@ -98,6 +98,7 @@ type PlazaGroup struct {
 	IsSelfOperated            bool
 	SelfOperatedFundingMode   *string
 	SubsiteOnly               bool
+	CCSPreferredModel         string
 	SortOrder                 int
 	HasCustomSortOrder        bool
 	PricingCurrency           string
@@ -478,6 +479,7 @@ func (s *ModelPlazaService) listGroupsUncached(ctx context.Context) ([]PlazaGrou
 			IsSelfOperated:            g.SubsiteID != nil && *g.SubsiteID > 0,
 			SelfOperatedFundingMode:   g.SelfOperatedFundingMode,
 			SubsiteOnly:               g.SubsiteOnly,
+			CCSPreferredModel:         g.CCSPreferredModel,
 			SortOrder:                 g.SortOrder,
 		}
 		groupEnt[g.ID] = g

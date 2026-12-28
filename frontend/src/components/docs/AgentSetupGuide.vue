@@ -8,7 +8,7 @@
           data-testid="agent-back-all"
           class="inline-flex min-h-10 items-center gap-2 text-[15px] font-medium text-muted transition-colors hover:text-primary"
         >
-          <UIcon name="i-lucide-arrow-left" class="size-4" aria-hidden="true" />
+          <UIcon name="i-kubai-arrow-left" class="size-4" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.mobileAllAppsBack') }}</span>
         </router-link>
       </div>
@@ -22,7 +22,7 @@
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="inline-flex items-center gap-1 rounded-md bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
-                <UIcon name="i-lucide-smartphone" class="size-3.5" aria-hidden="true" />
+                <UIcon name="i-kubai-smartphone" class="size-3.5" aria-hidden="true" />
                 <span>{{ activeMobileAgent.platformsLabel }}</span>
               </span>
               <span class="rounded-md bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success">
@@ -68,9 +68,9 @@
                 ? 'bg-primary text-inverted shadow-xs hover:bg-primary/90'
                 : 'border border-default bg-default text-highlighted hover:border-accented hover:bg-muted'"
             >
-              <UIcon name="i-lucide-download" class="size-3.5" aria-hidden="true" />
+              <UIcon name="i-kubai-download" class="size-3.5" aria-hidden="true" />
               <span>{{ dl.label }}</span>
-              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+              <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
             </a>
           </div>
         </div>
@@ -83,7 +83,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-key-round"
+            icon="i-kubai-key-round"
             data-testid="agent-detail-keys-cta"
             class="min-h-10 rounded-xl px-3.5 text-[13.5px] font-medium"
             @click="openInPageCreateKey"
@@ -96,7 +96,7 @@
             data-testid="agent-detail-keys-cta"
             class="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-3.5 text-[13.5px] font-medium text-highlighted transition-colors hover:bg-muted"
           >
-            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
           <router-link
@@ -105,15 +105,15 @@
             data-testid="agent-detail-manage-keys"
             class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
           <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
-            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
           <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
-            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-chart-bar-increasing" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
         </div>
@@ -143,7 +143,7 @@
               color="neutral"
               variant="outline"
               size="xs"
-              :icon="copiedId === 'mobile-summary-baseurl' ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedId === 'mobile-summary-baseurl' ? 'i-kubai-check' : 'i-kubai-copy'"
               data-testid="agent-copy-baseurl"
               class="min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium"
               @click="copyText('mobile-summary-baseurl', activeMobileProtocol.baseUrl)"
@@ -224,7 +224,7 @@
             data-testid="mobile-protocol-pitfall"
             class="flex items-start gap-2.5 rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-3 text-[13px] leading-6 text-default"
           >
-            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+            <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
             <span>{{ activeMobileProtocol.pitfallNote }}</span>
           </div>
 
@@ -329,7 +329,7 @@
                       color="neutral"
                       variant="outline"
                       size="xs"
-                      :icon="copiedId === 'mobile-proto-baseurl' ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :icon="copiedId === 'mobile-proto-baseurl' ? 'i-kubai-check' : 'i-kubai-copy'"
                       data-testid="mobile-copy-protocol-baseurl"
                       class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-baseurl', activeMobileProtocol.baseUrl)"
@@ -357,7 +357,7 @@
                       color="neutral"
                       variant="outline"
                       size="xs"
-                      :icon="copiedId === 'mobile-proto-apikey' ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :icon="copiedId === 'mobile-proto-apikey' ? 'i-kubai-check' : 'i-kubai-copy'"
                       data-testid="mobile-copy-protocol-apikey"
                       class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-apikey', liveApiKey.trim())"
@@ -374,7 +374,7 @@
                       color="primary"
                       variant="soft"
                       size="xs"
-                      icon="i-lucide-key-round"
+                      icon="i-kubai-key-round"
                       data-testid="mobile-fill-key-btn"
                       class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="requestFillKey"
@@ -398,7 +398,7 @@
                       color="neutral"
                       variant="outline"
                       size="xs"
-                      :icon="copiedId === 'mobile-proto-model' ? 'i-lucide-check' : 'i-lucide-copy'"
+                      :icon="copiedId === 'mobile-proto-model' ? 'i-kubai-check' : 'i-kubai-copy'"
                       data-testid="mobile-copy-protocol-model"
                       class="min-h-10 shrink-0 rounded-xl px-3.5 text-xs font-medium"
                       @click="copyText('mobile-proto-model', effectiveMobileModel)"
@@ -476,7 +476,7 @@
               :color="hasLiveKey ? 'primary' : 'neutral'"
               :variant="hasLiveKey ? 'solid' : 'outline'"
               size="md"
-              :icon="verifyRunning ? 'i-lucide-refresh-cw' : hasLiveKey ? 'i-lucide-play' : 'i-lucide-key-round'"
+              :icon="verifyRunning ? 'i-kubai-rotate-cw' : hasLiveKey ? 'i-kubai-play' : 'i-kubai-key-round'"
               :ui="{ leadingIcon: verifyRunning ? 'animate-spin motion-reduce:animate-none' : '' }"
               data-testid="agent-browser-verify-btn"
               :disabled="verifyRunning"
@@ -516,7 +516,7 @@
               variant="ghost"
               size="sm"
               square
-              :icon="copiedId === `mobile-prompt-${pIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedId === `mobile-prompt-${pIdx}` ? 'i-kubai-check' : 'i-kubai-copy'"
               class="min-h-10 min-w-10 shrink-0 justify-center rounded-lg"
               :aria-label="t('docs.agentSetup.copyValue')"
               @click="copyText(`mobile-prompt-${pIdx}`, prompt)"
@@ -524,12 +524,18 @@
           </div>
         </div>
 
-        <div v-if="activeMobileAgent.tips.length" class="mt-6 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10 p-4.5 sm:p-5">
-          <h3 class="text-[15px] font-semibold text-highlighted">{{ t('docs.agentSetup.tipsTitle') }}</h3>
-          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[14.5px] leading-7 text-default sm:text-[15px]">
+        <details
+          v-if="activeMobileAgent.tips.length"
+          class="agent-details group mt-6 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10"
+        >
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-3.5 text-[15px] font-semibold text-highlighted sm:px-5">
+            <span>{{ t('docs.agentSetup.tipsTitle') }}</span>
+            <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-primary transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <ul class="list-disc space-y-2 border-t border-primary/20 px-4.5 pb-4.5 pt-3.5 pl-9 text-[14.5px] leading-7 text-default sm:px-5 sm:pl-10 sm:text-[15px]">
             <li v-for="tip in activeMobileAgent.tips" :key="tip">{{ tip }}</li>
           </ul>
-        </div>
+        </details>
       </section>
 
       <!-- Mobile Client FAQ -->
@@ -545,7 +551,7 @@
           >
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-highlighted sm:px-5 sm:text-[16px]">
               <span>{{ item.question }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="border-t border-default px-4.5 py-4 text-[14.5px] leading-7 text-muted sm:px-5 sm:text-[15px]">
               {{ item.answer }}
@@ -567,7 +573,7 @@
           >
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-4.5 py-4 text-[15.5px] font-medium text-highlighted sm:px-5 sm:text-[16px]">
               <span>{{ item.question }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="border-t border-default px-4.5 py-4 text-[14.5px] leading-7 text-muted sm:px-5 sm:text-[15px]">
               {{ item.answer }}
@@ -602,7 +608,7 @@
             </div>
             <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
               <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
             </span>
           </router-link>
         </div>
@@ -614,7 +620,7 @@
             class="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
           >
             <span>{{ t('docs.agentSetup.mobileSwitchToDesktopLink') }}</span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
         </div>
       </section>
@@ -628,7 +634,7 @@
           data-testid="agent-back-all"
           class="inline-flex items-center gap-2 text-[15px] font-medium text-muted transition-colors hover:text-primary"
         >
-          <UIcon name="i-lucide-arrow-left" class="size-4" aria-hidden="true" />
+          <UIcon name="i-kubai-arrow-left" class="size-4" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.allAgents') }}</span>
         </router-link>
       </div>
@@ -657,7 +663,7 @@
             color="primary"
             variant="solid"
             size="md"
-            icon="i-lucide-key-round"
+            icon="i-kubai-key-round"
             data-testid="agent-detail-keys-cta"
             class="h-10 rounded-xl px-5 text-[14px] font-medium shadow-xs"
             @click="openInPageCreateKey"
@@ -670,7 +676,7 @@
             data-testid="agent-detail-keys-cta"
             class="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-5 text-[14px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
           >
-            <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-4" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
           <a
@@ -682,7 +688,7 @@
           >
             <AgentBrandIcon icon-key="ccswitch" size="sm" />
             <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
           </a>
           <a
             :href="MAGPIE_DOWNLOAD_URL"
@@ -693,7 +699,7 @@
           >
             <AgentBrandIcon icon-key="magpie" size="sm" />
             <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
           </a>
           <a
             :href="activeAgent.officialDocsUrl"
@@ -702,7 +708,7 @@
             class="inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-[14px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
           >
             <span>{{ t('docs.agentSetup.officialDocs') }}</span>
-            <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
           </a>
         </div>
 
@@ -713,15 +719,15 @@
             data-testid="agent-detail-manage-keys"
             class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
           <router-link to="/model-plaza" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
-            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
           <router-link :to="usageActionPath" class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted">
-            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-chart-bar-increasing" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
           <span class="font-mono text-xs text-dimmed">{{ activeAgent.protocolLabel }}</span>
@@ -751,7 +757,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              :icon="copiedId === 'agent-base-url' ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedId === 'agent-base-url' ? 'i-kubai-check' : 'i-kubai-copy'"
               data-testid="agent-copy-baseurl"
               class="rounded-lg px-2.5 py-1 text-xs font-medium"
               @click="copyText('agent-base-url', activeAgent.baseUrl)"
@@ -782,7 +788,7 @@
               color="neutral"
               variant="ghost"
               size="sm"
-              icon="i-lucide-terminal"
+              icon="i-kubai-terminal"
               data-testid="setup-mode-manual"
               :aria-selected="setupMode === 'manual'"
               class="h-9 rounded-lg px-3.5 text-[13.5px] font-medium"
@@ -980,7 +986,7 @@
                           color="neutral"
                           variant="outline"
                           size="xs"
-                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-kubai-check' : 'i-kubai-copy'"
                           :data-testid="`agent-copy-param-${idx}-${cIdx}-${rIdx}`"
                           class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="copyText(`param-${idx}-${cIdx}-${rIdx}`, liveApiKey.trim())"
@@ -998,7 +1004,7 @@
                           color="primary"
                           variant="soft"
                           size="xs"
-                          icon="i-lucide-key-round"
+                          icon="i-kubai-key-round"
                           :data-testid="`param-fill-key-btn-${idx}-${cIdx}-${rIdx}`"
                           class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="requestFillKey"
@@ -1031,7 +1037,7 @@
                           color="neutral"
                           variant="outline"
                           size="xs"
-                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                          :icon="copiedId === `param-${idx}-${cIdx}-${rIdx}` ? 'i-kubai-check' : 'i-kubai-copy'"
                           :data-testid="`agent-copy-param-${idx}-${cIdx}-${rIdx}`"
                           class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium"
                           @click="copyText(`param-${idx}-${cIdx}-${rIdx}`, row.value)"
@@ -1061,7 +1067,7 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
-                    :icon="copiedId === `manual-${idx}-${sIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedId === `manual-${idx}-${sIdx}` ? 'i-kubai-check' : 'i-kubai-copy'"
                     :data-testid="`agent-copy-step-${idx}-${sIdx}`"
                     class="shrink-0 rounded-lg px-3 py-1 text-xs font-medium"
                     @click="copyText(`manual-${idx}-${sIdx}`, rawSnippetCode(idx, sIdx, snippet.code))"
@@ -1081,7 +1087,7 @@
                     color="primary"
                     variant="solid"
                     size="xs"
-                    icon="i-lucide-key-round"
+                    icon="i-kubai-key-round"
                     class="shrink-0 rounded-lg px-3 py-1 text-[11.5px] font-medium"
                     @click="requestFillKey"
                   >
@@ -1132,7 +1138,7 @@
                   color="neutral"
                   variant="solid"
                   size="md"
-                  icon="i-lucide-key-round"
+                  icon="i-kubai-key-round"
                   data-testid="agent-direct-magpie-fill-key"
                   class="h-10 rounded-full px-5 text-[14px] font-medium shadow-xs"
                   @click="requestFillKey"
@@ -1156,7 +1162,7 @@
                 class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13.5px] font-medium text-default transition-colors hover:bg-muted"
               >
                 <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-                <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+                <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
               </a>
             </div>
 
@@ -1179,7 +1185,7 @@
                   color="neutral"
                   variant="outline"
                   size="xs"
-                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-kubai-check' : 'i-kubai-copy'"
                   class="min-h-8 rounded-lg px-3 text-xs font-medium"
                   @click="copyText('docs-magpie-deeplink', magpieFallback.appUrl)"
                 >
@@ -1193,7 +1199,7 @@
                   class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-default bg-default px-3 text-xs font-medium text-default transition-colors hover:bg-muted"
                 >
                   <span>{{ t('connectHub.magpie.openWebImport') }}</span>
-                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
               </div>
             </div>
@@ -1208,7 +1214,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                :icon="copiedId === 'magpie-launch' ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedId === 'magpie-launch' ? 'i-kubai-check' : 'i-kubai-copy'"
                 class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('magpie-launch', activeAgent.launchCommand)"
               >
@@ -1224,14 +1230,19 @@
           <div class="rounded-2xl border border-default bg-default p-5 shadow-2xs dark:border-accented/85">
             <div class="flex flex-wrap items-start justify-between gap-4">
               <div class="min-w-0 flex-1">
-                <h3 class="text-[18px] font-semibold text-highlighted">
-                  {{ t('docs.agentSetup.ccsCompactTitle', { agent: activeAgent.name }) }}
-                </h3>
-                <p class="mt-1.5 text-[14.5px] leading-6 text-muted">
+                <div class="flex items-center">
+                  <h3 class="text-[18px] font-semibold text-highlighted">
+                    {{ t('docs.agentSetup.ccsCompactTitle', { agent: activeAgent.name }) }}
+                  </h3>
+                  <HelpTooltip
+                    trigger="auto"
+                    :content="t('docs.agentSetup.ccsCompactDesc')"
+                    :aria-label="t('docs.agentSetup.ccsCompactTitle', { agent: activeAgent.name })"
+                    width-class="w-72"
+                  />
+                </div>
+                <p class="mt-1.5 text-[14px] leading-6 text-muted">
                   {{ activeAgent.ccSwitch.installNote }}
-                </p>
-                <p class="mt-1.5 text-[13.5px] leading-6 text-muted">
-                  {{ t('docs.agentSetup.ccsCompactDesc') }}
                 </p>
               </div>
             </div>
@@ -1242,7 +1253,7 @@
                 color="primary"
                 variant="solid"
                 size="md"
-                icon="i-lucide-zap"
+                icon="i-kubai-zap"
                 data-testid="agent-direct-ccs-import"
                 class="h-10 rounded-xl px-5 text-[14px] font-medium shadow-xs"
                 @click="triggerDirectCcsImport"
@@ -1258,7 +1269,7 @@
                 class="inline-flex h-10 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13.5px] font-medium text-default transition-colors hover:bg-muted"
               >
                 <span>{{ t('docs.agentSetup.ccsViewFullWalkthrough') }}</span>
-                <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+                <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
               </router-link>
             </div>
 
@@ -1291,7 +1302,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                :icon="copiedId === 'ccs-launch' ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedId === 'ccs-launch' ? 'i-kubai-check' : 'i-kubai-copy'"
                 class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('ccs-launch', activeAgent.launchCommand)"
               >
@@ -1305,7 +1316,7 @@
           <details class="agent-details group rounded-2xl border border-default bg-default">
             <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-3.5 text-[14px] font-medium text-default">
               <span>{{ t('docs.agentSetup.ccsManualFieldsToggle') }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="divide-y divide-default border-t border-default">
               <div
@@ -1320,7 +1331,7 @@
                     color="primary"
                     variant="soft"
                     size="xs"
-                    icon="i-lucide-key-round"
+                    icon="i-kubai-key-round"
                     class="rounded-lg px-3 py-1 text-xs font-medium"
                     @click="requestFillKey"
                   >
@@ -1335,7 +1346,7 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
-                    :icon="copiedId === `ccs-field-${row.key}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedId === `ccs-field-${row.key}` ? 'i-kubai-check' : 'i-kubai-copy'"
                     class="shrink-0 rounded-lg px-2.5 py-1 text-xs"
                     :aria-label="t('docs.agentSetup.copyValue')"
                     @click="copyText(`ccs-field-${row.key}`, row.key === 'key' ? liveApiKey.trim() : row.value)"
@@ -1377,7 +1388,7 @@
               :color="hasLiveKey ? 'primary' : 'neutral'"
               :variant="hasLiveKey ? 'solid' : 'outline'"
               size="md"
-              :icon="verifyRunning ? 'i-lucide-refresh-cw' : hasLiveKey ? 'i-lucide-play' : 'i-lucide-key-round'"
+              :icon="verifyRunning ? 'i-kubai-rotate-cw' : hasLiveKey ? 'i-kubai-play' : 'i-kubai-key-round'"
               :ui="{ leadingIcon: verifyRunning ? 'animate-spin motion-reduce:animate-none' : '' }"
               data-testid="agent-browser-verify-btn"
               :disabled="verifyRunning"
@@ -1414,7 +1425,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                :icon="copiedId === 'agent-verify' ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedId === 'agent-verify' ? 'i-kubai-check' : 'i-kubai-copy'"
                 data-testid="agent-copy-verify"
                 class="rounded-lg px-3 py-1 text-xs font-medium"
                 @click="copyText('agent-verify', rawVerifyCommand)"
@@ -1432,7 +1443,7 @@
                 color="primary"
                 variant="solid"
                 size="xs"
-                icon="i-lucide-key-round"
+                icon="i-kubai-key-round"
                 class="shrink-0 rounded-lg px-3 py-1 text-[11.5px] font-medium"
                 @click="requestFillKey"
               >
@@ -1459,7 +1470,7 @@
               variant="ghost"
               size="xs"
               square
-              :icon="copiedId === `prompt-${pIdx}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedId === `prompt-${pIdx}` ? 'i-kubai-check' : 'i-kubai-copy'"
               class="shrink-0 justify-center rounded-lg p-2"
               :aria-label="t('docs.agentSetup.copyValue')"
               @click="copyText(`prompt-${pIdx}`, prompt)"
@@ -1467,12 +1478,18 @@
           </div>
         </div>
 
-        <div v-if="activeAgent.tips.length" class="mt-7 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10 p-5">
-          <h3 class="text-[15px] font-semibold text-highlighted">{{ t('docs.agentSetup.tipsTitle') }}</h3>
-          <ul class="mt-2.5 list-disc space-y-2 pl-5 text-[15px] leading-7 text-default">
+        <details
+          v-if="activeAgent.tips.length"
+          class="agent-details group mt-7 max-w-3xl rounded-2xl border border-primary/25 bg-primary/10"
+        >
+          <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3.5 text-[15px] font-semibold text-highlighted">
+            <span>{{ t('docs.agentSetup.tipsTitle') }}</span>
+            <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-primary transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <ul class="list-disc space-y-2 border-t border-primary/20 px-5 pb-5 pt-3.5 pl-10 text-[15px] leading-7 text-default">
             <li v-for="tip in activeAgent.tips" :key="tip">{{ tip }}</li>
           </ul>
-        </div>
+        </details>
       </section>
 
       <!-- FAQ -->
@@ -1488,7 +1505,7 @@
           >
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="border-t border-default px-5 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
@@ -1510,7 +1527,7 @@
           >
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="border-t border-default px-5 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
@@ -1542,7 +1559,7 @@
             </div>
             <span class="mt-4 inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
               <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
             </span>
           </router-link>
         </div>
@@ -1578,7 +1595,7 @@
             @click="selectDeviceMode('desktop')"
           >
             <UIcon
-              name="i-lucide-monitor"
+              name="i-kubai-monitor"
               class="size-4 shrink-0"
               :class="activeDevice === 'desktop' ? 'text-primary' : 'text-dimmed'"
               aria-hidden="true"
@@ -1600,7 +1617,7 @@
             @click="selectDeviceMode('mobile')"
           >
             <UIcon
-              name="i-lucide-smartphone"
+              name="i-kubai-smartphone"
               class="size-4 shrink-0"
               :class="activeDevice === 'mobile' ? 'text-primary' : 'text-dimmed'"
               aria-hidden="true"
@@ -1624,7 +1641,7 @@
             color="primary"
             variant="solid"
             size="lg"
-            icon="i-lucide-key-round"
+            icon="i-kubai-key-round"
             data-testid="agent-overview-keys-cta"
             class="h-11 rounded-xl px-5 text-[14.5px] font-medium shadow-xs sm:px-6 sm:text-[15px]"
             @click="openInPageCreateKey"
@@ -1637,7 +1654,7 @@
             data-testid="agent-overview-keys-cta"
             class="inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90 sm:px-6 sm:text-[15px]"
           >
-            <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-4" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.signInForKey') }}</span>
           </router-link>
 
@@ -1651,7 +1668,7 @@
             >
               <AgentBrandIcon icon-key="ccswitch" size="sm" />
               <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+              <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
             </a>
             <a
               data-testid="agent-overview-download-magpie"
@@ -1662,7 +1679,7 @@
             >
               <AgentBrandIcon icon-key="magpie" size="sm" />
               <span>{{ t('docs.agentSetup.downloadMagpie') }}</span>
-              <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+              <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
             </a>
           </template>
           <router-link
@@ -1673,7 +1690,7 @@
           >
             <AgentBrandIcon icon-key="chatbox" size="sm" />
             <span>{{ t('docs.agentSetup.mobilePrimaryStartChatbox') }}</span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
         </div>
 
@@ -1685,7 +1702,7 @@
             data-testid="agent-overview-manage-keys"
             class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-key-round" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.manageAllKeys') }}</span>
           </router-link>
           <router-link
@@ -1693,7 +1710,7 @@
             data-testid="agent-quick-plaza"
             class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <UIcon name="i-lucide-layout-grid" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-layout-grid" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.browseModelPlaza') }}</span>
           </router-link>
           <router-link
@@ -1701,7 +1718,7 @@
             data-testid="agent-quick-usage"
             class="inline-flex items-center gap-1.5 transition-colors hover:text-highlighted"
           >
-            <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-chart-bar-increasing" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
           </router-link>
           <UButton
@@ -1714,7 +1731,7 @@
             :title="t('docs.agentSetup.copyValue')"
             @click="copyText('overview-origin', catalog.origin)"
           >
-            <UIcon :name="copiedId === 'overview-origin' ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon :name="copiedId === 'overview-origin' ? 'i-kubai-check' : 'i-kubai-copy'" class="size-3.5 shrink-0" aria-hidden="true" />
             <span class="shrink-0">{{ copiedId === 'overview-origin' ? t('docs.copied') : t('docs.agentSetup.copyGatewayUrl') }}</span>
             <code
               data-testid="agent-overview-origin-code"
@@ -1783,13 +1800,16 @@
 
             <!-- Quick-Copy Gateway URLs -->
             <div class="rounded-2xl border border-default bg-default p-4 shadow-2xs dark:border-accented/85 sm:p-5">
-              <div class="mb-3">
+              <div class="mb-3 flex items-center">
                 <h3 class="text-[14.5px] font-semibold text-highlighted">
                   {{ t('docs.agentSetup.mobileQuickUrlsTitle') }}
                 </h3>
-                <p class="mt-0.5 text-xs text-muted">
-                  {{ t('docs.agentSetup.mobileQuickUrlsHint') }}
-                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  :content="t('docs.agentSetup.mobileQuickUrlsHint')"
+                  :aria-label="t('docs.agentSetup.mobileQuickUrlsTitle')"
+                  width-class="w-72"
+                />
               </div>
               <div class="grid grid-cols-1 gap-2.5 lg:grid-cols-3">
                 <div
@@ -1810,7 +1830,7 @@
                     variant="outline"
                     size="xs"
                     block
-                    :icon="copiedId === `quick-url-${item.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedId === `quick-url-${item.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
                     :data-testid="`mobile-quick-copy-${item.id}`"
                     class="min-h-10 justify-center rounded-xl px-3 text-xs font-medium"
                     @click="copyText(`quick-url-${item.id}`, item.url)"
@@ -1826,14 +1846,9 @@
         <!-- Mobile Section 2: Pick Your Mobile App (4 Curated Native Clients) -->
         <section id="mobile-apps" data-testid="mobile-apps-section" class="mb-16 scroll-mt-36">
           <div class="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
-                {{ t('docs.agentSetup.mobileAppsTitle') }}
-              </h2>
-              <p class="mt-2 text-[15px] leading-7 text-muted">
-                {{ t('docs.agentSetup.mobileAppsSubtitle') }}
-              </p>
-            </div>
+            <h2 class="text-[24px] font-semibold leading-[1.2] tracking-[-0.025em] text-highlighted sm:text-[32px]">
+              {{ t('docs.agentSetup.mobileAppsTitle') }}
+            </h2>
             <span class="text-sm tabular-nums text-dimmed">
               {{ t('docs.agentSetup.matchedCount', { count: catalog.mobileAgents.length, total: catalog.mobileAgents.length }) }}
             </span>
@@ -1893,7 +1908,7 @@
               <div class="mt-4.5 flex items-center justify-between gap-3 pt-1">
                 <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
                   <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-                  <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
                 </span>
                 <span
                   v-if="app.statusBadge"
@@ -1938,7 +1953,7 @@
             >
               <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4 text-[15.5px] font-medium text-highlighted sm:px-6 sm:py-4.5 sm:text-[16px]">
                 <span>{{ item.question }}</span>
-                <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+                <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
               </summary>
               <div class="border-t border-default px-5 py-4 text-[14.5px] leading-7 text-muted sm:px-6 sm:text-[15px]">
                 {{ item.answer }}
@@ -2066,7 +2081,7 @@
                     color="neutral"
                     variant="solid"
                     size="md"
-                    icon="i-lucide-key-round"
+                    icon="i-kubai-key-round"
                     data-testid="docs-magpie-fill-key"
                     class="h-10 rounded-full px-5 text-[13.5px] font-medium"
                     @click="isAuthenticated ? openInPageCreateKey() : requestFillKey()"
@@ -2090,7 +2105,7 @@
                   class="inline-flex h-10 items-center gap-1 rounded-xl px-3 text-[13px] font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
                 >
                   <span>{{ t('docs.agentSetup.magpieOpenConsoleLink') }}</span>
-                  <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
                 </router-link>
               </div>
             </div>
@@ -2114,7 +2129,7 @@
                   color="neutral"
                   variant="outline"
                   size="xs"
-                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedId === 'docs-magpie-deeplink' ? 'i-kubai-check' : 'i-kubai-copy'"
                   class="min-h-8 rounded-lg px-3 text-xs font-medium"
                   @click="copyText('docs-magpie-deeplink', magpieFallback.appUrl)"
                 >
@@ -2128,7 +2143,7 @@
                   class="inline-flex min-h-8 items-center gap-1 rounded-lg border border-default bg-default px-3 text-xs font-medium text-default transition-colors hover:bg-muted"
                 >
                   <span>{{ t('connectHub.magpie.openWebImport') }}</span>
-                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
               </div>
             </div>
@@ -2169,7 +2184,7 @@
                   class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
                 >
                   <span>{{ t('docs.agentSetup.downloadCcSwitch') }}</span>
-                  <UIcon name="i-lucide-external-link" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-3.5" aria-hidden="true" />
                 </a>
                 <template v-else-if="activeWorkflowStep === 1">
                   <UButton
@@ -2178,7 +2193,7 @@
                     color="primary"
                     variant="solid"
                     size="md"
-                    icon="i-lucide-key-round"
+                    icon="i-kubai-key-round"
                     data-testid="overview-step-create-key"
                     class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
                     @click="openInPageCreateKey"
@@ -2191,7 +2206,7 @@
                     data-testid="overview-step-create-key"
                     class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
                   >
-                    <UIcon name="i-lucide-key-round" class="size-3.5" aria-hidden="true" />
+                    <UIcon name="i-kubai-key-round" class="size-3.5" aria-hidden="true" />
                     <span>{{ t('docs.agentSetup.signInForKey') }}</span>
                   </router-link>
                 </template>
@@ -2202,7 +2217,7 @@
                     color="primary"
                     variant="solid"
                     size="md"
-                    icon="i-lucide-zap"
+                    icon="i-kubai-zap"
                     data-testid="overview-step-import-ccs"
                     class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
                     @click="triggerOverviewCcsImport"
@@ -2215,7 +2230,7 @@
                     data-testid="overview-step-import-ccs"
                     class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
                   >
-                    <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
+                    <UIcon name="i-kubai-zap" class="size-3.5" aria-hidden="true" />
                     <span>{{ t('docs.agentSetup.overviewLoginImportCcsBtn') }}</span>
                   </router-link>
                 </template>
@@ -2224,7 +2239,7 @@
                   :to="usageActionPath"
                   class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
                 >
-                  <UIcon name="i-lucide-bar-chart-3" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-chart-bar-increasing" class="size-3.5" aria-hidden="true" />
                   <span>{{ t('docs.agentSetup.openUsageRecords') }}</span>
                 </router-link>
               </div>
@@ -2303,7 +2318,7 @@
             <div class="mt-5 flex items-center justify-between gap-3">
               <span class="inline-flex items-center gap-1.5 text-[14px] font-medium text-primary">
                 <span>{{ t('docs.agentSetup.viewGuide') }}</span>
-                <UIcon name="i-lucide-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                <UIcon name="i-kubai-arrow-right" class="size-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
               </span>
             </div>
           </router-link>
@@ -2336,7 +2351,7 @@
           <details class="agent-details group rounded-2xl border border-default bg-default">
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-highlighted">
               <span>{{ t('docs.agentSetup.compareTitle') }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="overflow-x-auto border-t border-default">
               <table class="w-full min-w-[760px] border-collapse text-left text-[14px]" data-testid="agent-compare-table">
@@ -2368,7 +2383,7 @@
                         v-if="agent.ccSwitch.supported"
                         class="inline-flex items-center gap-1 whitespace-nowrap font-medium text-success"
                       >
-                        <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
+                        <UIcon name="i-kubai-zap" class="size-3.5" aria-hidden="true" />
                         {{ agent.ccSwitch.appIds.join(', ') }}
                       </span>
                       <span v-else class="whitespace-nowrap text-dimmed">{{ t('docs.agentSetup.inAppSettings') }}</span>
@@ -2389,7 +2404,7 @@
           >
             <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4.5 text-[16px] font-medium text-highlighted">
               <span>{{ item.question }}</span>
-              <UIcon name="i-lucide-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
+              <UIcon name="i-kubai-chevron-down" class="size-4 shrink-0 text-dimmed transition-transform group-open:rotate-180" aria-hidden="true" />
             </summary>
             <div class="border-t border-default px-6 py-4 text-[15px] leading-7 text-muted">
               {{ item.answer }}
@@ -2409,6 +2424,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import AgentMobileProtocolMatrix from '@/components/docs/AgentMobileProtocolMatrix.vue'
 import DocsApiKeyBar from '@/components/docs/DocsApiKeyBar.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 const CcSwitchInteractiveDemo = defineAsyncComponent(
   () => import('@/components/docs/CcSwitchInteractiveDemo.vue'),
@@ -2437,6 +2453,7 @@ import {
   extractPlazaModelsForMobileProtocol,
   getAgentSetupCatalog,
   normalizeDeviceMode,
+  rankAgentLiveModels,
   resolveAgentDeviceForId,
   resolveAgentGuide,
   resolveMobileAgentGuide,
@@ -2560,6 +2577,7 @@ const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
 const liveModelsSource = ref<'v1' | 'v1beta' | null>(null)
+const autoFilledDesktopModel = ref('')
 const autoFilledMobileModel = ref('')
 const plazaGroups = ref<ModelPlazaGroup[]>([])
 let plazaAbort: AbortController | null = null
@@ -2780,14 +2798,17 @@ function resolveMobileLiveModelsPool(
   if (proto.id === 'gemini') {
     // Native /v1beta discovery may include bridge models without a gemini- prefix;
     // /v1/models lists must not leak non-Gemini models into the Gemini native tab.
-    const pool = source === 'v1beta' ? [...models] : models.filter((id) => /^gemini/i.test(id))
+    const rawPool = source === 'v1beta' ? [...models] : models.filter((id) => /^gemini/i.test(id))
+    const pool = rankAgentLiveModels(rawPool, 'gemini')
     if (!pool.length) return []
     const preferred = pool.includes(proto.defaultModel) ? proto.defaultModel : pool[0]
     return [preferred, ...pool.filter((id) => id !== preferred)]
   }
+  const targetPlatform = proto.id === 'claude' ? 'anthropic' : 'openai'
+  const ranked = rankAgentLiveModels(models, targetPlatform)
   const matcher = proto.id === 'claude' ? /^claude/i : null
-  const pool = matcher ? models.filter((id) => matcher.test(id)) : models
-  const candidates = pool.length > 0 ? pool : models
+  const pool = matcher ? ranked.filter((id) => matcher.test(id)) : ranked
+  const candidates = pool.length > 0 ? pool : ranked
   const preferred = candidates.includes(proto.defaultModel) ? proto.defaultModel : candidates[0]
   if (!preferred) return []
   const rest = candidates.filter((id) => id !== preferred)
@@ -2893,12 +2914,13 @@ const effectiveModel = computed(() => customModel.value.trim() || activeAgent.va
 const displayedModelPresets = computed(() => {
   if (!activeAgent.value) return []
   if (liveModels.value.length > 0) {
+    const ranked = rankAgentLiveModels(liveModels.value, activeAgent.value.platform)
     const preferred = pickCcSwitchModel(
       activeAgent.value.defaultModel,
-      liveModels.value,
+      ranked,
       activeAgent.value.ccSwitch.appIds[0],
     )
-    const rest = liveModels.value.filter((id) => id !== preferred)
+    const rest = ranked.filter((id) => id !== preferred)
     return [preferred, ...rest].slice(0, 4)
   }
   const plazaModels = extractPlazaModelsForAgent(plazaGroups.value, activeAgent.value)
@@ -3089,6 +3111,10 @@ function onModelsLoaded(models: string[], source: 'v1' | 'v1beta' = 'v1') {
   liveModels.value = models
   liveModelsSource.value = models.length ? source : null
   if (!models.length) {
+    if (autoFilledDesktopModel.value && customModel.value === autoFilledDesktopModel.value) {
+      customModel.value = ''
+    }
+    autoFilledDesktopModel.value = ''
     if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
       customModel.value = ''
     }
@@ -3096,13 +3122,18 @@ function onModelsLoaded(models: string[], source: 'v1' | 'v1beta' = 'v1') {
     return
   }
   if (activeAgent.value) {
-    if (customModel.value.trim()) return
+    const current = customModel.value.trim()
+    if (current && current !== autoFilledDesktopModel.value) return
+    const ranked = rankAgentLiveModels(models, activeAgent.value.platform)
     const matched = pickCcSwitchModel(
       activeAgent.value.defaultModel,
-      models,
+      ranked,
       activeAgent.value.ccSwitch.appIds[0],
     )
-    if (matched) customModel.value = matched
+    if (matched) {
+      customModel.value = matched
+      autoFilledDesktopModel.value = matched
+    }
     return
   }
   if (activeMobileProtocol.value) {
@@ -3315,18 +3346,23 @@ watch(
   () => activeAgent.value?.id,
   () => {
     customModel.value = ''
+    autoFilledDesktopModel.value = ''
     cancelBrowserConnectivityTest()
     ccsImportFeedback.value = ''
     magpieFallback.value = null
     clearMagpieFallbackWatch()
     setupMode.value = 'manual'
     if (liveModels.value.length > 0 && activeAgent.value) {
+      const ranked = rankAgentLiveModels(liveModels.value, activeAgent.value.platform)
       const matched = pickCcSwitchModel(
         activeAgent.value.defaultModel,
-        liveModels.value,
+        ranked,
         activeAgent.value.ccSwitch.appIds[0],
       )
-      if (matched) customModel.value = matched
+      if (matched) {
+        customModel.value = matched
+        autoFilledDesktopModel.value = matched
+      }
     }
   },
   { immediate: true },

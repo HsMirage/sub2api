@@ -136,11 +136,13 @@ type Executor struct {
 	// equal-value redeposit is never skipped.
 	onSolanaSwept func(address string)
 	// Run-scoped caches (initialized in Run, nil outside Run).
-	boundMu       *sync.Mutex
-	boundPools    map[string]*rpc.Pool
-	blockCache    *runBlockCache
-	verifiedHubMu *sync.Mutex
-	verifiedHubs  map[string]bool
+	boundMu                   *sync.Mutex
+	boundPools                map[string]*rpc.Pool
+	blockCache                *runBlockCache
+	verifiedHubMu             *sync.Mutex
+	verifiedHubs              map[string]bool
+	incidentalNativeSettledMu *sync.Mutex
+	incidentalNativeSettled   map[string]bool
 	// Optional CREATE2 forwarder runtime (nil = 100% legacy HD EOA + Solana).
 	forwarder     *ForwarderRuntime
 	forwarderOnly bool
@@ -216,6 +218,10 @@ type SweepEntry struct {
 	// job stopped and what kind of problem it was. Empty for a job that did not fail.
 	Step     string `json:"step,omitempty"`
 	Category string `json:"category,omitempty"`
+	// UnsignedDeferred marks an unsigned Mode 3 job cleanly released by preflight
+	// anti-gas-burn checks (profitability / estimateGas) so sibling tokens on the
+	// same deposit address are not blocked in the same run.
+	UnsignedDeferred bool `json:"-"`
 }
 
 // Add counts one outcome the way Run does. The manual drain uses it to rebuild
@@ -322,6 +328,8 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		run.boundPools = make(map[string]*rpc.Pool)
 		run.verifiedHubMu = &sync.Mutex{}
 		run.verifiedHubs = make(map[string]bool)
+		run.incidentalNativeSettledMu = &sync.Mutex{}
+		run.incidentalNativeSettled = make(map[string]bool)
 		if run.confirmationInterval >= time.Second {
 			ttl := run.confirmationInterval
 			if ttl > 3*time.Second {
@@ -336,6 +344,8 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		run.boundPools = make(map[string]*rpc.Pool)
 		run.verifiedHubMu = &sync.Mutex{}
 		run.verifiedHubs = make(map[string]bool)
+		run.incidentalNativeSettledMu = &sync.Mutex{}
+		run.incidentalNativeSettled = make(map[string]bool)
 		e = &run
 	}
 	// A stale balance reader must not re-plan the same address/token just
@@ -392,6 +402,12 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		}
 		key := addressKey(job.Chain, job.Address)
 		seen[key+"|"+normalizeSweepToken(job.Chain, job.Token)] = true
+		if e.isNativeSweep(job.Chain, job.Token) && job.Status == "planned" && job.SweepRaw == "" && job.GasRaw == "" &&
+			e.wasIncidentalNativeSettled(job.Chain, job.Address) {
+			slog.Info("[cryptopay] planned native sweep skipped: already settled via mode3 v3 incidental selfdestruct",
+				"job_id", job.ID, "chain", job.Chain, "address", job.Address)
+			continue
+		}
 		before := markOf(job)
 		out, resumeErr := e.resume(ctx, job)
 		if out.Status != "swept" {
@@ -492,6 +508,13 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 				"reason", map[bool]string{true: "already handled this run", false: "address blocked by an earlier failure"}[seen[pair]])
 			continue
 		}
+		if !dryRun && e.isNativeSweep(entry.Chain, entry.Token) && e.wasIncidentalNativeSettled(entry.Chain, entry.Address) {
+			slog.Info("[cryptopay] sweep entry skipped",
+				"chain", entry.Chain, "address", entry.Address,
+				"token", entry.Token, "amount", entry.AmountDecimal,
+				"reason", "already settled via mode3 v3 incidental selfdestruct")
+			continue
+		}
 		seen[pair] = true
 		out, sweepErr := e.sweepOne(ctx, entry, dryRun)
 		slog.Info("[cryptopay] sweep entry result",
@@ -499,7 +522,7 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			"amount", out.Amount, "status", out.Status,
 			"gas_tx", out.GasTxHash, "sweep_tx", out.SweepTxHash,
 			"error", out.Error)
-		if !dryRun && out.Status != "swept" {
+		if !dryRun && out.Status != "swept" && !out.UnsignedDeferred {
 			blocked[key] = true
 		}
 		summary.add(out)
@@ -685,6 +708,13 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 									}
 									continue
 								}
+								if e.isNativeSweep(item.job.Chain, item.job.Token) &&
+									item.job.Status == "planned" && item.job.SweepRaw == "" && item.job.GasRaw == "" &&
+									e.wasIncidentalNativeSettled(item.job.Chain, item.job.Address) {
+									slog.Info("[cryptopay] planned native sweep skipped: already settled via mode3 v3 incidental selfdestruct",
+										"job_id", item.job.ID, "chain", item.job.Chain, "address", item.job.Address)
+									continue
+								}
 								out, resumeErr := e.resume(runCtx, item.job)
 								if out.Status != "swept" {
 									addrBlocked = true
@@ -701,13 +731,20 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 									"reason", "address blocked by an earlier failure")
 								continue
 							}
+							if e.isNativeSweep(entry.Chain, entry.Token) && e.wasIncidentalNativeSettled(entry.Chain, entry.Address) {
+								slog.Info("[cryptopay] sweep entry skipped",
+									"chain", entry.Chain, "address", entry.Address,
+									"token", entry.Token, "amount", entry.AmountDecimal,
+									"reason", "already settled via mode3 v3 incidental selfdestruct")
+								continue
+							}
 							out, sweepErr := e.sweepOne(runCtx, entry, false)
 							slog.Info("[cryptopay] sweep entry result",
 								"chain", out.Chain, "address", out.Address, "job_id", out.JobID,
 								"amount", out.Amount, "status", out.Status,
 								"gas_tx", out.GasTxHash, "sweep_tx", out.SweepTxHash,
 								"error", out.Error)
-							if out.Status != "swept" {
+							if out.Status != "swept" && !out.UnsignedDeferred {
 								addrBlocked = true
 							}
 							adv := !hasStorageFailure(sweepErr) && (out.Status == "swept" || out.GasTxHash != "" || out.SweepTxHash != "")
@@ -821,16 +858,16 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 	if !isForwarder && e.forwarderOnly {
 		// Vault is locked in forwarder-only mode: leave legacy HD EOA / Solana untouched.
 		out.Status = "pending"
-		out.Error = "signer locked; legacy sweep deferred"
+		out.Error = ReasonLegacySweepDeferred
 		return out, nil
 	}
 	dest := e.destinationForChain(entry.Chain)
 	if isForwarder {
-		if e.forwarder == nil || e.forwarder.Treasury == (common.Address{}) ||
-			strings.EqualFold(e.forwarder.Treasury.Hex(), entry.Address) {
+		if fwdMeta == nil || fwdMeta.Treasury == (common.Address{}) ||
+			strings.EqualFold(fwdMeta.Treasury.Hex(), entry.Address) {
 			return refuse(StepValidate, fmt.Errorf("sweep refused: invalid forwarder treasury address"))
 		}
-		dest = e.forwarder.Treasury.Hex()
+		dest = fwdMeta.Treasury.Hex()
 		entry.AddressKind = "create2_forwarder"
 	} else if isSolanaChain(entry.Chain) {
 		dest = strings.TrimSpace(e.config.HotWalletSolana)
@@ -1048,17 +1085,15 @@ func (e *Executor) handleRevertedManualReview(ctx context.Context, job *sweepJob
 		out.Error = pausedErr
 		return out, nil
 	}
-	job.Status = "failed"
-	job.Error = "stale pending released: reverted transfer released for replan"
+	releasedErr := "stale pending released: reverted transfer released for replan"
 	if _, err := e.queries().ExecContext(ctx,
 		`UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1 AND status='manual_review'`,
-		job.ID, job.Error); err != nil {
+		job.ID, releasedErr); err != nil {
 		return pendingError(job, atStep(StepPersist, err))
 	}
-	out := job.outcome()
-	out.Status = "failed"
-	out.Error = job.Error
-	return out, nil
+	job.Status = "failed"
+	job.Error = releasedErr
+	return job.outcome(), nil
 }
 
 func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error) {
@@ -1128,8 +1163,8 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		var fwdErr error
 		if !isForwarder {
 			meta, isForwarder, fwdErr = e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
-		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil {
-			fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
+		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil || meta.Treasury == (common.Address{}) {
+			_, fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
 		}
 		if fwdErr != nil {
 			return e.jobError(ctx, job, atStep(StepValidate, fwdErr))
@@ -1415,15 +1450,47 @@ func (e *Executor) finishSweep(ctx context.Context, pool *rpc.Pool, job *sweepJo
 // so it leaves the queue and an operator can see it.
 const maxSweepAttempts = 25
 
+func (e *Executor) markIncidentalNativeSettled(chain, address string) {
+	if e == nil || e.incidentalNativeSettledMu == nil {
+		return
+	}
+	e.incidentalNativeSettledMu.Lock()
+	if e.incidentalNativeSettled == nil {
+		e.incidentalNativeSettled = make(map[string]bool)
+	}
+	e.incidentalNativeSettled[addressKey(chain, address)] = true
+	e.incidentalNativeSettledMu.Unlock()
+}
+
+func (e *Executor) wasIncidentalNativeSettled(chain, address string) bool {
+	if e == nil || e.incidentalNativeSettledMu == nil {
+		return false
+	}
+	e.incidentalNativeSettledMu.Lock()
+	settled := e.incidentalNativeSettled[addressKey(chain, address)]
+	e.incidentalNativeSettledMu.Unlock()
+	return settled
+}
+
 func (e *Executor) jobError(ctx context.Context, job *sweepJob, cause error) (SweepEntry, error) {
 	if errors.Is(cause, errStaleSweepPlan) {
 		// The recorded amount/assignment no longer matches the credited ledger.
-		// Retrying cannot fix that; release the row so the planner can create a
-		// fresh job from the current balance instead of blocking the address.
+		// Retrying cannot fix that; release ONLY an unsigned, non-terminal row so
+		// an already-swept (e.g. Mode 3 v3 incidental native) or signed job can
+		// never be overwritten back to failed by a stale in-memory snapshot.
 		job.Status = "failed"
 		job.Error = "stale pending released: " + rpc.SafeRecordedError(cause.Error())
-		if _, err := e.queries().ExecContext(ctx, `UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1`, job.ID, job.Error); err != nil {
+		res, err := e.queries().ExecContext(ctx,
+			`UPDATE sweep_records SET status='failed', error=$2, revision=revision+1, updated_at=NOW()
+			  WHERE id=$1 AND job_version=1 AND status NOT IN ('swept','failed') AND sweep_raw_tx=''`,
+			job.ID, job.Error)
+		if err != nil {
 			return pendingError(job, atStep(StepPersist, err))
+		}
+		if n, raErr := res.RowsAffected(); raErr == nil && n == 0 {
+			slog.Info("[cryptopay] stale sweep release skipped: record already transitioned",
+				"job_id", job.ID, "chain", job.Chain, "address", job.Address)
+			return pendingError(job, atStep(StepPersist, fmt.Errorf("stale sweep job %d already transitioned", job.ID)))
 		}
 		out := job.outcome()
 		out.Status = "failed"
@@ -1522,7 +1589,9 @@ func pendingError(job *sweepJob, err error) (SweepEntry, error) {
 	// already did (the limiter keys on job, step and category, not on the message).
 	logJobFailure("[cryptopay] sweep job could not advance", job, err)
 	out := job.outcome()
-	if out.Status == "swept" { // final persistence may have failed
+	if out.Status == "swept" || (out.Status == "failed" && (hasStorageFailure(err) || stepOf(err) == StepPersist)) {
+		// Persistence of a terminal transition may have failed; keep the entry
+		// pending so callers do not assume the transition was durably saved.
 		out.Status = "pending"
 	}
 	out.Error = rpc.SafeError(err)

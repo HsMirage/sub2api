@@ -114,7 +114,7 @@ func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
 			"id", "owner_user_id", "email", "username", "status",
 			"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
 			"doc_url", "doc_content",
-			"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "usage_ranking_public_enabled", "phone_enabled", "auto_approve_domains", "allow_online_balance_clawback",
+			"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "show_rate_change_hints", "usage_ranking_public_enabled", "phone_enabled", "auto_approve_domains", "allow_online_balance_clawback",
 			"rebate_mode", "main_site_aff_policy", "invite_rebate_enabled", "invite_rebate_rate_percent",
 			"max_markup_ratio", "commission_freeze_days",
 			"daily_transfer_limit", "group_auto_sync_rule", "admin_note",
@@ -122,7 +122,7 @@ func TestSubsiteRepository_InviteRebateConfigAndUserRates(t *testing.T) {
 			"created_at", "updated_at",
 		}).AddRow(
 			int64(9), int64(42), "owner@example.test", "owner42", service.SubsiteStatusActive,
-			"Site", "", "", "", "", "", "", "", true, true, false, true, false, false,
+			"Site", "", "", "", "", "", "", "", true, true, true, false, true, false, false,
 			service.SubsiteRebateModeHybrid, service.SubsiteMainSiteAffPolicyKeepMainSite, false, 12.5, 3.0, 7, 1000.0, []byte(`{}`), "",
 			nil, nil, nil, nil, now, now,
 		))

@@ -9,35 +9,26 @@
           :description="t('admin.users.description')"
         >
           <template #actions>
-            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
+            <UButton class="max-sm:flex-1 max-sm:justify-center max-sm:min-h-11 pointer-coarse:min-h-11" icon="i-kubai-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <PageToolbar>
           <template #left>
-            <UInput
+            <SearchInput
               v-model="searchQuery"
-              type="search"
-              name="admin-users-search"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              spellcheck="false"
-              data-lpignore="true"
-              data-1p-ignore="true"
-              data-form-type="other"
-              icon="i-lucide-search"
               :placeholder="t('admin.users.searchUsers')"
-              class="w-full sm:w-80"
-              @update:model-value="handleSearch"
+              class="w-full sm:w-80 max-sm:[&_input]:min-h-11"
+              @search="handleSearch"
+              @submit="handleSearch"
             />
 
             <div v-if="visibleFilters.has('role')" class="w-[calc(50%-0.25rem)] sm:w-36">
               <Select
                 v-model="filters.role"
                 :options="[
-                  { value: '', label: t('admin.users.allRoles'), icon: 'i-lucide-layers' },
-                  { value: 'admin', label: t('admin.users.admin'), icon: 'i-lucide-shield', iconClass: 'text-primary' },
-                  { value: 'user', label: t('admin.users.user'), icon: 'i-lucide-user' }
+                  { value: '', label: t('admin.users.allRoles'), icon: 'i-kubai-layers' },
+                  { value: 'admin', label: t('admin.users.admin'), icon: 'i-kubai-shield', iconClass: 'text-primary' },
+                  { value: 'user', label: t('admin.users.user'), icon: 'i-kubai-user' }
                 ]"
                 @change="applyFilter"
               />
@@ -47,16 +38,17 @@
               <Select
                 v-model="filters.status"
                 :options="[
-                  { value: '', label: t('admin.users.allStatus'), icon: 'i-lucide-layers' },
-                  { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-                  { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
+                  { value: '', label: t('admin.users.allStatus'), icon: 'i-kubai-layers' },
+                  { value: 'active', label: t('common.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+                  { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' }
                 ]"
                 @change="handleStatusFilterChange"
               />
             </div>
 
             <label
-              class="inline-flex min-h-9 cursor-pointer select-none items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors"
+              v-if="filters.status === ''"
+              class="inline-flex min-h-11 cursor-pointer select-none items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors sm:min-h-9"
               :class="
                 filters.hideDisabled
                   ? 'border-primary/40 bg-primary/10 text-primary'
@@ -73,7 +65,7 @@
               />
             </label>
 
-            <div v-if="visibleFilters.has('group')" class="w-44">
+            <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
               <Select
                 v-model="filters.group"
                 :options="groupFilterOptions"
@@ -85,7 +77,7 @@
               />
             </div>
 
-            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-44">
+            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
               <Select
                 v-model="filters.apiKeyGroup"
                 :options="apiKeyGroupFilterOptions"
@@ -97,7 +89,7 @@
 
             <!-- Dynamic attribute filters -->
             <template v-for="(value, attrId) in activeAttributeFilters" :key="attrId">
-              <div v-if="visibleFilters.has(`attr_${attrId}`)" class="w-36">
+              <div v-if="visibleFilters.has(`attr_${attrId}`)" class="w-full sm:w-36">
                 <Select
                   v-if="['select', 'multi_select'].includes(getAttributeDefinition(Number(attrId))?.type || '')"
                   :model-value="value"
@@ -112,19 +104,45 @@
                   :model-value="value"
                   :type="getAttributeDefinition(Number(attrId))?.type === 'number' ? 'number' : 'text'"
                   :placeholder="getAttributeDefinitionName(Number(attrId))"
-                  class="w-full"
-                  @update:model-value="(val: string | number | null) => updateAttributeFilter(Number(attrId), String(val ?? ''))"
-                  @keyup.enter="applyFilter"
-                />
+                  class="w-full max-sm:[&_input]:min-h-11"
+                  @update:model-value="(val: string | number | null) => { updateAttributeFilter(Number(attrId), String(val ?? '')); scheduleAttributeFilterApply() }"
+                  @blur="handleAttributeFilterBlur"
+                  @keyup.enter="flushAttributeFilterApply"
+                >
+                  <template v-if="value" #trailing>
+                    <button
+                      type="button"
+                      class="inline-flex size-6 items-center justify-center rounded text-dimmed hover:text-highlighted"
+                      :aria-label="t('common.clear')"
+                      @mousedown.prevent
+                      @click="clearSingleAttributeFilter(Number(attrId))"
+                    >
+                      <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
+                    </button>
+                  </template>
+                </UInput>
               </div>
             </template>
+
+            <UButton
+              v-if="activeUserFilterCount > 0"
+              color="neutral"
+              variant="ghost"
+              icon="i-kubai-rotate-ccw"
+              class="max-sm:min-h-11"
+              data-testid="admin-users-reset-filters"
+              @click="resetAllUserFilters"
+            >
+              {{ t('common.reset') }}
+              <UBadge color="primary" variant="soft" size="sm">{{ activeUserFilterCount }}</UBadge>
+            </UButton>
           </template>
           <template #right>
             <template v-if="selectedCount > 0">
               <UButton
                 color="neutral"
                 variant="subtle"
-                icon="i-lucide-gauge"
+                icon="i-kubai-gauge"
                 :label="t('admin.users.bulkLimits.short')"
                 data-test="bulk-edit-limits"
                 @click="showBulkEditModal = true"
@@ -136,7 +154,7 @@
               <UButton
                 color="error"
                 variant="subtle"
-                icon="i-lucide-trash"
+                icon="i-kubai-trash"
                 :label="t('common.delete')"
                 data-test="bulk-delete-users"
                 :disabled="bulkDeleting"
@@ -150,11 +168,11 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
-              class="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+              class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :disabled="loading"
-              :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
+              :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
               :title="t('common.refresh')"
               :aria-label="t('common.refresh')"
               @click="loadUsers"
@@ -163,8 +181,8 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-list-filter"
-                class="max-sm:px-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                icon="i-kubai-filter"
+                class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.filterSettings')"
                 :aria-label="t('admin.users.filterSettings')"
               >
@@ -175,8 +193,8 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                trailing-icon="i-lucide-settings-2"
-                class="max-sm:px-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                trailing-icon="i-kubai-settings"
+                class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.displayColumns')"
                 :aria-label="t('admin.users.displayColumns')"
               >
@@ -186,9 +204,9 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-tags"
+              icon="i-kubai-tags"
               square
-              class="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+              class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :title="t('admin.users.attributes.configButton')"
               :aria-label="t('admin.users.attributes.configButton')"
               @click="showAttributesModal = true"
@@ -278,7 +296,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-shield"
+                  icon="i-kubai-shield"
                   class="-mx-1.5 max-sm:min-h-11 pointer-coarse:min-h-11"
                   :title="getUserGroups(row).exclusive.map(g => g.name).join('\n')"
                 >
@@ -288,7 +306,7 @@
               </UDropdownMenu>
               <UTooltip v-if="getUserGroups(row).publicGroups.length > 0" :content="{ side: 'bottom', align: 'start' }">
                 <span class="inline-flex cursor-default items-center gap-1 px-0.5 text-xs">
-                  <UIcon name="i-lucide-globe" class="size-3.5 text-dimmed" />
+                  <UIcon name="i-kubai-globe" class="size-3.5 text-dimmed" />
                   <span class="font-medium tabular-nums text-default">{{ getUserGroups(row).publicGroups.length }}</span>
                   <span class="text-muted">{{ t('admin.users.publicLabel') }}</span>
                 </span>
@@ -529,6 +547,15 @@
       @close="closeReset2FAModal"
       @success="handleReset2FASuccess"
     />
+    <ConfirmDialog
+      :show="showSendResetLinkDialog"
+      :title="t('admin.users.sendPasswordReset.title')"
+      :message="t('admin.users.sendPasswordReset.description', { email: sendResetLinkUser?.email || '' })"
+      :confirm-text="sendingResetLink ? t('admin.users.sendPasswordReset.sending') : t('admin.users.sendPasswordReset.confirm')"
+      :loading="sendingResetLink"
+      @confirm="confirmSendPasswordResetLink"
+      @cancel="closeSendResetLinkDialog"
+    />
   </AppLayout>
   <TotpStepUpDialog :controller="stepUp" />
 </template>
@@ -542,6 +569,7 @@ import { useTableSelection } from '@/composables/useTableSelection'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
+import { isDeliverableAccountEmail } from '@/utils/emailDeliverable'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -561,6 +589,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
 import UserConcurrencyCell from '@/components/user/UserConcurrencyCell.vue'
@@ -1153,8 +1182,8 @@ const toggleUsageSort = (key: string, metric: UsageMetric) => {
 
 // 列头按钮只开关菜单；首次排序由用户在菜单内选择 metric 触发（默认 desc，详见 toggleUsageSort）。
 const usageSortIcon = (key: string) => {
-  if (!usageSort.value || usageSort.value.key !== key) return 'i-lucide-arrow-up-down'
-  return usageSort.value.order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'
+  if (!usageSort.value || usageSort.value.key !== key) return 'i-kubai-arrow-up-down'
+  return usageSort.value.order === 'desc' ? 'i-kubai-arrow-down' : 'i-kubai-arrow-up'
 }
 
 const usageSortMenuItems = (key: string): DropdownMenuItem[][] => [
@@ -1164,7 +1193,7 @@ const usageSortMenuItems = (key: string): DropdownMenuItem[][] => [
       label: metric === 'today' ? t('admin.users.today') : t('admin.users.total'),
       slot: `usage-${key}-${metric}`,
       color: order ? ('primary' as const) : undefined,
-      trailingIcon: order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : order === 'asc' ? 'i-lucide-arrow-up-narrow-wide' : undefined,
+      trailingIcon: order === 'desc' ? 'i-kubai-arrow-down' : order === 'asc' ? 'i-kubai-arrow-up' : undefined,
       onSelect: () => toggleUsageSort(key, metric)
     }
   }),
@@ -1344,30 +1373,37 @@ const refreshCurrentPageSecondaryData = () => {
 const rowMenuItems = (user: AdminUser): DropdownMenuItem[][] => {
   const groups: DropdownMenuItem[][] = [
     [
-      { label: t('admin.users.apiKeys'), icon: 'i-lucide-key-round', onSelect: () => handleViewApiKeys(user) },
-      { label: t('admin.users.groups'), icon: 'i-lucide-users', onSelect: () => handleAllowedGroups(user) }
+      { label: t('admin.users.apiKeys'), icon: 'i-kubai-key-round', onSelect: () => handleViewApiKeys(user) },
+      { label: t('admin.users.groups'), icon: 'i-kubai-users', onSelect: () => handleAllowedGroups(user) }
     ],
     [
-      { label: t('admin.users.deposit'), icon: 'i-lucide-circle-plus', onSelect: () => handleDeposit(user) },
-      { label: t('admin.users.withdraw'), icon: 'i-lucide-circle-minus', onSelect: () => handleWithdraw(user) },
-      { label: t('admin.users.platformQuota.menuItem'), icon: 'i-lucide-chart-column', onSelect: () => handlePlatformQuota(user) },
-      { label: t('admin.users.balanceHistory'), icon: 'i-lucide-wallet', onSelect: () => handleBalanceHistory(user) }
+      { label: t('admin.users.deposit'), icon: 'i-kubai-circle-plus', onSelect: () => handleDeposit(user) },
+      { label: t('admin.users.withdraw'), icon: 'i-kubai-circle-minus', onSelect: () => handleWithdraw(user) },
+      { label: t('admin.users.platformQuota.menuItem'), icon: 'i-kubai-chart-column-increasing', onSelect: () => handlePlatformQuota(user) },
+      { label: t('admin.users.balanceHistory'), icon: 'i-kubai-wallet', onSelect: () => handleBalanceHistory(user) }
     ],
     [
+      ...(user.role !== 'admin' && user.status === 'active' && isDeliverableAccountEmail(user.email)
+        ? [{
+            label: t('admin.users.sendPasswordReset.menuItem'),
+            icon: 'i-kubai-mail',
+            onSelect: () => handleSendPasswordResetLink(user)
+          }]
+        : []),
       // 破玻璃重置 2FA：用户自己关 2FA 要输动态码，忘了就只能在管理端重置。
       // 危险操作单独成组（error 色），对其他管理员目标也开放（后端审计里会标注
       // target_role=admin）。重置自己的 2FA 后端一律拒绝（RESET_2FA_SELF_TARGET）：
       // 过 step-up 本身就要 2FA，自己丢码走服务器上的 -reset-admin-2fa 命令行。
       {
         label: t('admin.users.reset2fa.menuItem'),
-        icon: 'i-lucide-shield-off',
+        icon: 'i-kubai-shield-off',
         color: 'error',
         onSelect: () => handleReset2FA(user)
       }
     ]
   ]
   if (user.role !== 'admin') {
-    groups.push([{ label: t('common.delete'), icon: 'i-lucide-trash', color: 'error', onSelect: () => handleDelete(user) }])
+    groups.push([{ label: t('common.delete'), icon: 'i-kubai-trash', color: 'error', onSelect: () => handleDelete(user) }])
   }
   return groups
 }
@@ -1377,7 +1413,7 @@ const exclusiveGroupMenuItems = (user: AdminUser): DropdownMenuItem[][] => [
   [{ type: 'label', label: t('admin.users.clickToReplace') }],
   getUserGroups(user).exclusive.map((g) => ({
     label: g.name,
-    icon: 'i-lucide-arrow-left-right',
+    icon: 'i-kubai-arrow-left-right',
     onSelect: () => openGroupReplace(user, g)
   }))
 ]
@@ -1394,6 +1430,9 @@ const groupReplaceOldGroup = ref<{ id: number; name: string } | null>(null)
 // 破玻璃重置 2FA 弹窗状态：目标用户、原因必填、step-up 二次验证都在弹窗内完成。
 const showReset2FAModal = ref(false)
 const reset2FAUser = ref<AdminUser | null>(null)
+const showSendResetLinkDialog = ref(false)
+const sendResetLinkUser = ref<AdminUser | null>(null)
+const sendingResetLink = ref(false)
 
 // Balance (Deposit/Withdraw) modal state
 const showBalanceModal = ref(false)
@@ -1640,8 +1679,71 @@ const updateAttributeFilter = (attrId: number, value: string) => {
   activeAttributeFilters[attrId] = value
 }
 
+let attributeFilterTimer: ReturnType<typeof setTimeout> | null = null
+const scheduleAttributeFilterApply = () => {
+  if (attributeFilterTimer) clearTimeout(attributeFilterTimer)
+  attributeFilterTimer = setTimeout(() => {
+    attributeFilterTimer = null
+    pagination.page = 1
+    applyFilter()
+  }, 300)
+}
+
+const flushAttributeFilterApply = () => {
+  if (attributeFilterTimer) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
+  pagination.page = 1
+  applyFilter()
+}
+
+const handleAttributeFilterBlur = () => {
+  if (attributeFilterTimer !== null) {
+    flushAttributeFilterApply()
+  }
+}
+
+const clearSingleAttributeFilter = (attrId: number) => {
+  activeAttributeFilters[attrId] = ''
+  flushAttributeFilterApply()
+}
+
+const activeUserFilterCount = computed(() => {
+  let count = 0
+  if (searchQuery.value.trim()) count += 1
+  if (filters.role) count += 1
+  if (filters.status) count += 1
+  if (filters.hideDisabled) count += 1
+  if (filters.group) count += 1
+  if (filters.apiKeyGroup != null) count += 1
+  for (const val of Object.values(activeAttributeFilters)) {
+    if (String(val ?? '').trim()) count += 1
+  }
+  return count
+})
+
+const resetAllUserFilters = () => {
+  if (attributeFilterTimer) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
+  searchQuery.value = ''
+  filters.role = ''
+  filters.status = ''
+  filters.hideDisabled = false
+  filters.group = ''
+  filters.apiKeyGroup = null
+  for (const key of Object.keys(activeAttributeFilters)) {
+    activeAttributeFilters[Number(key)] = ''
+  }
+  pagination.page = 1
+  applyFilter()
+}
+
 // Apply filter and save to localStorage
 const applyFilter = () => {
+  pagination.page = 1
   saveFiltersToStorage()
   loadUsers()
 }
@@ -1656,7 +1758,7 @@ const handleHideDisabledChange = (val: boolean) => {
 }
 
 const handleStatusFilterChange = () => {
-  if (filters.status === 'disabled' && filters.hideDisabled) {
+  if (filters.status !== '' && filters.hideDisabled) {
     filters.hideDisabled = false
   }
   pagination.page = 1
@@ -1744,6 +1846,58 @@ const closeReset2FAModal = () => {
 const handleReset2FASuccess = () => {
   invalidateViewCache('admin:users')
   loadUsers()
+}
+
+const handleSendPasswordResetLink = (user: AdminUser) => {
+  sendResetLinkUser.value = user
+  showSendResetLinkDialog.value = true
+}
+
+const closeSendResetLinkDialog = () => {
+  if (sendingResetLink.value) return
+  showSendResetLinkDialog.value = false
+  sendResetLinkUser.value = null
+}
+
+const confirmSendPasswordResetLink = async () => {
+  const target = sendResetLinkUser.value
+  if (!target || sendingResetLink.value) return
+  sendingResetLink.value = true
+  try {
+    const res = await stepUp.run(() => adminAPI.users.sendUserPasswordResetLink(target.id))
+    appStore.showSuccess(
+      t('admin.users.sendPasswordReset.success', {
+        email: res?.email_masked || target.email,
+        minutes: res?.expires_in_minutes || 30,
+      })
+    )
+    showSendResetLinkDialog.value = false
+    sendResetLinkUser.value = null
+  } catch (e: any) {
+    if (isStepUpCancelled(e)) {
+      return
+    }
+    if (isStepUpBlocked(e)) {
+      appStore.showError(
+        stepUpBlockReason(e) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
+          ? t('stepUp.adminApiKeyForbidden')
+          : t('stepUp.notEnabled')
+      )
+      return
+    }
+    const code = e?.code || e?.response?.data?.code
+    if (code === 'SUBSITE_PASSWORD_RESET_COOLDOWN') {
+      appStore.showError(t('admin.users.sendPasswordReset.cooldown'))
+    } else if (code === 'EMAIL_UNSENDABLE') {
+      appStore.showError(t('admin.users.sendPasswordReset.unsendable'))
+    } else if (e?.status === 429 || e?.response?.status === 429) {
+      appStore.showError(t('admin.users.sendPasswordReset.rateLimited'))
+    } else {
+      appStore.showError(e?.message || t('admin.users.sendPasswordReset.failed'))
+    }
+  } finally {
+    sendingResetLink.value = false
+  }
 }
 
 const handleDelete = (user: AdminUser) => {
@@ -1909,6 +2063,10 @@ onMounted(() => {
 onUnmounted(() => {
   idleUsersModalsPrewarm.cancel()
   clearTimeout(searchTimeout)
+  if (attributeFilterTimer !== null) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
   abortController?.abort()
 })
 </script>

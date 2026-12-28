@@ -796,7 +796,7 @@ func StripEmptyTextBlocks(body []byte) []byte {
 	}
 
 	var messages []any
-	if err := json.Unmarshal(sliceRawFromBody(body, msgsRes), &messages); err != nil {
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
 		return body
 	}
 
@@ -927,7 +927,7 @@ func FilterThinkingBlocksForRetry(body []byte, mappedModel string) []byte {
 	}
 
 	var messages []any
-	if err := json.Unmarshal(sliceRawFromBody(body, msgsRes), &messages); err != nil {
+	if err := decodeOpenAIJSONUseNumber(sliceRawFromBody(body, msgsRes), &messages); err != nil {
 		return body
 	}
 
@@ -1519,7 +1519,7 @@ func FilterSignatureSensitiveBlocksForRetry(body []byte, mappedModel string) []b
 	}
 
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
 		return body
 	}
 
@@ -1990,7 +1990,7 @@ func filterThinkingBlocksFast(body []byte) ([]byte, bool) {
 
 func filterThinkingBlocksDecoded(body []byte) []byte {
 	var req map[string]any
-	if err := json.Unmarshal(body, &req); err != nil {
+	if err := decodeOpenAIJSONUseNumber(body, &req); err != nil {
 		return body
 	}
 
@@ -2323,13 +2323,14 @@ func isThinkingBudgetConstraintError(errMsg string) bool {
 }
 
 // RectifyThinkingBudget modifies the request body to fix budget_tokens constraint errors.
-// It sets thinking.budget_tokens = 32000, thinking.type = "enabled" (unless adaptive),
-// and ensures max_tokens >= 32001.
+// It sets thinking.budget_tokens = 32000, thinking.type = "enabled" (unless adaptive
+// or the model requires adaptive thinking), and ensures max_tokens >= 32001.
 // Returns (modified body, true) if changes were applied, or (original body, false) if not.
 func RectifyThinkingBudget(body []byte) ([]byte, bool) {
-	// If thinking type is "adaptive", skip rectification entirely
+	// If thinking type is "adaptive" or the target model rejects "enabled",
+	// skip budget_tokens rectification entirely.
 	thinkingType := gjson.GetBytes(body, "thinking.type").String()
-	if thinkingType == "adaptive" {
+	if thinkingType == "adaptive" || anthropicModelRequiresAdaptiveThinking(gjson.GetBytes(body, "model").String()) {
 		return body, false
 	}
 

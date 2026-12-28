@@ -73,6 +73,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	var requestView openAIRequestView
 	var reqBody map[string]any
 	var lineageEntryBody []byte
+	var lineageAttemptBody []byte
 	inForwardHTTPStream := false
 	estimatedInputTokens := 0
 	hasEstimatedInputTokens := false
@@ -84,10 +85,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		requestView = openAIRequestView{}
 		reqBody = nil
 		lineageEntryBody = nil
+		lineageAttemptBody = nil
 	}
 	ctx, releaseForwardSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inForwardHTTPStream && !hasEstimatedInputTokens && len(body) > 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(body)
+			estimatedInputTokens, _ = estimateIncompleteResponsesInputForContext(ctx, body)
 			requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 			hasEstimatedInputTokens = true
 		}
@@ -166,6 +168,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	// 显式为 null 的工具 Schema type，否则 upstream 的 400 会被归一成可重试的 502，
 	// 同一份坏定义在账号池里反复重放。
 	if sanitizedToolBody, toolSchemaSanitized, toolSchemaErr := sanitizeOpenAIResponsesToolSchemasForPlatform(body, account.Platform); toolSchemaErr != nil {
+		if isOpenAIResponsesToolSchemaInputError(toolSchemaErr) {
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+			if c != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+					"type": "invalid_request_error", "message": openAIResponsesToolSchemaClientErrorMessage(toolSchemaErr),
+				}})
+			}
+		}
 		return nil, toolSchemaErr
 	} else if toolSchemaSanitized {
 		body = sanitizedToolBody
@@ -913,21 +923,37 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		requestView = newOpenAIRequestViewCtx(c, body)
 		reqBody = nil
 	}
-	// 剥离本会话已被上游判定失效的加密项（invalid_encrypted_content lineage），
+	if enforcedBody, enforced := enforceMiniMaxToolChoice(account, body, minimaxToolChoiceProtocolResponses); enforced {
+		body = enforcedBody
+		requestView = newOpenAIRequestViewCtx(c, body)
+		reqBody = nil
+	}
+	// 剥离本会话或同 API Key 在目标账号上已被上游判定失效的加密项（invalid_encrypted_content lineage），
 	// 阻断同一失效密文随客户端历史在每一轮重复触发"被拒→剥离→重试/重连"。
-	// lineage 会话键统一按进场形态的 body 派生：后续重试可能改写 body，
-	// 延迟计算会与下一请求的进场键漂移。
+	// 会话键优先沿用客户端原始身份派生的执行作用域（与 WS 接入路径一致），
+	// 避免账号 namespace/指纹改写或重试体改写导致键漂移。
 	lineageGroupID := getOpenAIGroupIDFromContext(c)
 	lineageEntryBody = body
 	lineageSessionHash := ""
+	resolveLineageSessionHash := func() string {
+		if lineageSessionHash != "" {
+			return lineageSessionHash
+		}
+		if wsExecutionScope != "" {
+			lineageSessionHash = wsExecutionScope
+			return lineageSessionHash
+		}
+		lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+		return lineageSessionHash
+	}
 	if stateStore := s.getOpenAIWSStateStore(); stateStore != nil && stateStore.HasAnySessionInvalidEncryptedContent() {
-		lineageSessionHash = s.GenerateSessionHash(c, body)
-		if invalidDigests := stateStore.GetSessionInvalidEncryptedContentDigests(lineageGroupID, lineageSessionHash); len(invalidDigests) > 0 {
+		if invalidDigests := s.invalidEncryptedContentDigestsForAccount(lineageGroupID, resolveLineageSessionHash(), apiKeyID, account.ID); len(invalidDigests) > 0 {
 			strippedBody, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
 				body, invalidDigests, "invalid_encrypted_lineage_strip", account.ID, 0,
 			)
 			if strippedCount > 0 {
 				body = strippedBody
+				lineageEntryBody = body
 				requestView = newOpenAIRequestViewCtx(c, body)
 				reqBody = nil
 			}
@@ -1009,7 +1035,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		wsLastFailureReason := ""
 		agentTaskRecoveryTried := false
 		wsPrevResponseRecoveryTried := false
-		wsInvalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
+		wsInvalidEncryptedTargetedRetried := false
+		wsInvalidEncryptedFullRetried := false
+		lineageAttemptBody = lineageEntryBody
 		wsRetryBodyDirty := false
 		recoverPrevResponseNotFound := func(attempt int) bool {
 			if wsPrevResponseRecoveryTried {
@@ -1035,6 +1063,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			delete(wsReqBody, "previous_response_id")
 			wsPrevResponseRecoveryTried = true
 			wsRetryBodyDirty = true
+			if updatedBody, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
+				lineageAttemptBody = updatedBody
+			}
 			logOpenAIWSModeInfo(
 				"reconnect_prev_response_recovery account_id=%d attempt=%d action=drop_previous_response_id retry=1 previous_response_id=%s previous_response_id_kind=%s",
 				account.ID,
@@ -1045,63 +1076,65 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			return true
 		}
 		recoverInvalidEncryptedContent := func(attempt int, errMsg string) bool {
-			if wsInvalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryFull {
+			// 无论是否继续重试，先把本次被拒的密文摘要记入 lineage；摘要取自本次尝试
+			// 实际发送的载荷，避免前一次精准剥离后重复收集旧项。
+			invalidDigests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(lineageAttemptBody, errMsg)
+			if len(invalidDigests) > 0 {
+				s.markOpenAIWSInvalidEncryptedContentLineageForAccount(lineageGroupID, resolveLineageSessionHash(), apiKeyID, account.ID, invalidDigests, targeted)
+			}
+			if wsInvalidEncryptedFullRetried {
 				return false
 			}
-			// 两阶段恢复：首次遇到点名 cmp_/rs_ 的 invalid_encrypted_content 仅精准剥离并毒化该项，
-			// 保护同轮健康密文项；若精准重试仍返回 invalid_encrypted_content（多坏项 failover），
-			// 再执行一次全量剥离兜底并毒化全部剩余密文摘要。
-			var (
-				strippedEncryptedContent bool
-				invalidDigests           []string
-				nextStage                openAIInvalidEncryptedRecoveryStage
-				retryIndex               int
-			)
-			if wsInvalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
-				if targetID := extractOpenAIInvalidEncryptedItemID(errMsg); targetID != "" &&
-					stripOpenAIEncryptedContentItemByID(wsReqBody, targetID, false) {
-					strippedEncryptedContent = true
-					invalidDigests = collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, errMsg)
-					nextStage = openAIInvalidEncryptedRecoveryTargeted
-					retryIndex = 1
+			removedReasoningItems := false
+			usedTargetedStrip := false
+			if !wsInvalidEncryptedTargetedRetried {
+				if targeted {
+					if digestSet := openAIEncryptedDigestSet(invalidDigests); len(digestSet) > 0 &&
+						stripOpenAIInvalidEncryptedContentItems(wsReqBody, digestSet) > 0 {
+						removedReasoningItems = true
+						usedTargetedStrip = true
+					}
+				}
+				if !removedReasoningItems {
+					if targetID := extractOpenAIInvalidEncryptedItemID(errMsg); targetID != "" &&
+						stripOpenAIEncryptedContentItemByID(wsReqBody, targetID, false) {
+						removedReasoningItems = true
+						usedTargetedStrip = true
+					}
 				}
 			}
-			if !strippedEncryptedContent {
-				strippedEncryptedContent = stripOpenAIUnhydratableEncryptedContent(wsReqBody)
-				if !strippedEncryptedContent {
-					wsInvalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
-					logOpenAIWSModeInfo(
-						"reconnect_invalid_encrypted_content_recovery_skip account_id=%d attempt=%d reason=missing_encrypted_content_items",
-						account.ID,
-						attempt,
-					)
-					return false
-				}
-				invalidDigests = collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-				nextStage = openAIInvalidEncryptedRecoveryFull
-				retryIndex = 1
-				if wsInvalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryTargeted {
-					retryIndex = 2
-				}
+			if !removedReasoningItems {
+				removedReasoningItems = stripOpenAIUnhydratableEncryptedContent(wsReqBody)
 			}
-			if len(invalidDigests) > 0 {
-				if lineageSessionHash == "" {
-					lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+			if !removedReasoningItems {
+				wsInvalidEncryptedFullRetried = true
+				logOpenAIWSModeInfo(
+					"reconnect_invalid_encrypted_content_recovery_skip account_id=%d attempt=%d reason=missing_encrypted_content_items",
+					account.ID,
+					attempt,
+				)
+				return false
+			}
+			if usedTargetedStrip {
+				wsInvalidEncryptedTargetedRetried = true
+				if updatedBody, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
+					lineageAttemptBody = updatedBody
 				}
-				s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+			} else {
+				wsInvalidEncryptedFullRetried = true
+				lineageAttemptBody = nil
 			}
 			previousResponseID := openAIWSPayloadString(wsReqBody, "previous_response_id")
 			hasFunctionCallOutput := HasFunctionCallOutput(wsReqBody)
 			if previousResponseID != "" && !hasFunctionCallOutput {
 				delete(wsReqBody, "previous_response_id")
 			}
-			wsInvalidEncryptedRecoveryStage = nextStage
 			wsRetryBodyDirty = true
 			logOpenAIWSModeInfo(
-				"reconnect_invalid_encrypted_content_recovery account_id=%d attempt=%d action=drop_encrypted_reasoning_items retry=%d previous_response_id_present=%v previous_response_id=%s previous_response_id_kind=%s has_function_call_output=%v dropped_previous_response_id=%v",
+				"reconnect_invalid_encrypted_content_recovery account_id=%d attempt=%d action=drop_encrypted_reasoning_items retry=1 targeted=%v previous_response_id_present=%v previous_response_id=%s previous_response_id_kind=%s has_function_call_output=%v dropped_previous_response_id=%v",
 				account.ID,
 				attempt,
-				retryIndex,
+				usedTargetedStrip,
 				previousResponseID != "",
 				truncateOpenAIWSLogValue(previousResponseID, openAIWSIDValueMaxLen),
 				normalizeOpenAIWSLogValue(ClassifyOpenAIPreviousResponseIDKind(previousResponseID)),
@@ -1279,6 +1312,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return wsResult, wsErr
 		}
+		var fallbackErr *openAIWSFallbackError
+		if errors.As(wsErr, &fallbackErr) && fallbackErr.Reason == "invalid_encrypted_content" {
+			return nil, fmt.Errorf("%w: %w", ErrOpenAIInvalidEncryptedContent, wsErr)
+		}
 		return nil, wsErr
 	}
 
@@ -1304,7 +1341,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
 	}
 
-	httpInvalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
+	httpInvalidEncryptedTargetedRetried := false
+	httpInvalidEncryptedFullRetried := false
+	lineageAttemptBody = lineageEntryBody
 	responsesLiteParallelToolCallsRetryTried := false
 	compactModelFallbackRetried := false
 	agentTaskRecoveryTried := false
@@ -1449,62 +1488,59 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			respBody = s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			invalidEncryptedContentError := upstreamCode == "invalid_encrypted_content" ||
-				(upstreamCode == "thinking_signature_invalid" &&
-					strings.Contains(upstreamMsg, "The encrypted content") &&
-					strings.Contains(upstreamMsg, "could not be verified") &&
-					strings.Contains(upstreamMsg, "could not be decrypted or parsed")) ||
-				openAIEncryptedContentHydrationFailedMessage(upstreamMsg) ||
-				isOpenAIInvalidEncryptedReasoningMessage(upstreamMsg)
-			if !nativeDeepSeekResponses && httpInvalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull && resp.StatusCode == http.StatusBadRequest && invalidEncryptedContentError {
-				decoded, decodeErr := ensureReqBody()
-				if decodeErr != nil {
-					return nil, decodeErr
+			if !nativeDeepSeekResponses &&
+				isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, respBody) {
+				invalidDigests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(lineageAttemptBody, upstreamMsg)
+				if len(invalidDigests) > 0 {
+					s.markOpenAIWSInvalidEncryptedContentLineageForAccount(lineageGroupID, resolveLineageSessionHash(), apiKeyID, account.ID, invalidDigests, targeted)
 				}
-				var (
-					stripped       bool
-					invalidDigests []string
-					nextStage      openAIInvalidEncryptedRecoveryStage
-				)
-				if httpInvalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
-					if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" &&
-						stripOpenAIEncryptedContentItemByID(decoded, targetID, false) {
-						stripped = true
-						invalidDigests = collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, upstreamMsg)
-						nextStage = openAIInvalidEncryptedRecoveryTargeted
+				if !httpInvalidEncryptedFullRetried {
+					decoded, decodeErr := ensureReqBody()
+					if decodeErr != nil {
+						return nil, decodeErr
 					}
-				}
-				if !stripped {
-					if stripOpenAIUnhydratableEncryptedContent(decoded) {
-						stripped = true
-						invalidDigests = collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-						nextStage = openAIInvalidEncryptedRecoveryFull
-					}
-				}
-				if stripped {
-					body, err = marshalOpenAIUpstreamJSON(decoded)
-					if err != nil {
-						return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
-					}
-					requestView = newOpenAIRequestViewCtx(c, body)
-					reqBody = nil
-					if len(invalidDigests) > 0 {
-						if lineageSessionHash == "" {
-							lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+					removed := false
+					usedTargetedStrip := false
+					if !httpInvalidEncryptedTargetedRetried {
+						if targeted {
+							if digestSet := openAIEncryptedDigestSet(invalidDigests); len(digestSet) > 0 &&
+								stripOpenAIInvalidEncryptedContentItems(decoded, digestSet) > 0 {
+								removed = true
+								usedTargetedStrip = true
+							}
 						}
-						s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+						if !removed {
+							if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" &&
+								stripOpenAIEncryptedContentItemByID(decoded, targetID, false) {
+								removed = true
+								usedTargetedStrip = true
+							}
+						}
 					}
-					httpInvalidEncryptedRecoveryStage = nextStage
-					rejectedFieldRetryState.remember(body)
-					if nextStage == openAIInvalidEncryptedRecoveryTargeted {
-						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after targeted invalid_encrypted_content strip (account: %s)", account.Name)
-					} else {
-						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request once after invalid_encrypted_content full strip (account: %s)", account.Name)
+					if !removed {
+						removed = stripOpenAIUnhydratableEncryptedContent(decoded)
 					}
-					continue
+					if removed {
+						body, err = marshalOpenAIUpstreamJSON(decoded)
+						if err != nil {
+							return nil, fmt.Errorf("serialize invalid_encrypted_content retry body: %w", err)
+						}
+						requestView = newOpenAIRequestViewCtx(c, body)
+						reqBody = nil
+						if usedTargetedStrip {
+							httpInvalidEncryptedTargetedRetried = true
+							lineageAttemptBody = body
+						} else {
+							httpInvalidEncryptedFullRetried = true
+							lineageAttemptBody = nil
+						}
+						rejectedFieldRetryState.remember(body)
+						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after invalid_encrypted_content (account: %s, targeted: %v)", account.Name, usedTargetedStrip)
+						continue
+					}
+					httpInvalidEncryptedFullRetried = true
+					logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because no encrypted content items are present (account: %s)", account.Name)
 				}
-				httpInvalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Skip non-WSv2 invalid_encrypted_content retry because no encrypted content items are present (account: %s)", account.Name)
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBodyForAccount(account, resp.StatusCode, body, respBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize rejected Responses field retry body: %w", retryErr)
@@ -1533,7 +1569,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
-			if shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account, c, resp.StatusCode) {
+			if shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account, c, resp.StatusCode, upstreamMsg, respBody) {
 				logger.LegacyPrintf(
 					"service.openai_gateway",
 					"[OpenAI] /v1/responses unsupported, falling back to /v1/chat/completions (account: %s, status: %d)",
@@ -1605,6 +1641,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// 上游接受后只保留计费需要的标量，避免响应处理期间继续保活完整 input/tools map。
 		reqBody = nil
 		lineageEntryBody = nil
+		lineageAttemptBody = nil
 		requestView = openAIRequestView{}
 		originalBody = nil
 
@@ -1746,7 +1783,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					reqMaxOut = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 				}
 				outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-				applyIncompleteOpenAIStreamUsageWithCap(account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
+				applyIncompleteOpenAIStreamUsageWithCapForContext(ctx, account, streamResult, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
 				return preserveOpenAIStreamingResultOnError(buildForwardResult(), err)
 			}
 			if deliveryErr == nil && !nonBillableUpstreamError && usage != nil {
@@ -1755,7 +1792,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					reqMaxOut = extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses)
 				}
 				outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+				fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 			}
 		} else {
 			nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
@@ -1767,7 +1804,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						usage = &OpenAIUsage{}
 					}
 					outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-					fillIncompleteStreamUsageWithCapForProtocol(usage, nonStreamResult.incompleteOutputTokens, body, 0, false, outputCap, false, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+					fillIncompleteStreamUsageWithCapForContext(ctx, usage, nonStreamResult.incompleteOutputTokens, body, 0, false, outputCap, false, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 					return buildForwardResult(), err
 				}
 				if nonStreamResult != nil && errors.Is(err, errOpenAIUpstreamWaitLimit) {
@@ -1818,7 +1855,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			evictStickySession = nonStreamResult.evictStickySession
 			if deliveryErr == nil && !nonBillableUpstreamError && usage != nil {
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(body, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-				fillDeliveredOpenAIOutputAndZeroInputUsage(usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+				fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, body, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 			}
 		}
 		if deliveryErr == nil && !nonBillableUpstreamError {
@@ -1948,8 +1985,8 @@ func openAIStickyYieldsToNativeResponses(ctx context.Context, account *Account) 
 	return openAIPreferNativeResponses(ctx) && !openAIAccountServesInboundResponsesNatively(account)
 }
 
-func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, c *gin.Context, status int) bool {
-	if isResponsesEndpointSupportedByStatus(status) {
+func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, c *gin.Context, status int, upstreamMsg string, respBody []byte) bool {
+	if !isResponsesEndpointUnsupportedHTTPResponse(status, upstreamMsg, respBody) {
 		return false
 	}
 	if account == nil || account.Type != AccountTypeAPIKey {
@@ -1959,6 +1996,9 @@ func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, 
 		return false
 	}
 	if shouldPreemptivelyConvertInboundResponsesToChat(account) {
+		return false
+	}
+	if openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportYes {
 		return false
 	}
 	return true
