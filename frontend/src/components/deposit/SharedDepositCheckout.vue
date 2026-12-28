@@ -4,8 +4,8 @@
     <div v-if="initializing" class="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_20rem]" role="status" aria-busy="true" data-testid="shared-checkout-skeleton">
       <div class="space-y-4 rounded-2xl border border-default bg-default p-5">
         <div class="h-5 w-44 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none" />
-        <div class="grid grid-cols-2 gap-2.5">
-          <div v-for="i in 4" :key="i" class="h-14 animate-pulse rounded-xl bg-elevated/60 motion-reduce:animate-none" />
+        <div class="flex flex-wrap gap-2">
+          <div v-for="i in 4" :key="i" class="h-9 w-24 animate-pulse rounded-xl bg-elevated/60 motion-reduce:animate-none" />
         </div>
         <div class="h-12 animate-pulse rounded-xl bg-elevated/60 motion-reduce:animate-none" />
       </div>
@@ -42,7 +42,7 @@
             size="xs"
             color="primary"
             variant="outline"
-            :icon="creatingAdditional ? 'i-lucide-arrow-left' : 'i-lucide-plus'"
+            :icon="creatingAdditional ? 'i-kubai-arrow-left' : 'i-kubai-plus'"
             :data-testid="creatingAdditional ? 'shared-back-to-active' : 'shared-create-another-active'"
             @click="toggleCreateAdditional"
           >
@@ -69,7 +69,7 @@
             v-if="balanceDisabled"
             color="warning"
             variant="subtle"
-            icon="i-lucide-snowflake"
+            icon="i-kubai-snowflake"
             :title="t('deposit.shared.balanceDisabledTitle')"
             :description="t('deposit.shared.balanceDisabledNotice')"
             data-testid="shared-balance-disabled-alert"
@@ -83,34 +83,50 @@
                   <span class="font-mono text-xs text-muted">01</span>
                   <h2 class="text-sm font-semibold text-highlighted">{{ t('deposit.chooseNetwork') }}</h2>
                 </div>
-                <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-refresh-cw" @click="emit('refresh-networks')">
+                <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-rotate-cw" @click="emit('refresh-networks')">
                   {{ t('deposit.refreshNetworkStatus') }}
                 </UButton>
               </div>
-              <div class="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" role="group" :aria-label="t('deposit.chain')">
+              <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('deposit.chain')">
                 <button
                   v-for="item in chainOptions"
                   :key="item.chain"
                   type="button"
                   :data-testid="`shared-chain-chip-${item.chain}`"
                   :aria-pressed="selectedChain === item.chain"
-                  class="flex min-h-11 flex-col items-start justify-center gap-1 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+                  :data-network-state="item.state"
+                  :title="item.label"
+                  class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-9 sm:text-[13px]"
                   :class="selectedChain === item.chain ? 'border-primary bg-primary/[0.08] font-semibold text-highlighted' : 'border-default bg-default text-toned hover:border-accented hover:bg-elevated/40'"
                   @click="selectChain(item.chain)"
                 >
-                  <span class="flex flex-wrap items-center gap-1.5 text-xs sm:text-[13px]">
-                    <span class="size-1.5 shrink-0 rounded-full" :class="selectedChain === item.chain ? 'bg-primary' : 'bg-muted'" aria-hidden="true" />
-                    <span>{{ item.label }}</span>
-                    <UBadge :color="item.badge.color" variant="subtle" size="xs">{{ item.badge.text }}</UBadge>
-                  </span>
-                  <span v-if="item.eta" class="text-[11px] font-normal text-muted">{{ item.eta }}</span>
+                  <span
+                    class="size-1.5 shrink-0 rounded-full"
+                    :class="item.state === 'available' ? 'bg-success' : (item.state === 'slow' || item.state === 'delayed') ? 'bg-warning' : (item.state === 'paused' || item.state === 'stalled') ? 'bg-error' : 'bg-muted'"
+                    aria-hidden="true"
+                  />
+                  <span>{{ item.shortLabel }}</span>
+                  <span
+                    v-if="item.chipAlert"
+                    class="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                    :class="item.chipAlert.tone === 'error' ? 'bg-error/12 text-error' : item.chipAlert.tone === 'warning' ? 'bg-warning/15 text-warning' : 'bg-muted/15 text-toned'"
+                    data-testid="shared-chain-chip-alert"
+                  >{{ item.chipAlert.text }}</span>
                 </button>
+              </div>
+              <div
+                v-if="selectedChainOption"
+                class="flex flex-wrap items-center gap-2"
+                data-testid="shared-selected-network-status"
+              >
+                <span class="text-xs font-semibold text-toned">{{ selectedChainOption.label }}</span>
+                <UBadge :color="selectedChainOption.badge.color" variant="subtle" size="xs">{{ selectedChainOption.badge.text }}</UBadge>
               </div>
               <UAlert
                 v-if="selectedChainBlocked"
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 :description="t('deposit.networkStatusHint.' + selectedNetworkState, { network: sharedChainLabel(selectedChain) })"
               />
             </div>
@@ -140,7 +156,10 @@
               <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <div class="flex items-center gap-2">
                   <span class="font-mono text-xs text-muted">03</span>
-                  <h2 class="text-sm font-semibold text-highlighted">{{ t('deposit.shared.amountStepTitle') }}</h2>
+                  <h2 class="inline-flex items-center text-sm font-semibold text-highlighted">
+                    <span>{{ t('deposit.shared.amountStepTitle') }}</span>
+                    <HelpTooltip trigger="auto" width-class="w-72" :content="t('deposit.shared.uniqueDecimalNotice')" :aria-label="t('deposit.shared.amountStepTitle')" />
+                  </h2>
                 </div>
                 <span class="text-xs tabular-nums text-muted">
                   {{ t('deposit.shared.amountRangeHint', { min: sharedInfo.min_amount, max: sharedInfo.max_amount, token: selectedToken }) }}
@@ -178,7 +197,7 @@
               </div>
 
               <p v-if="amountValidationError" class="text-xs text-error" role="alert" data-testid="shared-amount-error">{{ amountValidationError }}</p>
-              <UAlert v-if="createError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="createError" data-testid="shared-create-error" />
+              <UAlert v-if="createError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="createError" data-testid="shared-create-error" />
 
               <!-- Compact inline estimated-credit bar for mobile (<1280px) right above CTA -->
               <div
@@ -193,7 +212,7 @@
               <UButton
                 block
                 size="lg"
-                icon="i-lucide-qr-code"
+                icon="i-kubai-qr-code"
                 class="min-h-11 justify-center font-semibold"
                 data-testid="shared-create-submit"
                 :loading="creating"
@@ -202,7 +221,6 @@
               >
                 {{ creating ? t('deposit.shared.creatingOrder') : t('deposit.shared.createOrderCta', { token: selectedToken }) }}
               </UButton>
-              <p class="text-xs leading-relaxed text-muted">{{ t('deposit.shared.uniqueDecimalNotice') }}</p>
             </div>
           </template>
         </section>
@@ -210,14 +228,25 @@
 
       <!-- Unified Sidebar (adapts seamlessly between active order settlement and create preview) -->
       <aside class="space-y-4 rounded-2xl border border-default bg-default p-4 shadow-xs sm:p-5">
-        <div>
-          <h3 class="text-sm font-semibold text-highlighted">
-            {{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle') }}
-          </h3>
-          <p class="mt-0.5 text-xs text-muted">
-            {{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideSubtitle') : t('deposit.creditDetailsHint') }}
-          </p>
-        </div>
+        <h3 class="inline-flex items-center text-sm font-semibold text-highlighted">
+          <span>{{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle') }}</span>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :aria-label="showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle')"
+          >
+            <template v-if="showingPayCard">
+              <span class="mb-1 block font-medium text-highlighted">{{ t('deposit.shared.autoCheckTitle') }}</span>
+              <span class="block">{{ t('deposit.shared.autoCheckHint') }}</span>
+            </template>
+            <ol v-else class="space-y-1.5 text-xs">
+              <li v-for="(key, idx) in GUIDE_STEP_KEYS" :key="key" class="flex gap-1.5">
+                <span class="font-semibold text-primary">{{ idx + 1 }}.</span>
+                <span>{{ t(key) }}</span>
+              </li>
+            </ol>
+          </HelpTooltip>
+        </h3>
 
         <div v-if="!showingPayCard" class="space-y-1.5 rounded-xl border border-primary/25 bg-primary/[0.05] p-3.5" data-testid="shared-credit-preview">
           <p class="text-xs text-muted">{{ t('deposit.shared.estimatedCredit') }}</p>
@@ -231,8 +260,13 @@
               {{ t('deposit.rateBonusBadge', { percent: formatBonusPercent(bonusPercent) }) }}
             </UBadge>
           </div>
-          <p v-if="sharedInfo.rate_source === 'okx_c2c'" class="text-[11px] text-muted">
-            {{ sharedInfo.rate_updated_at ? t('deposit.rateSourceOkxUpdated', { time: fmtCryptoTime(sharedInfo.rate_updated_at) }) : t('deposit.rateSourceOkx') }}
+          <p
+            v-if="sharedInfo.rate_source === 'okx_c2c'"
+            class="truncate whitespace-nowrap text-[11px] tabular-nums text-muted"
+            :title="sharedRateSourceCaption"
+            data-testid="shared-rate-source-note"
+          >
+            {{ sharedRateSourceCaption }}
           </p>
         </div>
 
@@ -242,17 +276,6 @@
             <dd class="font-semibold tabular-nums" :class="row.valueClass ?? 'text-highlighted'">{{ row.value }}</dd>
           </div>
         </dl>
-
-        <div v-if="showingPayCard" class="space-y-1.5 rounded-xl border border-primary/25 bg-primary/[0.05] p-3.5 text-xs leading-relaxed">
-          <p class="font-semibold text-highlighted">{{ t('deposit.shared.autoCheckTitle') }}</p>
-          <p class="text-muted">{{ t('deposit.shared.autoCheckHint') }}</p>
-        </div>
-        <ol v-else class="space-y-2 rounded-xl border border-default bg-elevated/35 p-3.5 text-xs text-muted">
-          <li v-for="(key, idx) in GUIDE_STEP_KEYS" :key="key" class="flex gap-2">
-            <span class="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">{{ idx + 1 }}</span>
-            <span>{{ t(key) }}</span>
-          </li>
-        </ol>
       </aside>
     </div>
 
@@ -269,6 +292,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SharedDepositPayCard from '@/components/deposit/SharedDepositPayCard.vue'
 import SharedDepositOrderList from '@/components/deposit/SharedDepositOrderList.vue'
 import {
@@ -288,8 +312,8 @@ import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { formatBonusPercent, formatCreditRate, normalizeCreditBonusPercent } from '@/utils/cryptoRate'
-import { fmtCryptoTime, sharedChainLabel } from '@/utils/cryptoSharedConfig'
-import { cardEtaText, networkBadge, networkStateOf, parseEtaSeconds } from '@/utils/depositNetwork'
+import { sharedChainLabel } from '@/utils/cryptoSharedConfig'
+import { compactChainLabel, formatCompactRateTime, networkBadge, networkChipAlert, networkStateOf, parseEtaSeconds } from '@/utils/depositNetwork'
 import { invalidateViewCache } from '@/utils/viewCache'
 
 const PRESET_AMOUNTS = [10, 20, 50, 100, 200, 500] as const
@@ -352,8 +376,27 @@ const chainOptions = computed(() =>
     const fallbackEta = netRow && netRow.instant_credit !== true && netRow.required_confirmations !== 0 ? parseEtaSeconds(netRow.eta_seconds) : null
     const etaSeconds = parseEtaSeconds(c.eta_seconds) ?? fallbackEta
     const view = { state, etaSeconds, instantCredit: false }
-    return { chain: c.chain, tokens: c.tokens, label: sharedChainLabel(c.chain), badge: networkBadge(view, t), eta: cardEtaText(view, t) }
+    const label = sharedChainLabel(c.chain)
+    return {
+      chain: c.chain,
+      tokens: c.tokens,
+      label,
+      shortLabel: compactChainLabel(c.chain, label),
+      state,
+      badge: networkBadge(view, t),
+      chipAlert: networkChipAlert(state, t),
+    }
   })
+)
+
+const selectedChainOption = computed(() =>
+  chainOptions.value.find(c => c.chain === selectedChain.value) ?? null
+)
+
+const sharedRateSourceCaption = computed(() =>
+  props.sharedInfo.rate_updated_at
+    ? t('deposit.rateSourceOkxUpdated', { time: formatCompactRateTime(props.sharedInfo.rate_updated_at) })
+    : t('deposit.rateSourceOkx')
 )
 
 const availableTokens = computed(() => (props.sharedInfo.chains ?? []).find(c => c.chain === selectedChain.value)?.tokens ?? props.sharedInfo.chains[0]?.tokens ?? [])

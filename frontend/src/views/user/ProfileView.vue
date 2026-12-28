@@ -8,28 +8,34 @@
 
       <!-- Horizontal tab groups matching Admin SettingsView -->
       <div
-        ref="tabsToolbarRef"
         data-testid="profile-tabs-toolbar"
-        class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/90 px-1 backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
+        class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/98 px-1"
       >
-        <UTabs
-          :model-value="activeTab"
-          :items="profileTabItems"
-          :content="false"
-          variant="link"
-          size="sm"
-          class="min-w-0 flex-1"
-          :ui="{
-            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 pe-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] sm:pe-0',
-            trigger: 'shrink-0 py-3',
-            indicator: 'bottom-0',
-          }"
-          @update:model-value="selectProfileTab($event as ProfileTab)"
+        <div
+          ref="tabsScrollRef"
+          v-bind="tabsFadeAttrs"
+          :style="tabsFadeMaskStyle"
+          class="profile-tabs-scroll min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         >
-          <template #default="{ item }">
-            <span :id="`profile-tab-${item.value}`">{{ item.label }}</span>
-          </template>
-        </UTabs>
+          <UTabs
+            :model-value="activeTab"
+            :items="profileTabItems"
+            :content="false"
+            variant="link"
+            size="sm"
+            class="w-max"
+            :ui="{
+              list: 'border-b-0 p-0 flex-nowrap w-max overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              trigger: 'shrink-0 py-3 max-sm:min-h-11',
+              indicator: 'bottom-0',
+            }"
+            @update:model-value="selectProfileTab($event as ProfileTab)"
+          >
+            <template #default="{ item }">
+              <span :id="`profile-tab-${item.value}`">{{ item.label }}</span>
+            </template>
+          </UTabs>
+        </div>
       </div>
 
       <!-- Tab: Profile Basics -->
@@ -54,16 +60,16 @@
 
         <ProfilePersonalApiKeyCard v-if="personalApiKeyEnabled" />
 
-        <UAlert
+        <div
           v-if="contactInfo"
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-message-circle"
-          class="shadow-xs dark:shadow-none"
-          :title="t('common.contactSupport')"
-          :description="contactInfo"
-          :ui="{ description: 'font-medium wrap-anywhere' }"
-        />
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-default px-5 py-3.5 text-sm shadow-xs ring ring-default dark:shadow-none"
+        >
+          <span class="inline-flex items-center gap-2 font-medium text-muted">
+            <UIcon name="i-kubai-message-circle" class="size-4 shrink-0" aria-hidden="true" />
+            {{ t('common.contactSupport') }}
+          </span>
+          <span class="font-medium text-highlighted wrap-anywhere">{{ contactInfo }}</span>
+        </div>
       </div>
 
       <!-- Tab: Sign-In Methods & Bindings -->
@@ -93,8 +99,11 @@
         data-testid="profile-tab-panel-security"
         class="space-y-6"
       >
-        <ProfilePasswordForm />
-        <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
+        <ProfilePasswordForm
+          :email-password-reset-eligible="Boolean(user?.email_password_reset_eligible)"
+          :user-email="user?.email ?? ''"
+          @password-set-by-email="onPasswordSetByEmail"
+        />
         <ProfileTotpCard
           :hide-when-disabled="!totpEnabled"
           @status-change="onTotpStatusChange"
@@ -148,13 +157,13 @@
 import { computed, getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TabsItem } from '@nuxt/ui'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNotifyCard.vue'
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
 import ProfilePasswordForm from '@/components/user/profile/ProfilePasswordForm.vue'
 import ProfileTotpCard from '@/components/user/profile/ProfileTotpCard.vue'
-import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue'
 import ProfileKeyVerificationCard from '@/components/user/profile/ProfileKeyVerificationCard.vue'
 import ProfilePersonalApiKeyCard from '@/components/user/profile/ProfilePersonalApiKeyCard.vue'
@@ -167,10 +176,10 @@ import { useAuthStore } from '@/stores/auth'
 type ProfileTab = 'profile' | 'bindings' | 'security' | 'notifications'
 
 const profileTabs: ReadonlyArray<{ key: ProfileTab; icon: string }> = [
-  { key: 'profile', icon: 'i-lucide-user' },
-  { key: 'bindings', icon: 'i-lucide-link-2' },
-  { key: 'security', icon: 'i-lucide-shield-check' },
-  { key: 'notifications', icon: 'i-lucide-bell' },
+  { key: 'profile', icon: 'i-kubai-user' },
+  { key: 'bindings', icon: 'i-kubai-link-2' },
+  { key: 'security', icon: 'i-kubai-shield-check' },
+  { key: 'notifications', icon: 'i-kubai-bell' },
 ]
 const knownProfileTabs = new Set<ProfileTab>(profileTabs.map((tab) => tab.key))
 
@@ -185,17 +194,25 @@ const totpStatusVersion = ref(0)
 function onTotpStatusChange(): void {
   totpStatusVersion.value += 1
 }
-const activeTab = ref<ProfileTab>('profile')
-const tabsToolbarRef = ref<HTMLElement | null>(null)
-
-function scrollActiveTabIntoView(): void {
-  const activeTrigger = tabsToolbarRef.value?.querySelector<HTMLElement>(
-    '[role="tab"][data-state="active"], [role="tab"][aria-selected="true"]',
-  )
-  if (activeTrigger && typeof activeTrigger.scrollIntoView === 'function') {
-    activeTrigger.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+const vmInstance = getCurrentInstance()
+function onPasswordSetByEmail(): void {
+  // Backend revoked all active sessions and uak_ upon setting password;
+  // clear local auth state so navigation to /login does not bounce back.
+  authStore.clearAuth()
+  const router = vmInstance?.proxy?.$router as { replace?: (to: string) => unknown } | undefined
+  if (typeof router?.replace === 'function') {
+    void router.replace('/login')
   }
 }
+const activeTab = ref<ProfileTab>('profile')
+const tabsScrollRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: tabsFadeAttrs,
+  fadeMaskStyle: tabsFadeMaskStyle,
+  scrollActiveIntoView: scrollActiveTabIntoView,
+  update: updateTabsFade,
+} = useScrollFadeMask(tabsScrollRef)
+const ACTIVE_PROFILE_TAB_SELECTOR = '[role="tab"][data-state="active"], [role="tab"][aria-selected="true"]'
 
 const rawContactInfo = ref('')
 const contactInfo = computed(() => {
@@ -363,17 +380,15 @@ watch(
 )
 watch(
   activeTab,
-  async () => {
-    await nextTick()
-    scrollActiveTabIntoView()
+  () => {
+    void scrollActiveTabIntoView(ACTIVE_PROFILE_TAB_SELECTOR)
   },
   { flush: 'post' },
 )
 
 onMounted(async () => {
   syncTabFromRoute()
-  await nextTick()
-  scrollActiveTabIntoView()
+  await scrollActiveTabIntoView(ACTIVE_PROFILE_TAB_SELECTOR)
 
   const profileRefresh = authStore.refreshUser({ force: true }).catch((error) => {
     console.error('Failed to refresh profile:', error)
@@ -388,5 +403,7 @@ onMounted(async () => {
     })
 
   await Promise.all([profileRefresh, settingsLoad])
+  await nextTick()
+  updateTabsFade()
 })
 </script>

@@ -94,6 +94,7 @@ export interface SubsiteProfile {
   model_plaza_description?: string
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean
+  show_rate_change_hints?: boolean
   usage_ranking_public_enabled?: boolean
   phone_enabled?: boolean
   rebate_mode: SubsiteRebateMode
@@ -186,6 +187,13 @@ export interface SubsiteOverviewUpstreamCurrencyTotal {
   accounts: number
 }
 
+export interface SubsiteOverviewUpstreamHostBalance {
+  upstream_host: string
+  currency: string
+  total: number
+  accounts: number
+}
+
 export interface SubsiteOverviewLowBalanceAccount {
   id: number
   name: string
@@ -206,6 +214,7 @@ export interface SubsiteOverviewUpstreamBalanceSummary {
   probe_failed: number
   stale?: number
   currencies: SubsiteOverviewUpstreamCurrencyTotal[]
+  upstreams?: SubsiteOverviewUpstreamHostBalance[]
   low_balance_accounts?: SubsiteOverviewLowBalanceAccount[]
 }
 
@@ -247,6 +256,7 @@ export interface SubsiteBrandConfig {
   model_plaza_description?: string
   show_main_announcements?: boolean
   show_self_operated_monitor?: boolean
+  show_rate_change_hints?: boolean
   usage_ranking_public_enabled?: boolean
   phone_enabled?: boolean
 }
@@ -328,6 +338,7 @@ export interface SubsiteGroupConfig {
   image_rate_multiplier?: number | null
   effective_image_rate_multiplier?: number
   disabled_models?: string[]
+  ccs_preferred_model?: string
   updated_at?: string
 }
 
@@ -373,6 +384,7 @@ export interface UpdateSubsiteGroupRequest {
   allow_image_generation?: boolean | null
   image_rate_multiplier?: number | null
   disabled_models?: string[]
+  ccs_preferred_model?: string
   sort_order?: number
 }
 
@@ -380,6 +392,7 @@ export interface UpdateSubsiteGroupDisplayPayload {
   display_name?: string
   description?: string
   hide_description?: boolean
+  ccs_preferred_model?: string
 }
 
 export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | UpdateSubsiteGroupDisplayPayload
@@ -822,8 +835,23 @@ export interface SubsiteListQuery {
   action?: string
 }
 
-export async function getOverview(options?: { silentStepUp?: boolean }): Promise<SubsiteOverview> {
+function resolveBrowserTimezone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim()
+    return tz || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function getOverview(options?: {
+  silentStepUp?: boolean
+  timezone?: string
+}): Promise<SubsiteOverview> {
+  const timezone =
+    (options?.timezone !== undefined ? options.timezone.trim() : resolveBrowserTimezone()) || undefined
   const { data } = await apiClient.get<SubsiteOverview>('/subsite-admin/overview', {
+    params: timezone ? { timezone } : undefined,
     silentStepUp: options?.silentStepUp,
   })
   return data
@@ -1060,6 +1088,7 @@ export type SubsiteUserSortBy =
   | 'created_at'
 
 export interface SubsiteUserListQuery extends SubsiteListQuery {
+  exclude_unrecharged?: boolean
   sort_by?: SubsiteUserSortBy | string
   sort_order?: 'asc' | 'desc'
 }
@@ -1955,6 +1984,7 @@ export interface SubsiteSelfOperatedGroup {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -2000,6 +2030,7 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -2031,6 +2062,7 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean

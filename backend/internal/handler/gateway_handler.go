@@ -255,6 +255,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
 		return
 	}
+	rawClientBody := body
+	if message, ok := ValidateStrictMessagesRequest(reqModel, "", rawClientBody, len(apiKey.CandidateGroupIDs()) <= 1 && service.ContextShouldStrictMessagesValidation(c)); !ok {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
+		return
+	}
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if policyBody, changed, err := applyAnthropicReasoningEffortPolicyForRequest(c, apiKey, body); err != nil {
@@ -273,7 +278,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 
 	// 设置 max_tokens=1 + haiku 探测请求标识到 context 中
 	// 必须在 SetClaudeCodeClientContext 之前设置，因为 ClaudeCodeValidator 需要读取此标识进行绕过判断
@@ -519,6 +524,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			bodyRef.Replace(nil)
 		}
 		body = nil
+		rawClientBody = nil
 	})
 	c.Request = c.Request.WithContext(hookCtx)
 	defer releaseHook.Clear(c)
@@ -616,7 +622,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 			}
-			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+			setOpsSelectedAccountModel(c, account)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
 			if account.IsInterceptWarmupEnabled() {
@@ -1059,6 +1065,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if len(rawClientBody) > 0 {
+				resolvedModel := reqModel
+				if channelMapping.Mapped && channelMapping.MappedModel != "" {
+					resolvedModel = channelMapping.MappedModel
+				}
+				if accountMapped := account.GetMappedModel(resolvedModel); accountMapped != "" {
+					resolvedModel = accountMapped
+				}
+				strictServingGroup := currentAPIKey != nil && currentAPIKey.Group != nil && currentAPIKey.Group.StrictMessagesValidation
+				if message, ok := ValidateStrictMessagesRequest(reqModel, resolvedModel, rawClientBody, strictServingGroup); !ok {
+					releaseRejectedKeyRouteSelection(selection)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+					return
+				}
+			}
 			if deferPricingGuard || mainRouteGroupChanged || fallbackUsed {
 				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,
@@ -1069,7 +1090,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 			}
-			setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+			setOpsSelectedAccountModel(c, account)
 
 			// [DEBUG-STICKY] 打印账号选择结果
 			reqLog.Debug("sticky.account_selected",
@@ -1429,7 +1450,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				var betaBlockedErr *service.BetaBlockedError
 				if errors.As(err, &betaBlockedErr) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", betaBlockedErr.Message, streamStarted)
 					return
 				}
 
@@ -2133,7 +2154,7 @@ func modelListingSource(platform string, availableModels, fallbackModels []strin
 func defaultCodexModelIDsForPlatform(platform string) []string {
 	switch platform {
 	case service.PlatformDeepseek:
-		return []string{"deepseek-v4-pro", "deepseek-v4-flash", "deepseek-flash"}
+		return []string{"deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash"}
 	case service.PlatformMiniMax:
 		return []string{"MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5"}
 	default:
@@ -2984,13 +3005,18 @@ func (h *GatewayHandler) handleStreamingAwareErrorWithCode(c *gin.Context, statu
 		// Stream already started, send error as SSE event then close
 		flusher, ok := c.Writer.(http.Flusher)
 		if ok {
-			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。
+			// SSE 错误事件固定 schema，使用 Quote 直拼可避免额外 Marshal 分配。message 可以是管理员填的文字，
+			// 其中的控制字符 Quote 会写成 \x1b 这类非法 JSON，所以单独编码，并保留上下文脱敏。
+			var messageJSON strings.Builder
+			encoder := json.NewEncoder(&messageJSON)
+			encoder.SetEscapeHTML(false)
+			_ = encoder.Encode(service.ClientUpstreamErrorMessageForContext(c, message))
 			errorCode := ""
 			if code != "" {
 				errorCode = `,"code":` + strconv.Quote(code)
 			}
-			errorEvent := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strconv.Quote(service.ClientUpstreamErrorMessageForContext(c, message)) + `}}` + "\n\n"
-			if _, err := fmt.Fprint(c.Writer, errorEvent); err != nil {
+			errorData := `data: {"type":"error","error":{"type":` + strconv.Quote(errType) + errorCode + `,"message":` + strings.TrimSuffix(messageJSON.String(), "\n") + `}}` + "\n\n"
+			if err := writeErrorEvent(c.Writer, errorData); err != nil {
 				_ = c.Error(err)
 			}
 			flusher.Flush()
@@ -3021,8 +3047,9 @@ func (h *GatewayHandler) ensureForwardErrorResponse(c *gin.Context, streamStarte
 	if c.Writer.Written() {
 		streamStarted = true
 	}
+	sizeBefore := c.Writer.Size()
 	h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Upstream request failed", streamStarted)
-	return true
+	return c.Writer.Size() != sizeBefore
 }
 
 // gatewayForwardErrorAlreadyCommunicated reports whether a Forward implementation
@@ -3222,7 +3249,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射，与 Messages 入口保持一致（支持渠道别名模型）。
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, parsedReq.Model)
 	routingModel := parsedReq.Model
 	if channelMapping.Mapped && strings.TrimSpace(channelMapping.MappedModel) != "" {
 		routingModel = strings.TrimSpace(channelMapping.MappedModel)
@@ -3271,7 +3298,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 	defer accountRelease()
 
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountModel(c, account)
 
 	if channelMapping.Mapped && routingModel != parsedReq.Model {
 		parsedReq.Model = routingModel

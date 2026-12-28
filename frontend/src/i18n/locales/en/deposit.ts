@@ -16,6 +16,16 @@ export default {
       // Missing evidence is not a problem: say we are still checking.
       unknown: 'Checking status',
     },
+    // Compact micro-badge shown on network chips only when degraded/blocked.
+    networkChipAlert: {
+      slow: 'Slow',
+      delayed: 'Delayed',
+      paused: 'Paused',
+      stalled: 'Issue',
+    },
+    sharedAddressRailEvm: 'Shared EVM',
+    sharedAddressRailCount: '{n} shared',
+    sharedAddressNote: 'Shared by {chains}',
     // The badge carries the arrival time, so users do not have to look elsewhere.
     networkStatusDetail: {
       availableEta: 'Available · about {time} to credit',
@@ -35,7 +45,8 @@ export default {
     // Instant-credit chains credit first and roll back on failure; the user must
     // know the balance can be withdrawn.
     instantCreditNotice: 'Credited as soon as the transfer is detected. If the transaction ultimately fails, the credit is rolled back automatically; the final confirmation is authoritative.',
-    instantCreditRule: 'Instant credit: the balance is updated as soon as the transfer is detected. If the transaction ultimately fails, is reorganized, or is rolled back, that credit is withdrawn automatically.',
+    instantCreditTitle: 'Instant credit',
+    instantCreditRule: 'Credited on detection; auto-reversed if the tx fails or rolls back.',
     networkStatusHint: {
       slow: '{network} is confirming transfers slower than usual, so crediting may take a little longer. You can check your deposit history below.',
       delayed: 'Deposit scanning for {network} is behind, so crediting will be late. You can check your deposit history below.',
@@ -50,16 +61,16 @@ export default {
     copyAddress: 'Copy deposit address',
     copyFailed: 'Could not copy. Select or press and hold the address to copy it.',
     qrFailed: 'QR code unavailable. Copy the address instead.',
-    networkNotice: 'Send {tokens} using {network}. Check both the network and token in your wallet.',
-    nativeNotice: 'Send {asset}, the native mainnet coin of {network}. Check both the network and the currency in your wallet.',
+    networkNotice: 'Send {tokens} via {network} only; verify network and token before sending.',
+    nativeNotice: 'Send native {asset} on {network} only; verify network and asset before sending.',
     creditDetails: 'Credit details',
-    creditDetailsHint: 'Check the amount and credit rules before sending',
+    creditDetailsHint: 'Check rate and credit limits',
     rateLabel: 'Credit rate',
     rateBonusBadge: 'Includes +{percent}% bonus',
     settlementBonusBadge: '+{percent}% deposit bonus',
-    rateSourceOkx: 'Indicative OKX C2C lowest-10 average (refreshed every 10 min)',
-    rateSourceOkxUpdated: 'Indicative OKX C2C lowest-10 avg · updated {time}',
-    settlementOkxPending: 'Settled automatically at the OKX C2C lowest-10 average when credited',
+    rateSourceOkx: 'Binance/OKX C2C avg · 10m refresh',
+    rateSourceOkxUpdated: 'Binance/OKX C2C avg · {time}',
+    settlementOkxPending: 'Settled automatically at the Binance & OKX C2C sell-USDT top-5 trimmed avg when credited',
     balanceUnits: 'balance units',
     minLabel: 'Minimum credit amount',
     maxLabel: 'Automatic credit limit per transfer',
@@ -71,7 +82,7 @@ export default {
     maxLabelUsd: 'Automatic credit limit per transfer (in USD)',
     referencePrice: 'About {price} per coin right now. For reference only.',
     autoCredit: 'Credited after confirmation',
-    confirmationHint: 'Follow the transfer below. Your balance updates once chain confirmations and credit limits are satisfied.',
+    confirmationHint: 'Auto-credited once confirmations and limits are met. Track progress below.',
     autoRefresh: 'Updates automatically when new deposits or status changes arrive',
     autoRefreshPending: 'A deposit is confirming; updates automatically on change',
     pendingSummary: 'Deposits confirming: {n}',

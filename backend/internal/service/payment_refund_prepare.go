@@ -162,7 +162,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	hasActiveMarker := snap.HasActiveMarker
 	activeRequestAuditID := snap.ActiveRequestAuditID
 	requireRequestAuditMatch := snap.RequireRequestAuditMatch
-	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.HeldBalanceAmount > 0 || activeMarker.SubDaysDeducted > 0) && !deduct {
+	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.HeldBalanceAmount > 0 || activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) && !deduct {
 		return nil, nil, infraerrors.Conflict("REFUND_RETRY_DEDUCTION_REQUIRED", "previous attempt still holds a retained deduction; retry with deduction enabled to settle or release it")
 	}
 	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
@@ -177,8 +177,14 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		amt = remainingRefundable
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if amt <= 0 || amt-remainingRefundable > paymentAmountToleranceForCurrency(orderCurrency) {
+	if amt <= 0 || paymentAmountExceedsByMoreThanTolerance(amt, remainingRefundable, orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
+	}
+	if amt > remainingRefundable {
+		amt = roundOrderAmountForCurrency(remainingRefundable, orderCurrency)
+		if amt <= 0 {
+			return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
+		}
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
 	if hasActiveMarker && activeMarker.RefundAmount > 0 &&
@@ -268,7 +274,7 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 			}
 			p.SubDaysToDeduct = daysToDeduct
 			if daysToDeduct > 0 {
-				if hasActiveMarker && activeMarker.SubDaysDeducted > 0 {
+				if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
 					if activeMarker.SubscriptionID > 0 {
 						p.SubscriptionID = activeMarker.SubscriptionID
 					}
@@ -280,6 +286,14 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 				} else if !force {
 					return &RefundResult{Success: false, Warning: "cannot find active subscription for deduction, use force", RequireForce: true}, nil
 				}
+			} else if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
+				if activeMarker.SubscriptionID > 0 {
+					p.SubscriptionID = activeMarker.SubscriptionID
+				}
+			}
+		} else if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
+			if activeMarker.SubscriptionID > 0 {
+				p.SubscriptionID = activeMarker.SubscriptionID
 			}
 		}
 		return nil, nil
@@ -454,7 +468,7 @@ func calculateSubscriptionDaysToDeductFromSummary(o *PaymentOrder, p *RefundPlan
 	}
 	cumulative := refundPlanCumulativeRefunded(p)
 	targetCumulative := totalGrant
-	if cumulative < o.Amount-paymentAmountToleranceForCurrency(PaymentOrderCurrency(o)) {
+	if paymentAmountExceedsByMoreThanTolerance(o.Amount, cumulative, PaymentOrderCurrency(o)) {
 		ratio := cumulative / o.Amount
 		if ratio < 0 {
 			ratio = 0

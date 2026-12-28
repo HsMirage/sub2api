@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
@@ -356,6 +357,11 @@ func validateOpenAIJSONModel(
 	if !valid {
 		logRequestBodyParseFailure(reqLog, body, nil)
 		writeErr(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+		return "", false
+	}
+	if !utf8.Valid(body) {
+		logRequestBodyParseFailure(reqLog, body, nil)
+		writeErr(c, http.StatusBadRequest, "invalid_request_error", "Request body must be valid UTF-8")
 		return "", false
 	}
 	if openAIConflictingModels(c.GetHeader("Content-Type"), body) {
@@ -720,7 +726,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 				return
 			}
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+		setOpsSelectedAccountModel(c, account)
 		requestCtx = c.Request.Context()
 
 		// Acquire account concurrency slot

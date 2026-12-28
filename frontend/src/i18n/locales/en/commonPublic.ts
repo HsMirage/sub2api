@@ -33,6 +33,8 @@ export default {
     update: 'Update',
     confirm: 'Confirm',
     reset: 'Reset',
+    resetFilters: 'Reset filters',
+    retry: 'Retry',
     query: 'Query',
     search: 'Search',
     filter: 'Filter',
@@ -74,6 +76,13 @@ export default {
 	    frozenBalance: 'Frozen balance',
 	    totalBalance: 'Total balance',
 	    bonusBalance: 'Bonus balance',
+	    quickRecharge: {
+	      heading: 'Quick top-up',
+	      online: 'Online Recharge',
+	      usdt: 'USDT Deposit',
+	      redeemCode: 'Redeem Code',
+	      billing: 'Billing',
+	    },
 	    available: 'Available',
     copiedToClipboard: 'Copied to clipboard',
     copied: 'Copied',
@@ -602,7 +611,7 @@ export default {
       security: 'Security'
     },
     dialogTitle: 'This page was updated. Please refresh first',
-    dialogDescription: 'You are on an older version of this page, so actions may fail or miss the latest features. Refreshing takes a second.',
+    dialogDescription: 'This tab is out of date—refresh once to continue.',
     dialogHint: 'Still seeing this after refreshing? Hard refresh: Ctrl+F5, or Cmd+Shift+R on Mac.',
     dialogAction: 'Refresh page'
   },

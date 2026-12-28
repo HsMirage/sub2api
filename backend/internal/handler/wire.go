@@ -64,6 +64,7 @@ func ProvideAdminHandlers(
 	totpService *service.TotpService,
 	userService *service.UserService,
 	admin2FAReset *service.Admin2FAResetService,
+	authService *service.AuthService,
 	usageExportService *service.UsageExportService,
 	pricingIntegrityService *service.PricingIntegrityService,
 ) *AdminHandlers {
@@ -76,6 +77,7 @@ func ProvideAdminHandlers(
 	accountHandler.SetStepUpDependencies(totpService, userService, settingService)
 	// 破玻璃重置 2FA：装配在用户 handler 上，路由 POST /users/:id/reset-2fa。
 	userHandler.SetAdmin2FAResetService(admin2FAReset)
+	userHandler.SetAuthService(authService)
 	userHandler.SetOnUserBalanceChanged(InvalidateCurrentUserCacheForUser)
 	usageHandler.SetExportService(usageExportService)
 	return &AdminHandlers{

@@ -35,7 +35,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		},
 		prepareEndpointChecks: func(c *gin.Context, reqLog *zap.Logger, apiKey *service.APIKey, subject middleware2.AuthSubject, reqModel string, body []byte) (service.ChannelMappingResult, func(reqM, mappedM string) bool, bool) {
 			// 解析渠道级模型映射
-			channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 			if phoneChatMediaBlocked(c, reqModel, channelMapping, nil) {
 				h.chatCompletionsErrorResponse(c, http.StatusForbidden, "permission_error", "请通过幻境空间的角色发图设置使用生图模型")
 				return channelMapping, nil, false

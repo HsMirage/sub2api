@@ -2,20 +2,23 @@
   <div class="surface-card overflow-hidden" data-testid="subsite-self-operated-accounts-tab">
     <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">
             {{ t('subsiteAdmin.selfOperated.accounts.title') }}
           </h2>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.description') }}
-          </p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.selfOperated.accounts.description')"
+            width-class="w-72"
+          />
         </div>
         <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
           <UButton
             v-if="!readOnly"
             color="neutral"
             variant="outline"
-            icon="i-lucide-radar"
+            icon="i-kubai-radar"
             class="flex-1 justify-center sm:flex-none"
             :loading="batchProbingBilling"
             :disabled="batchProbingBilling || eligibleProbeTargets.length === 0"
@@ -30,7 +33,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             class="flex-1 justify-center sm:flex-none sm:shrink-0"
             :disabled="readOnly"
             :label="t('subsiteAdmin.selfOperated.accounts.createButton')"
@@ -84,7 +87,7 @@
               <UButton
                 :color="groupByUpstream ? 'primary' : 'neutral'"
                 :variant="groupByUpstream ? 'soft' : 'outline'"
-                icon="i-lucide-folder-tree"
+                icon="i-kubai-folders"
                 class="max-md:px-2"
                 :title="t('admin.accounts.upstreamGrouping.toggleHint')"
                 :aria-label="t('admin.accounts.upstreamGrouping.toggle')"
@@ -104,7 +107,7 @@
                 <UButton
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-settings-2"
+                  icon="i-kubai-settings"
                   class="max-md:px-2"
                   :title="t('admin.accounts.viewColumns')"
                   :aria-label="t('admin.accounts.viewColumns')"
@@ -159,7 +162,7 @@
         data-testid="self-operated-account-post-create-banner"
       >
         <div class="flex min-w-0 items-center gap-2 text-xs text-highlighted">
-          <UIcon name="i-lucide-check-circle-2" class="size-4 shrink-0 text-primary" />
+          <UIcon name="i-kubai-circle-check" class="size-4 shrink-0 text-primary" />
           <span class="truncate">
             {{ t('subsiteAdmin.selfOperated.accounts.postCreateQuickActions', { name: lastCreatedAccount.name }) }}
           </span>
@@ -169,7 +172,7 @@
             size="xs"
             color="primary"
             variant="soft"
-            icon="i-lucide-play"
+            icon="i-kubai-play"
             :label="t('subsiteAdmin.selfOperated.accounts.testConnection')"
             data-testid="post-create-test-connection-btn"
             @click="openTestAccount(lastCreatedAccount)"
@@ -178,7 +181,7 @@
             size="xs"
             color="neutral"
             variant="outline"
-            icon="i-lucide-cpu"
+            icon="i-kubai-cpu"
             :label="t('subsiteAdmin.selfOperated.accounts.viewModels')"
             data-testid="post-create-view-models-btn"
             @click="openModelsModal(lastCreatedAccount)"
@@ -187,7 +190,7 @@
             size="xs"
             color="neutral"
             variant="ghost"
-            icon="i-lucide-x"
+            icon="i-kubai-x"
             square
             :aria-label="t('common.close')"
             @click="lastCreatedAccount = null"
@@ -484,6 +487,7 @@ import {
   SUBSITE_DEFAULT_HIDDEN_ACCOUNT_COLUMNS,
 } from '@/components/admin/account/accountCapabilities'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
@@ -783,7 +787,7 @@ function accountTypeLabel(typeKey: string): string {
 }
 
 const accountTypeFilterOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('admin.accounts.allTypes'), icon: 'i-lucide-layers' },
+  { value: '', label: t('admin.accounts.allTypes'), icon: 'i-kubai-layers' },
   ...SUBSITE_ACCOUNT_TYPES.map((typeKey) => ({
     value: typeKey,
     label: accountTypeLabel(typeKey),
@@ -791,25 +795,25 @@ const accountTypeFilterOptions = computed<SelectOption[]>(() => [
 ])
 
 const accountStatusFilterOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'anomalous', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.anomalous'), icon: 'i-lucide-alert-octagon', iconClass: 'text-error' },
-  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
-  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
-  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
-  { value: 'overloaded', label: t('admin.accounts.status.overloaded'), icon: 'i-lucide-flame', iconClass: 'text-error' },
-  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
-  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-lucide-ban', iconClass: 'text-error' },
-  { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-lucide-calendar-x', iconClass: 'text-amber-500' },
-  { value: 'rate_sync_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncEnabled'), icon: 'i-lucide-link', iconClass: 'text-emerald-500' },
-  { value: 'rate_sync_anomaly', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
-  { value: 'rate_probe_failed', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateProbeFailed'), icon: 'i-lucide-wifi-off', iconClass: 'text-error' },
-  { value: 'probe_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.probeEnabled'), icon: 'i-lucide-radar', iconClass: 'text-primary' },
-  { value: 'rate_guard_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateGuardPaused'), icon: 'i-lucide-shield-alert', iconClass: 'text-error' },
-  { value: 'balance_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balancePaused'), icon: 'i-lucide-wallet', iconClass: 'text-error' },
-  { value: 'balance_alerting', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balanceAlerting'), icon: 'i-lucide-bell-ring', iconClass: 'text-amber-500' },
-  { value: 'quality_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.qualityPaused'), icon: 'i-lucide-shield-off', iconClass: 'text-amber-500' },
-  { value: 'pool_mode', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.poolMode'), icon: 'i-lucide-layers', iconClass: 'text-info' },
+  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'anomalous', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.anomalous'), icon: 'i-kubai-octagon-alert', iconClass: 'text-error' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.accounts.status.inactive'), icon: 'i-kubai-circle-slash' },
+  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-kubai-circle-alert', iconClass: 'text-error' },
+  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-kubai-gauge', iconClass: 'text-amber-500' },
+  { value: 'overloaded', label: t('admin.accounts.status.overloaded'), icon: 'i-kubai-flame', iconClass: 'text-error' },
+  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-kubai-circle-pause', iconClass: 'text-amber-500' },
+  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-kubai-ban', iconClass: 'text-error' },
+  { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-kubai-calendar-x', iconClass: 'text-amber-500' },
+  { value: 'rate_sync_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncEnabled'), icon: 'i-kubai-link', iconClass: 'text-emerald-500' },
+  { value: 'rate_sync_anomaly', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-kubai-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'rate_probe_failed', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateProbeFailed'), icon: 'i-kubai-wifi-off', iconClass: 'text-error' },
+  { value: 'probe_enabled', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.probeEnabled'), icon: 'i-kubai-radar', iconClass: 'text-primary' },
+  { value: 'rate_guard_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateGuardPaused'), icon: 'i-kubai-shield-alert', iconClass: 'text-error' },
+  { value: 'balance_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balancePaused'), icon: 'i-kubai-wallet', iconClass: 'text-error' },
+  { value: 'balance_alerting', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balanceAlerting'), icon: 'i-kubai-bell-ring', iconClass: 'text-amber-500' },
+  { value: 'quality_paused', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.qualityPaused'), icon: 'i-kubai-shield-off', iconClass: 'text-amber-500' },
+  { value: 'pool_mode', label: t('subsiteAdmin.selfOperated.accounts.statusFilters.poolMode'), icon: 'i-kubai-layers', iconClass: 'text-info' },
 ])
 
 function hasFutureTimestamp(iso?: string | null): boolean {
@@ -875,7 +879,7 @@ const quickStatusChips = computed(() => {
     {
       value: '',
       label: t('admin.accounts.allStatus'),
-      icon: 'i-lucide-layers',
+      icon: 'i-kubai-layers',
       pageCount: total.value,
       showCount: false,
       tone: 'neutral' as const,
@@ -883,7 +887,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'anomalous',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.anomalous'),
-      icon: 'i-lucide-alert-octagon',
+      icon: 'i-kubai-octagon-alert',
       pageCount: counts.rateAnomaly + counts.rateProbeFailed + counts.rateLimited + counts.overloaded + counts.balancePaused + counts.rateGuardPaused,
       showCount: showPageCounts,
       tone: 'error' as const,
@@ -891,7 +895,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'rate_sync_enabled',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncEnabled'),
-      icon: 'i-lucide-link',
+      icon: 'i-kubai-link',
       pageCount: counts.rateSync,
       showCount: showPageCounts,
       tone: 'neutral' as const,
@@ -899,7 +903,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'probe_enabled',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.probeEnabled'),
-      icon: 'i-lucide-radar',
+      icon: 'i-kubai-radar',
       pageCount: counts.probeOn,
       showCount: showPageCounts,
       tone: 'neutral' as const,
@@ -907,7 +911,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'rate_sync_anomaly',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateSyncAnomaly'),
-      icon: 'i-lucide-triangle-alert',
+      icon: 'i-kubai-triangle-alert',
       pageCount: counts.rateAnomaly,
       showCount: showPageCounts,
       tone: 'warning' as const,
@@ -915,7 +919,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'rate_probe_failed',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateProbeFailed'),
-      icon: 'i-lucide-wifi-off',
+      icon: 'i-kubai-wifi-off',
       pageCount: counts.rateProbeFailed,
       showCount: showPageCounts,
       tone: 'error' as const,
@@ -923,7 +927,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'rate_limited',
       label: t('admin.accounts.status.rateLimited'),
-      icon: 'i-lucide-gauge',
+      icon: 'i-kubai-gauge',
       pageCount: counts.rateLimited,
       showCount: showPageCounts,
       tone: 'warning' as const,
@@ -931,7 +935,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'overloaded',
       label: t('admin.accounts.status.overloaded'),
-      icon: 'i-lucide-flame',
+      icon: 'i-kubai-flame',
       pageCount: counts.overloaded,
       showCount: showPageCounts,
       tone: 'error' as const,
@@ -939,7 +943,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'balance_paused',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.balancePaused'),
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       pageCount: counts.balancePaused,
       showCount: showPageCounts,
       tone: 'error' as const,
@@ -947,7 +951,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'rate_guard_paused',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.rateGuardPaused'),
-      icon: 'i-lucide-shield-alert',
+      icon: 'i-kubai-shield-alert',
       pageCount: counts.rateGuardPaused,
       showCount: showPageCounts,
       tone: 'error' as const,
@@ -955,7 +959,7 @@ const quickStatusChips = computed(() => {
     {
       value: 'pool_mode',
       label: t('subsiteAdmin.selfOperated.accounts.statusFilters.poolMode'),
-      icon: 'i-lucide-layers',
+      icon: 'i-kubai-layers',
       pageCount: counts.poolMode,
       showCount: showPageCounts,
       tone: 'neutral' as const,
@@ -1896,6 +1900,7 @@ async function applyExternalFilter(preset: {
   status?: string
   search?: string
   has_upstream_balance?: boolean
+  upstream_host?: string
 }) {
   if (searchTimer) {
     clearTimeout(searchTimer)
@@ -1903,7 +1908,7 @@ async function applyExternalFilter(preset: {
   }
   filters.platform = ''
   filters.type = ''
-  filters.upstream_host = ''
+  filters.upstream_host = typeof preset.upstream_host === 'string' ? preset.upstream_host.trim() : ''
   filters.group = preset.group ?? ''
   filters.status = preset.status ?? ''
   filters.search = preset.search ?? ''

@@ -9,7 +9,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="refreshing"
             :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
@@ -20,7 +20,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             :label="t('admin.subsites.actions.create')"
             data-testid="admin-subsites-create-btn"
             @click="openCreateDialog"
@@ -30,16 +30,17 @@
 
       <PageToolbar>
         <template #left>
-          <div class="w-full max-w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div class="w-full max-w-full min-w-0 overflow-x-auto overflow-y-hidden scrollbar-hide">
             <UTabs
               v-model="activeTab"
               :items="tabItems"
               :content="false"
               variant="link"
-              class="-mx-1 w-max"
+              class="w-max"
               :ui="{
                 list: 'border-b-0 flex-nowrap w-max',
                 trigger: 'shrink-0 grow-0 whitespace-nowrap',
+                indicator: 'bottom-0',
               }"
             />
           </div>
@@ -53,7 +54,7 @@
           v-if="cnameConfigLoaded && !cnameConfig.cname_target"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('admin.subsites.cnameConfig.unsetWarning')"
           data-testid="admin-cname-unset-alert"
         />
@@ -91,7 +92,7 @@
               size="xs"
               color="neutral"
               variant="ghost"
-              :icon="cnameGuideOpen ? 'i-lucide-chevron-up' : 'i-lucide-circle-help'"
+              :icon="cnameGuideOpen ? 'i-kubai-chevron-up' : 'i-kubai-circle-help'"
               :label="cnameGuideOpen ? t('admin.subsites.cnameConfig.guideHide') : t('admin.subsites.cnameConfig.guideToggle')"
               data-testid="admin-cname-guide-toggle"
               @click="cnameGuideOpen = !cnameGuideOpen"
@@ -102,7 +103,7 @@
             <UInput
               v-model.trim="cnameTargetInput"
               class="min-w-0 flex-1"
-              icon="i-lucide-link-2"
+              icon="i-kubai-link-2"
               :placeholder="t('admin.subsites.cnameConfig.placeholder')"
               data-testid="admin-cname-target-input"
             />
@@ -149,27 +150,27 @@
                     : t('admin.subsites.wildcardConfig.unconfiguredBadge')
                 }}
               </UBadge>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-80"
+                :aria-label="t('admin.subsites.wildcardConfig.title')"
+              >
+                <span class="block">{{ t('admin.subsites.wildcardConfig.description') }}</span>
+                <span class="mt-1.5 block font-medium text-warning">{{ t('admin.subsites.wildcardConfig.securityWarningTitle') }}</span>
+                <span class="mt-0.5 block text-muted">{{ t('admin.subsites.wildcardConfig.securityWarningDesc') }}</span>
+              </HelpTooltip>
             </div>
           </div>
-
-          <p class="text-xs text-muted">{{ t('admin.subsites.wildcardConfig.description') }}</p>
-
-          <UAlert
-            color="warning"
-            variant="subtle"
-            icon="i-lucide-shield-alert"
-            :title="t('admin.subsites.wildcardConfig.securityWarningTitle')"
-            :description="t('admin.subsites.wildcardConfig.securityWarningDesc')"
-            data-testid="admin-wildcard-security-warning"
-          />
 
           <form
             class="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_14rem_auto] lg:items-end"
             @submit.prevent="handleSaveWildcardConfig"
           >
-            <UFormField
+            <HintFormField
               :label="t('admin.subsites.wildcardConfig.baseDomainsLabel')"
-              :description="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              :hint="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              hint-width-class="w-72"
             >
               <UTextarea
                 v-model="wildcardBaseDomainsInput"
@@ -178,7 +179,7 @@
                 :placeholder="t('admin.subsites.wildcardConfig.baseDomainsPlaceholder')"
                 data-testid="admin-wildcard-base-domains-input"
               />
-            </UFormField>
+            </HintFormField>
 
             <UFormField :label="t('admin.subsites.wildcardConfig.maxPerSubsiteLabel')">
               <UInput
@@ -207,13 +208,16 @@
             class="space-y-2.5 rounded-xl border border-default bg-elevated/30 p-3"
             data-testid="admin-wildcard-reserved-prefixes-section"
           >
-            <div>
+            <div class="flex items-center gap-1.5">
               <p class="text-xs font-semibold text-highlighted">
                 {{ t('admin.subsites.wildcardConfig.reservedPrefixesTitle') }}
               </p>
-              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
-                {{ t('admin.subsites.wildcardConfig.reservedPrefixesHint') }}
-              </p>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.wildcardConfig.reservedPrefixesHint')"
+                width-class="w-72"
+              />
             </div>
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
               <UFormField
@@ -236,7 +240,7 @@
             v-if="cnameConfig.wildcard_reserved_conflicts?.length"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :title="t('admin.subsites.wildcardConfig.conflictsTitle')"
             :description="t('admin.subsites.wildcardConfig.conflictsDesc')"
             data-testid="admin-wildcard-reserved-conflicts"
@@ -319,6 +323,12 @@
                     : t('admin.subsites.selfApplyConfig.autoApproveOffBadge')
                 }}
               </UBadge>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.selfApplyConfig.description')"
+                width-class="w-72"
+              />
             </div>
             <div class="flex flex-wrap items-center gap-4">
               <div class="flex items-center gap-2">
@@ -337,8 +347,6 @@
               </div>
             </div>
           </div>
-
-          <p class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.description') }}</p>
 
           <form
             class="space-y-3"
@@ -393,6 +401,26 @@
               </UFormField>
             </div>
 
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-default/80 bg-elevated/40 px-3.5 py-2.5">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <p class="text-xs font-medium text-highlighted">
+                  {{ t('admin.subsites.selfApplyConfig.withdrawalAutoApproveLabel') }}
+                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('admin.subsites.selfApplyConfig.withdrawalAutoApproveHint')"
+                  width-class="w-72"
+                />
+              </div>
+              <USwitch
+                v-model="selfApplyForm.withdrawal_auto_approve"
+                class="shrink-0"
+                data-testid="admin-subsite-withdrawal-auto-approve-switch"
+                @update:model-value="withdrawalAutoApproveDirty = true"
+              />
+            </div>
+
             <div class="grid grid-cols-1 gap-3 border-t border-default/60 pt-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
               <UFormField :label="t('admin.subsites.selfApplyConfig.defaultRebateModeLabel')">
                 <Select
@@ -417,20 +445,25 @@
                 />
               </UFormField>
 
-              <UButton
-                type="submit"
-                color="primary"
-                class="shrink-0 justify-center"
-                :loading="savingSelfApplyConfig"
-                :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
-                :label="t('admin.subsites.selfApplyConfig.save')"
-                data-testid="admin-self-apply-config-save"
-              />
+              <div class="flex items-center gap-2">
+                <HelpTooltip
+                  trigger="auto"
+                  side="top"
+                  :content="t('admin.subsites.selfApplyConfig.newSubsiteDefaultsHint')"
+                  width-class="w-72"
+                  data-testid="admin-self-apply-defaults-hint"
+                />
+                <UButton
+                  type="submit"
+                  color="primary"
+                  class="flex-1 shrink-0 justify-center lg:flex-none"
+                  :loading="savingSelfApplyConfig"
+                  :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
+                  :label="t('admin.subsites.selfApplyConfig.save')"
+                  data-testid="admin-self-apply-config-save"
+                />
+              </div>
             </div>
-
-            <p class="text-xs leading-relaxed text-muted" data-testid="admin-self-apply-defaults-hint">
-              {{ t('admin.subsites.selfApplyConfig.newSubsiteDefaultsHint') }}
-            </p>
           </form>
         </div>
 
@@ -487,7 +520,7 @@
               v-if="awaitingDomainsCount > 0 || awaitingDomainsOnly"
               :color="awaitingDomainsOnly ? 'primary' : 'neutral'"
               :variant="awaitingDomainsOnly ? 'solid' : 'soft'"
-              icon="i-lucide-sparkles"
+              icon="i-kubai-sparkles"
               class="shrink-0 justify-center"
               :label="t('admin.subsites.filters.awaitingDomainsOnly', { count: awaitingDomainsCount })"
               data-testid="filter-awaiting-domains"
@@ -574,7 +607,7 @@
               <template #cell-policy="{ row }">
                 <div class="text-xs text-muted">
                   <div class="tabular-nums">
-                    ≤ {{ row.max_markup_ratio }}x · {{ t('admin.subsites.policyDaysFormat', { days: row.commission_freeze_days }) }}
+                    {{ t('admin.subsites.policyDaysFormat', { days: row.commission_freeze_days }) }}
                   </div>
                   <div class="max-w-28 truncate" :title="rebateModeLabel(row.rebate_mode)">
                     {{ rebateModeShortLabel(row.rebate_mode) }}
@@ -689,7 +722,7 @@
 
               <template #empty>
                 <EmptyState
-                  icon="i-lucide-network"
+                  icon="i-kubai-network"
                   :title="t('admin.subsites.empty')"
                   :action-text="t('admin.subsites.actions.create')"
                   @action="openCreateDialog"
@@ -858,7 +891,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-file-check-2" :title="t('admin.subsites.applications.empty')" />
+                <EmptyState icon="i-kubai-file-check" :title="t('admin.subsites.applications.empty')" />
               </template>
             </DataTable>
           </div>
@@ -886,8 +919,6 @@
 
       <!-- ==================== TAB 3: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
       <section v-show="activeTab === 'groups'" class="space-y-4" data-testid="admin-panel-groups">
-        <UAlert color="primary" variant="subtle" icon="i-lucide-layers" :title="t('admin.subsites.groups.description')" />
-
         <div class="surface-card overflow-hidden">
           <div
             v-if="distributableGroups.length > 0"
@@ -895,6 +926,12 @@
             data-testid="admin-groups-filter-bar"
           >
             <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('admin.subsites.groups.columns.distributable')">
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.groups.description')"
+                width-class="w-72"
+              />
               <button
                 type="button"
                 :class="[
@@ -956,7 +993,7 @@
               <UInput
                 v-model="adminGroupsSearch"
                 size="sm"
-                icon="i-lucide-search"
+                icon="i-kubai-search"
                 class="min-w-0 flex-1 sm:min-w-56"
                 :placeholder="t('admin.subsites.groups.filters.searchPlaceholder')"
                 data-testid="admin-groups-search"
@@ -968,7 +1005,7 @@
                     :aria-label="t('admin.subsites.groups.filters.reset')"
                     @click="adminGroupsSearch = ''"
                   >
-                    <UIcon name="i-lucide-x" class="h-3.5 w-3.5" />
+                    <UIcon name="i-kubai-x" class="h-3.5 w-3.5" />
                   </button>
                 </template>
               </UInput>
@@ -988,7 +1025,7 @@
                 size="sm"
                 color="neutral"
                 variant="subtle"
-                icon="i-lucide-rotate-ccw"
+                icon="i-kubai-rotate-ccw"
                 class="w-full sm:w-auto"
                 :label="t('admin.subsites.groups.filters.reset')"
                 data-testid="admin-groups-filter-reset"
@@ -1005,7 +1042,7 @@
             <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="flex flex-wrap items-center gap-2.5">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                <UIcon name="i-lucide-sparkles" class="h-3.5 w-3.5 text-primary" />
+                <UIcon name="i-kubai-sparkles" class="h-3.5 w-3.5 text-primary" />
                 {{ t('admin.subsites.groups.quickSetup.title') }}
               </span>
 
@@ -1116,7 +1153,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-save"
+                icon="i-kubai-save"
                 class="w-full sm:w-auto"
                 :loading="batchSavingGroups"
                 :disabled="savingGroupId !== null || batchSavingGroups"
@@ -1127,7 +1164,7 @@
               <UButton
                 color="primary"
                 size="sm"
-                icon="i-lucide-wand-sparkles"
+                icon="i-kubai-wand-sparkles"
                 class="w-full sm:w-auto"
                 :loading="batchSavingGroups"
                 :disabled="savingGroupId !== null || batchSavingGroups || adminQuickTargetGroups.length === 0"
@@ -1240,7 +1277,7 @@
               <template #empty>
                 <EmptyState
                   v-if="hasActiveAdminGroupsFilter && distributableGroups.length > 0"
-                  icon="i-lucide-filter-x"
+                  icon="i-kubai-list-x"
                   :title="t('admin.subsites.groups.filters.emptyFiltered')"
                 >
                   <template #action>
@@ -1248,14 +1285,14 @@
                       size="sm"
                       color="primary"
                       variant="soft"
-                      icon="i-lucide-rotate-ccw"
+                      icon="i-kubai-rotate-ccw"
                       :label="t('admin.subsites.groups.filters.reset')"
                       data-testid="admin-groups-empty-reset"
                       @click="resetAdminGroupsFilters"
                     />
                   </template>
                 </EmptyState>
-                <EmptyState v-else icon="i-lucide-layers" :title="t('admin.subsites.groups.empty')" />
+                <EmptyState v-else icon="i-kubai-layers" :title="t('admin.subsites.groups.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1373,7 +1410,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-book-open-text" :title="t('admin.subsites.ledger.empty')" />
+                <EmptyState icon="i-kubai-book-open-text" :title="t('admin.subsites.ledger.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1462,7 +1499,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-scroll-text" :title="t('admin.subsites.audit.empty')" />
+                <EmptyState icon="i-kubai-scroll" :title="t('admin.subsites.audit.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1506,7 +1543,7 @@
               data-lpignore="true"
               data-1p-ignore="true"
               data-form-type="other"
-              icon="i-lucide-user"
+              icon="i-kubai-user"
               :loading="ownerSearching"
               class="w-full"
               :placeholder="t('admin.subsites.createDialog.ownerUserIdPlaceholder')"
@@ -1517,7 +1554,7 @@
             >
               <template v-if="selectedOwnerUser || ownerSearchKeyword" #trailing>
                 <UButton
-                  icon="i-lucide-x"
+                  icon="i-kubai-x"
                   color="neutral"
                   variant="link"
                   size="xs"
@@ -1563,7 +1600,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-primary"
             data-testid="create-subsite-owner-selected"
           >
-            <UIcon name="i-lucide-check-circle-2" class="size-3.5 shrink-0" />
+            <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" />
             <span class="truncate">
               {{ t('admin.subsites.createDialog.ownerSelectedHint', { email: selectedOwnerUser.email, id: selectedOwnerUser.id }) }}
               <template v-if="selectedOwnerUser.username"> · {{ selectedOwnerUser.username }}</template>
@@ -1597,23 +1634,18 @@
             @update:model-value="createRebateModeDirty = true"
           />
         </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('admin.subsites.createDialog.maxMarkupLabel')" required>
-            <UInput v-model.number="createForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
-            <UInput
-              v-model.number="createForm.commission_freeze_days"
-              type="number"
-              min="0"
-              max="365"
-              step="1"
-              class="w-full"
-              data-testid="create-subsite-freeze-days-input"
-              @update:model-value="createFreezeDaysDirty = true"
-            />
-          </UFormField>
-        </div>
+        <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
+          <UInput
+            v-model.number="createForm.commission_freeze_days"
+            type="number"
+            min="0"
+            max="365"
+            step="1"
+            class="w-full"
+            data-testid="create-subsite-freeze-days-input"
+            @update:model-value="createFreezeDaysDirty = true"
+          />
+        </UFormField>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -1637,7 +1669,7 @@
       :title="policyTarget ? t('admin.subsites.policyDialog.title', { name: policyTarget.site_name }) : ''"
       @close="policyTarget = null"
     >
-      <form v-if="policyTarget" id="admin-subsite-policy-form" class="space-y-4" @submit.prevent="handleSavePolicy">
+      <form v-if="policyTarget" id="admin-subsite-policy-form" class="space-y-3" @submit.prevent="handleSavePolicy">
         <UFormField :label="t('admin.subsites.policyDialog.siteNameLabel')" required>
           <UInput
             v-model.trim="policyForm.site_name"
@@ -1650,9 +1682,10 @@
         <UFormField :label="t('admin.subsites.policyDialog.rebateModeLabel')">
           <Select v-model="policyForm.rebate_mode" :options="rebateModeOptions" :searchable="false" />
         </UFormField>
-        <UFormField
+        <HintFormField
           :label="t('admin.subsites.policyDialog.mainSiteAffPolicyLabel')"
-          :description="t('admin.subsites.policyDialog.mainSiteAffPolicyHint')"
+          :hint="t('admin.subsites.policyDialog.mainSiteAffPolicyHint')"
+          hint-width-class="w-72"
         >
           <Select
             v-model="policyForm.main_site_aff_policy"
@@ -1660,38 +1693,34 @@
             :searchable="false"
             data-testid="policy-main-site-aff-select"
           />
+        </HintFormField>
+        <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
+          <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
         </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('admin.subsites.policyDialog.maxMarkupLabel')" required>
-            <UInput v-model.number="policyForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" data-testid="policy-max-markup-input" />
-          </UFormField>
-          <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
-            <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
-          </UFormField>
-        </div>
         <div
-          class="rounded-xl border border-default bg-elevated/45 p-3.5"
+          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-elevated/45 px-3.5 py-2.5"
           data-testid="policy-allow-online-clawback-card"
         >
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0 space-y-1">
-              <label
-                for="policy-allow-online-clawback-switch"
-                class="block text-sm font-medium text-highlighted"
-              >
-                {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
-              </label>
-              <p class="text-xs leading-5 text-muted">
-                {{ t('admin.subsites.policyDialog.allowOnlineClawbackHint') }}
-              </p>
-            </div>
-            <USwitch
-              id="policy-allow-online-clawback-switch"
-              v-model="policyForm.allow_online_balance_clawback"
-              class="shrink-0 pt-0.5"
-              data-testid="policy-allow-online-clawback-switch"
+          <div class="flex min-w-0 items-center gap-1.5">
+            <label
+              for="policy-allow-online-clawback-switch"
+              class="text-sm font-medium text-highlighted"
+            >
+              {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
+            </label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('admin.subsites.policyDialog.allowOnlineClawbackHint')"
+              width-class="w-80"
             />
           </div>
+          <USwitch
+            id="policy-allow-online-clawback-switch"
+            v-model="policyForm.allow_online_balance_clawback"
+            class="shrink-0"
+            data-testid="policy-allow-online-clawback-switch"
+          />
         </div>
       </form>
       <template #footer>
@@ -1719,7 +1748,7 @@
       <div v-if="domainsTarget" class="space-y-3">
         <EmptyState
           v-if="!domainsTarget.domains?.length"
-          icon="i-lucide-globe"
+          icon="i-kubai-globe"
           :title="t('admin.subsites.domainsDialog.empty')"
         />
         <ul v-else class="record-divide rounded-xl border border-default overflow-hidden">
@@ -1893,10 +1922,10 @@
       :show="Boolean(closeTarget)"
       width="normal"
       :title="closeTarget ? t('admin.subsites.closeDialog.title', { name: closeTarget.site_name }) : ''"
+      :description="t('admin.subsites.closeDialog.hint')"
       @close="closeTarget = null"
     >
       <form v-if="closeTarget" id="admin-close-subsite-form" class="space-y-4" @submit.prevent="handleCloseSubsite">
-        <UAlert color="error" variant="subtle" icon="i-lucide-alert-triangle" :title="t('admin.subsites.closeDialog.hint')" />
         <UFormField :label="t('admin.subsites.closeDialog.migrationLabel')">
           <Select v-model="closeMigrationPolicy" :options="migrationPolicyOptions" :searchable="false" />
         </UFormField>
@@ -2103,7 +2132,7 @@
           v-if="rejectOrCloseTarget.app.fee_amount > 0"
           color="warning"
           variant="subtle"
-          icon="i-lucide-rotate-ccw"
+          icon="i-kubai-rotate-ccw"
           :title="
             t('admin.subsites.applications.refundNotice', {
               fee: formatSubsiteUsd(rejectOrCloseTarget.app.fee_amount),
@@ -2152,24 +2181,19 @@
       :show="Boolean(securityDialogTarget)"
       width="wide"
       :title="securityDialogTarget ? t('admin.subsites.securityDialog.title', { name: securityDialogTarget.site_name }) : ''"
+      :help="t('admin.subsites.securityDialog.redactedNotice')"
+      help-width-class="w-72"
       @close="closeSecurityDialog"
     >
       <div v-if="securityStatusLoading && !securityStatus" class="flex justify-center py-10">
         <LoadingSpinner />
       </div>
-      <div v-else-if="securityDialogTarget && securityStatus" class="space-y-4 text-sm" data-testid="admin-subsite-security-dialog">
-        <UAlert
-          color="primary"
-          variant="subtle"
-          icon="i-lucide-shield-check"
-          :title="t('admin.subsites.securityDialog.redactedNotice')"
-        />
-
+      <div v-else-if="securityDialogTarget && securityStatus" class="space-y-3 text-sm" data-testid="admin-subsite-security-dialog">
         <UAlert
           v-if="securityStatus.admin_reset_reason"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('admin.subsites.securityDialog.lastResetReason', { reason: securityStatus.admin_reset_reason })"
           data-testid="admin-security-reset-reason"
         />
@@ -2421,6 +2445,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
@@ -2503,12 +2529,12 @@ const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminWithdrawalsPanel> 
 const pendingWithdrawalsCount = ref(0)
 
 const tabItems = computed(() => [
-  { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-lucide-network' },
-  { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-lucide-file-check-2' },
+  { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-kubai-network' },
+  { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-kubai-file-check' },
   {
     label: t('admin.subsites.tabs.withdrawals'),
     value: 'withdrawals',
-    icon: 'i-lucide-banknote-arrow-up',
+    icon: 'i-kubai-banknote',
     ...(pendingWithdrawalsCount.value > 0
       ? {
           badge: {
@@ -2519,10 +2545,10 @@ const tabItems = computed(() => [
         }
       : {}),
   },
-  { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-lucide-layers' },
-  { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
-  { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-lucide-book-open-text' },
-  { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-lucide-scroll-text' },
+  { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-kubai-layers' },
+  { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-kubai-server' },
+  { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-kubai-book-open-text' },
+  { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-kubai-scroll' },
 ])
 
 const applicationStatusFilterOptions = computed(() => [
@@ -2684,6 +2710,7 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   min_total_recharged: 1000,
   balance_fee: 188,
   min_withdrawal_amount: 10,
+  withdrawal_auto_approve: false,
   default_rebate_mode: 'hybrid',
   default_commission_freeze_days: 7,
   wildcard_base_domains: [],
@@ -2694,6 +2721,8 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
 
 const minWithdrawalInConfig = ref(false)
 const minWithdrawalDirty = ref(false)
+const withdrawalAutoApproveInConfig = ref(false)
+const withdrawalAutoApproveDirty = ref(false)
 const defaultRebateModeInConfig = ref(false)
 const defaultRebateModeDirty = ref(false)
 const defaultFreezeDaysInConfig = ref(false)
@@ -2708,6 +2737,7 @@ const selfApplyForm = reactive({
   min_total_recharged: '1000',
   balance_fee: '188',
   min_withdrawal_amount: '10',
+  withdrawal_auto_approve: false,
   default_rebate_mode: 'hybrid' as SubsiteRebateMode,
   default_commission_freeze_days: '7',
 })
@@ -2724,6 +2754,8 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
     : 188
   const hasMinWithdrawal = typeof cfg.min_withdrawal_amount === 'number' && Number.isFinite(cfg.min_withdrawal_amount)
   const minWithdrawal = hasMinWithdrawal ? cfg.min_withdrawal_amount! : 10
+  const hasWithdrawalAutoApprove = typeof cfg.withdrawal_auto_approve === 'boolean'
+  const withdrawalAutoApprove = hasWithdrawalAutoApprove ? Boolean(cfg.withdrawal_auto_approve) : false
   const hasDefaultRebateMode =
     cfg.default_rebate_mode === 'spread_only' || cfg.default_rebate_mode === 'hybrid'
   const defaultRebateMode: SubsiteRebateMode = hasDefaultRebateMode ? cfg.default_rebate_mode! : 'hybrid'
@@ -2735,6 +2767,10 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   const defaultFreezeDays = hasDefaultFreezeDays ? cfg.default_commission_freeze_days! : 7
   minWithdrawalInConfig.value = hasMinWithdrawal
   minWithdrawalDirty.value = false
+  withdrawalAutoApproveInConfig.value = hasWithdrawalAutoApprove
+  if (!preserveDirtyDefaults) {
+    withdrawalAutoApproveDirty.value = false
+  }
   defaultRebateModeInConfig.value = hasDefaultRebateMode
   if (!preserveDirtyDefaults) {
     defaultRebateModeDirty.value = false
@@ -2748,6 +2784,7 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   cnameConfig.min_total_recharged = minRecharged
   cnameConfig.balance_fee = fee
   cnameConfig.min_withdrawal_amount = minWithdrawal
+  cnameConfig.withdrawal_auto_approve = withdrawalAutoApprove
   cnameConfig.default_rebate_mode = defaultRebateMode
   cnameConfig.default_commission_freeze_days = defaultFreezeDays
   selfApplyForm.self_apply_enabled = enabled
@@ -2755,6 +2792,9 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
   selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
+  if (!preserveDirtyDefaults || !withdrawalAutoApproveDirty.value) {
+    selfApplyForm.withdrawal_auto_approve = withdrawalAutoApprove
+  }
   if (!preserveDirtyDefaults || !defaultRebateModeDirty.value) {
     selfApplyForm.default_rebate_mode = defaultRebateMode
   }
@@ -2993,12 +3033,17 @@ async function handleSaveSelfApplyConfig() {
   }
   savingSelfApplyConfig.value = true
   try {
+    const includeWithdrawalAutoApprove =
+      withdrawalAutoApproveInConfig.value || withdrawalAutoApproveDirty.value
     const payload: UpdateAdminSubsiteConfigRequest = {
       self_apply_enabled: selfApplyForm.self_apply_enabled,
       auto_approve: selfApplyForm.auto_approve,
       min_total_recharged: minRecharged,
       balance_fee: fee,
       ...(minWithdrawal !== undefined ? { min_withdrawal_amount: minWithdrawal } : {}),
+      ...(includeWithdrawalAutoApprove
+        ? { withdrawal_auto_approve: Boolean(selfApplyForm.withdrawal_auto_approve) }
+        : {}),
       ...(defaultRebateMode !== undefined ? { default_rebate_mode: defaultRebateMode } : {}),
       ...(defaultFreezeDays !== undefined ? { default_commission_freeze_days: defaultFreezeDays } : {}),
     }
@@ -3162,7 +3207,6 @@ const createForm = reactive({
   site_name: '',
   initial_domain: '',
   rebate_mode: 'hybrid' as SubsiteRebateMode,
-  max_markup_ratio: 3,
   commission_freeze_days: 7,
 })
 
@@ -3272,7 +3316,6 @@ function openCreateDialog() {
     cnameConfig.default_rebate_mode === 'spread_only' || cnameConfig.default_rebate_mode === 'hybrid'
       ? cnameConfig.default_rebate_mode
       : 'hybrid'
-  createForm.max_markup_ratio = 3
   createForm.commission_freeze_days =
     typeof cnameConfig.default_commission_freeze_days === 'number' &&
     Number.isInteger(cnameConfig.default_commission_freeze_days) &&
@@ -3285,7 +3328,6 @@ function openCreateDialog() {
 
 async function handleCreateSubsite() {
   const ownerId = Number(createForm.owner_user_id)
-  const maxMarkup = Number(createForm.max_markup_ratio)
   const includeCreateRebateMode = cnameConfigLoaded.value || createRebateModeDirty.value
   const includeCreateFreezeDays = cnameConfigLoaded.value || createFreezeDaysDirty.value
   const freezeDays = Number(createForm.commission_freeze_days)
@@ -3293,9 +3335,6 @@ async function handleCreateSubsite() {
     !Number.isSafeInteger(ownerId) ||
     ownerId <= 0 ||
     !createForm.site_name.trim() ||
-    !Number.isFinite(maxMarkup) ||
-    maxMarkup < 1 ||
-    maxMarkup > 20 ||
     (includeCreateFreezeDays && (!Number.isInteger(freezeDays) || freezeDays < 0 || freezeDays > 365))
   ) {
     appStore.showError(t('admin.subsites.createDialog.validationError'))
@@ -3318,7 +3357,6 @@ async function handleCreateSubsite() {
       site_name: createForm.site_name.trim(),
       ...(normalizedDomain ? { initial_domain: normalizedDomain } : {}),
       ...(includeCreateRebateMode ? { rebate_mode: createForm.rebate_mode } : {}),
-      max_markup_ratio: maxMarkup,
       ...(includeCreateFreezeDays ? { commission_freeze_days: freezeDays } : {}),
     })
     closeCreateDialog()
@@ -3353,7 +3391,6 @@ const policyForm = reactive({
   site_name: '',
   rebate_mode: 'hybrid' as SubsiteRebateMode,
   main_site_aff_policy: 'keep_main_site' as SubsiteMainSiteAffPolicy,
-  max_markup_ratio: 3,
   commission_freeze_days: 7,
   allow_online_balance_clawback: false,
 })
@@ -3364,7 +3401,6 @@ function openPolicyDialog(item: AdminSubsiteItem) {
   policyForm.rebate_mode = item.rebate_mode || 'hybrid'
   policyForm.main_site_aff_policy =
     item.main_site_aff_policy === 'auto_bind_subsite' ? 'auto_bind_subsite' : 'keep_main_site'
-  policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
   policyForm.allow_online_balance_clawback = Boolean(item.allow_online_balance_clawback)
 }
@@ -3378,13 +3414,9 @@ function openMigrationDialog(item: AdminSubsiteItem) {
 async function handleSavePolicy() {
   if (!policyTarget.value) return
   const siteName = policyForm.site_name.trim()
-  const maxMarkup = Number(policyForm.max_markup_ratio)
   const freezeDays = Number(policyForm.commission_freeze_days)
   if (
     !siteName ||
-    !Number.isFinite(maxMarkup) ||
-    maxMarkup < 1 ||
-    maxMarkup > 20 ||
     !Number.isInteger(freezeDays) ||
     freezeDays < 0 ||
     freezeDays > 365
@@ -3398,7 +3430,6 @@ async function handleSavePolicy() {
       site_name: siteName,
       rebate_mode: policyForm.rebate_mode,
       main_site_aff_policy: policyForm.main_site_aff_policy,
-      max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
       allow_online_balance_clawback: Boolean(policyForm.allow_online_balance_clawback),
     })

@@ -29,11 +29,12 @@ import (
 )
 
 const (
-	opsModelKey                  = "ops_model"
-	opsStreamKey                 = "ops_stream"
-	opsAccountIDKey              = "ops_account_id"
-	opsRoutingCapacityLimitedKey = "ops_routing_capacity_limited"
-	opsDedicatedErrorRecordedKey = "ops_dedicated_error_recorded"
+	opsModelKey                   = "ops_model"
+	opsStreamKey                  = "ops_stream"
+	opsAccountIDKey               = "ops_account_id"
+	opsUpstreamRequestIDHeaderKey = "ops_upstream_request_id_header"
+	opsRoutingCapacityLimitedKey  = "ops_routing_capacity_limited"
+	opsDedicatedErrorRecordedKey  = "ops_dedicated_error_recorded"
 
 	opsUpstreamModelKey = service.OpsUpstreamModelKey
 	opsRequestTypeKey   = "ops_request_type"
@@ -488,6 +489,7 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(service.UsageInflightRequestContextKey, ctx)
+		service.NotifyUsageInflightMetadataChanged(c)
 	}
 }
 
@@ -510,6 +512,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform string, acc
 	service.ClearOpsUpstreamModel(c)
 	service.SetOpsLocalErrorType(c, "", "")
 	c.Set(opsAccountIDKey, accountID)
+	c.Set(opsUpstreamRequestIDHeaderKey, "")
 	if c.Request != nil {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountID, accountID)
 		name := ""
@@ -517,11 +520,27 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform string, acc
 			name = strings.TrimSpace(accountName[0])
 		}
 		// Publish strings with the selected ID, never a mutable account object.
-		// An ID-only selection must also clear the previous account's name.
+		// An ID-only selection must also clear the previous account's name and
+		// circuit-breaker override so failover never leaks per-account state.
 		ctx = context.WithValue(ctx, ctxkey.AccountName, name)
+		ctx = context.WithValue(ctx, ctxkey.AccountCircuitBreakerDisabled, false)
 		if p := strings.TrimSpace(platform); p != "" {
 			ctx = context.WithValue(ctx, ctxkey.Platform, p)
 		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(service.UsageInflightRequestContextKey, ctx)
+		service.NotifyUsageInflightMetadataChanged(c)
+	}
+}
+
+func setOpsSelectedAccountModel(c *gin.Context, account *service.Account) {
+	if c == nil || account == nil || account.ID <= 0 {
+		return
+	}
+	setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+	c.Set(opsUpstreamRequestIDHeaderKey, service.UpstreamRequestIDHeaderName(account))
+	if !account.IsCircuitBreakerEnabled() && c.Request != nil {
+		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountCircuitBreakerDisabled, true)
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(service.UsageInflightRequestContextKey, ctx)
 	}
@@ -587,6 +606,7 @@ type opsCaptureWriterState struct {
 	sseCapturing    bool
 	terminalError   parsedOpsError
 	terminalFound   bool
+	errorEvent      sseErrorEvent
 	ctx             *gin.Context
 	ops             *service.OpsService
 	hasOps          bool
@@ -638,6 +658,7 @@ func acquireOpsCaptureWriterFromPool(pool opsCaptureWriterStatePool, rw gin.Resp
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.errorEvent = sseErrorEvent{}
 	state.ctx = nil
 	state.ops = nil
 	state.hasOps = false
@@ -679,6 +700,7 @@ func releaseOpsCaptureWriter(w *opsCaptureWriter) {
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.errorEvent = sseErrorEvent{}
 	poolable := shouldPoolOpsCaptureWriterState(state)
 	state.buf.Reset()
 	state.mu.Unlock()
@@ -871,6 +893,9 @@ func (w *opsCaptureWriter) Write(b []byte) (int, error) {
 		return 0, nil
 	}
 	status := rw.Status()
+	if status < 400 && len(b) > 0 {
+		state.errorEvent.follow(b)
+	}
 	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
 		state.captureResponseChunk(b, status)
 	}
@@ -885,6 +910,9 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 		return 0, nil
 	}
 	status := rw.Status()
+	if status < 400 && len(s) > 0 {
+		state.errorEvent.follow(unsafe.Slice(unsafe.StringData(s), len(s)))
+	}
 	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
 		state.captureResponseString(s, status)
 	}
@@ -894,6 +922,65 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 }
 
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
+
+// writeErrorEvent sends data as an SSE event named error, unless the client already got one.
+// Ops captures data as it was given in both cases, so it records the same failure.
+func writeErrorEvent(writer gin.ResponseWriter, data string) error {
+	w, ok := writer.(*opsCaptureWriter)
+	if !ok {
+		_, err := writer.WriteString("event: error\n" + data)
+		return err
+	}
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return nil
+	}
+	sent := state.errorEvent.sent
+	status := rw.Status()
+	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
+		state.captureResponseString(data, status)
+	}
+	if !sent {
+		state.errorEvent.sent = true
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	if sent {
+		return nil
+	}
+	_, err := rw.WriteString("event: error\n" + data)
+	return err
+}
+
+// sseErrorEvent reads a stream like the Anthropic SDKs: the event name loses one space after
+// the colon and nothing else, and the event is out only once a blank line ends it.
+type sseErrorEvent struct {
+	line  []byte
+	cr    bool
+	named bool
+	sent  bool
+}
+
+func (e *sseErrorEvent) follow(chunk []byte) {
+	for _, b := range chunk {
+		crlf := e.cr && b == '\n'
+		e.cr = b == '\r'
+		switch {
+		case crlf:
+		case b != '\n' && b != '\r':
+			if len(e.line) <= len("event: error") {
+				e.line = append(e.line, b)
+			}
+		case len(e.line) == 0:
+			e.sent = e.sent || e.named
+		default:
+			if name, ok := bytes.CutPrefix(e.line, []byte("event:")); ok {
+				e.named = string(bytes.TrimPrefix(name, []byte{' '})) == "error"
+			}
+			e.line = e.line[:0]
+		}
+	}
+}
 
 func isOpsTerminalSSEFrame(frame []byte) bool {
 	eventType, payload := parseOpsSSEFrameEnvelope(frame)
@@ -2244,12 +2331,22 @@ func applyOpsLatencyFieldsFromContext(c *gin.Context, entry *service.OpsInsertEr
 }
 
 var opsUpstreamRequestIDHeaderPriority = []string{
-	"x-request-id",
-	"request-id",
+	"x-client-request-id",
 	"x-oneapi-request-id",
-	"x-amzn-requestid",
+	"xai-request-id",
 	"x-goog-request-id",
+	"anthropic-request-id",
+	"x-amzn-requestid",
 	"x-openai-request-id",
+	"apim-request-id",
+	"x-ms-request-id",
+	"x-dashscope-request-id",
+	"x-ds-trace-id",
+	"msh-request-id",
+	"x-tt-logid",
+	"x-log-id",
+	"request-id",
+	"x-request-id",
 	"cf-ray",
 	"x-trace-id",
 	"trace-id",
@@ -2265,7 +2362,17 @@ func applyOpsTelemetryFields(c *gin.Context, entry *service.OpsInsertErrorLogInp
 		entry.DurationMs = opsRequestDurationMs(c)
 	}
 	if strings.TrimSpace(entry.UpstreamRequestID) == "" {
-		entry.UpstreamRequestID = extractOpsUpstreamRequestID(entry.UpstreamResponseHeaders, entry.UpstreamRequestHeaders, entry.UpstreamErrors)
+		preferredHeader := ""
+		if c != nil {
+			if raw, ok := c.Get(opsUpstreamRequestIDHeaderKey); ok {
+				if h, ok := raw.(string); ok {
+					preferredHeader = strings.TrimSpace(h)
+				}
+			}
+		}
+		entry.UpstreamRequestID = extractOpsUpstreamRequestIDWithPreferred(preferredHeader, entry.UpstreamResponseHeaders, entry.UpstreamRequestHeaders, entry.UpstreamErrors)
+	} else {
+		entry.UpstreamRequestID = truncateString(service.NormalizeSingleUpstreamRequestID(entry.UpstreamRequestID), 128)
 	}
 	if strings.TrimSpace(entry.ProviderErrorCode) == "" {
 		entry.ProviderErrorCode = extractOpsProviderErrorCode(parsedCode, entry.UpstreamErrorDetail, entry.UpstreamErrors, body)
@@ -2318,19 +2425,28 @@ func lookupOpsHeaderCaseInsensitive(headers service.OpsHeaderSnapshot, name stri
 }
 
 func extractOpsUpstreamRequestID(respHeaders, reqHeaders service.OpsHeaderSnapshot, events []*service.OpsUpstreamErrorEvent) string {
+	return extractOpsUpstreamRequestIDWithPreferred("", respHeaders, reqHeaders, events)
+}
+
+func extractOpsUpstreamRequestIDWithPreferred(preferredHeader string, respHeaders, reqHeaders service.OpsHeaderSnapshot, events []*service.OpsUpstreamErrorEvent) string {
+	if preferredHeader = strings.TrimSpace(preferredHeader); preferredHeader != "" {
+		if v := service.NormalizeSingleUpstreamRequestID(lookupOpsHeaderCaseInsensitive(respHeaders, preferredHeader)); v != "" {
+			return truncateString(v, 128)
+		}
+	}
 	for _, key := range opsUpstreamRequestIDHeaderPriority {
-		if v := lookupOpsHeaderCaseInsensitive(respHeaders, key); v != "" {
+		if v := service.NormalizeSingleUpstreamRequestID(lookupOpsHeaderCaseInsensitive(respHeaders, key)); v != "" {
 			return truncateString(v, 128)
 		}
 	}
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i] != nil {
-			if v := strings.TrimSpace(events[i].UpstreamRequestID); v != "" {
+			if v := service.NormalizeSingleUpstreamRequestID(events[i].UpstreamRequestID); v != "" {
 				return truncateString(v, 128)
 			}
 		}
 	}
-	if v := lookupOpsHeaderCaseInsensitive(reqHeaders, "x-request-id"); v != "" {
+	if v := service.NormalizeSingleUpstreamRequestID(lookupOpsHeaderCaseInsensitive(reqHeaders, "x-request-id")); v != "" {
 		return truncateString(v, 128)
 	}
 	return ""
@@ -2891,7 +3007,10 @@ func inferResponsesFailedOpsErrorType(code string) string {
 		return "rate_limit_error"
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
 		return "permission_error"
-	case "invalid_request", "context_length_exceeded":
+	case "invalid_request", "context_length_exceeded",
+		"codex_unsupported_capability", "subscription_sharing_unsupported_capability",
+		"audio_input_not_supported", "audio_not_supported", "unsupported_audio_input",
+		"video_read_not_supported":
 		return "invalid_request_error"
 	case "server_is_overloaded":
 		return "overloaded_error"
@@ -2933,7 +3052,10 @@ func inferStreamFailureStatus(c *gin.Context, parsed parsedOpsError) int {
 		return http.StatusTooManyRequests
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
 		return http.StatusForbidden
-	case "invalid_request", "context_length_exceeded":
+	case "invalid_request", "context_length_exceeded",
+		"codex_unsupported_capability", "subscription_sharing_unsupported_capability",
+		"audio_input_not_supported", "audio_not_supported", "unsupported_audio_input",
+		"video_read_not_supported":
 		return http.StatusBadRequest
 	case "server_is_overloaded":
 		return http.StatusServiceUnavailable

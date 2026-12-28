@@ -1,30 +1,31 @@
 <template>
   <div class="surface-card overflow-hidden" data-testid="subsite-self-operated-proxies-tab">
     <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-base font-semibold text-highlighted">
-              {{ t('subsiteAdmin.selfOperated.proxies.title') }}
-            </h2>
-            <UBadge
-              :color="quotaCount >= MAX_PROXIES ? 'warning' : 'neutral'"
-              variant="subtle"
-              size="sm"
-              class="tabular-nums"
-              data-testid="self-operated-proxies-quota-badge"
-              :label="t('subsiteAdmin.selfOperated.proxies.quotaBadge', { count: quotaCount, max: MAX_PROXIES })"
-            />
-          </div>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            {{ t('subsiteAdmin.selfOperated.proxies.description') }}
-          </p>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-base font-semibold text-highlighted">
+            {{ t('subsiteAdmin.selfOperated.proxies.title') }}
+          </h2>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :content="t('subsiteAdmin.selfOperated.proxies.description')"
+            :aria-label="t('subsiteAdmin.selfOperated.proxies.title')"
+          />
+          <UBadge
+            :color="quotaCount >= MAX_PROXIES ? 'warning' : 'neutral'"
+            variant="subtle"
+            size="sm"
+            class="tabular-nums"
+            data-testid="self-operated-proxies-quota-badge"
+            :label="t('subsiteAdmin.selfOperated.proxies.quotaBadge', { count: quotaCount, max: MAX_PROXIES })"
+          />
         </div>
         <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :loading="loading"
             :disabled="loading"
@@ -35,7 +36,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             class="flex-1 justify-center sm:flex-none sm:shrink-0"
             :disabled="readOnly || quotaCount >= MAX_PROXIES"
             :label="t('subsiteAdmin.selfOperated.proxies.createButton')"
@@ -108,7 +109,7 @@
               color="neutral"
               variant="subtle"
               size="sm"
-              icon="i-lucide-lock"
+              icon="i-kubai-lock"
               :label="t('subsiteAdmin.selfOperated.proxies.passwordSetBadge')"
             />
           </div>
@@ -175,7 +176,7 @@
               size="xs"
               color="neutral"
               variant="ghost"
-              icon="i-lucide-play"
+              icon="i-kubai-play"
               square
               :loading="testingIds.has(row.id)"
               :disabled="readOnly || testingIds.has(row.id)"
@@ -188,7 +189,7 @@
               size="xs"
               color="neutral"
               variant="ghost"
-              icon="i-lucide-pencil"
+              icon="i-kubai-pencil"
               square
               :disabled="readOnly"
               :title="t('common.edit')"
@@ -200,7 +201,7 @@
               size="xs"
               color="error"
               variant="ghost"
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               square
               :disabled="readOnly || row.account_count > 0"
               :title="row.account_count > 0 ? t('subsiteAdmin.selfOperated.proxies.deleteInUseHint') : t('common.delete')"
@@ -213,7 +214,7 @@
 
         <template #empty>
           <EmptyState
-            icon="i-lucide-globe"
+            icon="i-kubai-globe"
             :title="t('subsiteAdmin.selfOperated.proxies.empty')"
             :action-text="readOnly || quotaCount >= MAX_PROXIES ? undefined : t('subsiteAdmin.selfOperated.proxies.createButton')"
             @action="openCreateDialog"
@@ -259,7 +260,13 @@
               data-testid="self-operated-proxy-protocol-select"
             />
           </UFormField>
-          <UFormField :label="t('subsiteAdmin.selfOperated.proxies.hostLabel')" class="sm:col-span-2" required>
+          <HintFormField
+            :label="t('subsiteAdmin.selfOperated.proxies.hostLabel')"
+            :hint="t('subsiteAdmin.selfOperated.proxies.hostSecurityHint')"
+            hint-width-class="w-72"
+            class="sm:col-span-2"
+            required
+          >
             <UInput
               v-model="form.host"
               class="w-full font-mono"
@@ -267,12 +274,8 @@
               :placeholder="t('subsiteAdmin.selfOperated.proxies.hostPlaceholder')"
               data-testid="self-operated-proxy-host-input"
             />
-          </UFormField>
+          </HintFormField>
         </div>
-
-        <p class="text-xs text-muted">
-          {{ t('subsiteAdmin.selfOperated.proxies.hostSecurityHint') }}
-        </p>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.selfOperated.proxies.portLabel')" required>
@@ -324,7 +327,7 @@
                 color="neutral"
                 variant="outline"
                 square
-                :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-label="showPassword ? t('subsiteAdmin.selfOperated.proxies.hidePassword') : t('subsiteAdmin.selfOperated.proxies.showPassword')"
                 @click="showPassword = !showPassword"
               />
@@ -344,7 +347,7 @@
             class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
             data-testid="self-operated-proxy-origin-warning"
           >
-            <UIcon name="i-lucide-shield-alert" class="mt-0.5 size-4 shrink-0" />
+            <UIcon name="i-kubai-shield-alert" class="mt-0.5 size-4 shrink-0" />
             <span>{{ t('subsiteAdmin.selfOperated.proxies.originChangePasswordWarning') }}</span>
           </div>
         </div>
@@ -402,7 +405,7 @@
             size="xs"
             color="neutral"
             variant="outline"
-            icon="i-lucide-activity"
+            icon="i-kubai-activity"
             :loading="previewTesting"
             :disabled="previewTesting || !form.host.trim() || !isValidPort"
             :label="t('subsiteAdmin.selfOperated.proxies.testButton')"
@@ -448,6 +451,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

@@ -279,10 +279,12 @@ describe('Admin SubsitesView', () => {
     expect(apiMock.activateDomain).toHaveBeenCalledWith(101, 201)
 
     await wrapper.get('[data-testid="policy-subsite-101"]').trigger('click')
-    await wrapper.get('[data-testid="policy-max-markup-input"]').setValue('4')
+    expect(wrapper.find('[data-testid="policy-max-markup-input"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="policy-freeze-days-input"]').setValue('10')
     await wrapper.get('#admin-subsite-policy-form').trigger('submit')
     await flushPromises()
-    expect(apiMock.updatePolicy).toHaveBeenCalledWith(101, expect.objectContaining({ max_markup_ratio: 4 }))
+    expect(apiMock.updatePolicy).toHaveBeenCalledWith(101, expect.objectContaining({ commission_freeze_days: 10 }))
+    expect(apiMock.updatePolicy.mock.calls[0][1]).not.toHaveProperty('max_markup_ratio')
 
     await wrapper.get('[data-testid="suspend-subsite-101"]').trigger('click')
     await wrapper.get('[data-testid="suspend-reason-input"]').setValue('Policy violation')
@@ -384,7 +386,7 @@ describe('Admin SubsitesView', () => {
     await flushPromises()
 
     await wrapper.get('[data-testid="policy-subsite-101"]').trigger('click')
-    await wrapper.get('[data-testid="policy-max-markup-input"]').setValue('25')
+    await wrapper.get('[data-testid="policy-freeze-days-input"]').setValue('400')
     await wrapper.get('#admin-subsite-policy-form').trigger('submit')
     expect(apiMock.updatePolicy).not.toHaveBeenCalled()
     expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.policyDialog.validationError')
@@ -746,7 +748,6 @@ describe('Admin SubsitesView', () => {
       site_name: 'Partner Alpha Pro',
       rebate_mode: 'spread_only',
       main_site_aff_policy: 'keep_main_site',
-      max_markup_ratio: 3,
       commission_freeze_days: 7,
       allow_online_balance_clawback: false,
     })
@@ -826,7 +827,6 @@ describe('Admin SubsitesView', () => {
       site_name: 'Partner Beta',
       rebate_mode: 'hybrid',
       main_site_aff_policy: 'keep_main_site',
-      max_markup_ratio: 2.5,
       commission_freeze_days: 7,
       allow_online_balance_clawback: true,
     })
@@ -1101,6 +1101,56 @@ describe('Admin SubsitesView', () => {
     wrapper.unmount()
   })
 
+  it('loads and toggles subsite withdrawal_auto_approve independently from self-apply auto_approve', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: false,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    apiMock.updateConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: true,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    const switchEl = wrapper.get('[data-testid="admin-subsite-withdrawal-auto-approve-switch"]')
+    await switchEl.trigger('click')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateConfig).toHaveBeenCalledWith({
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: true,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.saveSuccess')
+    wrapper.unmount()
+  })
+
   it('omits default policy fields on create when config has not loaded yet and preserves dirty edits on late config load', async () => {
     let resolveConfig!: (val: unknown) => void
     apiMock.getConfig.mockImplementationOnce(
@@ -1122,7 +1172,6 @@ describe('Admin SubsitesView', () => {
     expect(apiMock.create).toHaveBeenCalledWith({
       owner_user_id: 777,
       site_name: 'EarlySub',
-      max_markup_ratio: 3,
     })
 
     // Mark defaults dirty before the delayed GET /config resolves; dirty values must survive.

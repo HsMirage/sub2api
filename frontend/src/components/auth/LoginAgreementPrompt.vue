@@ -37,16 +37,11 @@
 
   <div
     v-else-if="!accepted && documents.length > 0"
-    class="rounded-xl border border-primary/20 bg-primary/10 p-3 text-sm text-highlighted"
+    class="rounded-xl border border-primary/20 bg-primary/10 px-3 py-2.5 text-sm text-highlighted"
   >
-    <div class="flex items-start gap-3">
-      <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <div class="min-w-0 flex-1">
-        <p class="font-medium">{{ t('legal.loginAgreementPrompt.noticeTitle') }}</p>
-        <p class="mt-1 text-toned">
-          {{ t('legal.loginAgreementPrompt.noticeDescription') }}
-        </p>
-      </div>
+    <div class="flex items-center gap-2.5">
+      <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+      <p class="min-w-0 flex-1 text-xs font-medium leading-5 sm:text-sm">{{ t('legal.loginAgreementPrompt.noticeTitle') }}</p>
       <UButton
         type="button"
         color="primary"
@@ -70,7 +65,7 @@
           <div class="border-b border-default bg-default px-6 py-6">
             <div class="flex items-start gap-4">
               <span class="flex size-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/20">
-                <UIcon name="i-lucide-shield-check" class="size-5" aria-hidden="true" />
+                <UIcon name="i-kubai-shield-check" class="size-5" aria-hidden="true" />
               </span>
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -115,7 +110,7 @@
                   <span class="block truncate text-sm font-semibold text-highlighted">{{ doc.title }}</span>
                 </span>
                 <span class="flex size-8 shrink-0 items-center justify-center rounded-full text-dimmed transition-colors group-hover:bg-primary/10 group-hover:text-primary">
-                  <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-4" aria-hidden="true" />
                 </span>
               </RouterLink>
             </div>
@@ -208,7 +203,7 @@ function documentIcon(index: number, title: string): string {
     title.includes('政策') ||
     title.includes('隐私')
   ) {
-    return 'i-lucide-shield'
+    return 'i-kubai-shield'
   }
   if (
     normalizedTitle.includes('country') ||
@@ -216,12 +211,12 @@ function documentIcon(index: number, title: string): string {
     title.includes('国家') ||
     title.includes('地区')
   ) {
-    return 'i-lucide-globe'
+    return 'i-kubai-globe'
   }
   if (index === 3) {
-    return 'i-lucide-settings'
+    return 'i-kubai-settings'
   }
-  return 'i-lucide-file-text'
+  return 'i-kubai-file-text'
 }
 </script>
 

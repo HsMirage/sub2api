@@ -3,7 +3,11 @@
     <div class="signal-usage space-y-4">
       <UserPageHeader :title="t('usage.title')">
         <template #description>
-          <span class="inline-flex items-center gap-1.5 tabular-nums"><UIcon name="i-lucide-calendar" class="size-4" />{{ startDate }} / {{ endDate }}</span>
+          <span class="inline-flex min-w-0 max-w-full items-center gap-1.5 tabular-nums">
+            <UIcon name="i-kubai-calendar" class="size-4 shrink-0" />
+            <span class="hidden truncate sm:inline">{{ formatHeaderDate(startDate) }} / {{ formatHeaderDate(endDate) }}</span>
+            <span class="truncate sm:hidden">{{ formatHeaderDateCompact(startDate) }} / {{ formatHeaderDateCompact(endDate) }}</span>
+          </span>
         </template>
         <template v-if="selectedTeamId === null && personalBalanceText" #actions>
           <div
@@ -11,7 +15,7 @@
             class="inline-flex items-center gap-1.5 rounded-lg bg-elevated/80 px-2.5 py-1.5 text-xs ring-1 ring-inset ring-default"
             :title="t('usage.currentBalanceTooltip')"
           >
-            <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-wallet" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span class="text-muted">{{ t('usage.currentBalance') }}</span>
             <span
               class="font-semibold tabular-nums"
@@ -23,45 +27,69 @@
         </template>
       </UserPageHeader>
 
-      <!--
-        No overflow clipping here: the rounded ring/corner is painted by the element itself
-        (background + ring both follow border-radius), so nothing needs to be cropped. Clipping
-        the content used to slice the cache-detail popover that opens out of the 总 Token cell.
-      -->
-      <div class="usage-stats-strip rounded-lg shadow-xs ring ring-default dark:shadow-none">
-        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="showStatsLoading" :show-account-cost="false" :strike-standard-cost="true" />
-      </div>
-
-      <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-3 sm:px-4 sm:py-3' }">
-        <div class="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-x-6 sm:gap-y-3">
-          <div class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
-            <DateRangePicker
-              ref="dateRangeRef"
-              trigger-class="h-10 rounded-xl max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
-              v-model:start-date="startDate"
-              v-model:end-date="endDate"
-              @change="onDateRangeChange"
-            />
-          </div>
-          <div
-            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && activeTab !== 'errors'"
-            class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center"
-            data-test="usage-team-scope"
-          >
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
-            <div class="min-w-0 sm:w-48">
-              <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+      <UsageSpendHero
+        :stats="usageStats"
+        :trend-data="trendData"
+        :start-date="startDate"
+        :end-date="endDate"
+        :granularity="granularity"
+        :stats-loading="showStatsLoading"
+        :trend-loading="showChartsLoading"
+        :animation-duration="chartAnimationDuration"
+      >
+        <template #controls>
+          <div class="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-3">
+            <div class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
+              <DateRangePicker
+                ref="dateRangeRef"
+                include-time
+                trigger-class="h-9 rounded-xl max-sm:min-h-11 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                v-model:start-date="startDate"
+                v-model:end-date="endDate"
+                @change="onDateRangeChange"
+              />
+            </div>
+            <div
+              v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && activeTab !== 'errors'"
+              class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center"
+              data-test="usage-team-scope"
+            >
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+              <div class="min-w-0 sm:w-44">
+                <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+              </div>
+            </div>
+            <div class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
+              <div
+                class="inline-flex rounded-xl bg-elevated p-0.5 ring-1 ring-inset ring-default"
+                role="radiogroup"
+                :aria-label="t('admin.dashboard.granularity')"
+                data-testid="user-usage-granularity-segmented"
+              >
+                <button
+                  v-for="opt in granularityOptions"
+                  :key="String(opt.value)"
+                  type="button"
+                  role="radio"
+                  :aria-checked="granularity === opt.value"
+                  :data-testid="`user-usage-granularity-${opt.value}`"
+                  :class="[
+                    'min-h-8 flex-1 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:min-h-10 sm:flex-initial',
+                    granularity === opt.value
+                      ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
+                      : 'text-muted hover:text-highlighted'
+                  ]"
+                  @click="selectGranularity(opt.value as 'day' | 'hour')"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
           </div>
-          <div class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:items-center">
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
-            <div class="min-w-0 sm:w-36">
-              <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
-            </div>
-          </div>
-        </div>
-      </UCard>
+        </template>
+      </UsageSpendHero>
 
       <p
         v-if="statsBusyNotice"
@@ -69,12 +97,13 @@
         role="status"
         data-testid="usage-stats-busy"
       >
-        <UIcon name="i-lucide-clock" class="size-4 shrink-0" />
+        <UIcon name="i-kubai-clock" class="size-4 shrink-0" />
         {{ t(statsBusyNotice === 'retrying' ? 'usage.statsBusy' : 'usage.statsBusyGaveUp') }}
       </p>
 
       <div class="usage-charts grid grid-cols-1 gap-4 lg:grid-cols-2">
         <ModelDistributionChart
+          layout="table"
           v-model:metric="modelDistributionMetric"
           :model-stats="requestedModelStats"
           :animation-duration="chartAnimationDuration"
@@ -87,6 +116,7 @@
           :end-date="endDate"
         />
         <GroupDistributionChart
+          layout="table"
           v-model:metric="groupDistributionMetric"
           :group-stats="groupStats"
           :animation-duration="chartAnimationDuration"
@@ -98,6 +128,7 @@
           :end-date="endDate"
         />
         <EndpointDistributionChart
+          layout="table"
           v-model:source="endpointDistributionSource"
           v-model:metric="endpointDistributionMetric"
           :endpoint-stats="inboundEndpointStats"
@@ -116,10 +147,25 @@
         <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" :animation-duration="chartAnimationDuration" />
       </div>
 
+      <!--
+        No overflow clipping here so the cache-detail popover escaping the Total Tokens card
+        is never sliced on desktop or narrow screens.
+      -->
+      <div class="usage-stats-strip rounded-lg">
+        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="showStatsLoading" :show-account-cost="false" :strike-standard-cost="true" />
+      </div>
+
       <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-4 sm:p-5' }">
-        <div v-if="activeTab === 'errors'" class="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div v-if="activeTab === 'errors'" class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="errorFilter.request_id" type="text" name="usage-error-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-10 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyErrorFilters" @keyup.enter="applyErrorFilters" />
+            <SearchInput
+              :model-value="errorFilter.request_id ?? ''"
+              :placeholder="t('usage.requestIdPlaceholder')"
+              class="w-full max-sm:[&_input]:min-h-11"
+              @update:model-value="errorFilter.request_id = $event"
+              @search="applyErrorFilters"
+              @submit="applyErrorFilters"
+            />
           </UFormField>
           <UFormField :label="t('usage.errors.keyName')">
             <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
@@ -142,137 +188,185 @@
             <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
           </UFormField>
         </div>
-        <div v-else class="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="filters.request_id" type="text" name="usage-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-10 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyRequestIdFilter" @keyup.enter="applyRequestIdFilter" />
-          </UFormField>
-          <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
-            <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.model')">
-            <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.group')">
-            <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.type')">
-            <Select v-model="filters.request_type" :options="requestTypeOptions" :placeholder="t('admin.usage.allTypes')" :searchable="false" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.compactionFilter')">
-            <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.billingType')">
-            <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.billingMode')">
-            <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
-          </UFormField>
-        </div>
-      </UCard>
+        <div v-else class="space-y-3">
+          <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <UFormField :label="t('admin.usage.requestId')">
+              <SearchInput
+                :model-value="filters.request_id ?? ''"
+                :placeholder="t('usage.requestIdPlaceholder')"
+                class="w-full max-sm:[&_input]:min-h-11"
+                data-testid="user-usage-request-id-search"
+                @update:model-value="filters.request_id = $event"
+                @search="applyRequestIdFilter"
+                @submit="applyRequestIdFilter"
+              />
+            </UFormField>
+            <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
+              <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('usage.model')">
+              <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.group')">
+              <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
+            </UFormField>
+          </div>
 
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div v-if="errorViewEnabled || usageRankingEnabled" class="usage-tabs rounded-lg" role="tablist">
-          <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'usage'" @click="activeTab = 'usage'">
-            {{ t('usage.tabs.usage') }}
-          </button>
-          <button v-if="errorViewEnabled" type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
-            {{ t('usage.tabs.errors') }}
-          </button>
-          <button v-if="usageRankingEnabled" type="button" role="tab" data-testid="usage-tab-ranking" class="usage-tab rounded-md" :aria-selected="activeTab === 'ranking'" @click="switchToRanking">
-            {{ t('usage.tabs.ranking') }}
-          </button>
+          <div class="flex items-center justify-between gap-2">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="max-sm:min-h-11"
+              :aria-expanded="advancedFiltersOpen"
+              data-testid="user-usage-advanced-toggle"
+              @click="advancedFiltersOpen = !advancedFiltersOpen"
+            >
+              <span>{{ t('admin.usage.filters.advanced') }}</span>
+              <UBadge
+                v-if="advancedFilterCount > 0"
+                :label="String(advancedFilterCount)"
+                color="primary"
+                variant="soft"
+                size="sm"
+                data-testid="user-usage-advanced-count"
+              />
+              <template #trailing>
+                <UIcon
+                  name="i-kubai-chevron-down"
+                  :class="['size-4 transition-transform duration-200', advancedFiltersOpen ? 'rotate-180' : '']"
+                />
+              </template>
+            </UButton>
+          </div>
+
+          <div
+            v-show="advancedFiltersOpen"
+            class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
+            data-testid="user-usage-advanced-filters"
+          >
+            <UFormField :label="t('usage.type')">
+              <Select v-model="filters.request_type" :options="requestTypeOptions" :placeholder="t('admin.usage.allTypes')" :searchable="false" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('usage.compactionFilter')">
+              <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.billingType')">
+              <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.billingMode')">
+              <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
+            </UFormField>
+          </div>
         </div>
-        <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <UButton
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-refresh-cw"
-            class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-            :ui="{ leadingIcon: (activeTab === 'errors' ? errorLoading : loading) ? 'animate-spin motion-reduce:animate-none' : '' }"
-            :disabled="activeTab === 'errors' ? errorLoading : loading"
-            :title="t('common.refresh')"
-            :aria-label="t('common.refresh')"
-            @click="refreshData"
-          />
-          <UButton
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-filter-x"
-            class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-            :title="t('common.reset')"
-            :aria-label="t('common.reset')"
-            @click="resetFilters"
-          />
-          <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+
+        <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-default pt-3.5">
+          <div v-if="errorViewEnabled || usageRankingEnabled" class="usage-tabs rounded-lg" role="tablist">
+            <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'usage'" @click="activeTab = 'usage'">
+              {{ t('usage.tabs.usage') }}
+            </button>
+            <button v-if="errorViewEnabled" type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
+              {{ t('usage.tabs.errors') }}
+            </button>
+            <button v-if="usageRankingEnabled" type="button" role="tab" data-testid="usage-tab-ranking" class="usage-tab rounded-md" :aria-selected="activeTab === 'ranking'" @click="switchToRanking">
+              {{ t('usage.tabs.ranking') }}
+            </button>
+          </div>
+          <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-columns-3"
+              icon="i-kubai-rotate-cw"
               class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-              data-testid="usage-column-settings"
-              :title="t('admin.users.columnSettings')"
-              :aria-label="t('admin.users.columnSettings')"
-              :aria-expanded="showColumnDropdown"
-              @click="toggleColumnDropdown"
+              :ui="{ leadingIcon: (activeTab === 'errors' ? errorLoading : loading) ? 'animate-spin motion-reduce:animate-none' : '' }"
+              :disabled="activeTab === 'errors' ? errorLoading : loading"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              @click="refreshData"
             />
-            <Teleport to="body">
-              <div
-                v-if="showColumnDropdown"
-                ref="columnDropdownMenuRef"
-                :style="columnDropdownStyle"
-                data-testid="usage-column-dropdown"
-                :class="[
-                  'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 overflow-y-auto rounded-lg bg-default p-1 shadow-(--app-shadow-popover) ring ring-default',
-                  columnDropdownPlacement === 'top' ? 'origin-bottom' : 'origin-top'
-                ]"
-              >
-                <button
-                  v-for="col in currentToggleableColumns"
-                  :key="col.key"
-                  type="button"
-                  :data-testid="`usage-column-toggle-${col.key}`"
-                  @click="toggleCurrentColumn(col.key)"
-                  class="flex min-h-11 w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm text-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
-                >
-                  <span>{{ col.label }}</span>
-                  <UIcon v-if="isCurrentColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-highlighted" />
-                </button>
-              </div>
-            </Teleport>
-          </div>
-          <UButton
-            v-if="activeTab === 'usage'"
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-folder-down"
-            class="min-h-11 sm:min-h-0"
-            data-testid="usage-export-tasks-trigger"
-            v-on="usageExportTasksModal.prefetchHandlers"
-            @click="asyncExport.openModal"
-          >
-            {{ t('usage.exportTasks.menuLabel') }}
-            <UBadge
-              v-if="asyncExport.activeCount.value > 0"
-              color="primary"
-              variant="soft"
-              size="sm"
-              :label="String(asyncExport.activeCount.value)"
-            />
-          </UButton>
-          <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
             <UButton
-              icon="i-lucide-download"
-              trailing-icon="i-lucide-chevron-down"
+              color="neutral"
+              variant="outline"
+              icon="i-kubai-list-x"
+              class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+              :title="t('common.reset')"
+              :aria-label="t('common.reset')"
+              @click="resetFilters"
+            />
+            <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+              <UButton
+                color="neutral"
+                variant="outline"
+                icon="i-kubai-columns"
+                class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                data-testid="usage-column-settings"
+                :title="t('admin.users.columnSettings')"
+                :aria-label="t('admin.users.columnSettings')"
+                :aria-expanded="showColumnDropdown"
+                @click="toggleColumnDropdown"
+              />
+              <Teleport to="body">
+                <div
+                  v-if="showColumnDropdown"
+                  ref="columnDropdownMenuRef"
+                  :style="columnDropdownStyle"
+                  data-testid="usage-column-dropdown"
+                  :class="[
+                    'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 overflow-y-auto rounded-lg bg-default p-1 shadow-(--app-shadow-popover) ring ring-default',
+                    columnDropdownPlacement === 'top' ? 'origin-bottom' : 'origin-top'
+                  ]"
+                >
+                  <button
+                    v-for="col in currentToggleableColumns"
+                    :key="col.key"
+                    type="button"
+                    :data-testid="`usage-column-toggle-${col.key}`"
+                    @click="toggleCurrentColumn(col.key)"
+                    class="flex min-h-11 w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm text-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
+                  >
+                    <span>{{ col.label }}</span>
+                    <UIcon v-if="isCurrentColumnVisible(col.key)" name="i-kubai-check" class="size-4 text-highlighted" />
+                  </button>
+                </div>
+              </Teleport>
+            </div>
+            <UButton
+              v-if="activeTab === 'usage'"
+              color="neutral"
+              variant="outline"
+              icon="i-kubai-folder-down"
               class="min-h-11 sm:min-h-0"
-              :loading="exporting"
-              :disabled="exporting"
-              data-testid="usage-export-trigger"
+              data-testid="usage-export-tasks-trigger"
+              v-on="usageExportTasksModal.prefetchHandlers"
+              @click="asyncExport.openModal"
             >
-              {{ t(exporting ? 'usage.exporting' : 'common.export') }}
+              {{ t('usage.exportTasks.menuLabel') }}
+              <UBadge
+                v-if="asyncExport.activeCount.value > 0"
+                color="primary"
+                variant="soft"
+                size="sm"
+                :label="String(asyncExport.activeCount.value)"
+              />
             </UButton>
-          </UDropdownMenu>
+            <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
+              <UButton
+                color="neutral"
+                variant="solid"
+                icon="i-kubai-download"
+                trailing-icon="i-kubai-chevron-down"
+                class="min-h-11 sm:min-h-0"
+                :loading="exporting"
+                :disabled="exporting"
+                data-testid="usage-export-trigger"
+              >
+                {{ t(exporting ? 'usage.exporting' : 'common.export') }}
+              </UButton>
+            </UDropdownMenu>
+          </div>
         </div>
-      </div>
+      </UCard>
 
       <template v-if="activeTab === 'usage'">
         <InflightUsagePanel
@@ -381,6 +475,7 @@ import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import { teamsAPI } from '@/api/teams'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
@@ -390,6 +485,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import UsageSpendHero from '@/components/charts/UsageSpendHero.vue'
 import type UserTokenRankingComponent from '@/components/admin/usage/UserTokenRanking.vue'
 import { defineAsyncModal } from '@/composables/useAsyncModal'
 
@@ -457,11 +553,11 @@ const personalBalanceText = computed<string>(() => {
   return abs === 0 || abs >= 0.01 ? `${sign}$${abs.toFixed(2)}` : `${sign}$${abs.toFixed(4)}`
 })
 const teamScopeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-lucide-user' },
+  { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-kubai-user' },
   ...(teamsStore?.myTeams ?? []).map((team) => ({
     value: team.id,
     label: t('teams.adapters.scopeTeamOption', { name: team.name }),
-    icon: 'i-lucide-users-round',
+    icon: 'i-kubai-users-round',
     iconClass: 'text-primary',
   })),
 ])
@@ -534,20 +630,20 @@ const errorModelOptions = computed<SelectOption[]>(() => {
 })
 
 const errorCategoryIcons: Record<string, { icon: string; iconClass?: string }> = {
-  auth: { icon: 'i-lucide-lock' },
-  rate_limit: { icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
-  quota: { icon: 'i-lucide-wallet' },
-  invalid_request: { icon: 'i-lucide-file-warning' },
-  model_not_found: { icon: 'i-lucide-search-x' },
-  service_unavailable: { icon: 'i-lucide-server-off', iconClass: 'text-amber-500' },
-  upstream: { icon: 'i-lucide-cloud-off' },
-  internal: { icon: 'i-lucide-bug', iconClass: 'text-error' },
-  cyber: { icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
+  auth: { icon: 'i-kubai-lock' },
+  rate_limit: { icon: 'i-kubai-gauge', iconClass: 'text-amber-500' },
+  quota: { icon: 'i-kubai-wallet' },
+  invalid_request: { icon: 'i-kubai-file-warning' },
+  model_not_found: { icon: 'i-kubai-search-x' },
+  service_unavailable: { icon: 'i-kubai-cloud-off', iconClass: 'text-amber-500' },
+  upstream: { icon: 'i-kubai-cloud-off' },
+  internal: { icon: 'i-kubai-bug', iconClass: 'text-error' },
+  cyber: { icon: 'i-kubai-shield-ban', iconClass: 'text-error' },
 }
 const errorCategoryCodes = ['auth', 'rate_limit', 'quota', 'invalid_request', 'model_not_found', 'service_unavailable', 'upstream', 'internal', 'cyber']
 
 const errorCategoryOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('usage.errors.allCategories'), icon: 'i-lucide-layers' },
+  { value: '', label: t('usage.errors.allCategories'), icon: 'i-kubai-layers' },
   ...errorCategoryCodes.map((c) => ({ value: c, label: t('usage.errors.categories.' + c), ...errorCategoryIcons[c] })),
 ])
 
@@ -559,6 +655,7 @@ const errorStatusOptions = computed<SelectOption[]>(() => [
 ])
 
 const applyErrorFilters = () => {
+  slideActivePresetWindow()
   errorPage.value = 1
   void loadErrors()
 }
@@ -611,18 +708,37 @@ const deferWhenStatsBusy = (error: unknown, loader: BusyLoader, reload: () => Pr
   return true
 }
 
-const formatLocalDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+const formatLocalDateTime = (date: Date): string => {
+  const yyyy = date.getFullYear()
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mi = String(date.getMinutes()).padStart(2, '0')
+  const ss = String(date.getSeconds()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`
+}
+
+const formatHeaderDate = (value: string): string => {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  return trimmed.includes('T') ? trimmed.replace('T', ' ').slice(0, 16) : trimmed
+}
+
+const formatHeaderDateCompact = (value: string): string => {
+  const full = formatHeaderDate(value)
+  if (!full) return ''
+  return value.includes('T') && full.length >= 16 ? full.slice(5, 16) : full
+}
 
 const getLast24HoursRangeDates = () => {
   const end = new Date()
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+  return { start: formatLocalDateTime(start), end: formatLocalDateTime(end) }
 }
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(`${start}T00:00:00`).getTime()
-  const endTime = new Date(`${end}T00:00:00`).getTime()
+  const startTime = new Date(start.includes('T') ? start : `${start}T00:00:00`).getTime()
+  const endTime = new Date(end.includes('T') ? end : `${end}T00:00:00`).getTime()
   return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 
@@ -737,34 +853,48 @@ const sortState = reactive({
 })
 
 const granularityOptions = computed<SelectOption[]>(() => [
-  { value: 'day', label: t('admin.dashboard.day'), icon: 'i-lucide-calendar-days' },
-  { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-lucide-clock' },
+  { value: 'day', label: t('admin.dashboard.day'), icon: 'i-kubai-calendar-days' },
+  { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-kubai-clock' },
 ])
+const selectGranularity = (next: 'day' | 'hour') => {
+  if (granularity.value === next) return
+  granularity.value = next
+  void loadChartData()
+}
+const advancedFiltersOpen = ref(false)
+const advancedFilterCount = computed(() => {
+  let count = 0
+  if (filters.value.request_type) count += 1
+  if (filters.value.native_compaction_v2 != null) count += 1
+  if (filters.value.billing_type != null) count += 1
+  if (filters.value.billing_mode != null) count += 1
+  return count
+})
 const requestTypeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allTypes'), icon: 'i-lucide-layers' },
-  { value: 'ws_v2', label: t('usage.ws'), icon: 'i-lucide-cable' },
-  { value: 'live', label: t('usage.live'), icon: 'i-lucide-radio' },
-  { value: 'stream', label: t('usage.stream'), icon: 'i-lucide-waves' },
-  { value: 'sync', label: t('usage.sync'), icon: 'i-lucide-arrow-left-right' },
-  { value: 'cyber', label: t('usage.cyber'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
-  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
-  { value: 'upstream_zero_output', label: t('usage.upstreamZeroOutput'), icon: 'i-lucide-alert-triangle', iconClass: 'text-orange-500' },
+  { value: null, label: t('admin.usage.allTypes'), icon: 'i-kubai-layers' },
+  { value: 'ws_v2', label: t('usage.ws'), icon: 'i-kubai-cable' },
+  { value: 'live', label: t('usage.live'), icon: 'i-kubai-radio' },
+  { value: 'stream', label: t('usage.stream'), icon: 'i-kubai-waves' },
+  { value: 'sync', label: t('usage.sync'), icon: 'i-kubai-arrow-left-right' },
+  { value: 'cyber', label: t('usage.cyber'), icon: 'i-kubai-shield-ban', iconClass: 'text-error' },
+  { value: 'claude_refusal', label: t('usage.claudeRefusal'), icon: 'i-kubai-shield-alert', iconClass: 'text-amber-500' },
+  { value: 'upstream_zero_output', label: t('usage.upstreamZeroOutput'), icon: 'i-kubai-triangle-alert', iconClass: 'text-orange-500' },
 ])
 const compactionOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('usage.allCompactionTypes'), icon: 'i-lucide-layers' },
-  { value: true, label: t('usage.compactionOnly'), icon: 'i-lucide-minimize-2' },
+  { value: null, label: t('usage.allCompactionTypes'), icon: 'i-kubai-layers' },
+  { value: true, label: t('usage.compactionOnly'), icon: 'i-kubai-minimize' },
 ])
 const billingTypeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allBillingTypes'), icon: 'i-lucide-layers' },
-  { value: 0, label: t('admin.usage.billingTypeBalance'), icon: 'i-lucide-wallet' },
-  { value: 1, label: t('admin.usage.billingTypeSubscription'), icon: 'i-lucide-credit-card' },
+  { value: null, label: t('admin.usage.allBillingTypes'), icon: 'i-kubai-layers' },
+  { value: 0, label: t('admin.usage.billingTypeBalance'), icon: 'i-kubai-wallet' },
+  { value: 1, label: t('admin.usage.billingTypeSubscription'), icon: 'i-kubai-credit-card' },
 ])
 const billingModeOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allBillingModes'), icon: 'i-lucide-layers' },
-  { value: 'token', label: t('admin.usage.billingModeToken'), icon: 'i-lucide-coins' },
-  { value: 'per_request', label: t('admin.usage.billingModePerRequest'), icon: 'i-lucide-hash' },
-  { value: 'image', label: t('admin.usage.billingModeImage'), icon: 'i-lucide-image' },
-  { value: 'video', label: t('admin.usage.billingModeVideo'), icon: 'i-lucide-video' },
+  { value: null, label: t('admin.usage.allBillingModes'), icon: 'i-kubai-layers' },
+  { value: 'token', label: t('admin.usage.billingModeToken'), icon: 'i-kubai-coins' },
+  { value: 'per_request', label: t('admin.usage.billingModePerRequest'), icon: 'i-kubai-hash' },
+  { value: 'image', label: t('admin.usage.billingModeImage'), icon: 'i-kubai-image' },
+  { value: 'video', label: t('admin.usage.billingModeVideo'), icon: 'i-kubai-video' },
 ])
 
 const apiKeys = ref<ApiKey[]>([])
@@ -797,7 +927,7 @@ const apiKeyOptions = computed<SelectOption[]>(() => [
   ...scopedApiKeys.value.map((key) => ({ value: key.id, label: key.name })),
 ])
 const groupOptions = computed<SelectOption[]>(() => [
-  { value: null, label: t('admin.usage.allGroups'), icon: 'i-lucide-layers' },
+  { value: null, label: t('admin.usage.allGroups'), icon: 'i-kubai-layers' },
   ...groups.value.map((group) => ({ value: group.id, label: group.name, platformIcon: group.platform })),
 ])
 const modelOptions = computed<SelectOption[]>(() => [
@@ -1102,26 +1232,52 @@ const refreshModelOptions = (models: ModelStat[]) => {
   modelOptionValues.value = Array.from(set).sort()
 }
 
-const applyFilters = () => {
+const slideActivePresetWindow = (): { startDate: string; endDate: string } | null => {
+  const presetRange = dateRangeRef.value?.refreshActivePreset?.() ?? null
+  if (!presetRange) return null
+  startDate.value = presetRange.startDate
+  endDate.value = presetRange.endDate
+  filters.value = { ...filters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
+  return presetRange
+}
+
+const rankingSnapshotKey = () => JSON.stringify([
+  startDate.value,
+  endDate.value,
+  filters.value.model || '',
+  rankingFilters.value,
+])
+
+const runApplyFilters = (slidePreset: boolean) => {
   clearStatsBusy()
+  const prevRankingKey = rankingSnapshotKey()
+  if (slidePreset) {
+    slideActivePresetWindow()
+  }
   pagination.page = 1
   void loadLogs()
   loadStats()
   void loadModelStats()
   void loadChartData()
   resetErrorRows()
+  if (activeTab.value === 'ranking' && rankingMounted.value && rankingSnapshotKey() === prevRankingKey) {
+    void rankingRef.value?.reload?.()
+  }
+}
+
+const applyFilters = () => {
+  runApplyFilters(true)
 }
 
 const refreshData = () => {
   clearStatsBusy()
+  const prevRankingKey = rankingSnapshotKey()
   // 刷新时先把还在使用中的快捷时间窗（近24小时等）滑到当前时刻，
   // 不然加载时算出来的窗口把刷新后产生的记录挡在外面，看起来像没刷新。
-  const presetRange = dateRangeRef.value?.refreshActivePreset?.() ?? null
+  const presetRange = slideActivePresetWindow()
   if (presetRange) {
-    startDate.value = presetRange.startDate
-    endDate.value = presetRange.endDate
-    filters.value = { ...filters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
     pagination.page = 1
+    errorPage.value = 1
   }
   void loadLogs()
   if (inflightOpen.value) void loadInflight(false)
@@ -1129,7 +1285,9 @@ const refreshData = () => {
   void loadModelStats()
   void loadChartData()
   if (activeTab.value === 'errors') void loadErrors()
-  if (activeTab.value === 'ranking' && rankingMounted.value) void rankingRef.value?.reload?.()
+  if (activeTab.value === 'ranking' && rankingMounted.value && rankingSnapshotKey() === prevRankingKey) {
+    void rankingRef.value?.reload?.()
+  }
 }
 
 const loadScopedTeamKeys = async (teamId: number) => {
@@ -1203,7 +1361,10 @@ const onTeamScopeChange = () => {
 
 const resetFilters = () => {
   const wasTeamScoped = selectedTeamId.value !== null
-  const range = getLast24HoursRangeDates()
+  const resetRange = dateRangeRef.value?.resetToPreset?.('last24Hours') ?? null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
   selectedTeamId.value = null
@@ -1219,13 +1380,14 @@ const resetFilters = () => {
     billing_mode: null,
   }
   granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
+  runApplyFilters(false)
   if (wasTeamScoped && inflightOpen.value) {
     void loadInflight(false)
   }
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null, request_id: '' }
-    applyErrorFilters()
+    errorPage.value = 1
+    void loadErrors()
   }
 }
 
@@ -1235,7 +1397,7 @@ const onDateRangeChange = (range: { startDate: string; endDate: string; preset: 
   filters.value.start_date = range.startDate
   filters.value.end_date = range.endDate
   granularity.value = getGranularityForRange(range.startDate, range.endDate)
-  applyFilters()
+  runApplyFilters(false)
 }
 
 const handlePageChange = (page: number) => {
@@ -1257,6 +1419,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 }
 
 const applyRequestIdFilter = () => {
+  slideActivePresetWindow()
   pagination.page = 1
   void loadLogs()
 }
@@ -1265,7 +1428,8 @@ const handleRequestIdClick = (requestId: string) => {
   const trimmed = requestId.trim()
   if (!trimmed) return
   filters.value.request_id = `=${trimmed}`
-  applyRequestIdFilter()
+  pagination.page = 1
+  void loadLogs()
 }
 
 const handleIpGeoBatchFailed = () => {
@@ -1314,13 +1478,13 @@ const exportToExcel = () => exportUsage('xlsx')
 const exportMenuItems = computed<DropdownMenuItem[][]>(() => [[
   {
     label: t('usage.exportCsv'),
-    icon: 'i-lucide-file-down',
+    icon: 'i-kubai-file-down',
     disabled: exporting.value,
     onSelect: () => { void exportToCSV() },
   },
   {
     label: t('usage.exportExcel'),
-    icon: 'i-lucide-file-spreadsheet',
+    icon: 'i-kubai-file-spreadsheet',
     disabled: exporting.value,
     onSelect: () => { void exportToExcel() },
   },
@@ -1535,7 +1699,10 @@ const resetErrorRows = () => {
   }
 }
 
+let errorReqSeq = 0
+
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorLoading.value = true
   try {
     const resp = await usageAPI.listMyErrorRequests({
@@ -1551,13 +1718,15 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
+    if (seq !== errorReqSeq) return
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errorLoading.value = false
+    if (seq === errorReqSeq) errorLoading.value = false
   }
 }
 
@@ -1645,10 +1814,9 @@ watch(endpointDistributionSource, () => {
 </script>
 
 <style scoped>
-/* Stat strip: one card with hairline dividers (the cards keep their own dividers). */
-.usage-stats-strip { background: var(--ui-bg); }
+/* Stat strip: clean separated rounded-xl KPI cards without clipping the cache-detail popover. */
+.usage-stats-strip { background: transparent; }
 .usage-stats-strip :deep(.signal-usage-metrics) { border: 0; }
-.usage-stats-strip :deep(.signal-usage-metrics > .card) { border-radius: 0; box-shadow: none; background: transparent; }
 /* Usage / error records switch: neutral track with a raised pill. */
 .usage-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--ui-bg-elevated); }
 .usage-tab { min-height: 32px; padding: 4px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--ui-text-muted); transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }

@@ -9,9 +9,9 @@
       v-if="mode === 'create' || Boolean(editingGroup)"
       :id="formId"
       @submit.prevent="emit('submit')"
-      class="space-y-8"
+      class="space-y-5"
     >
-      <section class="space-y-5">
+      <section class="space-y-3.5">
         <h3 class="text-base font-semibold text-highlighted">
           {{ t("admin.groups.formSections.basic") }}
         </h3>
@@ -33,9 +33,9 @@
             class="w-full"
           />
         </UFormField>
-        <UFormField
+        <HintFormField
           :label="t('admin.groups.form.platform')"
-          :help="mode === 'create' ? t('admin.groups.platformHint') : t('admin.groups.platformNotEditable')"
+          :hint="mode === 'create' ? t('admin.groups.platformHint') : t('admin.groups.platformNotEditable')"
         >
           <Select
             v-model="formState.platform"
@@ -44,7 +44,7 @@
             data-tour="group-form-platform"
             @change="handlePlatformChange"
           />
-        </UFormField>
+        </HintFormField>
         <UFormField
           :label="t('admin.groups.form.displayCategory')"
           :help="t('admin.groups.form.displayCategoryHint')"
@@ -57,10 +57,7 @@
         </UFormField>
         <template v-if="!isSimpleMode">
           <!-- 从分组复制账号（多选，账号自动去重） -->
-          <UFormField
-            v-if="copyAccountsGroupOptions.length > 0"
-            :help="mode === 'create' ? t('admin.groups.copyAccounts.hint') : t('admin.groups.copyAccounts.hintEdit')"
-          >
+          <UFormField v-if="copyAccountsGroupOptions.length > 0">
             <template #label>
               <span class="inline-flex items-center gap-1">
                 {{ t("admin.groups.copyAccounts.title") }}
@@ -86,13 +83,13 @@
         </template>
       </section>
       <template v-if="!isSimpleMode">
-        <section class="space-y-5">
+        <section class="space-y-3.5">
           <h3 class="text-base font-semibold text-highlighted">
             {{ t("admin.groups.formSections.billing") }}
           </h3>
-          <UFormField
+          <HintFormField
             :label="t('admin.groups.form.rateMultiplier')"
-            :help="mode === 'create' ? t('admin.groups.rateMultiplierHint') : undefined"
+            :hint="mode === 'create' ? t('admin.groups.rateMultiplierHint') : undefined"
             required
           >
             <UInput
@@ -104,10 +101,10 @@
               data-tour="group-form-multiplier"
               class="w-full"
             />
-          </UFormField>
-          <UFormField
+          </HintFormField>
+          <HintFormField
             :label="t('admin.groups.form.rpmLimit')"
-            :help="t('admin.groups.form.rpmLimitHint')"
+            :hint="t('admin.groups.form.rpmLimitHint')"
           >
             <UInput
               v-model.number="formState.rpm_limit"
@@ -117,13 +114,12 @@
               :placeholder="t('admin.groups.form.rpmLimitPlaceholder')"
               class="w-full"
             />
-          </UFormField>
+          </HintFormField>
           <div
             v-if="formState.subscription_type !== 'subscription'"
             :data-tour="mode === 'create' ? 'group-form-exclusive' : undefined"
           >
             <UFormField
-              :description="formState.is_exclusive ? t('admin.groups.exclusive') : t('admin.groups.public')"
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
@@ -147,16 +143,12 @@
           </div>
           <div
             v-if="
+              (subsiteEnabled || Boolean(editingGroup?.subsite_only) || formState.subsite_only) &&
               formState.subscription_type !== 'subscription' &&
               (mode === 'create' || !editingGroup?.is_self_operated)
             "
           >
             <UFormField
-              :description="
-                formState.subsite_only
-                  ? t('admin.groups.form.subsiteOnlyActive')
-                  : t('admin.groups.form.subsiteOnlyInactive')
-              "
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
@@ -178,9 +170,9 @@
           </div>
           <!-- Subscription Configuration -->
           <div>
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.subscription.type')"
-              :help="
+              :hint="
                 mode === 'create'
                   ? t('admin.groups.subscription.typeHint')
                   : t('admin.groups.subscription.typeNotEditable')
@@ -192,7 +184,7 @@
                 :disabled="mode === 'edit'"
                 :data-testid="mode === 'create' ? 'create-subscription-type' : undefined"
               />
-            </UFormField>
+            </HintFormField>
 
             <!-- Subscription limits (only show when subscription type is selected) -->
             <div
@@ -231,16 +223,16 @@
                   />
                 </UFormField>
               </div>
-              <UFormField
+              <HintFormField
                 :label="t('admin.groups.subscription.dailyResetMode')"
-                :help="t('admin.groups.subscription.dailyResetModeHint')"
+                :hint="t('admin.groups.subscription.dailyResetModeHint')"
               >
                 <Select
                   v-model="formState.daily_reset_mode"
                   :options="dailyResetModeOptions"
                   :data-testid="`${mode}-daily-reset-mode`"
                 />
-              </UFormField>
+              </HintFormField>
             </div>
           </div>
           <!-- 高峰时段倍率配置（仅订阅类型分组） -->
@@ -276,17 +268,23 @@
           </div>
           <!-- 分组利润控制（五个平台 token 请求） -->
           <div v-if="isProfitControlPlatform(formState.platform)">
-            <UCheckbox
-              v-model="formState.profit_control_enabled"
-              :label="t('admin.groups.profitControl.enable')"
-            />
-            <p class="mb-3 mt-1.5 text-xs text-muted">
-              {{
-                formState.profit_control_enabled
-                  ? t("admin.groups.profitControl.enabledHint")
-                  : t("admin.groups.profitControl.disabledHint")
-              }}
-            </p>
+            <div class="mb-2 flex items-center gap-1">
+              <UCheckbox
+                v-model="formState.profit_control_enabled"
+                :label="t('admin.groups.profitControl.enable')"
+              />
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t('admin.groups.profitControl.enable')"
+                width-class="w-72"
+              >
+                {{
+                  formState.profit_control_enabled
+                    ? t("admin.groups.profitControl.enabledHint")
+                    : t("admin.groups.profitControl.disabledHint")
+                }}
+              </HelpTooltip>
+            </div>
             <div
               v-if="formState.profit_control_enabled"
               class="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-2"
@@ -318,19 +316,19 @@
             </div>
           </div>
         </section>
-        <section class="space-y-5">
+        <section class="space-y-3.5">
           <h3 class="text-base font-semibold text-highlighted">
             {{ t("admin.groups.formSections.models") }}
           </h3>
           <div>
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.modelAllowlist.title')"
-              :description="t('admin.groups.modelAllowlist.hint')"
+              :hint="t('admin.groups.modelAllowlist.hint')"
               class="flex items-center justify-between gap-4 mb-3"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
               <Toggle v-model="allowlistState.enabled" />
-            </UFormField>
+            </HintFormField>
             <div
               v-if="allowlistState.enabled"
               class="overflow-hidden rounded-lg border border-default"
@@ -390,7 +388,7 @@
                   <UButton
                     :disabled="index === 0"
                     @click="emit('move-allowlist-item', index, index - 1)"
-                    icon="i-lucide-arrow-up"
+                    icon="i-kubai-arrow-up"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -399,7 +397,7 @@
                   <UButton
                     :disabled="index === allowlistState.items.length - 1"
                     @click="emit('move-allowlist-item', index, index + 1)"
-                    icon="i-lucide-arrow-down"
+                    icon="i-kubai-arrow-down"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -471,9 +469,6 @@
                 :label="t('admin.groups.supportedScopes.geminiImage')"
               />
             </div>
-            <p class="mt-2 text-xs text-muted">
-              {{ t("admin.groups.supportedScopes.hint") }}
-            </p>
           </div>
           <!-- 固定账号获取 Codex Model Manifest（仅 openai 平台，仅编辑对话框） -->
           <CodexManifestAccountsField
@@ -485,19 +480,23 @@
             :account-names="codexManifestAccountNames"
           />
         </section>
-        <section class="space-y-5">
+        <section class="space-y-3.5">
           <h3 class="text-base font-semibold text-highlighted">
             {{ t("admin.groups.formSections.pricing") }}
           </h3>
           <div>
-            <div class="flex flex-wrap items-start justify-between gap-3">
-              <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div class="flex min-w-0 flex-1 items-center gap-1">
                 <h4 class="text-sm font-medium text-default">
                   {{ t("admin.groups.modelPricing.title") }}
                 </h4>
-                <p class="mt-1 text-xs text-muted">
+                <HelpTooltip
+                  trigger="auto"
+                  :aria-label="t('admin.groups.modelPricing.title')"
+                  width-class="w-72"
+                >
                   {{ t("admin.groups.modelPricing.description") }}
-                </p>
+                </HelpTooltip>
               </div>
               <div class="flex shrink-0 flex-wrap items-center gap-2">
                 <UButton
@@ -518,7 +517,7 @@
                 </UButton>
                 <UButton
                   @click="addGroupPricing"
-                  icon="i-lucide-plus"
+                  icon="i-kubai-plus"
                   color="neutral"
                   variant="outline"
                   class="shrink-0 whitespace-nowrap"
@@ -704,14 +703,19 @@
                 </div>
               </template>
             </div>
-            <UCheckbox class="mt-3" v-model="formState.long_context_pricing_enabled">
-              <template #label>
-                <span>
-                  <span class="block text-sm text-default">{{ t("admin.groups.modelPricing.longContext") }}</span>
-                  <span class="block text-xs text-muted">{{ t("admin.groups.modelPricing.longContextHint") }}</span>
-                </span>
-              </template>
-            </UCheckbox>
+            <div class="mt-2.5 flex items-center gap-1">
+              <UCheckbox
+                v-model="formState.long_context_pricing_enabled"
+                :label="t('admin.groups.modelPricing.longContext')"
+              />
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t('admin.groups.modelPricing.longContext')"
+                width-class="w-72"
+              >
+                {{ t("admin.groups.modelPricing.longContextHint") }}
+              </HelpTooltip>
+            </div>
             <div class="mt-3 space-y-2">
               <PricingEntryCard
                 v-for="(entry, index) in formState.model_pricing"
@@ -726,12 +730,19 @@
           </div>
           <!-- 图片生成计费配置 -->
           <div v-if="supportsImagePricingPlatform(formState.platform)">
-            <label class="block mb-2 font-medium text-default">
-              {{ t(imagePricingI18nKey(formState.platform, "title")) }}
-            </label>
-            <p class="text-xs text-muted mb-3">
-              {{ t(imagePricingI18nKey(formState.platform, "description")) }}
-            </p>
+            <div class="mb-2.5 flex items-center gap-1">
+              <label class="font-medium text-default">
+                {{ t(imagePricingI18nKey(formState.platform, "title")) }}
+              </label>
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t(imagePricingI18nKey(formState.platform, 'title'))"
+                width-class="w-72"
+              >
+                <span class="block">{{ t(imagePricingI18nKey(formState.platform, "description")) }}</span>
+                <span class="mt-1 block">{{ t(imagePricingI18nKey(formState.platform, "modeHint")) }}</span>
+              </HelpTooltip>
+            </div>
             <div class="mb-4 grid grid-cols-1 gap-3 md:grid-cols-2">
               <UCheckbox
                 v-model="formState.allow_image_generation"
@@ -788,10 +799,7 @@
                 />
               </UFormField>
             </div>
-            <p class="mt-3 text-xs text-muted">
-              {{ t(imagePricingI18nKey(formState.platform, "modeHint")) }}
-            </p>
-            <div class="mt-2 rounded-lg bg-elevated/50 p-3 text-xs text-default">
+            <div class="mt-3 rounded-lg bg-elevated/50 p-3 text-xs text-default">
               <div class="mb-1 font-medium">
                 {{ t(imagePricingI18nKey(formState.platform, "finalPricePreview")) }}
               </div>
@@ -803,15 +811,21 @@
             </div>
             <div
               v-if="formState.platform === 'gemini' && formState.allow_image_generation"
-              class="mt-4"
+              class="mt-3.5"
             >
-              <UCheckbox
-                v-model="formState.allow_batch_image_generation"
-                :label="t('admin.groups.imagePricing.allowBatchImageGeneration')"
-              />
-              <p class="mt-2 text-xs text-muted">
-                {{ t("admin.groups.imagePricing.batchSectionHint") }}
-              </p>
+              <div class="flex items-center gap-1">
+                <UCheckbox
+                  v-model="formState.allow_batch_image_generation"
+                  :label="t('admin.groups.imagePricing.allowBatchImageGeneration')"
+                />
+                <HelpTooltip
+                  trigger="auto"
+                  :aria-label="t('admin.groups.imagePricing.allowBatchImageGeneration')"
+                  width-class="w-72"
+                >
+                  {{ t("admin.groups.imagePricing.batchSectionHint") }}
+                </HelpTooltip>
+              </div>
               <div
                 v-if="formState.allow_batch_image_generation"
                 class="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2"
@@ -838,12 +852,6 @@
                 </UFormField>
               </div>
             </div>
-            <p
-              v-else-if="formState.platform !== 'gemini'"
-              class="mt-4 text-xs text-muted"
-            >
-              {{ t("admin.groups.imagePricing.batchGeminiOnlyHint") }}
-            </p>
           </div>
           <MiniMaxH3PricingFields
             v-if="formState.platform === 'minimax'"
@@ -851,12 +859,19 @@
           />
           <!-- 视频生成计费配置（仅 Grok 平台） -->
           <div v-if="supportsVideoPricingPlatform(formState.platform)">
-            <label class="block mb-2 font-medium text-default">
-              {{ t(videoPricingI18nKey("title")) }}
-            </label>
-            <p class="text-xs text-muted mb-3">
-              {{ t(videoPricingI18nKey("description")) }}
-            </p>
+            <div class="mb-2.5 flex items-center gap-1">
+              <label class="font-medium text-default">
+                {{ t(videoPricingI18nKey("title")) }}
+              </label>
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t(videoPricingI18nKey('title'))"
+                width-class="w-72"
+              >
+                <span class="block">{{ t(videoPricingI18nKey("description")) }}</span>
+                <span class="mt-1 block">{{ t(videoPricingI18nKey("modeHint")) }}</span>
+              </HelpTooltip>
+            </div>
             <div class="mb-4">
               <UCheckbox
                 v-model="formState.video_rate_independent"
@@ -910,13 +925,19 @@
               </UFormField>
             </div>
             <div class="mt-4" :data-testid="`${mode}-grok-video-model-prices`">
-              <p class="text-sm font-medium text-default">
-                {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
-              </p>
-              <p class="mt-1 text-xs text-muted">
-                {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
-              </p>
-              <div class="mt-3 space-y-3">
+              <div class="flex items-center gap-1">
+                <p class="text-sm font-medium text-default">
+                  {{ t("admin.groups.videoPricing.modelOverridesTitle") }}
+                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  :aria-label="t('admin.groups.videoPricing.modelOverridesTitle')"
+                  width-class="w-72"
+                >
+                  {{ t("admin.groups.videoPricing.modelOverridesDescription") }}
+                </HelpTooltip>
+              </div>
+              <div class="mt-2.5 space-y-3">
                 <div
                   v-for="family in videoModelPriceFamilyRows(formState.video_model_prices)"
                   :key="family.key"
@@ -945,10 +966,7 @@
                 </div>
               </div>
             </div>
-            <p class="mt-3 text-xs text-muted">
-              {{ t(videoPricingI18nKey("modeHint")) }}
-            </p>
-            <div class="mt-2 rounded-lg bg-elevated/50 p-3 text-xs text-default">
+            <div class="mt-3 rounded-lg bg-elevated/50 p-3 text-xs text-default">
               <div class="mb-1 font-medium">
                 {{ t(videoPricingI18nKey("finalPricePreview")) }}
               </div>
@@ -1002,24 +1020,36 @@
           </div>
           <!-- Gemini grounding / Grok 搜索单价 -->
           <div v-if="['gemini', 'grok'].includes(formState.platform)">
-            <h4 class="text-sm font-medium text-default mb-1">
-              {{
-                t(
-                  formState.platform === "gemini"
-                    ? "admin.groups.geminiGroundingPricing.title"
-                    : "admin.groups.explicitPricing.title",
-                )
-              }}
-            </h4>
-            <p class="text-xs text-muted mb-3">
-              {{
-                t(
-                  formState.platform === "gemini"
-                    ? "admin.groups.geminiGroundingPricing.description"
-                    : "admin.groups.explicitPricing.description",
-                )
-              }}
-            </p>
+            <div class="mb-2.5 flex items-center gap-1">
+              <h4 class="text-sm font-medium text-default">
+                {{
+                  t(
+                    formState.platform === "gemini"
+                      ? "admin.groups.geminiGroundingPricing.title"
+                      : "admin.groups.explicitPricing.title",
+                  )
+                }}
+              </h4>
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="
+                  t(
+                    formState.platform === 'gemini'
+                      ? 'admin.groups.geminiGroundingPricing.title'
+                      : 'admin.groups.explicitPricing.title',
+                  )
+                "
+                width-class="w-72"
+              >
+                {{
+                  t(
+                    formState.platform === "gemini"
+                      ? "admin.groups.geminiGroundingPricing.description"
+                      : "admin.groups.explicitPricing.description",
+                  )
+                }}
+              </HelpTooltip>
+            </div>
             <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
               <UFormField
                 :label="
@@ -1044,12 +1074,18 @@
           </div>
           <!-- DeepSeek 工具定价（Search / Fetch / OCR / TTS / ASR） -->
           <div v-if="formState.platform === 'deepseek'">
-            <h4 class="text-sm font-medium text-default mb-1">
-              {{ t("admin.groups.explicitPricing.deepseekToolsTitle") }}
-            </h4>
-            <p class="text-xs text-muted mb-3">
-              {{ t("admin.groups.explicitPricing.deepseekToolsHint") }}
-            </p>
+            <div class="mb-2.5 flex items-center gap-1">
+              <h4 class="text-sm font-medium text-default">
+                {{ t("admin.groups.explicitPricing.deepseekToolsTitle") }}
+              </h4>
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t('admin.groups.explicitPricing.deepseekToolsTitle')"
+                width-class="w-72"
+              >
+                {{ t("admin.groups.explicitPricing.deepseekToolsHint") }}
+              </HelpTooltip>
+            </div>
             <div class="mb-4">
               <UCheckbox
                 v-model="formState.tool_rate_independent"
@@ -1210,9 +1246,9 @@
               {{ t("admin.groups.webSearchPricing.title") }}
             </h4>
             <div class="space-y-2">
-              <UFormField
+              <HintFormField
                 :label="t('admin.groups.webSearchPricing.pricePerCall')"
-                :help="t('admin.groups.webSearchPricing.pricePerCallHint')"
+                :hint="t('admin.groups.webSearchPricing.pricePerCallHint')"
               >
                 <UInput
                   v-model.number="formState.web_search_price_per_call"
@@ -1222,7 +1258,7 @@
                   placeholder="0.01"
                   class="w-full"
                 />
-              </UFormField>
+              </HintFormField>
               <div class="mt-2 rounded-lg bg-elevated/50 p-3 text-xs text-default">
                 {{
                   t("admin.groups.webSearchPricing.finalPricePreview", {
@@ -1234,12 +1270,18 @@
           </div>
           <!-- Grok 安全拒绝单次扣费 -->
           <div v-if="formState.platform === 'grok'">
-            <h4 class="mb-1 text-sm font-medium text-default">
-              {{ t("admin.groups.moderationRefusalPricing.title") }}
-            </h4>
-            <p class="mb-3 text-xs text-muted">
-              {{ t("admin.groups.moderationRefusalPricing.hint") }}
-            </p>
+            <div class="mb-2.5 flex items-center gap-1">
+              <h4 class="text-sm font-medium text-default">
+                {{ t("admin.groups.moderationRefusalPricing.title") }}
+              </h4>
+              <HelpTooltip
+                trigger="auto"
+                :aria-label="t('admin.groups.moderationRefusalPricing.title')"
+                width-class="w-72"
+              >
+                {{ t("admin.groups.moderationRefusalPricing.hint") }}
+              </HelpTooltip>
+            </div>
             <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
               <UFormField :label="t('admin.groups.moderationRefusalPricing.pricePerCall')">
                 <UInput
@@ -1265,21 +1307,21 @@
             </div>
           </div>
         </section>
-        <section class="space-y-5">
+        <section class="space-y-3.5">
           <h3 class="text-base font-semibold text-highlighted">
             {{ t("admin.groups.formSections.dispatch") }}
           </h3>
           <!-- 跨协议转换开关：所有平台的分组都有（Anthropic 协议族 <-> OpenAI 协议族）。
                账号有原生端点时始终先走原生转发，开关只决定"没有原生端点时"能否转换兜底。 -->
           <div>
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.openaiMessages.crossProtocolEnabled')"
-              :description="t('admin.groups.openaiMessages.crossProtocolHint')"
+              :hint="t('admin.groups.openaiMessages.crossProtocolHint')"
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
               <Toggle v-model="formState.cross_protocol_conversion_enabled" />
-            </UFormField>
+            </HintFormField>
           </div>
           <!-- OpenAI Messages 调度配置（OpenAI 与 Composite 平台） -->
           <div v-if="supportsMessagesDispatchPlatform(formState.platform)">
@@ -1288,29 +1330,31 @@
             </h4>
 
             <!-- 允许 Messages 调度开关 -->
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.openaiMessages.allowDispatch')"
-              :description="t('admin.groups.openaiMessages.allowDispatchHint')"
+              :hint="t('admin.groups.openaiMessages.allowDispatchHint')"
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
               <Toggle v-model="formState.allow_messages_dispatch" />
-            </UFormField>
+            </HintFormField>
 
             <div
               v-if="formState.platform === 'openai' && formState.allow_messages_dispatch"
               class="mt-3"
             >
-              <div class="space-y-3">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <label class="text-sm font-medium text-highlighted">{{
-                      t("admin.groups.openaiMessages.familyMappingTitle")
-                    }}</label>
-                  </div>
-                  <p class="mt-1 text-xs text-muted">
+              <div class="space-y-2.5">
+                <div class="flex items-center gap-1">
+                  <label class="text-sm font-medium text-highlighted">{{
+                    t("admin.groups.openaiMessages.familyMappingTitle")
+                  }}</label>
+                  <HelpTooltip
+                    trigger="auto"
+                    :aria-label="t('admin.groups.openaiMessages.familyMappingTitle')"
+                    width-class="w-72"
+                  >
                     {{ t("admin.groups.openaiMessages.familyMappingHint") }}
-                  </p>
+                  </HelpTooltip>
                 </div>
                 <div>
                   <div class="grid gap-4 md:grid-cols-3">
@@ -1342,20 +1386,18 @@
                 </div>
               </div>
 
-              <div class="mt-6 space-y-3">
-                <div>
-                  <div class="flex items-start justify-between gap-3">
-                    <div>
-                      <div class="flex items-center gap-2">
-                        <label class="text-sm font-medium text-highlighted">{{
-                          t("admin.groups.openaiMessages.exactMappingTitle")
-                        }}</label>
-                      </div>
-                      <p class="mt-1 text-xs text-muted">
-                        {{ t("admin.groups.openaiMessages.exactMappingHint") }}
-                      </p>
-                    </div>
-                  </div>
+              <div class="mt-5 space-y-2.5">
+                <div class="flex items-center gap-1">
+                  <label class="text-sm font-medium text-highlighted">{{
+                    t("admin.groups.openaiMessages.exactMappingTitle")
+                  }}</label>
+                  <HelpTooltip
+                    trigger="auto"
+                    :aria-label="t('admin.groups.openaiMessages.exactMappingTitle')"
+                    width-class="w-72"
+                  >
+                    {{ t("admin.groups.openaiMessages.exactMappingHint") }}
+                  </HelpTooltip>
                 </div>
 
                 <div>
@@ -1366,7 +1408,7 @@
                     <span>{{ t("admin.groups.openaiMessages.noExactMappings") }}</span>
                     <UButton
                       @click="emit('add-messages-dispatch-mapping')"
-                      icon="i-lucide-plus"
+                      icon="i-kubai-plus"
                       color="primary"
                       variant="ghost"
                       size="sm"
@@ -1408,7 +1450,7 @@
                         <UButton
                           @click="emit('remove-messages-dispatch-mapping', row)"
                           :title="t('admin.groups.openaiMessages.removeExactMapping')"
-                          icon="i-lucide-trash-2"
+                          icon="i-kubai-trash"
                           color="error"
                           variant="ghost"
                           size="sm"
@@ -1420,7 +1462,7 @@
 
                     <UButton
                       @click="emit('add-messages-dispatch-mapping')"
-                      icon="i-lucide-plus"
+                      icon="i-kubai-plus"
                       color="neutral"
                       variant="outline"
                       size="sm"
@@ -1436,9 +1478,9 @@
             <h4 class="text-sm font-medium text-default mb-3">
               {{ t("admin.groups.openaiFast.title") }}
             </h4>
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.openaiFast.force')"
-              :description="t('admin.groups.openaiFast.hint')"
+              :hint="t('admin.groups.openaiFast.hint')"
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
@@ -1447,11 +1489,11 @@
                 :aria-label="t('admin.groups.openaiFast.force')"
                 v-model="formState.force_openai_fast"
               />
-            </UFormField>
-            <UFormField
+            </HintFormField>
+            <HintFormField
               :label="t('admin.groups.openaiFast.free')"
-              :description="t('admin.groups.openaiFast.freeHint')"
-              class="flex items-center justify-between gap-4 mt-4"
+              :hint="t('admin.groups.openaiFast.freeHint')"
+              class="flex items-center justify-between gap-4 mt-3.5"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
               <Toggle
@@ -1459,10 +1501,10 @@
                 :aria-label="t('admin.groups.openaiFast.free')"
                 v-model="formState.free_openai_fast"
               />
-            </UFormField>
+            </HintFormField>
             <OpenAITierMultiplierFields
               :id-prefix="mode"
-              class="mt-5"
+              class="mt-4"
               v-model:fast="formState.openai_fast_multiplier"
               v-model:ultrafast="formState.openai_ultrafast_multiplier"
               :group-rate="normalizePreviewNumber(formState.rate_multiplier, 1)"
@@ -1472,11 +1514,6 @@
           <!-- Claude Code 客户端限制（仅 anthropic 平台） -->
           <div v-if="formState.platform === 'anthropic'">
             <UFormField
-              :description="
-                formState.claude_code_only
-                  ? t('admin.groups.claudeCode.enabled')
-                  : t('admin.groups.claudeCode.disabled')
-              "
               class="flex items-center justify-between gap-4"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
@@ -1492,9 +1529,9 @@
               <Toggle v-model="formState.claude_code_only" />
             </UFormField>
             <!-- 降级分组选择（仅当启用 claude_code_only 时显示） -->
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.claudeCode.fallbackGroup')"
-              :help="t('admin.groups.claudeCode.fallbackHint')"
+              :hint="t('admin.groups.claudeCode.fallbackHint')"
               v-if="formState.claude_code_only"
               class="mt-3"
             >
@@ -1503,14 +1540,9 @@
                 :options="fallbackGroupOptions"
                 :placeholder="t('admin.groups.claudeCode.noFallback')"
               />
-            </UFormField>
+            </HintFormField>
             <UFormField
-              :description="
-                formState.save_response_msg_id
-                  ? t('admin.groups.saveResponseMsgId.enabled')
-                  : t('admin.groups.saveResponseMsgId.disabled')
-              "
-              class="flex items-center justify-between gap-4 mt-4"
+              class="flex items-center justify-between gap-4 mt-3.5"
               :ui="{ container: 'mt-0 shrink-0' }"
             >
               <template #label>
@@ -1530,91 +1562,82 @@
             </UFormField>
           </div>
         </section>
-        <UCollapsible v-model:open="advancedOpenModel" :unmount-on-hide="false" class="space-y-5">
+        <UCollapsible v-model:open="advancedOpenModel" :unmount-on-hide="false" class="space-y-3.5">
           <UButton
             color="neutral"
             variant="ghost"
-            trailing-icon="i-lucide-chevron-down"
+            trailing-icon="i-kubai-chevron-down"
             :label="t('admin.groups.formSections.advanced')"
             class="-mx-2.5 text-base font-semibold text-highlighted"
             :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }"
           />
           <template #content>
-            <div class="space-y-5 pt-1">
+            <div class="space-y-3.5 pt-1">
               <div>
-                <UFormField
+                <HintFormField
                   :label="t('admin.groups.returnRequestedModel.label')"
+                  :hint="t('admin.groups.returnRequestedModel.hint')"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
-                  <template #description>
-                    <span :id="`${mode}-return-requested-model-hint`">{{
-                      t("admin.groups.returnRequestedModel.hint")
-                    }}</span>
-                  </template>
                   <Toggle
                     :data-testid="`${mode}-return-requested-model`"
                     :aria-label="t('admin.groups.returnRequestedModel.label')"
-                    :aria-describedby="`${mode}-return-requested-model-hint`"
                     v-model="formState.return_requested_model"
                   />
-                </UFormField>
+                </HintFormField>
               </div>
               <div>
-                <UFormField
-                  :label="t('admin.groups.redactUpstreamErrors.label')"
+                <HintFormField
+                  :label="t('admin.groups.strictMessagesValidation.label')"
+                  :hint="`${t('admin.groups.strictMessagesValidation.hint')} ${t('admin.groups.strictMessagesValidation.warning')}`"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
-                  <template #description>
-                    <span :id="`${mode}-redact-upstream-errors-hint`">{{
-                      t("admin.groups.redactUpstreamErrors.hint")
-                    }}</span>
-                  </template>
+                  <Toggle
+                    :data-testid="`${mode}-strict-messages-validation`"
+                    :aria-label="t('admin.groups.strictMessagesValidation.label')"
+                    v-model="formState.strict_messages_validation"
+                  />
+                </HintFormField>
+              </div>
+              <div>
+                <HintFormField
+                  :label="t('admin.groups.redactUpstreamErrors.label')"
+                  :hint="t('admin.groups.redactUpstreamErrors.hint')"
+                  class="flex items-center justify-between gap-4"
+                  :ui="{ container: 'mt-0 shrink-0' }"
+                >
                   <Toggle
                     :data-testid="`${mode}-redact-upstream-errors`"
                     :aria-label="t('admin.groups.redactUpstreamErrors.label')"
-                    :aria-describedby="`${mode}-redact-upstream-errors-hint`"
                     :model-value="formState.redact_upstream_errors"
                     @update:model-value="emit('update-redact-upstream-errors', $event)"
                   />
-                </UFormField>
+                </HintFormField>
               </div>
-              <div v-if="formState.platform !== 'composite'" class="space-y-2">
-                <UFormField
+              <div v-if="formState.platform !== 'composite'">
+                <HintFormField
                   :label="t('admin.groups.autoPriorityByRate.label')"
+                  :hint="`${t('admin.groups.autoPriorityByRate.hint')} ${t('admin.groups.autoPriorityByRate.sharedWarning')}`"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
-                  <template #description>
-                    <span :id="`${mode}-auto-priority-by-rate-hint`">{{
-                      t("admin.groups.autoPriorityByRate.hint")
-                    }}</span>
-                  </template>
                   <Toggle
                     :data-testid="`${mode}-auto-priority-by-rate`"
                     :aria-label="t('admin.groups.autoPriorityByRate.label')"
-                    :aria-describedby="`${mode}-auto-priority-by-rate-hint`"
                     v-model="formState.auto_priority_by_rate_enabled"
                   />
-                </UFormField>
-                <UAlert
-                  v-if="formState.auto_priority_by_rate_enabled"
-                  color="warning"
-                  variant="subtle"
-                  icon="i-lucide-triangle-alert"
-                  :data-testid="`${mode}-auto-priority-by-rate-warning`"
-                  :description="t('admin.groups.autoPriorityByRate.sharedWarning')"
-                />
+                </HintFormField>
               </div>
               <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
               <div v-if="supportsLivePlatform(formState.platform)">
                 <h4 class="text-sm font-medium text-default mb-3">
                   {{ t("admin.groups.openaiLive.title") }}
                 </h4>
-                <UFormField
+                <HintFormField
                   :label="t('admin.groups.openaiLive.allow')"
-                  :description="t('admin.groups.openaiLive.hint')"
+                  :hint="t('admin.groups.openaiLive.hint')"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
@@ -1622,7 +1645,7 @@
                     :model-value="formState.allow_live"
                     @update:model-value="emit('toggle-live')"
                   />
-                </UFormField>
+                </HintFormField>
               </div>
               <!-- 账号过滤控制 (OpenAI/Antigravity/Anthropic/Gemini) -->
               <div
@@ -1631,38 +1654,31 @@
                     formState.platform,
                   )
                 "
+                class="space-y-2.5"
               >
-                <h4 class="text-sm font-medium text-default mb-3">
+                <h4 class="text-sm font-medium text-default">
                   {{ t("admin.groups.accountFilters.title") }}
                 </h4>
 
                 <!-- require_oauth_only toggle -->
-                <UFormField
+                <HintFormField
                   :label="t('admin.groups.accountFilters.oauthOnly')"
-                  :description="
-                    formState.require_oauth_only
-                      ? t('admin.groups.accountFilters.oauthOnlyEnabled')
-                      : t('admin.groups.accountFilters.disabled')
-                  "
+                  :hint="t('admin.groups.accountFilters.oauthOnlyEnabled')"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
                   <Toggle v-model="formState.require_oauth_only" />
-                </UFormField>
+                </HintFormField>
 
                 <!-- require_privacy_set toggle -->
-                <UFormField
+                <HintFormField
                   :label="t('admin.groups.accountFilters.privacySetOnly')"
-                  :description="
-                    formState.require_privacy_set
-                      ? t('admin.groups.accountFilters.privacySetOnlyEnabled')
-                      : t('admin.groups.accountFilters.disabled')
-                  "
+                  :hint="t('admin.groups.accountFilters.privacySetOnlyEnabled')"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
                   <Toggle v-model="formState.require_privacy_set" />
-                </UFormField>
+                </HintFormField>
               </div>
               <!-- 无效请求兜底（仅 anthropic/antigravity 平台，且非订阅分组） -->
               <div
@@ -1671,26 +1687,21 @@
                   formState.subscription_type !== 'subscription'
                 "
               >
-                <UFormField
+                <HintFormField
                   :label="t('admin.groups.invalidRequestFallback.title')"
-                  :help="t('admin.groups.invalidRequestFallback.hint')"
+                  :hint="t('admin.groups.invalidRequestFallback.hint')"
                 >
                   <Select
                     v-model="formState.fallback_group_id_on_invalid_request"
                     :options="invalidRequestFallbackOptions"
                     :placeholder="t('admin.groups.invalidRequestFallback.noFallback')"
                   />
-                </UFormField>
+                </HintFormField>
               </div>
               <!-- 模型路由配置（仅 anthropic 平台） -->
               <div v-if="formState.platform === 'anthropic'">
                 <UFormField
-                  :description="
-                    formState.model_routing_enabled
-                      ? t('admin.groups.modelRouting.enabled')
-                      : t('admin.groups.modelRouting.disabled')
-                  "
-                  class="flex items-center justify-between gap-4"
+                  class="flex items-center justify-between gap-4 mb-2.5"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
                   <template #label>
@@ -1704,15 +1715,6 @@
                   </template>
                   <Toggle v-model="formState.model_routing_enabled" />
                 </UFormField>
-                <p
-                  v-if="!formState.model_routing_enabled"
-                  class="text-xs text-muted mb-3"
-                >
-                  {{ t("admin.groups.modelRouting.disabledHint") }}
-                </p>
-                <p v-else class="text-xs text-muted mb-3">
-                  {{ t("admin.groups.modelRouting.noRulesHint") }}
-                </p>
                 <!-- 路由规则列表（仅在启用时显示） -->
                 <div v-if="formState.model_routing_enabled" class="space-y-3">
                   <div
@@ -1734,9 +1736,18 @@
                           />
                         </UFormField>
                         <div>
-                          <label class="mb-1 block text-xs font-medium text-default">{{
-                            t("admin.groups.modelRouting.accounts")
-                          }}</label>
+                          <div class="mb-1 flex items-center gap-1">
+                            <label class="text-xs font-medium text-default">{{
+                              t("admin.groups.modelRouting.accounts")
+                            }}</label>
+                            <HelpTooltip
+                              trigger="auto"
+                              :aria-label="t('admin.groups.modelRouting.accounts')"
+                              width-class="w-64"
+                            >
+                              {{ t("admin.groups.modelRouting.accountsHint") }}
+                            </HelpTooltip>
+                          </div>
                           <!-- 已选账号标签 -->
                           <div
                             v-if="rule.accounts.length > 0"
@@ -1750,7 +1761,7 @@
                               {{ account.name }}
                               <UButton
                                 @click="accountSearch.removeSelectedAccount(rule, account.id)"
-                                icon="i-lucide-x"
+                                icon="i-kubai-x"
                                 color="primary"
                                 variant="ghost"
                                 size="sm"
@@ -1804,15 +1815,12 @@
                               </div>
                             </Teleport>
                           </div>
-                          <p class="text-xs text-dimmed mt-1">
-                            {{ t("admin.groups.modelRouting.accountsHint") }}
-                          </p>
                         </div>
                       </div>
                       <UButton
                         @click="emit('remove-routing-rule', rule)"
                         :title="t('admin.groups.modelRouting.removeRule')"
-                        icon="i-lucide-trash-2"
+                        icon="i-kubai-trash"
                         color="error"
                         variant="ghost"
                         size="sm"
@@ -1826,7 +1834,7 @@
                 <UButton
                   v-if="formState.model_routing_enabled"
                   @click="emit('add-routing-rule')"
-                  icon="i-lucide-plus"
+                  icon="i-kubai-plus"
                   color="primary"
                   variant="ghost"
                   size="sm"
@@ -1836,11 +1844,6 @@
               <!-- MCP XML 协议注入（仅 antigravity 平台） -->
               <div v-if="formState.platform === 'antigravity'">
                 <UFormField
-                  :description="
-                    formState.mcp_xml_inject
-                      ? t('admin.groups.mcpXml.enabled')
-                      : t('admin.groups.mcpXml.disabled')
-                  "
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
@@ -1894,6 +1897,8 @@ import { computed, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useAppStore } from "@/stores/app";
 import BaseDialog from "@/components/common/BaseDialog.vue";
+import HelpTooltip from "@/components/common/HelpTooltip.vue";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Select from "@/components/common/Select.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import TimeWheelPicker from "@/components/common/TimeWheelPicker.vue";
@@ -1966,6 +1971,7 @@ const props = defineProps<{
   show: boolean;
   submitting: boolean;
   isSimpleMode: boolean;
+  subsiteEnabled?: boolean;
   form: GroupFormState;
   editingGroup?: AdminGroup | null;
   platformOptions: SelectOptionLike[];

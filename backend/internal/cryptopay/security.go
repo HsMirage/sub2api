@@ -474,6 +474,7 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	if err != nil {
 		return err
 	}
+	s.refreshForwarderValidator(cfg)
 	targetChains := s.idleGuardTargetChains(ctx, cfg)
 	idleSet := make(map[string]bool, len(targetChains))
 	nativeIdleSet := make(map[string]bool, len(targetChains))
@@ -620,7 +621,20 @@ func securityLockEpisode(status wallet.SecurityStatus) string {
 // Signing and deposit-address issuance stay hard-blocked by the wallet lock
 // itself (checkSecurityInTx / ValidateAssignment), so this does not reopen fund
 // movement when an operator re-enables the channel control plane.
+// isSecurityObserverOnly reports whether this service instance must observe
+// security locks strictly read-only without mutating shared PostgreSQL
+// crypto.wallet.security.v1 or crypto.config.enabled.
+func (s *Service) isSecurityObserverOnly() bool {
+	if !mode.InstanceEnabled() {
+		return true
+	}
+	return s != nil && s.wallet != nil && s.wallet.SecurityObserverOnly()
+}
+
 func (s *Service) pauseCryptoForSecurityOnce(ctx context.Context, status wallet.SecurityStatus) error {
+	if s.isSecurityObserverOnly() {
+		return nil
+	}
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
@@ -659,6 +673,9 @@ func (s *Service) handleSecurityIncident(ctx context.Context, status wallet.Secu
 	}
 	s.securityPaused.Store(true)
 	s.wallet.SetEnabled(false)
+	if s.isSecurityObserverOnly() {
+		return nil
+	}
 	pauseErr := s.pauseCryptoForSecurityOnce(ctx, status)
 	if push := s.getPushNotifier(); push != nil && status.AlertPending {
 		if err := s.wallet.DeliverSecurityAlert(ctx, func(current wallet.SecurityStatus) error {
@@ -675,7 +692,25 @@ func (s *Service) checkWalletSecurity(ctx context.Context) error {
 	if s == nil || s.wallet == nil {
 		return wallet.ErrVaultUnavailable
 	}
+	s.syncForwarderValidatorFromStore(ctx)
+	if s.isSecurityObserverOnly() {
+		status, err := s.wallet.ObserveSecurityLock(ctx)
+		if status.Locked {
+			s.securityPaused.Store(true)
+			s.wallet.SetEnabled(false)
+			if err != nil {
+				return err
+			}
+			return wallet.ErrSecurityLocked
+		}
+		return err
+	}
 	status, err := s.wallet.CheckSecurity(ctx)
+	if errors.Is(err, wallet.ErrIncompatibleSecuritySchema) {
+		s.securityPaused.Store(true)
+		s.wallet.SetEnabled(false)
+		return err
+	}
 	if status.Locked {
 		if handleErr := s.handleSecurityIncident(ctx, status); handleErr != nil {
 			return errors.Join(err, handleErr)
@@ -746,10 +781,23 @@ func (s *Service) checkWalletActivity(ctx context.Context) error {
 }
 
 func (s *Service) validateWalletAssignment(ctx context.Context, row addresses.Assignment) error {
+	s.syncForwarderValidatorFromStore(ctx)
 	err := s.wallet.ValidateAssignment(ctx, row)
-	if err != nil && s.wallet.SecurityLocked() {
-		status, _ := s.WalletSecurity(ctx)
-		_ = s.handleSecurityIncident(ctx, status)
+	if err != nil {
+		if errors.Is(err, wallet.ErrIncompatibleSecuritySchema) {
+			s.securityPaused.Store(true)
+			s.wallet.SetEnabled(false)
+			return err
+		}
+		if s.wallet.SecurityLocked() {
+			if s.isSecurityObserverOnly() {
+				s.securityPaused.Store(true)
+				s.wallet.SetEnabled(false)
+			} else {
+				status, _ := s.WalletSecurity(ctx)
+				_ = s.handleSecurityIncident(ctx, status)
+			}
+		}
 	}
 	return err
 }
@@ -935,6 +983,21 @@ func (s *Service) RecoverWalletSecurity(ctx context.Context) (wallet.SecuritySta
 	if s == nil || s.wallet == nil {
 		return wallet.SecurityStatus{}, wallet.ErrVaultUnavailable
 	}
+	// Refresh the lock-free CREATE2 validator snapshot BEFORE wallet.RecoverSecurity
+	// runs compareAddressSnapshot across all pool & assignment rows, preventing a
+	// permanent recovery deadlock when the process started in locked/disabled state.
+	if s.settings != nil {
+		cfg, err := LoadConfig(ctx, s.settings)
+		if err != nil {
+			return wallet.SecurityStatus{}, err
+		}
+		s.refreshForwarderValidator(cfg)
+	} else {
+		s.mu.RLock()
+		cfg := s.config
+		s.mu.RUnlock()
+		s.refreshForwarderValidator(cfg)
+	}
 	if err := s.pauseCryptoForSecurity(ctx); err != nil {
 		return wallet.SecurityStatus{}, err
 	}
@@ -985,18 +1048,24 @@ func (s *Service) Close() {
 		<-configDone
 	}
 	s.mu.Lock()
-	if s.discoveryCancel != nil {
-		s.discoveryCancel()
-		s.discoveryCancel = nil
+	discoveryCancel := s.discoveryCancel
+	s.discoveryCancel = nil
+	discoveryDone := s.discoveryDone
+	s.discoveryDone = nil
+	if discoveryCancel != nil {
+		discoveryCancel()
 	}
 	if s.securityCancel != nil {
 		s.securityCancel()
 		s.securityCancel = nil
 	}
-	s.stopNativePollerLocked()
-	if s.maintCancel != nil {
-		s.maintCancel()
-		s.maintCancel = nil
+	nativeDone := s.stopNativePollerLocked()
+	maintCancel := s.maintCancel
+	s.maintCancel = nil
+	maintDone := s.maintDone
+	s.maintDone = nil
+	if maintCancel != nil {
+		maintCancel()
 	}
 	w := s.worker
 	s.worker = nil
@@ -1007,6 +1076,13 @@ func (s *Service) Close() {
 	fwdSigner := s.forwarderSigner
 	s.forwarderSigner = nil
 	s.mu.Unlock()
+	// Wait for background loops only after releasing s.mu so loops that take
+	// s.mu.RLock (e.g. refreshAutomaticRPC) cannot deadlock shutdown.
+	for _, done := range []chan struct{}{discoveryDone, nativeDone, maintDone} {
+		if done != nil {
+			<-done
+		}
+	}
 	if fwdSigner != nil {
 		fwdSigner.Close()
 	}

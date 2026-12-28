@@ -30,8 +30,12 @@ import type {
   UpstreamBillingProbeResult,
   OpenAIMultimodalProbeResult,
   UpstreamBillingProbeSettings,
+  UpstreamBillingProbeApplyDefaultsResponse,
+  APIKeyAccountCreateDefaults,
   UpstreamBillingRatesResponse,
+  AccountUpstreamHostsResponse,
   ModelWhitelistAutoSyncSettings,
+  ModelWhitelistAutoSyncApplyDefaultsResponse,
   ModelWhitelistAutoSyncStatusResponse,
   ModelWhitelistAutoSyncRunResult,
   OllamaCloudUsageSettings,
@@ -127,6 +131,32 @@ export async function getUpstreamBillingRatesWithEtag(
   const etagHeader = typeof response.headers?.etag === 'string' ? response.headers.etag : null
   if (response.status === 304) return { notModified: true, etag: etagHeader, data: null }
   return { notModified: false, etag: etagHeader, data: response.data }
+}
+
+/**
+ * List distinct canonical upstream host buckets matching the active account
+ * filters (excluding upstream_host itself) for quick cross-page locating.
+ */
+export async function listUpstreamHosts(
+  filters?: {
+    platform?: string
+    type?: string
+    status?: string
+    group?: string
+    search?: string
+    privacy_mode?: string
+    has_upstream_balance?: boolean
+  },
+  options?: {
+    signal?: AbortSignal
+  }
+): Promise<AccountUpstreamHostsResponse> {
+  const { data } = await apiClient.get<AccountUpstreamHostsResponse>('/admin/accounts/upstream-hosts', {
+    ...SILENT_STEP_UP,
+    params: filters,
+    signal: options?.signal
+  })
+  return data
 }
 
 export async function listWithEtag(
@@ -1233,6 +1263,34 @@ export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<U
   return data.results
 }
 
+export async function getAPIKeyAccountCreateDefaults(): Promise<APIKeyAccountCreateDefaults> {
+  const { data } = await apiClient.get<APIKeyAccountCreateDefaults>(
+    '/admin/accounts/create-defaults',
+    SILENT_STEP_UP
+  )
+  return data
+}
+
+export async function updateAPIKeyAccountCreateDefaults(
+  settings: APIKeyAccountCreateDefaults
+): Promise<APIKeyAccountCreateDefaults> {
+  const { data } = await apiClient.put<APIKeyAccountCreateDefaults>(
+    '/admin/accounts/create-defaults',
+    settings
+  )
+  return data
+}
+
+export async function applyUpstreamBillingProbeDefaults(
+  payload: { reset_overrides?: boolean } = { reset_overrides: true }
+): Promise<UpstreamBillingProbeApplyDefaultsResponse> {
+  const { data } = await apiClient.post<UpstreamBillingProbeApplyDefaultsResponse>(
+    '/admin/accounts/upstream-billing-probe/apply-defaults',
+    payload
+  )
+  return data
+}
+
 export async function getModelWhitelistAutoSyncSettings(): Promise<ModelWhitelistAutoSyncSettings> {
   const { data } = await apiClient.get<ModelWhitelistAutoSyncSettings>(
     '/admin/accounts/model-whitelist-auto-sync/settings',
@@ -1247,6 +1305,16 @@ export async function updateModelWhitelistAutoSyncSettings(
   const { data } = await apiClient.put<ModelWhitelistAutoSyncSettings>(
     '/admin/accounts/model-whitelist-auto-sync/settings',
     settings
+  )
+  return data
+}
+
+export async function applyModelWhitelistAutoSyncDefaults(
+  payload: { reset_overrides?: boolean } = { reset_overrides: true }
+): Promise<ModelWhitelistAutoSyncApplyDefaultsResponse> {
+  const { data } = await apiClient.post<ModelWhitelistAutoSyncApplyDefaultsResponse>(
+    '/admin/accounts/model-whitelist-auto-sync/apply-defaults',
+    payload
   )
   return data
 }
@@ -1338,6 +1406,7 @@ export async function getZeroOutputProfile(
 export const accountsAPI = {
   list,
   listWithEtag,
+  listUpstreamHosts,
   getUpstreamBillingRatesWithEtag,
   getById,
   create,
@@ -1392,14 +1461,18 @@ export const accountsAPI = {
   refreshOpenAIQuota,
   resetOpenAIQuota,
   createSparkShadow,
+  getAPIKeyAccountCreateDefaults,
+  updateAPIKeyAccountCreateDefaults,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
+  applyUpstreamBillingProbeDefaults,
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
   probeOpenAIMultimodal,
   probeUpstreamBillingBatch,
   getModelWhitelistAutoSyncSettings,
   updateModelWhitelistAutoSyncSettings,
+  applyModelWhitelistAutoSyncDefaults,
   getModelWhitelistAutoSync,
   runModelWhitelistAutoSync,
   runModelWhitelistAutoSyncBatch,

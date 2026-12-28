@@ -1,8 +1,9 @@
 <template>
   <div class="space-y-4">
-    <UFormField
+    <HintFormField
       :label="t('admin.groups.form.maxReasoningEffort')"
-      :help="t('admin.groups.form.maxReasoningEffortHint')"
+      :hint="t('admin.groups.form.maxReasoningEffortHint')"
+      hint-width-class="w-72"
     >
       <Select
         :id="`${idPrefix}-max-effort`"
@@ -14,11 +15,12 @@
         clearable
         @update:model-value="updateMaxEffort"
       />
-    </UFormField>
+    </HintFormField>
 
-    <UFormField
+    <HintFormField
       :label="t('admin.groups.form.maxReasoningEffortOverLimit')"
-      :help="t('admin.groups.form.maxReasoningEffortOverLimitHint')"
+      :hint="t('admin.groups.form.maxReasoningEffortOverLimitHint')"
+      hint-width-class="w-72"
     >
       <Select
         :id="`${idPrefix}-over-limit`"
@@ -29,28 +31,25 @@
         :disabled="!maxEffort"
         @update:model-value="updateOverLimit"
       />
-    </UFormField>
+    </HintFormField>
 
     <div class="space-y-3">
-      <div class="flex items-start justify-between gap-3">
-        <div class="min-w-0">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex min-w-0 items-center">
           <p class="text-sm font-medium text-default">
             {{ t("admin.groups.form.reasoningEffortMappings") }}
           </p>
-          <p class="text-sm text-muted">
-            {{ t("admin.groups.form.reasoningEffortMappingsHint") }}
-          </p>
-          <p class="mt-1 flex items-start gap-1.5 text-xs text-muted">
-            <UIcon
-              name="i-lucide-info"
-              class="mt-0.5 size-3.5 shrink-0 text-dimmed"
-              aria-hidden="true"
-            />
-            <span>{{ t("admin.groups.form.reasoningEffortOffToOnHint") }}</span>
-          </p>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :aria-label="t('admin.groups.form.reasoningEffortMappings')"
+          >
+            <span class="block">{{ t("admin.groups.form.reasoningEffortMappingsHint") }}</span>
+            <span class="mt-1 block text-muted">{{ t("admin.groups.form.reasoningEffortOffToOnHint") }}</span>
+          </HelpTooltip>
         </div>
         <UButton
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           color="neutral"
           variant="outline"
           class="shrink-0"
@@ -108,7 +107,7 @@
             </UFormField>
 
             <UButton
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               color="neutral"
               variant="ghost"
               class="self-end justify-self-end text-muted hover:text-error md:mb-0.5"
@@ -159,7 +158,7 @@
             </UFormField>
 
             <div class="hidden h-9 items-center justify-center self-end text-dimmed md:flex" aria-hidden="true">
-              <UIcon name="i-lucide-arrow-right" class="size-4" />
+              <UIcon name="i-kubai-arrow-right" class="size-4" />
             </div>
 
             <UFormField
@@ -187,7 +186,7 @@
             </UFormField>
 
             <UButton
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               color="neutral"
               variant="ghost"
               class="self-end justify-self-end text-muted hover:text-error md:mb-0.5"
@@ -198,7 +197,7 @@
           </div>
 
           <UButton
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             variant="link"
             class="px-0"
             :label="t('admin.groups.form.addReasoningEffortPair')"
@@ -214,6 +213,8 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import type { GroupPlatform } from "@/types";
+import HelpTooltip from "@/components/common/HelpTooltip.vue";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Select from "@/components/common/Select.vue";
 import {
   createReasoningEffortMappingPair,

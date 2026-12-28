@@ -446,7 +446,7 @@ func (s *OpenAIGatewayService) stickySessionShouldYieldToFailover(ctx context.Co
 	if s.isOpenAIAccountRuntimeBlocked(&Account{ID: accountID, Platform: PlatformOpenAI}) {
 		return true
 	}
-	if vetoed, _ := s.openAISIWCCapabilityVetoReason(ctx, &Account{ID: accountID, Platform: PlatformOpenAI}); vetoed {
+	if vetoed, _ := s.openAISIWCCapabilityVetoReason(withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction), &Account{ID: accountID, Platform: PlatformOpenAI}); vetoed {
 		return true
 	}
 	if s.accountRepo == nil && s.schedulerSnapshot == nil {
@@ -456,7 +456,13 @@ func (s *OpenAIGatewayService) stickySessionShouldYieldToFailover(ctx context.Co
 	if err != nil {
 		return true
 	}
-	return account == nil || shouldClearStickySession(account, "")
+	if account == nil || shouldClearStickySession(account, "") {
+		return true
+	}
+	if accountRequiresOpenAICompactCapability(ctx, account) && openAICompactSupportTier(account) == 0 {
+		return true
+	}
+	return false
 }
 
 // ---- 可观测性：按分组累计计数 + 采样日志（无逐请求输出） ----

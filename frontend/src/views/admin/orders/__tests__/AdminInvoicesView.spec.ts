@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminInvoicesView from '../AdminInvoicesView.vue'
 import { invalidateViewCache } from '@/utils/viewCache'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, showSuccessMock, showErrorMock, appStoreState } = vi.hoisted(() => ({
   apiMock: {
     list: vi.fn(),
     getDetail: vi.fn(),
@@ -16,6 +16,7 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
+  appStoreState: { subsiteEnabled: true },
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -27,8 +28,10 @@ vi.mock('vue-i18n', () => ({
     },
   }),
   useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params && typeof params === 'object' && 'name' in params ? `${key}:${String(params.name)}` : key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (key === 'invoice.errors.INVOICE_UPSTREAM_REJECTED') return 'localized-upstream-rejected'
+      return params && typeof params === 'object' && 'name' in params ? `${key}:${String(params.name)}` : key
+    },
   }),
 }))
 
@@ -36,6 +39,9 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showSuccess: showSuccessMock,
     showError: showErrorMock,
+    get subsiteEnabled() {
+      return appStoreState.subsiteEnabled
+    },
   }),
 }))
 
@@ -192,6 +198,17 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
       expect.objectContaining({ page: 1, source: 'subsite' }),
     )
     wrapper.unmount()
+
+    // When subsite feature is disabled, hide the subsite source filter select.
+    appStoreState.subsiteEnabled = false
+    try {
+      const disabledWrapper = mountView()
+      await flushPromises()
+      expect(disabledWrapper.findAll('select.select-stub')).toHaveLength(1)
+      disabledWrapper.unmount()
+    } finally {
+      appStoreState.subsiteEnabled = true
+    }
   })
 
   it('shows subsite source site and domain in Approve and Detail dialogs and approves cleanly', async () => {
@@ -272,6 +289,51 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
     expect(detailDialog.find('[data-testid="detail-include-fee-badge"]').exists()).toBe(true)
     expect(detailDialog.text()).toContain('invoice.admin.amountBreakdown')
     expect(detailDialog.text()).toContain('invoice.admin.rateDetail')
+    wrapper.unmount()
+  })
+
+  it('surfaces upstream rejection detail on approve and announces recovery when sync reverts UNKNOWN to PENDING_REVIEW', async () => {
+    const unknownInvoice = {
+      ...sampleInvoices[1],
+      id: 7107,
+      invoice_no: 'INV-UNK-7107',
+      status: 'UNKNOWN' as const,
+    }
+    apiMock.list.mockResolvedValue({
+      data: { items: [sampleInvoices[1], unknownInvoice], total: 2, page: 1, page_size: 20 },
+    })
+    apiMock.approve.mockRejectedValueOnce({
+      reason: 'INVOICE_UPSTREAM_REJECTED',
+      message: '支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试',
+    })
+    apiMock.sync.mockResolvedValueOnce({
+      data: { ...unknownInvoice, status: 'PENDING_REVIEW' as const },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.invoice-row')
+    const approveBtn = rows[0].findAll('button').find((b) => b.text().includes('invoice.admin.approve'))
+    await approveBtn!.trigger('click')
+    await flushPromises()
+    const approveDialog = wrapper.find('.dialog-stub[data-title="invoice.admin.approveConfirmTitle"]')
+    const confirmBtn = approveDialog.findAll('button').find((b) => b.text().includes('invoice.admin.approveSubmitBtn'))
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('localized-upstream-rejected'),
+    )
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试'),
+    )
+
+    const syncBtn = rows[1].find('button[aria-label="invoice.actions.sync"]')
+    expect(syncBtn.exists()).toBe(true)
+    await syncBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.sync).toHaveBeenCalledWith(7107)
+    expect(showSuccessMock).toHaveBeenCalledWith('invoice.messages.syncRevertedToPendingReview')
     wrapper.unmount()
   })
 })

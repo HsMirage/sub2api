@@ -47,11 +47,11 @@
         color="error"
         variant="subtle"
         orientation="horizontal"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('dashboard.loadFailed')"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" @click="refreshAll">{{ t('common.refresh') }}</UButton>
+          <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="refreshAll">{{ t('common.refresh') }}</UButton>
         </template>
       </UAlert>
       <template v-if="stats">
@@ -65,19 +65,25 @@
         >
           <div class="flex min-w-0 items-start gap-3">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success ring-1 ring-inset ring-success/25">
-              <UIcon name="i-lucide-gift" class="size-4.5" aria-hidden="true" />
+              <UIcon name="i-kubai-gift" class="size-4.5" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <p class="text-sm font-semibold tracking-tight text-highlighted text-pretty">
                   {{ t('dashboard.bonusWallet.title') }}
                 </p>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="t('dashboard.bonusWallet.isolationHint')"
+                  :aria-label="t('dashboard.bonusWallet.title')"
+                />
                 <UBadge color="success" variant="subtle" size="sm" class="font-semibold tracking-tight tabular-nums" data-testid="dashboard-subsite-bonus-balance">
                   ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
                 </UBadge>
               </div>
               <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('dashboard.bonusWallet.subtitle') }}</p>
-              <p class="mt-0.5 text-xs text-success text-pretty">{{ t('dashboard.bonusWallet.isolationHint') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-3 sm:justify-end sm:gap-4">
@@ -95,8 +101,8 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-list"
-              class="shrink-0"
+              icon="i-kubai-list"
+              class="shrink-0 max-sm:min-h-11"
               data-testid="dashboard-subsite-bonus-ledger-btn"
               @click="openSubsiteBonusLedger"
             >
@@ -109,7 +115,7 @@
           color="warning"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-snowflake"
+          icon="i-kubai-snowflake"
           :title="t('billing.balanceDisabledTitle')"
           :description="t('billing.balanceDisabledNotice')"
           data-testid="dashboard-balance-disabled-alert"
@@ -120,7 +126,7 @@
           color="warning"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('redeem.negativeBalanceTitle')"
           :description="t('redeem.negativeBalanceNotice')"
           data-testid="dashboard-negative-balance"
@@ -133,7 +139,7 @@
         >
           <div class="flex min-w-0 items-center gap-3">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <UIcon name="i-lucide-users-round" class="size-4.5" aria-hidden="true" />
+              <UIcon name="i-kubai-users-round" class="size-4.5" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -148,7 +154,6 @@
                   {{ pendingInvitesCount }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('teams.adapters.dashboardWorkspaceDesc') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -158,7 +163,8 @@
               size="sm"
               color="primary"
               variant="soft"
-              icon="i-lucide-arrow-right"
+              icon="i-kubai-arrow-right"
+              class="max-sm:min-h-11"
             >
               {{ t('teams.adapters.openActiveTeam', { name: activeTeamName }) }}
             </UButton>
@@ -167,6 +173,7 @@
               size="sm"
               color="neutral"
               variant="outline"
+              class="max-sm:min-h-11"
             >
               {{ t('teams.adapters.openTeams') }}
             </UButton>
@@ -178,9 +185,9 @@
         <div class="divide-y divide-default overflow-hidden rounded-lg bg-default ring ring-default">
           <UCollapsible v-if="!authStore.isSimpleMode" :open="platformsOpen" data-detail="platforms" @update:open="setPlatformsOpen">
             <UButton v-bind="foldTrigger">
-              <UIcon name="i-lucide-layout-grid" class="size-4 shrink-0 text-muted" />
+              <UIcon name="i-kubai-layout-grid" class="size-4 shrink-0 text-muted" />
               <span class="min-w-0 flex-1 truncate text-start">{{ t('dashboard.platformBreakdown') }}</span>
-              <UIcon name="i-lucide-chevron-down" :class="foldChevron" />
+              <UIcon name="i-kubai-chevron-down" :class="foldChevron" />
             </UButton>
             <template #content>
             <div class="border-t border-default px-4 pb-4 sm:px-5">
@@ -192,11 +199,11 @@
                 color="error"
                 variant="subtle"
                 orientation="horizontal"
-                icon="i-lucide-circle-alert"
+                icon="i-kubai-circle-alert"
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
-                  <UButton color="neutral" variant="outline" size="sm" @click="loadQuotas(true)">{{ t('common.refresh') }}</UButton>
+                  <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="loadQuotas(true)">{{ t('common.refresh') }}</UButton>
                 </template>
               </UAlert>
               <UserDashboardStats v-else section="platforms" :stats="stats" :balance="user?.balance || 0" :is-simple="false" :platform-quotas="platformQuotas" />
@@ -205,9 +212,9 @@
           </UCollapsible>
           <UCollapsible :open="recentOpen" data-detail="recent" @update:open="setRecentOpen">
             <UButton v-bind="foldTrigger">
-              <UIcon name="i-lucide-clock" class="size-4 shrink-0 text-muted" />
+              <UIcon name="i-kubai-clock" class="size-4 shrink-0 text-muted" />
               <span class="min-w-0 flex-1 truncate text-start">{{ t('dashboard.recentUsage') }}</span>
-              <UIcon name="i-lucide-chevron-down" :class="foldChevron" />
+              <UIcon name="i-kubai-chevron-down" :class="foldChevron" />
             </UButton>
             <template #content>
             <div class="border-t border-default px-4 pb-4 sm:px-5">
@@ -218,11 +225,11 @@
                 color="error"
                 variant="subtle"
                 orientation="horizontal"
-                icon="i-lucide-circle-alert"
+                icon="i-kubai-circle-alert"
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
-                  <UButton color="neutral" variant="outline" size="sm" @click="loadRecent()">{{ t('common.refresh') }}</UButton>
+                  <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="loadRecent()">{{ t('common.refresh') }}</UButton>
                 </template>
               </UAlert>
               <UserDashboardRecentUsage v-else :data="recentUsage" :loading="loadingUsage" :start-date="startDate" :end-date="endDate" />
@@ -236,16 +243,12 @@
     <BaseDialog
       :show="showSubsiteBonusDialog"
       :title="t('dashboard.bonusWallet.ledgerTitle')"
+      :help="t('dashboard.bonusWallet.isolationHint')"
+      help-width-class="w-72"
       width="wide"
       @close="showSubsiteBonusDialog = false"
     >
       <div class="space-y-4">
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-lucide-shield-check"
-          :description="t('dashboard.bonusWallet.isolationHint')"
-        />
         <div v-if="loadingBonusLedger" class="flex justify-center py-8">
           <LoadingSpinner />
         </div>
@@ -280,7 +283,7 @@
                 <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
                   ${{ Number(entry.balance_after).toFixed(4) }}
                 </td>
-                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted">{{ entry.remark || '-' }}</td>
+                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted" :title="entry.remark || undefined">{{ entry.remark || '-' }}</td>
               </tr>
             </tbody>
           </table>
@@ -290,6 +293,7 @@
             size="xs"
             color="neutral"
             variant="outline"
+            class="max-sm:min-h-11 max-sm:px-3"
             :disabled="bonusLedgerPage <= 1 || loadingBonusLedger"
             @click="loadSubsiteBonusSummary(bonusLedgerPage - 1)"
           >
@@ -300,6 +304,7 @@
             size="xs"
             color="neutral"
             variant="outline"
+            class="max-sm:min-h-11 max-sm:px-3"
             :disabled="bonusLedgerPage * bonusLedgerPageSize >= bonusLedgerTotal || loadingBonusLedger"
             @click="loadSubsiteBonusSummary(bonusLedgerPage + 1)"
           >
@@ -333,6 +338,7 @@ import {
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DashboardToolbar from '@/components/dashboard/DashboardToolbar.vue'
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'

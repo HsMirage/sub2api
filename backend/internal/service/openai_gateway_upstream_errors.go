@@ -339,14 +339,27 @@ func openAIEncryptedContentHydrationFailedMessage(message string) bool {
 }
 
 func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, body []byte) bool {
-	if statusCode != http.StatusBadRequest {
+	if statusCode != http.StatusBadRequest && statusCode != http.StatusConflict {
 		return false
 	}
 	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
+	msg := strings.TrimSpace(upstreamMsg)
+	if msg == "" {
+		msg = strings.TrimSpace(extractUpstreamErrorMessage(body))
+	}
+	lowerMsg := strings.ToLower(msg)
+	// Multi-pool upstream relays can reject cross-account encrypted agent items
+	// with HTTP 409 (or 400) when the original encrypted item owner is
+	// unavailable or conflicting across accounts.
+	if isOpenAIEncryptedAgentOwnerConflictError(code, lowerMsg) {
+		return true
+	}
+	if statusCode != http.StatusBadRequest {
+		return false
+	}
 	if code == "invalid_encrypted_content" {
 		return true
 	}
-	lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
 	if code == "thinking_signature_invalid" {
 		return strings.Contains(lowerMsg, "encrypted content") &&
 			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
@@ -354,11 +367,27 @@ func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, bo
 	if openAIEncryptedContentHydrationFailedMessage(lowerMsg) {
 		return true
 	}
-	msg := upstreamMsg
-	if strings.TrimSpace(msg) == "" {
-		msg = extractUpstreamErrorMessage(body)
+	if isOpenAIInvalidEncryptedReasoningMessage(lowerMsg) {
+		return true
 	}
-	return isOpenAIInvalidEncryptedReasoningMessage(msg)
+	return isOpenAIAccountBoundHistoryMessage(lowerMsg)
+}
+
+func isOpenAIEncryptedAgentOwnerConflictError(code, lowerMsg string) bool {
+	if code == "encrypted_agent_recovery_owner_unavailable" {
+		return true
+	}
+	return strings.Contains(lowerMsg, "encrypted agent owner is currently unavailable") ||
+		strings.Contains(lowerMsg, "encrypted agent items have conflicting compatible owners")
+}
+
+// isOpenAIAccountBoundHistoryMessage recognizes upstream 400 rejections caused
+// by account-bound encrypted history items produced by another account/pool.
+// When the payload carries encrypted reasoning/compaction items, single-attempt
+// recovery strips them cleanly; when no encrypted items exist (e.g. pure
+// file_id reference), recovery is a no-op and the original 400 is preserved.
+func isOpenAIAccountBoundHistoryMessage(lowerMsg string) bool {
+	return strings.Contains(lowerMsg, "account-bound history")
 }
 
 // isOpenAIInvalidEncryptedReasoningMessage 识别部分 OpenAI 兼容上游（如第三方
@@ -544,6 +573,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
+	if isOpenAIInvalidEncryptedContentError(statusCode, upstreamMsg, upstreamBody) {
+		return false
+	}
 	if isOpenAICapabilityMismatchUpstreamError(statusCode, upstreamBody) ||
 		isOpenAISIWCSearchIncompleteError(statusCode, upstreamBody) ||
 		isOpenAICodexUpstreamRelayRouteError(statusCode, upstreamBody) {
@@ -588,17 +620,75 @@ func isOpenAICompatibleModelNotFound400(respBody []byte) bool {
 func isOpenAICompatibleModelNotFoundBody(respBody []byte) bool {
 	code := strings.TrimSpace(extractUpstreamErrorCode(respBody))
 	if code != "" {
-		return strings.EqualFold(code, "model_not_found")
+		return strings.EqualFold(code, "model_not_found") ||
+			strings.EqualFold(code, "model_not_available") ||
+			strings.EqualFold(code, "deploymentnotfound") ||
+			strings.EqualFold(code, "deployment_not_found")
 	}
 
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	if msg == "" && !gjson.ValidBytes(respBody) {
 		msg = strings.ToLower(strings.TrimSpace(string(respBody)))
 	}
-	return strings.Contains(msg, "unknown provider for model") ||
-		strings.Contains(msg, "unknown model") ||
-		strings.Contains(msg, "model not found") ||
-		strings.Contains(msg, "model is not supported")
+	return isOpenAIModelAvailabilityOrMissingMessage(msg)
+}
+
+func isOpenAIModelAvailabilityOrMissingMessage(lower string) bool {
+	if lower == "" {
+		return false
+	}
+	for _, phrase := range []string{
+		"unknown provider for model",
+		"unknown model",
+		"model not found",
+		"model does not exist",
+		"model is unavailable",
+		"model is not available",
+		"model is unsupported",
+		"model is not supported",
+		"unsupported model",
+		"is not supported by any configured account",
+		"no available channel for model",
+		"no available channels for model",
+		"no available account for model",
+		"no available accounts for model",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "无可用渠道") && (strings.Contains(lower, "模型") || strings.Contains(lower, "model")) {
+		return true
+	}
+	if subject, ok := trimLeadingModelSubject(lower); ok {
+		if strings.Contains(subject, " does not exist") ||
+			strings.Contains(subject, " was not found") ||
+			strings.Contains(subject, " not found") ||
+			strings.Contains(subject, " is unavailable") ||
+			strings.Contains(subject, " is not available") {
+			return true
+		}
+		if (strings.HasPrefix(subject, `"`) || strings.HasPrefix(subject, `'`) || strings.HasPrefix(subject, "`")) &&
+			(strings.Contains(subject, " is not supported") || strings.Contains(subject, " is unsupported")) {
+			return true
+		}
+	}
+	return false
+}
+
+func trimLeadingModelSubject(lower string) (string, bool) {
+	switch {
+	case strings.HasPrefix(lower, "the requested model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "the requested model ")), true
+	case strings.HasPrefix(lower, "requested model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "requested model ")), true
+	case strings.HasPrefix(lower, "the model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "the model ")), true
+	case strings.HasPrefix(lower, "model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "model ")), true
+	default:
+		return "", false
+	}
 }
 
 // IsOpenAICompatibleModelNotFound400 reports whether an OpenAI-compatible 400
@@ -667,7 +757,7 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
 	}
-	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
 	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
 		return false
 	}
@@ -709,7 +799,7 @@ func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
 	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
 	}
-	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
 	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
 		return false
 	}
@@ -880,6 +970,17 @@ func ExtractOpenAISIWCUpstreamErrorCode(body []byte, fallbackCode string) string
 	return strings.TrimSpace(fallbackCode)
 }
 
+// openAISIWCErrorType extracts the error category from an SIWC/upstream JSON
+// error envelope, ignoring SSE event discriminators ("response.failed", "error")
+// carried on the top-level "type" field.
+func openAISIWCErrorType(body []byte) string {
+	errType := openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")
+	if strings.EqualFold(errType, "response.failed") || strings.EqualFold(errType, "error") {
+		return ""
+	}
+	return errType
+}
+
 // NormalizeOpenAISIWCClientErrorBody normalizes accepted SIWC envelopes
 // (response.error.*, detail.*, top-level code/message) into the standard
 // {"error":{...}} shape so WriteOpenAIUpstreamClientError preserves code,
@@ -894,7 +995,7 @@ func NormalizeOpenAISIWCClientErrorBody(body []byte, fallbackCode, fallbackType 
 	if code == "" {
 		code = strings.TrimSpace(fallbackCode)
 	}
-	errType := openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")
+	errType := openAISIWCErrorType(body)
 	if errType == "" {
 		errType = strings.TrimSpace(fallbackType)
 	}
@@ -1378,12 +1479,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			UpstreamStatus: resp.StatusCode,
 		})
 		setOpsUpstreamError(c, resp.StatusCode, cyberMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-		contentType := resp.Header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/json"
+		if isOpenAISSEStreamCommitted(c) {
+			MarkResponseCommitted(c)
+			writeOpenAICompactSSEFailureWithCode(c, resp.StatusCode, code, firstNonEmpty(cyberMsg, "Upstream request failed"))
+		} else {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			contentType := resp.Header.Get("Content-Type")
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		}
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		if cyberMsg == "" {
 			return nil, fmt.Errorf("openai cyber_policy: %d", resp.StatusCode)
 		}
@@ -1392,13 +1498,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	if account != nil && IsGrokModerationRefusalResponse(account.Platform, resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
-		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		MarkResponseCommitted(c)
-		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
-		if contentType == "" {
-			contentType = "application/json"
+		if isOpenAISSEStreamCommitted(c) {
+			writeOpenAICompactSSERequestScopedFailureEvent(c, http.StatusForbidden, "invalid_request_error", "content_policy_violation", clientMsg)
+		} else {
+			writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
+			contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
+			if contentType == "" {
+				contentType = "application/json"
+			}
+			c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		}
-		c.Data(resp.StatusCode, contentType, sanitizeClientUpstreamErrorBodyForContext(c, resp.StatusCode, body))
 		return nil, fmt.Errorf("grok content policy rejection: %s", clientMsg)
 	}
 	{
@@ -1415,10 +1525,15 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			meta.BillingModel = firstNonEmpty(meta.BillingModel, billingModel)
 			meta.UpstreamModel = firstNonEmpty(meta.UpstreamModel, upstreamModel)
 			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, requestBody, body, meta, func(c *gin.Context, clientMsg string) {
+				msg := ClientUpstreamErrorMessageForContext(c, clientMsg)
+				if isOpenAISSEStreamCommitted(c) {
+					writeOpenAICompactSSERequestScopedFailureEvent(c, http.StatusBadRequest, "invalid_request_error", "invalid_request_error", msg)
+					return
+				}
 				c.JSON(http.StatusBadRequest, gin.H{
 					"error": gin.H{
 						"type":    "invalid_request_error",
-						"message": ClientUpstreamErrorMessageForContext(c, clientMsg),
+						"message": msg,
 					},
 				})
 			})
@@ -1460,7 +1575,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			AccountID:          account.ID,
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			UpstreamRequestID:  ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 			Kind:               "failover",
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
@@ -1485,12 +1600,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		"Upstream request failed",
 	); matched {
 		MarkResponseCommitted(c)
-		c.JSON(status, gin.H{
-			"error": gin.H{
-				"type":    errType,
-				"message": errMsg,
-			},
-		})
+		writeOpenAIJSONOrCommittedSSEError(c, status, errType, errMsg)
 		if upstreamMsg == "" {
 			upstreamMsg = errMsg
 		}
@@ -1500,14 +1610,23 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d (passthrough rule matched) message=%s", resp.StatusCode, upstreamMsg)
 	}
 	if resp.StatusCode == http.StatusUnprocessableEntity && account.Type == AccountTypeAPIKey && !isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) {
-		c.JSON(http.StatusBadGateway, gin.H{"type": "error", "error": gin.H{
-			"type": "upstream_error", "message": "Upstream request failed",
-		}})
+		if isOpenAISSEStreamCommitted(c) {
+			MarkResponseCommitted(c)
+			writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", "Upstream request failed")
+		} else {
+			c.JSON(http.StatusBadGateway, gin.H{"type": "error", "error": gin.H{
+				"type": "upstream_error", "message": "Upstream request failed",
+			}})
+		}
 		return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 	}
 
-	// Check custom error codes
-	if !account.ShouldHandleErrorCode(resp.StatusCode) {
+	invalidEncrypted := isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body)
+
+	// Check custom error codes (payload-bound invalid encrypted content rejections
+	// stay request-scoped and preserve their upstream status/error instead of
+	// turning into 500 account-health failures).
+	if !invalidEncrypted && !account.ShouldHandleErrorCode(resp.StatusCode) {
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
 			ProxyName:          opsUpstreamProxyName(account),
@@ -1515,18 +1634,13 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			AccountID:          account.ID,
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			UpstreamRequestID:  ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 			Kind:               "http_error",
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
 		})
 		MarkResponseCommitted(c)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error": gin.H{
-				"type":    "upstream_error",
-				"message": "Upstream gateway error",
-			},
-		})
+		writeOpenAIJSONOrCommittedSSEError(c, http.StatusInternalServerError, "upstream_error", "Upstream gateway error")
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d (not in custom error codes)", resp.StatusCode)
 		}
@@ -1542,7 +1656,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		reqModel, _, _ = extractOpenAIRequestMetaFromBody(requestBody)
 		reqModel = canonicalOpenAIAccountSchedulingModel(account, reqModel)
 	}
-	clientFailure := isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) && !isOpenAIStrongSessionRequiredError(body)
+	clientFailure := (isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) || invalidEncrypted) && !isOpenAIStrongSessionRequiredError(body)
 	shouldDisable := false
 	if !clientFailure {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
@@ -1558,7 +1672,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: resp.StatusCode,
-		UpstreamRequestID:  resp.Header.Get("x-request-id"),
+		UpstreamRequestID:  ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 		Kind:               kind,
 		Message:            upstreamMsg,
 		Detail:             upstreamDetail,
@@ -1594,7 +1708,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		clientUpstreamMsg = rawUpstreamMsg
 	}
 	if clientFailure {
-		if isOpenAIDeterministicClientError(resp.StatusCode) && !IsUpstreamFinancialError(resp.StatusCode, body) {
+		if (isOpenAIDeterministicClientError(resp.StatusCode) || invalidEncrypted) && !IsUpstreamFinancialError(resp.StatusCode, body) {
 			MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
 		}
 		// xAI reports an oversized prompt as a flat invalid-argument body that the
@@ -1615,7 +1729,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		// health: the client still sees the upstream 400, but callers must not
 		// record it as an account scheduling failure (which would raise the
 		// account error rate and trigger more sticky escapes).
-		if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+		if invalidEncrypted {
 			return nil, fmt.Errorf("%w: upstream error: %d message=%s", ErrOpenAIInvalidEncryptedContent, resp.StatusCode, upstreamMsg)
 		}
 		if upstreamMsg == "" {
@@ -1631,6 +1745,19 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 	}
 	return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+}
+
+func writeOpenAIJSONOrCommittedSSEError(c *gin.Context, statusCode int, errType, message string) {
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSEFailureMessage(c, statusCode, errType, message)
+		return
+	}
+	c.JSON(statusCode, gin.H{
+		"error": gin.H{
+			"type":    errType,
+			"message": message,
+		},
+	})
 }
 
 // compatErrorWriter is the signature for format-specific error writers used by
@@ -1758,7 +1885,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 			AccountID:          account.ID,
 			AccountName:        account.Name,
 			UpstreamStatusCode: resp.StatusCode,
-			UpstreamRequestID:  resp.Header.Get("x-request-id"),
+			UpstreamRequestID:  ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 			Kind:               "http_error",
 			Message:            upstreamMsg,
 			Detail:             upstreamDetail,
@@ -1790,7 +1917,7 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 		AccountID:          account.ID,
 		AccountName:        account.Name,
 		UpstreamStatusCode: resp.StatusCode,
-		UpstreamRequestID:  resp.Header.Get("x-request-id"),
+		UpstreamRequestID:  ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 		Kind:               kind,
 		Message:            upstreamMsg,
 		Detail:             upstreamDetail,

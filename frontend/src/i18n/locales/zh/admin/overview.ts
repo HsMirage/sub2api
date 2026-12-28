@@ -90,6 +90,8 @@ export default {
         title: '上游余额概览',
         subtitle: '基于已探测的上游余额缓存统计（不触发实时上游请求）',
         withBalanceCount: '{count} 个账号已同步余额',
+        uniqueUpstreamsCount: '已去重为 {count} 个上游',
+        dedupedBalanceCount: '{upstreams} 个上游（合并 {accounts} 个账号）',
         healthyCount: '正常 {count}',
         staleCount: '待刷新 {count}',
         failedCount: '探测失败 {count}',
@@ -127,7 +129,7 @@ export default {
         descriptionSuffix: '）',
         repository: '私有仓库（owner/repo）',
         repositoryPlaceholder: '例如 your-org/sub2api-backups',
-        token: 'Personal Access Token',
+        token: '个人访问令牌（PAT）',
         tokenConfigured: '已配置，留空保持不变',
         tokenPlaceholder: '填写仅限该私有仓库 Contents 读写权限的 Fine-grained PAT',
         tagPrefix: 'Release 标签前缀',
@@ -422,9 +424,9 @@ export default {
         dangerBadge: '危险操作',
         title: '重置该用户的双因素认证',
         targetHint: '用户 ID {id} · {role}',
-        warningTitle: '重置后该用户的双因素认证将失效，需要重新绑定',
+        warningTitle: '重置将使 2FA 失效、撤销全部登录会话，并记录审计与邮件通知用户',
         warningBody: '此项操作会记录审计并通知用户。该用户所有设备上的登录会话会被撤销、旧的 5 分钟免验证授权会立即作废，需要重新登录。',
-        adminTargetWarning: '目标是管理员账号：重置后该管理员需要尽快重新绑定动态口令，否则再次登录会卡在 2FA。',
+        adminTargetWarning: '目标是管理员账号：需尽快重绑动态口令，否则下次登录会卡在 2FA。',
         passkeyNotice: '本次只重置 TOTP 动态口令。该用户已绑定的 Passkey 会保留，登录时仍然需要 Passkey 验证。',
         freshVerifyNotice: '确认时需要当场验证：5 分钟内的旧验证不能用来重置他人的 2FA，点击确认后会弹出验证码输入框，输入当前动态口令（或 Passkey）后自动提交。',
         reasonLabel: '重置原因（必填）',
@@ -445,6 +447,19 @@ export default {
         userNotFound: '用户不存在或已被删除',
         unavailable: '重置服务暂不可用，请稍后重试',
         failed: '重置失败，请稍后重试'
+      },
+      sendPasswordReset: {
+        menuItem: '发送重置密码链接',
+        buttonLabel: '发送一次性重置邮件',
+        title: '发送一次性密码重置链接',
+        description: '系统将向 {email} 发送一封含一次性重置链接的邮件（30 分钟有效），页面不会显示明文密码或重置链接。',
+        confirm: '确认发送',
+        sending: '发送中...',
+        success: '已向 {email} 发送一次性密码重置链接（{minutes} 分钟内有效）',
+        failed: '发送重置密码链接失败，请稍后重试',
+        rateLimited: '发送过于频繁，请稍后再试',
+        cooldown: '该邮箱刚刚发送过重置邮件，请 1 分钟后再试',
+        unsendable: '该账号为占位邮箱或未配置真实邮箱，无法发送重置邮件'
       },
       bulkLimits: {
         short: '设置限制',
@@ -797,7 +812,7 @@ export default {
         windowMonthly: '月',
         cellNotConfigured: '未配置',
         cellColumnTooltip: '仅展示已设限额的平台',
-        subscriptionWarning: '此用户有活跃订阅，平台限额仅在余额（标准）模式下生效，订阅模式请求不受此限额约束。',
+        subscriptionWarning: '该用户有活跃订阅：平台限额仅作用于余额模式，不限制订阅请求。',
         invalidNumber: '以下字段填写不是合法数字，请修正后再保存：{fields}',
       }
     },
@@ -961,7 +976,7 @@ export default {
         zhipu: 'Zhipu GLM',
         deepseek: 'DeepSeek',
         minimax: 'MiniMax',
-        composite: 'Composite',
+        composite: '聚合',
       },
       saving: '保存中...',
       noGroups: '暂无分组',
@@ -1336,6 +1351,11 @@ export default {
         label: '返回请求中的模型名',
         hint: '开启后，即使未配置模型映射，也将响应中的模型字段统一为用户请求的模型名。支持 JSON、流式和 Realtime，不修改正文内容。默认关闭。'
       },
+      strictMessagesValidation: {
+        label: '/v1/messages 严格参数校验',
+        hint: '默认关闭。开启后，本分组的 POST /v1/messages 请求会按严格参数契约在入口直接返回 400（含 max_tokens >= 1、top_p 属于 (0, 1]、thinking.type 枚举合法，以及拒绝未知顶层字段如未定义扩展字段或顶层 effort）。',
+        warning: '开启后将拒绝非标准顶层字段，可能影响携带自定义扩展参数的客户端。'
+      },
       redactUpstreamErrors: {
         label: '上游错误脱敏打码',
         hint: '开启后，返回给客户端的上游错误体与消息会自动脱敏隐私域名、IP、凭据及中转指纹（保留官方帮助/文档链接与标准 JSON 字段路径）。仅 OpenAI 分组默认开启，其余平台默认关闭。',
@@ -1346,7 +1366,7 @@ export default {
       autoPriorityByRate: {
         label: '上游倍率变动自动重排优先级',
         hint: '默认关闭。开启后，当组内绑定账号的有效成本倍率发生变化（含上游倍率同步、换 Key 刷新或手动改倍率）时，自动按倍率从低到高重排优先级（1..N）。',
-        sharedWarning: '注意：若账号同时绑定在多个分组中，开启自动重排后其倍率变动也会同步影响该账号在其他分组的调度优先级。'
+        sharedWarning: '若账号跨多个分组共享，倍率重排会同步改变其在其他分组的优先级。'
       },
       openaiLive: {
         title: 'OpenAI Live',

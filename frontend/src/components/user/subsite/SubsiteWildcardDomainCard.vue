@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { validateSubsiteWildcardPrefix } from '@/utils/subsiteFormat'
 
 const props = defineProps<{
@@ -101,13 +102,19 @@ defineExpose({ resetPrefix })
   >
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <UIcon name="i-lucide-sparkles" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <UIcon name="i-kubai-sparkles" class="size-4 shrink-0 text-primary" aria-hidden="true" />
         <h2 class="text-base font-semibold text-highlighted">
           {{ t('subsiteAdmin.domains.wildcard.title') }}
         </h2>
         <UBadge color="primary" variant="subtle" size="xs">
           {{ t('subsiteAdmin.domains.wildcard.badge') }}
         </UBadge>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('subsiteAdmin.domains.wildcard.description')"
+          width-class="w-72"
+        />
       </div>
       <UBadge
         :color="quotaReached ? 'warning' : 'neutral'"
@@ -120,18 +127,13 @@ defineExpose({ resetPrefix })
       </UBadge>
     </div>
 
-    <p class="text-xs leading-relaxed text-muted">
-      {{ t('subsiteAdmin.domains.wildcard.description') }}
-    </p>
-
-    <UAlert
+    <p
       v-if="quotaReached"
-      color="info"
-      variant="subtle"
-      icon="i-lucide-info"
-      :title="t('subsiteAdmin.domains.wildcard.quotaReached', { used: usedCount, max: maxPerSubsite })"
+      class="text-xs text-muted"
       data-testid="wildcard-quota-reached-alert"
-    />
+    >
+      {{ t('subsiteAdmin.domains.wildcard.quotaReached', { used: usedCount, max: maxPerSubsite }) }}
+    </p>
 
     <form v-else class="space-y-3" @submit.prevent="handleSubmit">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
@@ -141,7 +143,7 @@ defineExpose({ resetPrefix })
               v-model.trim="prefixInput"
               class="min-w-0 flex-1"
               size="md"
-              icon="i-lucide-globe"
+              icon="i-kubai-globe"
               :placeholder="t('subsiteAdmin.domains.wildcard.prefixPlaceholder')"
               data-testid="wildcard-prefix-input"
             />
@@ -176,7 +178,7 @@ defineExpose({ resetPrefix })
             type="submit"
             color="primary"
             size="md"
-            icon="i-lucide-zap"
+            icon="i-kubai-zap"
             :loading="claiming"
             :disabled="!canSubmit"
             :label="t('subsiteAdmin.domains.wildcard.claimButton')"
@@ -201,10 +203,6 @@ defineExpose({ resetPrefix })
         <span class="text-muted">{{ t('subsiteAdmin.domains.wildcard.previewLabel') }}:</span>
         <code class="font-mono font-semibold text-primary wrap-anywhere">https://{{ previewDomain }}</code>
       </div>
-
-      <p class="text-[11px] leading-relaxed text-muted">
-        {{ t('subsiteAdmin.domains.wildcard.customDomainSwitchHint') }}
-      </p>
     </form>
   </div>
 </template>

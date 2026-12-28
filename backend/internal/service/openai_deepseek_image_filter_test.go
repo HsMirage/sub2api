@@ -97,15 +97,21 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 	}{
 		// Vision-capable DeepSeek models keep images.
 		{PlatformDeepseek, "deepseek-flash", false},
+		{PlatformDeepseek, "deepseek-flash[1m]", false},
+		{PlatformDeepseek, "deepseek-flash[1M]", false},
+		{PlatformDeepseek, "deepseek/deepseek-flash[1m]", false},
 		{PlatformDeepseek, "deepseek-v4.1-flash", false},
 		{PlatformDeepseek, "deepseek-v4.1-flash-1214", false},
 		{PlatformDeepseek, "deepseek-v4-1-flash-1214", false},
 		{PlatformDeepseek, "deepseek-v4-flash", false},
 		{PlatformDeepseek, "deepseek-v4-flash-vision-exp", false},
 		{PlatformDeepseek, "deepseek-vl2", false},
+		{PlatformDeepseek, "deepseek-ocr", false},
+		{PlatformDeepseek, "deepseek/deepseek-ocr", false},
 
 		// Known text-only DeepSeek models strip images.
 		{PlatformDeepseek, "deepseek-v4-pro", true},
+		{PlatformDeepseek, "deepseek-v4-pro[1m]", true},
 		{PlatformDeepseek, "deepseek-v4-pro-0813", true},
 		{PlatformDeepseek, "deepseek/deepseek-v4-pro", true},
 		{PlatformDeepseek, "deepseek-chat", true},
@@ -117,16 +123,28 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 		{PlatformDeepseek, "deepseek-v3.2", true},
 		{PlatformDeepseek, "deepseek-r1", true},
 		{PlatformDeepseek, "deepseek-r1-0528", true},
+		{PlatformDeepseek, "deepseek-r1-distill-qwen-32b", true},
 		{PlatformDeepseek, "deepseek-ai/DeepSeek-V3", true},
 
 		// Non-DeepSeek models hosted on PlatformDeepseek groups keep images.
 		{PlatformDeepseek, "qwen4-max", false},
 		{PlatformDeepseek, "qwen3.8-max", false},
 		{PlatformDeepseek, "qwen3.8-flash", false},
+		{PlatformDeepseek, "qwen3.8-omni-flash", false},
 		{PlatformDeepseek, "qwen4-35b-a3b", false},
 		{PlatformDeepseek, "qwen/qwen-vl-max", false},
+		{PlatformDeepseek, "minimax-m4", false},
+		{PlatformDeepseek, "MiniMax-M4", false},
+		{PlatformDeepseek, "[量]minimax-m4", false},
 		{PlatformDeepseek, "glm-5", false},
+		{PlatformDeepseek, "glm-5.3", false},
 		{PlatformDeepseek, "kimi-k3", false},
+		{PlatformDeepseek, "kimi-k3.1-pro", false},
+		{PlatformDeepseek, "doubao-seedream-5.5", false},
+		{PlatformDeepseek, "claude-opus-5-5", false},
+		{PlatformDeepseek, "gpt-5.4", false},
+		{PlatformDeepseek, "gemini-3.8-flash", false},
+		{PlatformDeepseek, "grok-4.7", false},
 
 		// Unknown, alias, future, or empty model IDs keep images.
 		{PlatformDeepseek, "deepsee1017-R18-W", false},
@@ -142,6 +160,12 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 	for _, tc := range cases {
 		require.Equal(t, tc.want, ShouldStripDeepSeekImages(tc.platform, tc.model), "%s/%s", tc.platform, tc.model)
 	}
+	meta, ok := builtinDeepSeekModelMetadata("deepseek-flash[1m]")
+	require.True(t, ok, "builtinDeepSeekModelMetadata must normalize trailing [1m]")
+	require.Contains(t, meta.InputModalities, "image")
+	metaUpper, okUpper := builtinDeepSeekModelMetadata("deepseek/deepseek-flash[1M]")
+	require.True(t, okUpper, "builtinDeepSeekModelMetadata must normalize trailing [1M]")
+	require.Contains(t, metaUpper.InputModalities, "image")
 }
 
 func TestStripDeepSeekUnsupportedImageInputsPreservesPromptCachePrefixBytes(t *testing.T) {

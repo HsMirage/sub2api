@@ -35,9 +35,10 @@ const (
 	// OpenAISIWCCapabilityMultimodal covers image and file multimodal content
 	// parts (image_url, input_image, input_file, file, and Anthropic image/document).
 	OpenAISIWCCapabilityMultimodal
-	// OpenAISIWCCapabilityVideoRead covers the native Responses video_read tool,
-	// isolated from general HostedTools so API-key channels that lack video_read
-	// keep serving other hosted tools while video_read routes to capable upstreams.
+	// OpenAISIWCCapabilityVideoRead covers the server-executed (or unspecified
+	// execution) native Responses video_read tool, isolated from HostedTools and
+	// VideoReadClient so code_interpreter/tool_search or client-side rejections
+	// do not cross-contaminate server-side video_read routing.
 	OpenAISIWCCapabilityVideoRead
 	// OpenAISIWCCapabilityAudioVideo covers audio and video inputs (top-level
 	// audio / non-text modalities, input_audio / audio_url / input_video /
@@ -55,6 +56,10 @@ const (
 	// subsequent explicit compact requests prefer clean native accounts while
 	// still failing open when every candidate in the group carries the bit.
 	OpenAISIWCCapabilityNativeCompaction
+	// OpenAISIWCCapabilityVideoReadClient covers the client-executed native
+	// Responses video_read tool (execution:"client"), appended after existing
+	// bits to preserve backward compatibility with Redis-stored bitmasks.
+	OpenAISIWCCapabilityVideoReadClient
 )
 
 const (
@@ -67,6 +72,8 @@ const (
 	openAIMultimodalPassivePersistMinGap  = 2 * time.Minute
 	openAIMultimodalDefaultProbeCooldown  = 30 * time.Minute
 	openAIVideoReadFastRejectWindow       = 10 * time.Minute
+	openAIAudioVideoFastRejectWindow      = 10 * time.Minute
+	openAIFilesFastRejectWindow           = 10 * time.Minute
 )
 
 // ErrOpenAIVideoReadUnsupported indicates every candidate account in the target
@@ -74,6 +81,19 @@ const (
 // video_read tool, allowing the handler to return an immediate HTTP 400 instead
 // of failing open into a slow upstream rejection loop.
 var ErrOpenAIVideoReadUnsupported = errors.New("unsupported tool type: video_read")
+
+// ErrOpenAIAudioVideoUnsupported indicates every configured active account in
+// the target group has recently confirmed it does not support audio or video
+// inputs, allowing the handler to return an immediate HTTP 400 JSON error
+// instead of failing open into slow upstream rejection loops behind SSE
+// keepalive headers (never falling back across groups).
+var ErrOpenAIAudioVideoUnsupported = errors.New("audio or video input is not supported on this route")
+
+// ErrOpenAIFilesUnsupported indicates every eligible configured active account
+// in the target group has recently confirmed it does not support the OpenAI
+// /v1/files API, allowing callers to fail fast (or fall back to local staging)
+// instead of failing open and re-uploading large payloads to known rejecters.
+var ErrOpenAIFilesUnsupported = errors.New("files API is not supported on this route")
 
 // OpenAISIWCCapabilityRedisCache is an optional GatewayCache extension used to
 // share auto-detected SIWC/Codex unsupported capability masks across replicas.
@@ -87,7 +107,7 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	if m == 0 {
 		return "none"
 	}
-	parts := make([]string, 0, 9)
+	parts := make([]string, 0, 10)
 	if m&OpenAISIWCCapabilityUnsupportedInput != 0 {
 		parts = append(parts, "unsupported_input")
 	}
@@ -105,6 +125,9 @@ func (m OpenAISIWCCapabilityMask) String() string {
 	}
 	if m&OpenAISIWCCapabilityVideoRead != 0 {
 		parts = append(parts, "video_read")
+	}
+	if m&OpenAISIWCCapabilityVideoReadClient != 0 {
+		parts = append(parts, "video_read_client")
 	}
 	if m&OpenAISIWCCapabilityAudioVideo != 0 {
 		parts = append(parts, "audio_video")
@@ -126,6 +149,382 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	if len(body) == 0 {
 		return 0
 	}
+	if mask, ok := extractOpenAISIWCRequiredCapabilitiesFast(body); ok {
+		return mask
+	}
+	return extractOpenAISIWCRequiredCapabilitiesGJSON(body)
+}
+
+func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilityMask, bool) {
+	objStart, objEnd, ok := trimJSONObjectBounds(body)
+	if !ok {
+		return 0, false
+	}
+
+	var (
+		mask             OpenAISIWCCapabilityMask
+		seenMaxToolCalls bool
+		seenAudio        bool
+		seenModalities   bool
+		seenTools        bool
+		seenInput        bool
+		seenMessages     bool
+		walkErr          bool
+	)
+
+	walkOK := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, vs, ve, _, _ int) bool {
+		switch key {
+		case "max_tool_calls":
+			if !seenMaxToolCalls {
+				seenMaxToolCalls = true
+				if !isJSONNullSpanBytes(body, vs, ve) {
+					mask |= OpenAISIWCCapabilityMaxToolCalls
+				}
+			}
+		case "audio":
+			if !seenAudio {
+				seenAudio = true
+				if !isJSONNullSpanBytes(body, vs, ve) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				}
+			}
+		case "modalities":
+			if !seenModalities {
+				seenModalities = true
+				if ve > vs && body[vs] == '[' {
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if ee > es && body[es] == '"' {
+							if mod := siwcLowerTrimJSONString(body, es, ee); mod != "" && mod != "text" {
+								mask |= OpenAISIWCCapabilityAudioVideo
+								return false
+							}
+						}
+						return true
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "tools":
+			if !seenTools {
+				seenTools = true
+				if ve > vs && body[vs] == '[' {
+					const allToolBits = OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&allToolBits == allToolBits {
+							return false
+						}
+						if ee > es && body[es] == '{' {
+							toolType, execution, toolOK := siwcExtractToolTypeAndExecution(body, es, ee)
+							if !toolOK {
+								walkErr = true
+								return false
+							}
+							if toolType == "video_read" {
+								if execution == "client" {
+									mask |= OpenAISIWCCapabilityVideoReadClient
+								} else {
+									mask |= OpenAISIWCCapabilityVideoRead
+								}
+							} else if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
+								mask |= OpenAISIWCCapabilityHostedTools
+							}
+						}
+						return mask&allToolBits != allToolBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "input":
+			if !seenInput {
+				seenInput = true
+				if ve > vs && body[vs] == '[' {
+					const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+					const allInputBits = inputContentBits | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityNativeCompaction
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&allInputBits == allInputBits {
+							return false
+						}
+						if ee <= es || body[es] != '{' {
+							return true
+						}
+						var typeSpan, contentSpan, outputSpan jsonSpan
+						var hasType, hasContent, hasOutput bool
+						if !jsonForEachMemberSpanAllowEscapes(body, es, ee, func(ik string, ivs, ive, _, _ int) bool {
+							switch ik {
+							case "type":
+								if !hasType {
+									hasType = true
+									typeSpan = jsonSpan{start: ivs, end: ive}
+								}
+							case "content":
+								if !hasContent {
+									hasContent = true
+									contentSpan = jsonSpan{start: ivs, end: ive}
+								}
+							case "output":
+								if !hasOutput {
+									hasOutput = true
+									outputSpan = jsonSpan{start: ivs, end: ive}
+								}
+							}
+							return !hasType || !hasContent || !hasOutput
+						}) {
+							walkErr = true
+							return false
+						}
+						if hasType && typeSpan.valid() {
+							itemType := siwcLowerTrimJSONValue(body, typeSpan.start, typeSpan.end)
+							switch {
+							case itemType == "item_reference":
+								mask |= OpenAISIWCCapabilityItemReference
+							case itemType == "compaction_trigger":
+								mask |= OpenAISIWCCapabilityNativeCompaction
+							case isOpenAIAudioOrVideoContentPartType(itemType):
+								mask |= OpenAISIWCCapabilityAudioVideo
+							case itemType != "" && !isOpenAISIWCSupportedInputItemType(itemType):
+								mask |= OpenAISIWCCapabilityUnsupportedInput
+							}
+						}
+						if mask&inputContentBits != inputContentBits && hasContent && contentSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						if mask&inputContentBits != inputContentBits && hasOutput && outputSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, outputSpan.start, outputSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						return mask&allInputBits != allInputBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "messages":
+			if !seenMessages {
+				seenMessages = true
+				const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+				if mask&msgContentBits != msgContentBits && ve > vs && body[vs] == '[' {
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&msgContentBits == msgContentBits {
+							return false
+						}
+						if ee <= es || body[es] != '{' {
+							return true
+						}
+						var contentSpan jsonSpan
+						var hasContent bool
+						if !jsonForEachMemberSpanAllowEscapes(body, es, ee, func(mk string, mvs, mve, _, _ int) bool {
+							if mk == "content" {
+								hasContent = true
+								contentSpan = jsonSpan{start: mvs, end: mve}
+								return false
+							}
+							return true
+						}) {
+							walkErr = true
+							return false
+						}
+						if hasContent && contentSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						return mask&msgContentBits != msgContentBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		}
+		return !walkErr
+	})
+	if !walkOK || walkErr {
+		return 0, false
+	}
+	return mask, true
+}
+
+func isJSONNullSpanBytes(body []byte, start, end int) bool {
+	return end <= start || (end-start == 4 && string(body[start:end]) == "null")
+}
+
+func siwcLowerTrimJSONString(body []byte, start, end int) string {
+	if end-start < 2 || body[start] != '"' || body[end-1] != '"' {
+		return ""
+	}
+	inner := body[start+1 : end-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		l, r := 0, len(inner)
+		for l < r && isFastASCIISpace(inner[l]) {
+			l++
+		}
+		for r > l && isFastASCIISpace(inner[r-1]) {
+			r--
+		}
+		trimmed := inner[l:r]
+		if len(trimmed) == 0 {
+			return ""
+		}
+		needsLower := false
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+				needsLower = true
+				break
+			}
+		}
+		if !needsLower {
+			return jsonView(trimmed)
+		}
+		return strings.ToLower(strings.TrimSpace(jsonView(trimmed)))
+	}
+	return strings.ToLower(strings.TrimSpace(gjson.Parse(jsonView(body[start:end])).String()))
+}
+
+func siwcLowerTrimJSONValue(body []byte, start, end int) string {
+	if end <= start || isJSONNullSpanBytes(body, start, end) {
+		return ""
+	}
+	if body[start] == '"' {
+		return siwcLowerTrimJSONString(body, start, end)
+	}
+	return strings.ToLower(strings.TrimSpace(gjson.Parse(jsonView(body[start:end])).String()))
+}
+
+func siwcExtractToolTypeAndExecution(body []byte, objStart, objEnd int) (string, string, bool) {
+	var toolType, execution string
+	var seenType, seenExecution bool
+	ok := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(k string, vs, ve, _, _ int) bool {
+		switch k {
+		case "type":
+			if !seenType {
+				seenType = true
+				if ve > vs {
+					toolType = siwcLowerTrimJSONValue(body, vs, ve)
+				}
+			}
+		case "execution":
+			if !seenExecution {
+				seenExecution = true
+				if ve > vs {
+					execution = siwcLowerTrimJSONValue(body, vs, ve)
+				}
+			}
+		}
+		if seenType && toolType != "video_read" {
+			return false
+		}
+		return !seenType || !seenExecution
+	})
+	return toolType, execution, ok
+}
+
+func openAIContentValueCapabilityMaskSpan(body []byte, start, end, depth int) (OpenAISIWCCapabilityMask, bool) {
+	if depth >= maxOpenAISIWCContentNestingDepth || end <= start {
+		return 0, true
+	}
+	switch body[start] {
+	case '[':
+		var mask OpenAISIWCCapabilityMask
+		const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+		walkErr := false
+		ok := jsonForEachElementSpan(body, start, end, func(es, ee int) bool {
+			if mask&allParts == allParts {
+				return false
+			}
+			if ee <= es || body[es] != '{' {
+				return true
+			}
+			subMask, subOK := openAIContentObjectCapabilityMaskSpan(body, es, ee, depth)
+			if !subOK {
+				walkErr = true
+				return false
+			}
+			mask |= subMask
+			return mask&allParts != allParts
+		})
+		if !ok || walkErr {
+			return 0, false
+		}
+		return mask, true
+	case '{':
+		return openAIContentObjectCapabilityMaskSpan(body, start, end, depth)
+	default:
+		return 0, true
+	}
+}
+
+func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth int) (OpenAISIWCCapabilityMask, bool) {
+	var typeSpan, contentSpan jsonSpan
+	var hasType, hasContent bool
+	if !jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(k string, vs, ve, _, _ int) bool {
+		switch k {
+		case "type":
+			if !hasType {
+				hasType = true
+				typeSpan = jsonSpan{start: vs, end: ve}
+			}
+		case "content":
+			if !hasContent {
+				hasContent = true
+				contentSpan = jsonSpan{start: vs, end: ve}
+			}
+		}
+		return !hasType || !hasContent
+	}) {
+		return 0, false
+	}
+
+	var mask OpenAISIWCCapabilityMask
+	if hasType && typeSpan.valid() {
+		partType := siwcLowerTrimJSONValue(body, typeSpan.start, typeSpan.end)
+		if partType != "" {
+			if isOpenAIAudioOrVideoContentPartType(partType) {
+				mask |= OpenAISIWCCapabilityAudioVideo
+			} else if isOpenAIMultimodalContentPartType(partType) {
+				if isOpenAIAudioOrVideoContentPart(gjson.Parse(jsonView(body[objStart:objEnd]))) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				} else {
+					mask |= OpenAISIWCCapabilityMultimodal
+				}
+			} else if !isOpenAISIWCSupportedContentPartType(partType) {
+				if isOpenAIAudioOrVideoContentPart(gjson.Parse(jsonView(body[objStart:objEnd]))) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				} else {
+					mask |= OpenAISIWCCapabilityUnsupportedInput
+				}
+			}
+		}
+	}
+	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+	if mask&allParts != allParts && hasContent && contentSpan.valid() {
+		subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, depth+1)
+		if !subOK {
+			return 0, false
+		}
+		mask |= subMask
+	}
+	return mask, true
+}
+
+func extractOpenAISIWCRequiredCapabilitiesGJSON(body []byte) OpenAISIWCCapabilityMask {
 	// Use a read-only zero-copy view so gjson.Get never copies multi-MB
 	// multimodal payloads out of body; only the uint32 bitmask escapes.
 	bodyView := jsonView(body)
@@ -160,11 +559,16 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 
 	if bytes.Contains(body, []byte(`"tools"`)) {
 		if tools := gjson.Get(bodyView, "tools"); tools.IsArray() {
-			const allToolBits = OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
+			const allToolBits = OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient
 			tools.ForEach(func(_, tool gjson.Result) bool {
 				toolType := strings.ToLower(strings.TrimSpace(tool.Get("type").String()))
 				if toolType == "video_read" {
-					mask |= OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
+					execution := strings.ToLower(strings.TrimSpace(tool.Get("execution").String()))
+					if execution == "client" {
+						mask |= OpenAISIWCCapabilityVideoReadClient
+					} else {
+						mask |= OpenAISIWCCapabilityVideoRead
+					}
 				} else if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
 					mask |= OpenAISIWCCapabilityHostedTools
 				}
@@ -306,6 +710,10 @@ func isOpenAISIWCSupportedInputItemType(lowerType string) bool {
 		"shell_call_output",
 		"apply_patch_call",
 		"apply_patch_call_output",
+		"video_metadata_call",
+		"video_metadata_call_output",
+		"video_read_call",
+		"video_read_call_output",
 		"reasoning",
 		"web_search_call",
 		"compaction",
@@ -439,6 +847,7 @@ func openAIDataURIAudioOrVideoPrefix(inner string) (isDataURI bool, isAudioVideo
 func isOpenAIAudioOrVideoContentPart(part gjson.Result) bool {
 	for _, path := range []string{
 		"file_data", "file_url", "url", "image_url", "image_url.url",
+		"audio_url", "audio_url.url", "video_url", "video_url.url",
 		"file.file_data", "file.file_url", "file.url",
 	} {
 		res := part.Get(path)
@@ -624,6 +1033,13 @@ func isOpenAICapabilityMismatchUpstreamError(statusCode int, body []byte) bool {
 		isOpenAIUnsupportedAudioInputError(statusCode, body)
 }
 
+func inferredOpenAIVideoReadCapabilityBits(reqMask OpenAISIWCCapabilityMask) OpenAISIWCCapabilityMask {
+	if bits := reqMask & (OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient); bits != 0 {
+		return bits
+	}
+	return OpenAISIWCCapabilityVideoRead
+}
+
 func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, responseBody []byte) OpenAISIWCCapabilityMask {
 	msg := strings.ToLower(ExtractOpenAISIWCUpstreamErrorMessage(responseBody))
 	param := strings.ToLower(openAISIWCFirstJSONString(responseBody, "error.param", "response.error.param", "detail.param", "param"))
@@ -635,12 +1051,13 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	}
 
 	// Pure video_read tool rejection (without an explicit SIWC/Codex error code)
-	// marks VideoRead only so future video_read requests skip this account without
-	// blocking other hosted tools or multimodal inputs on the same upstream.
+	// marks only the requested video_read execution mode bit (server vs client)
+	// so server rejections never poison client-side video_read, and neither
+	// blocks other hosted tools or multimodal inputs on the same upstream.
 	if isOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, responseBody) &&
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") &&
 		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") {
-		return OpenAISIWCCapabilityVideoRead
+		return inferredOpenAIVideoReadCapabilityBits(reqMask)
 	}
 
 	// Pure audio input rejection (without an explicit SIWC/Codex error code)
@@ -665,17 +1082,22 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		mask |= OpenAISIWCCapabilityMaxToolCalls
 		explicitNonMultimodal = true
 	}
-	if param == "tools" ||
+	isVideoReadOnlyMsg := strings.Contains(msg, "video_read") &&
+		reqMask&OpenAISIWCCapabilityHostedTools == 0 &&
+		!strings.Contains(msg, "hosted tool") &&
+		!strings.Contains(msg, "tool_search") &&
+		!strings.Contains(msg, "supports only 'web_search'")
+	if !isVideoReadOnlyMsg && (param == "tools" ||
 		strings.Contains(msg, "hosted tool") ||
 		strings.Contains(msg, "tool_search") ||
 		strings.Contains(msg, "unsupported tool type") ||
 		strings.Contains(msg, "supports only 'web_search'") ||
-		(strings.Contains(msg, "tool '") && strings.Contains(msg, "not supported")) {
+		(strings.Contains(msg, "tool '") && strings.Contains(msg, "not supported"))) {
 		mask |= OpenAISIWCCapabilityHostedTools
 		explicitNonMultimodal = true
 	}
 	if strings.Contains(msg, "video_read") {
-		mask |= OpenAISIWCCapabilityVideoRead
+		mask |= inferredOpenAIVideoReadCapabilityBits(reqMask)
 		explicitNonMultimodal = true
 	}
 	if strings.Contains(msg, "input_audio") ||
@@ -728,11 +1150,52 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	// when a codex/SIWC rejection explicitly cites audio/video/agent_message/
 	// tool_search/video_read/configuration_update/item_reference/max_tool_calls or
 	// when the request carried any non-multimodal SIWC capability alongside an image.
-	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityFiles | OpenAISIWCCapabilityNativeCompaction
+	const nonMultimodalBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityMaxToolCalls | OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient | OpenAISIWCCapabilityAudioVideo | OpenAISIWCCapabilityFiles | OpenAISIWCCapabilityNativeCompaction
 	if explicitNonMultimodal || mask&nonMultimodalBits != 0 {
 		mask &^= OpenAISIWCCapabilityMultimodal
 	}
 	return mask
+}
+
+// isExplicitRouteWideAudioVideoRejection reports whether an upstream error
+// carries explicit route-wide (Codex/SIWC channel-level) evidence that audio or
+// video input is unsupported across the account, rather than a conservative
+// request-mask inheritance (e.g. a tool_search rejection on a request that also
+// carried audio) or a model-specific "this model does not support audio" error.
+func isExplicitRouteWideAudioVideoRejection(reqMask OpenAISIWCCapabilityMask, responseBody []byte) bool {
+	if !openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") {
+		return false
+	}
+	msg := strings.ToLower(ExtractOpenAISIWCUpstreamErrorMessage(responseBody))
+	if msg == "" {
+		return false
+	}
+	if strings.Contains(msg, "input_audio") ||
+		strings.Contains(msg, "audio input") ||
+		strings.Contains(msg, "audio_url") ||
+		strings.Contains(msg, "input_video") ||
+		strings.Contains(msg, "video_url") ||
+		strings.Contains(msg, "input_video_reference") ||
+		strings.Contains(msg, "音频") ||
+		strings.Contains(msg, "视频") {
+		return true
+	}
+	return strings.Contains(msg, "supports text, image, and file input") &&
+		reqMask&OpenAISIWCCapabilityAudioVideo != 0 &&
+		reqMask&OpenAISIWCCapabilityUnsupportedInput == 0
+}
+
+// isExplicitAudioRejectionEvidence reports whether an upstream rejection carries
+// genuine audio/video rejection evidence (either a model/route unsupported-audio
+// error or an explicit route-wide SIWC/Codex audio/video rejection), as opposed
+// to conservatively inheriting OpenAISIWCCapabilityAudioVideo when a request was
+// rejected for an unrelated capability (e.g. tool_search or agent_message).
+func isExplicitAudioRejectionEvidence(reqMask OpenAISIWCCapabilityMask, statusCode int, responseBody []byte) bool {
+	if isOpenAIUnsupportedAudioInputError(statusCode, responseBody) {
+		return true
+	}
+	return isExplicitRouteWideAudioVideoRejection(reqMask, responseBody)
 }
 
 type openAISIWCRequiredCapabilitiesCtxKey struct{}
@@ -740,11 +1203,17 @@ type openAISIWCCapabilityBypassCtxKey struct{}
 type openAISIWCCapabilityGateCtxKey struct{}
 
 type openAISIWCCapabilityGate struct {
-	svc                     *OpenAIGatewayService
-	mask                    OpenAISIWCCapabilityMask
-	vetoedAny               *atomic.Bool
-	vetoedVideoReadFresh    *atomic.Bool
-	vetoedNonVideoReadFresh *atomic.Bool
+	svc                           *OpenAIGatewayService
+	mask                          OpenAISIWCCapabilityMask
+	vetoedAny                     *atomic.Bool
+	vetoedVideoReadFresh          *atomic.Bool
+	vetoedNonVideoReadFresh       *atomic.Bool
+	vetoedVideoReadClientFresh    *atomic.Bool
+	vetoedNonVideoReadClientFresh *atomic.Bool
+	vetoedAudioVideoFresh         *atomic.Bool
+	vetoedNonAudioVideoFresh      *atomic.Bool
+	vetoedFilesFresh              *atomic.Bool
+	vetoedNonFilesFresh           *atomic.Bool
 }
 
 func (s *OpenAIGatewayService) withOpenAISIWCCapabilityGate(ctx context.Context) context.Context {
@@ -770,11 +1239,17 @@ func (s *OpenAIGatewayService) withFreshOpenAISIWCCapabilityGate(ctx context.Con
 		return ctx
 	}
 	return context.WithValue(ctx, openAISIWCCapabilityGateCtxKey{}, openAISIWCCapabilityGate{
-		svc:                     s,
-		mask:                    reqMask,
-		vetoedAny:               &atomic.Bool{},
-		vetoedVideoReadFresh:    &atomic.Bool{},
-		vetoedNonVideoReadFresh: &atomic.Bool{},
+		svc:                           s,
+		mask:                          reqMask,
+		vetoedAny:                     &atomic.Bool{},
+		vetoedVideoReadFresh:          &atomic.Bool{},
+		vetoedNonVideoReadFresh:       &atomic.Bool{},
+		vetoedVideoReadClientFresh:    &atomic.Bool{},
+		vetoedNonVideoReadClientFresh: &atomic.Bool{},
+		vetoedAudioVideoFresh:         &atomic.Bool{},
+		vetoedNonAudioVideoFresh:      &atomic.Bool{},
+		vetoedFilesFresh:              &atomic.Bool{},
+		vetoedNonFilesFresh:           &atomic.Bool{},
 	})
 }
 
@@ -787,9 +1262,8 @@ func openAISIWCCapabilityGateVetoedAny(ctx context.Context) bool {
 }
 
 // openAISIWCCapabilityGateAllVetoedByFreshVideoRead reports whether every
-// candidate observed by the gate was rejected because of a fresh video_read
-// capability record, with no candidate excluded or left selectable for any
-// other reason.
+// candidate observed by the gate was rejected because of a fresh server-side
+// video_read capability record, with no candidate rejected for an unrelated reason.
 func openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx context.Context) bool {
 	if ctx == nil {
 		return false
@@ -801,7 +1275,49 @@ func openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx context.Context) bool
 	return gate.vetoedVideoReadFresh.Load() && !gate.vetoedNonVideoReadFresh.Load()
 }
 
-func markOpenAISIWCCapabilityGateVetoed(ctx context.Context, freshVideoRead bool) {
+// openAISIWCCapabilityGateAllVetoedByFreshVideoReadClient reports whether every
+// candidate observed by the gate was rejected because of a fresh client-side
+// video_read capability record, with no candidate rejected for an unrelated reason.
+func openAISIWCCapabilityGateAllVetoedByFreshVideoReadClient(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
+	if !ok || gate.vetoedVideoReadClientFresh == nil || gate.vetoedNonVideoReadClientFresh == nil {
+		return false
+	}
+	return gate.vetoedVideoReadClientFresh.Load() && !gate.vetoedNonVideoReadClientFresh.Load()
+}
+
+// openAISIWCCapabilityGateAllVetoedByFreshAudioVideo reports whether every
+// candidate observed by the gate was rejected because of a fresh audio/video
+// capability record, with no candidate rejected for an unrelated reason.
+func openAISIWCCapabilityGateAllVetoedByFreshAudioVideo(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
+	if !ok || gate.vetoedAudioVideoFresh == nil || gate.vetoedNonAudioVideoFresh == nil {
+		return false
+	}
+	return gate.vetoedAudioVideoFresh.Load() && !gate.vetoedNonAudioVideoFresh.Load()
+}
+
+// openAISIWCCapabilityGateAllVetoedByFreshFiles reports whether every candidate
+// observed by the gate was rejected because of a fresh /v1/files capability
+// record, with no candidate rejected for an unrelated reason.
+func openAISIWCCapabilityGateAllVetoedByFreshFiles(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	gate, ok := ctx.Value(openAISIWCCapabilityGateCtxKey{}).(openAISIWCCapabilityGate)
+	if !ok || gate.vetoedFilesFresh == nil || gate.vetoedNonFilesFresh == nil {
+		return false
+	}
+	return gate.vetoedFilesFresh.Load() && !gate.vetoedNonFilesFresh.Load()
+}
+
+func markOpenAISIWCCapabilityGateVetoed(ctx context.Context, freshMask OpenAISIWCCapabilityMask) {
 	if ctx == nil {
 		return
 	}
@@ -809,12 +1325,33 @@ func markOpenAISIWCCapabilityGateVetoed(ctx context.Context, freshVideoRead bool
 		if gate.vetoedAny != nil {
 			gate.vetoedAny.Store(true)
 		}
-		if freshVideoRead {
+		if freshMask&OpenAISIWCCapabilityVideoRead != 0 {
 			if gate.vetoedVideoReadFresh != nil {
 				gate.vetoedVideoReadFresh.Store(true)
 			}
 		} else if gate.vetoedNonVideoReadFresh != nil {
 			gate.vetoedNonVideoReadFresh.Store(true)
+		}
+		if freshMask&OpenAISIWCCapabilityVideoReadClient != 0 {
+			if gate.vetoedVideoReadClientFresh != nil {
+				gate.vetoedVideoReadClientFresh.Store(true)
+			}
+		} else if gate.vetoedNonVideoReadClientFresh != nil {
+			gate.vetoedNonVideoReadClientFresh.Store(true)
+		}
+		if freshMask&OpenAISIWCCapabilityAudioVideo != 0 {
+			if gate.vetoedAudioVideoFresh != nil {
+				gate.vetoedAudioVideoFresh.Store(true)
+			}
+		} else if gate.vetoedNonAudioVideoFresh != nil {
+			gate.vetoedNonAudioVideoFresh.Store(true)
+		}
+		if freshMask&OpenAISIWCCapabilityFiles != 0 {
+			if gate.vetoedFilesFresh != nil {
+				gate.vetoedFilesFresh.Store(true)
+			}
+		} else if gate.vetoedNonFilesFresh != nil {
+			gate.vetoedNonFilesFresh.Store(true)
 		}
 	}
 }
@@ -898,6 +1435,10 @@ type openAISIWCCapabilityEntry struct {
 	expiresAt                 time.Time
 	nativeCompactionExpiresAt time.Time
 	videoReadRecordedAt       time.Time
+	videoReadClientRecordedAt time.Time
+	audioVideoRecordedAt      time.Time
+	audioRejectionConfirmed   bool
+	filesRecordedAt           time.Time
 	lastTouched               time.Time
 	lastExtraSyncAt           time.Time
 	isMiss                    bool
@@ -925,19 +1466,19 @@ func newOpenAISIWCCapabilityCache(ttl time.Duration) *openAISIWCCapabilityCache 
 }
 
 func (c *openAISIWCCapabilityCache) get(accountID int64, now time.Time) (OpenAISIWCCapabilityMask, bool) {
-	mask, hit, _ := c.getWithVideoReadFreshness(accountID, now)
+	mask, hit, _ := c.getWithFastRejectFreshness(accountID, now)
 	return mask, hit
 }
 
-func (c *openAISIWCCapabilityCache) getWithVideoReadFreshness(accountID int64, now time.Time) (OpenAISIWCCapabilityMask, bool, bool) {
+func (c *openAISIWCCapabilityCache) getWithFastRejectFreshness(accountID int64, now time.Time) (OpenAISIWCCapabilityMask, bool, OpenAISIWCCapabilityMask) {
 	if c == nil || accountID <= 0 || c.entryCount.Load() == 0 {
-		return 0, false, false
+		return 0, false, 0
 	}
 	c.mu.RLock()
 	entry, ok := c.entries[accountID]
 	c.mu.RUnlock()
 	if !ok {
-		return 0, false, false
+		return 0, false, 0
 	}
 	if !now.Before(entry.expiresAt) {
 		c.mu.Lock()
@@ -946,10 +1487,10 @@ func (c *openAISIWCCapabilityCache) getWithVideoReadFreshness(accountID int64, n
 			c.entryCount.Store(int32(len(c.entries)))
 		}
 		c.mu.Unlock()
-		return 0, false, false
+		return 0, false, 0
 	}
 	if entry.isMiss {
-		return 0, true, false
+		return 0, true, 0
 	}
 	mask := entry.mask
 	if mask&OpenAISIWCCapabilityNativeCompaction != 0 &&
@@ -972,16 +1513,78 @@ func (c *openAISIWCCapabilityCache) getWithVideoReadFreshness(accountID int64, n
 				c.entryCount.Store(int32(len(c.entries)))
 			}
 			c.mu.Unlock()
-			return 0, false, false
+			return 0, false, 0
 		}
 	}
-	videoReadFresh := mask&OpenAISIWCCapabilityVideoRead != 0 &&
+	var freshMask OpenAISIWCCapabilityMask
+	if mask&OpenAISIWCCapabilityVideoRead != 0 &&
 		!entry.videoReadRecordedAt.IsZero() &&
-		now.Sub(entry.videoReadRecordedAt) < openAIVideoReadFastRejectWindow
-	return mask, true, videoReadFresh
+		now.Sub(entry.videoReadRecordedAt) < openAIVideoReadFastRejectWindow {
+		freshMask |= OpenAISIWCCapabilityVideoRead
+	}
+	if mask&OpenAISIWCCapabilityVideoReadClient != 0 &&
+		!entry.videoReadClientRecordedAt.IsZero() &&
+		now.Sub(entry.videoReadClientRecordedAt) < openAIVideoReadFastRejectWindow {
+		freshMask |= OpenAISIWCCapabilityVideoReadClient
+	}
+	if mask&OpenAISIWCCapabilityAudioVideo != 0 &&
+		!entry.audioVideoRecordedAt.IsZero() &&
+		now.Sub(entry.audioVideoRecordedAt) < openAIAudioVideoFastRejectWindow {
+		freshMask |= OpenAISIWCCapabilityAudioVideo
+	}
+	if mask&OpenAISIWCCapabilityFiles != 0 &&
+		!entry.filesRecordedAt.IsZero() &&
+		now.Sub(entry.filesRecordedAt) < openAIFilesFastRejectWindow {
+		freshMask |= OpenAISIWCCapabilityFiles
+	}
+	return mask, true, freshMask
+}
+
+func (c *openAISIWCCapabilityCache) hasConfirmedAudioRejection(accountID int64, now time.Time) bool {
+	if c == nil || accountID <= 0 || c.entryCount.Load() == 0 {
+		return false
+	}
+	c.mu.RLock()
+	entry, ok := c.entries[accountID]
+	c.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) {
+		c.mu.Lock()
+		if current, exists := c.entries[accountID]; exists && !now.Before(current.expiresAt) {
+			delete(c.entries, accountID)
+			c.entryCount.Store(int32(len(c.entries)))
+		}
+		c.mu.Unlock()
+		return false
+	}
+	if entry.isMiss {
+		return false
+	}
+	return entry.mask&OpenAISIWCCapabilityAudioVideo != 0 && entry.audioRejectionConfirmed
 }
 
 func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask OpenAISIWCCapabilityMask, now time.Time) OpenAISIWCCapabilityMask {
+	return c.recordUnsupportedWithEvidence(accountID, mask, mask&(OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient), false, now)
+}
+
+func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
+	accountID int64,
+	mask OpenAISIWCCapabilityMask,
+	freshMask OpenAISIWCCapabilityMask,
+	now time.Time,
+) OpenAISIWCCapabilityMask {
+	return c.recordUnsupportedWithEvidence(accountID, mask, freshMask, freshMask&OpenAISIWCCapabilityAudioVideo != 0, now)
+}
+
+func (c *openAISIWCCapabilityCache) recordUnsupportedWithEvidence(
+	accountID int64,
+	mask OpenAISIWCCapabilityMask,
+	freshMask OpenAISIWCCapabilityMask,
+	audioRejected bool,
+	now time.Time,
+) OpenAISIWCCapabilityMask {
 	if c == nil || accountID <= 0 || mask == 0 {
 		return 0
 	}
@@ -989,7 +1592,8 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	defer c.mu.Unlock()
 
 	merged := mask
-	var lastExtraSyncAt, nativeExp, videoReadRecordedAt time.Time
+	var lastExtraSyncAt, nativeExp, videoReadRecordedAt, videoReadClientRecordedAt, audioVideoRecordedAt, filesRecordedAt time.Time
+	var audioRejectionConfirmed bool
 	if existing, ok := c.entries[accountID]; ok && !existing.isMiss && now.Before(existing.expiresAt) {
 		existingMask := existing.mask
 		if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 &&
@@ -1002,6 +1606,16 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 		if existingMask&OpenAISIWCCapabilityVideoRead != 0 {
 			videoReadRecordedAt = existing.videoReadRecordedAt
 		}
+		if existingMask&OpenAISIWCCapabilityVideoReadClient != 0 {
+			videoReadClientRecordedAt = existing.videoReadClientRecordedAt
+		}
+		if existingMask&OpenAISIWCCapabilityAudioVideo != 0 {
+			audioVideoRecordedAt = existing.audioVideoRecordedAt
+			audioRejectionConfirmed = existing.audioRejectionConfirmed
+		}
+		if existingMask&OpenAISIWCCapabilityFiles != 0 {
+			filesRecordedAt = existing.filesRecordedAt
+		}
 		merged |= existingMask
 		lastExtraSyncAt = existing.lastExtraSyncAt
 	} else if !ok {
@@ -1010,14 +1624,30 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
 		nativeExp = now.Add(c.ttl)
 	}
-	if mask&OpenAISIWCCapabilityVideoRead != 0 {
+	if freshMask&OpenAISIWCCapabilityVideoRead != 0 {
 		videoReadRecordedAt = now
+	}
+	if freshMask&OpenAISIWCCapabilityVideoReadClient != 0 {
+		videoReadClientRecordedAt = now
+	}
+	if freshMask&OpenAISIWCCapabilityAudioVideo != 0 {
+		audioVideoRecordedAt = now
+	}
+	if audioRejected && mask&OpenAISIWCCapabilityAudioVideo != 0 {
+		audioRejectionConfirmed = true
+	}
+	if freshMask&OpenAISIWCCapabilityFiles != 0 {
+		filesRecordedAt = now
 	}
 	c.entries[accountID] = openAISIWCCapabilityEntry{
 		mask:                      merged,
 		expiresAt:                 now.Add(c.ttl),
 		nativeCompactionExpiresAt: nativeExp,
 		videoReadRecordedAt:       videoReadRecordedAt,
+		videoReadClientRecordedAt: videoReadClientRecordedAt,
+		audioVideoRecordedAt:      audioVideoRecordedAt,
+		audioRejectionConfirmed:   audioRejectionConfirmed,
+		filesRecordedAt:           filesRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
 		isMiss:                    false,
@@ -1076,11 +1706,16 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 		(existing.nativeCompactionExpiresAt.IsZero() || now.Before(existing.nativeCompactionExpiresAt))
 
 	merged = OpenAISIWCCapabilityNativeCompaction
-	var lastExtraSyncAt, videoReadRecordedAt time.Time
+	var lastExtraSyncAt, videoReadRecordedAt, videoReadClientRecordedAt, audioVideoRecordedAt, filesRecordedAt time.Time
+	var audioRejectionConfirmed bool
 	if validExisting {
 		merged |= existing.mask
 		lastExtraSyncAt = existing.lastExtraSyncAt
 		videoReadRecordedAt = existing.videoReadRecordedAt
+		videoReadClientRecordedAt = existing.videoReadClientRecordedAt
+		audioVideoRecordedAt = existing.audioVideoRecordedAt
+		audioRejectionConfirmed = existing.audioRejectionConfirmed
+		filesRecordedAt = existing.filesRecordedAt
 	}
 	shouldSync = !hadBit || shouldLog
 	expiresAt := now.Add(c.ttl)
@@ -1089,6 +1724,10 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 		expiresAt:                 expiresAt,
 		nativeCompactionExpiresAt: expiresAt,
 		videoReadRecordedAt:       videoReadRecordedAt,
+		videoReadClientRecordedAt: videoReadClientRecordedAt,
+		audioVideoRecordedAt:      audioVideoRecordedAt,
+		audioRejectionConfirmed:   audioRejectionConfirmed,
+		filesRecordedAt:           filesRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
 		isMiss:                    false,
@@ -1176,6 +1815,16 @@ func (c *openAISIWCCapabilityCache) clearBits(accountID int64, clearMask OpenAIS
 		}
 		if clearMask&OpenAISIWCCapabilityVideoRead != 0 {
 			existing.videoReadRecordedAt = time.Time{}
+		}
+		if clearMask&OpenAISIWCCapabilityVideoReadClient != 0 {
+			existing.videoReadClientRecordedAt = time.Time{}
+		}
+		if clearMask&OpenAISIWCCapabilityAudioVideo != 0 {
+			existing.audioVideoRecordedAt = time.Time{}
+			existing.audioRejectionConfirmed = false
+		}
+		if clearMask&OpenAISIWCCapabilityFiles != 0 {
+			existing.filesRecordedAt = time.Time{}
 		}
 		existing.lastTouched = now
 		c.entries[accountID] = existing
@@ -1280,7 +1929,12 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	}
 	cache := s.getOpenAISIWCCapabilityCache()
 	now := time.Now()
-	merged := cache.recordUnsupported(account.ID, detected, now)
+	freshMask := detected & (OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient)
+	if detected&OpenAISIWCCapabilityAudioVideo != 0 && isExplicitRouteWideAudioVideoRejection(reqMask, responseBody) {
+		freshMask |= OpenAISIWCCapabilityAudioVideo
+	}
+	audioRejected := detected&OpenAISIWCCapabilityAudioVideo != 0 && isExplicitAudioRejectionEvidence(reqMask, statusCode, responseBody)
+	merged := cache.recordUnsupportedWithEvidence(account.ID, detected, freshMask, audioRejected, now)
 	slog.Info("openai_siwc_capability_auto_detected_unsupported",
 		"account_id", account.ID,
 		"detected", detected.String(),
@@ -1338,7 +1992,7 @@ func (s *OpenAIGatewayService) RecordOpenAIFilesUnsupportedCapability(ctx contex
 	}
 	cache := s.getOpenAISIWCCapabilityCache()
 	now := time.Now()
-	merged := cache.recordUnsupported(account.ID, OpenAISIWCCapabilityFiles, now)
+	merged := cache.recordUnsupportedWithFreshness(account.ID, OpenAISIWCCapabilityFiles, OpenAISIWCCapabilityFiles, now)
 	slog.Info("openai_files_capability_auto_detected_unsupported",
 		"account_id", account.ID,
 		"merged", merged.String(),
@@ -1527,44 +2181,51 @@ func (s *OpenAIGatewayService) ObserveOpenAISIWCCapabilitySuccess(ctx context.Co
 }
 
 func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMask(ctx context.Context, accountID int64) OpenAISIWCCapabilityMask {
-	mask, _ := s.lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx, accountID)
+	mask, _ := s.lookupAccountSIWCUnsupportedMaskWithFastRejectFreshness(ctx, accountID)
 	return mask
 }
 
-func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx context.Context, accountID int64) (OpenAISIWCCapabilityMask, bool) {
+func (s *OpenAIGatewayService) lookupAccountSIWCUnsupportedMaskWithFastRejectFreshness(ctx context.Context, accountID int64) (OpenAISIWCCapabilityMask, OpenAISIWCCapabilityMask) {
 	if s == nil || accountID <= 0 {
-		return 0, false
+		return 0, 0
 	}
 	cache := s.getOpenAISIWCCapabilityCache()
 	now := time.Now()
-	if mask, hit, videoReadFresh := cache.getWithVideoReadFreshness(accountID, now); hit {
-		return mask, videoReadFresh
+	if mask, hit, freshMask := cache.getWithFastRejectFreshness(accountID, now); hit {
+		return mask, freshMask
 	}
 	redisCache, ok := s.cache.(OpenAISIWCCapabilityRedisCache)
 	if !ok || redisCache == nil {
-		return 0, false
+		return 0, 0
 	}
 	readCtx, cancel := context.WithTimeout(ctx, openAISIWCCapabilityRedisOpTimeout)
 	defer cancel()
 	rawMask, found, err := redisCache.GetOpenAISIWCUnsupportedCapabilities(readCtx, accountID)
 	if err != nil {
-		return 0, false
+		return 0, 0
 	}
 	mask := OpenAISIWCCapabilityMask(rawMask)
 	cache.storeLookup(accountID, mask, found, now)
 	// A Redis-only mask carries no rejection timestamp, so it is never treated
-	// as a fresh video_read rejection on this replica.
-	return mask, false
+	// as a fresh fast-reject record on this replica.
+	return mask, 0
 }
 
-// allOpenAIConfiguredAccountsFreshVideoReadUnsupported reports whether at least
-// one persistently configured active account in the group supports the
-// requested model and every such account has a fresh local
-// video_read-unsupported record. Inspecting the full configured active pool
+// allOpenAIConfiguredAccountsFreshCapabilityUnsupported reports whether at least
+// one persistently configured active account in the group supports the requested
+// model and endpoint capability and every such account has a fresh local
+// unsupported record for bit. Inspecting the full configured active pool
 // (ignoring transient rate-limit, overload, temp_unschedulable, and scheduling
-// threshold pauses) prevents a transient outage on a video_read-capable account
-// from triggering a false HTTP 400 fast-reject.
-func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string) bool {
+// threshold pauses) prevents a transient outage on a capable account from
+// triggering a false fast-fail.
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshCapabilityUnsupported(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+	bit OpenAISIWCCapabilityMask,
+) bool {
 	if s == nil {
 		return false
 	}
@@ -1586,16 +2247,151 @@ func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadUnsuppor
 		if !account.IsActive() || !account.Schedulable {
 			continue
 		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
 		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
 			continue
 		}
 		eligible++
-		mask, hit, fresh := cache.getWithVideoReadFreshness(account.ID, now)
-		if !hit || mask&OpenAISIWCCapabilityVideoRead == 0 || !fresh {
+		mask, hit, freshMask := cache.getWithFastRejectFreshness(account.ID, now)
+		if !hit || mask&bit == 0 || freshMask&bit == 0 {
 			return false
 		}
 	}
 	return eligible > 0
+}
+
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
+	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityVideoRead)
+}
+
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadClientUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
+	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityVideoReadClient)
+}
+
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
+	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityAudioVideo)
+}
+
+func (s *OpenAIGatewayService) lookupAccountAudioRejectionConfirmed(accountID int64) bool {
+	if s == nil || accountID <= 0 {
+		return false
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	if cache == nil {
+		return false
+	}
+	return cache.hasConfirmedAudioRejection(accountID, time.Now())
+}
+
+// AccountHasAudioVideoUnsupported reports whether account currently has
+// confirmed audio/video rejection evidence in the local SIWC capability cache
+// (ignoring conservatively inherited AudioVideo bits from unrelated rejections
+// such as tool_search).
+func (s *OpenAIGatewayService) AccountHasAudioVideoUnsupported(ctx context.Context, account *Account) bool {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return false
+	}
+	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	return s.lookupAccountAudioRejectionConfirmed(account.ID)
+}
+
+// allOpenAIConfiguredAccountsAudioVideoUnsupported reports whether at least one
+// configured active schedulable OpenAI account in groupID supports the
+// requested model and capability and every such account currently carries
+// confirmed audio/video rejection evidence (ignoring conservatively inherited
+// AudioVideo bits from unrelated tool/input rejections). Used strictly by video
+// bridges to avoid repeated 400 round-trips on subsequent frames-only turns;
+// never used to reject direct non-video audio.
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsAudioVideoUnsupported(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+) bool {
+	if s == nil || !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	eligible := 0
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			return false
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		eligible++
+		if !s.lookupAccountAudioRejectionConfirmed(account.ID) {
+			return false
+		}
+	}
+	return eligible > 0
+}
+
+// HasRemainingAudioCapableAccountInGroup reports whether groupID still contains
+// at least one active, schedulable OpenAI account (outside excludedIDs) that
+// supports requestedModel + requiredCapability and does not currently have
+// confirmed audio/video rejection evidence.
+func (s *OpenAIGatewayService) HasRemainingAudioCapableAccountInGroup(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+	excludedIDs map[int64]struct{},
+) bool {
+	if s == nil {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	checkCap := s.isOpenAICapabilityAutoDetectEnabled(ctx)
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			continue
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if excludedIDs != nil {
+			if _, excluded := excludedIDs[account.ID]; excluded {
+				continue
+			}
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		if checkCap && s.lookupAccountAudioRejectionConfirmed(account.ID) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshFilesUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
+	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityFiles)
 }
 
 // openAISIWCCapabilityVetoReason reports whether account should be skipped on
@@ -1623,7 +2419,7 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 		default:
 			if !openAISIWCCapabilityBypassed(ctx) && s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 				if supported, known := account.OpenAIMultimodalSupportKnown(); known && !supported {
-					markOpenAISIWCCapabilityGateVetoed(ctx, false)
+					markOpenAISIWCCapabilityGateVetoed(ctx, 0)
 					return true, openAISIWCCapabilityVetoReasonName
 				}
 			}
@@ -1636,10 +2432,9 @@ func (s *OpenAIGatewayService) openAISIWCCapabilityVetoReason(ctx context.Contex
 	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return false, ""
 	}
-	unsupported, videoReadFresh := s.lookupAccountSIWCUnsupportedMaskWithVideoReadFreshness(ctx, account.ID)
+	unsupported, accountFreshMask := s.lookupAccountSIWCUnsupportedMaskWithFastRejectFreshness(ctx, account.ID)
 	if unsupported&effectiveReqMask != 0 {
-		freshVideoRead := effectiveReqMask&OpenAISIWCCapabilityVideoRead != 0 && videoReadFresh
-		markOpenAISIWCCapabilityGateVetoed(ctx, freshVideoRead)
+		markOpenAISIWCCapabilityGateVetoed(ctx, effectiveReqMask&accountFreshMask)
 		return true, openAISIWCCapabilityVetoReasonName
 	}
 	return false, ""

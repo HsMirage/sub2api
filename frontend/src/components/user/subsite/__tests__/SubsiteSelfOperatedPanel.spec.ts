@@ -1315,4 +1315,191 @@ describe('SubsiteSelfOperatedPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('creates, edits, and clears ccs_preferred_model on self-operated groups', async () => {
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8301,
+          name: 'Self Op Preset',
+          description: '',
+          ccs_preferred_model: 'claude-sonnet-5-5',
+          platform: 'anthropic',
+          rate_multiplier: 1.2,
+          is_exclusive: false,
+          status: 'active',
+          self_operated_funding_mode: 'bonus_only',
+          account_count: 0,
+          active_account_count: 0,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8302,
+      name: 'New Self Preset',
+      ccs_preferred_model: 'claude-opus-5-5',
+      platform: 'anthropic',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8301,
+      name: 'Self Op Preset',
+      ccs_preferred_model: '',
+      platform: 'anthropic',
+      rate_multiplier: 1.2,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-02T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // Create with preset model
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('New Self Preset')
+    await wrapper.get('[data-testid="self-operated-group-ccs-preferred-model-input"]').setValue('  claude-opus-5-5  ')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'New Self Preset',
+        ccs_preferred_model: 'claude-opus-5-5',
+      }),
+    )
+
+    // Edit existing preset and clear it
+    await wrapper.get('[data-testid="edit-self-operated-group-8301"]').trigger('click')
+    await flushPromises()
+    const modelInput = wrapper.get('[data-testid="self-operated-group-ccs-preferred-model-input"]')
+    expect((modelInput.element as HTMLInputElement).value).toBe('claude-sonnet-5-5')
+    await modelInput.setValue('   ')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenCalledWith(
+      8301,
+      expect.objectContaining({
+        name: 'Self Op Preset',
+        ccs_preferred_model: '',
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
+  it('shows ccs_preferred_model badge in table, loads candidate chips and clear button only in edit mode, and guards stale listGroupModels responses', async () => {
+    const groupA = {
+      id: 8401,
+      name: 'Self Op A',
+      description: '',
+      ccs_preferred_model: 'claude-sonnet-5-5',
+      platform: 'anthropic',
+      rate_multiplier: 1.1,
+      is_exclusive: false,
+      status: 'active' as const,
+      self_operated_funding_mode: 'bonus_only' as const,
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    }
+    const groupB = {
+      id: 8402,
+      name: 'Self Op B',
+      description: '',
+      ccs_preferred_model: '',
+      platform: 'openai',
+      rate_multiplier: 1.0,
+      is_exclusive: false,
+      status: 'active' as const,
+      self_operated_funding_mode: 'balance_only' as const,
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    }
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [groupA, groupB],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    let resolveSlowA!: (value: { models: string[] }) => void
+    const slowA = new Promise<{ models: string[] }>((resolve) => {
+      resolveSlowA = resolve
+    })
+    const listGroupModelsMock = vi
+      .fn()
+      .mockReturnValueOnce(slowA)
+      .mockResolvedValueOnce({ models: ['gpt-5.4', 'GPT-5.4', 'qwen3-coder'] })
+    ;(apiMock as Record<string, unknown>).listGroupModels = listGroupModelsMock
+
+    const wrapper = mountPanel()
+    try {
+      await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+      await flushPromises()
+
+      // Table cell badge appears only when ccs_preferred_model is configured
+      expect(wrapper.get('[data-testid="self-operated-group-ccs-preferred-model-badge-8401"]').text()).toContain(
+        'claude-sonnet-5-5',
+      )
+      expect(wrapper.find('[data-testid="self-operated-group-ccs-preferred-model-badge-8402"]').exists()).toBe(false)
+
+      // Create mode does NOT invoke listGroupModels or show candidate picker / clear button
+      await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+      await flushPromises()
+      expect(listGroupModelsMock).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="self-operated-group-ccs-preferred-model-picker"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="self-operated-group-ccs-preferred-model-clear"]').exists()).toBe(false)
+
+      // Open edit for A (slow response), then switch to edit for B (fast response)
+      await wrapper.get('[data-testid="edit-self-operated-group-8401"]').trigger('click')
+      await flushPromises()
+      expect(listGroupModelsMock).toHaveBeenCalledWith(8401)
+      expect(wrapper.find('[data-testid="self-operated-group-ccs-preferred-model-clear"]').exists()).toBe(true)
+
+      await wrapper.get('[data-testid="edit-self-operated-group-8402"]').trigger('click')
+      await flushPromises()
+      expect(listGroupModelsMock).toHaveBeenCalledWith(8402)
+      expect(wrapper.find('[data-testid="self-operated-group-ccs-preferred-model-picker"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="self-operated-pick-ccs-preferred-model-gpt-5.4"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="self-operated-pick-ccs-preferred-model-qwen3-coder"]').exists()).toBe(true)
+
+      // Late resolution for group A must NOT overwrite group B's candidate chips
+      resolveSlowA({ models: ['claude-stale-only'] })
+      await flushPromises()
+      expect(wrapper.find('[data-testid="self-operated-pick-ccs-preferred-model-claude-stale-only"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="self-operated-pick-ccs-preferred-model-qwen3-coder"]').exists()).toBe(true)
+
+      // Clicking a candidate chip populates input; clicking clear resets it
+      await wrapper.get('[data-testid="self-operated-pick-ccs-preferred-model-qwen3-coder"]').trigger('click')
+      await flushPromises()
+      const inputEl = wrapper.get('[data-testid="self-operated-group-ccs-preferred-model-input"]').element as HTMLInputElement
+      expect(inputEl.value).toBe('qwen3-coder')
+
+      await wrapper.get('[data-testid="self-operated-group-ccs-preferred-model-clear"]').trigger('click')
+      await flushPromises()
+      expect(inputEl.value).toBe('')
+    } finally {
+      delete (apiMock as Record<string, unknown>).listGroupModels
+      wrapper.unmount()
+    }
+  })
 })

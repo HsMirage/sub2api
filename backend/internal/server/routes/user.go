@@ -86,7 +86,9 @@ func RegisterUserRoutes(
 			if h.IPWhitelistAssist != nil {
 				user.GET("/ip-whitelist-assist", h.IPWhitelistAssist.Get)
 			}
-			user.PUT("/password", h.User.ChangePassword)
+			user.PUT("/password", panelRateLimiter.PasswordChange(), h.User.ChangePassword)
+			user.POST("/password/email-code", panelRateLimiter.PasswordChange(), h.User.SendPasswordEmailCode)
+			user.PUT("/password/email", panelRateLimiter.PasswordChange(), h.User.SetPasswordByEmail)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
 			user.GET("/aff/records", h.User.ListAffiliateRecords)
@@ -94,7 +96,7 @@ func RegisterUserRoutes(
 			user.POST("/aff/codes", h.User.CreateAffiliateCode)
 			user.DELETE("/aff/codes/:id", h.User.DeleteAffiliateCode)
 			user.POST("/account-bindings/email/send-code", h.User.SendEmailBindingCode)
-			user.POST("/account-bindings/email", h.User.BindEmailIdentity)
+			user.POST("/account-bindings/email", panelRateLimiter.PasswordChange(), h.User.BindEmailIdentity)
 			user.DELETE("/account-bindings/:provider", h.User.UnbindIdentity)
 			user.POST("/auth-identities/bind/start", h.User.StartIdentityBinding)
 			// API Key 三选一身份校验（登录密码 / TOTP / Passkey）：
@@ -171,7 +173,7 @@ func RegisterUserRoutes(
 				totp.GET("/status", h.Totp.GetStatus)
 				totp.GET("/verification-method", h.Totp.GetVerificationMethod)
 				totp.POST("/send-code", h.Totp.SendVerifyCode)
-				totp.POST("/setup", h.Totp.InitiateSetup)
+				totp.POST("/setup", panelRateLimiter.TotpSetup(), h.Totp.InitiateSetup)
 				totp.POST("/enable", h.Totp.Enable)
 				totp.POST("/disable", h.Totp.Disable)
 				// 敏感操作二次验证：授予当前会话一段时间的 TOTP 因子 step-up 权限
@@ -219,7 +221,7 @@ func RegisterUserRoutes(
 			// 单条轮换（regenerate_key=true）同样下发新明文：只有这类请求计入校验档的限流，
 			// 改名 / 启停 / 配额等不下发明文的编辑不受影响。
 			keys.PUT("/:id", panelRateLimiter.KeyVerificationOnRotation(), h.APIKey.Update)
-			keys.POST("/:id/block-datacenter-ips", h.APIKey.BlockDatacenterIPs)
+			keys.POST("/:id/block-datacenter-ips", panelRateLimiter.DatacenterIPBlock(), h.APIKey.BlockDatacenterIPs)
 			keys.DELETE("/:id", h.APIKey.Delete)
 		}
 
@@ -268,6 +270,7 @@ func RegisterUserRoutes(
 			announcements.GET("/summary", h.Announcement.Summary)
 			announcements.GET("/popups", h.Announcement.Popups)
 			announcements.GET("/item/:id", h.Announcement.Get)
+			announcements.POST("/read-all", h.Announcement.MarkAllRead)
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
 		}
 

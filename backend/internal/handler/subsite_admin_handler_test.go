@@ -275,6 +275,9 @@ func (r *fakeConsoleSubsiteRepo) UpsertGroupDisplay(_ context.Context, subsiteID
 		if patch.HideDescription != nil {
 			existing.HideDescription = *patch.HideDescription
 		}
+		if patch.CCSPreferredModel != nil {
+			existing.CCSPreferredModel = *patch.CCSPreferredModel
+		}
 		existing.UpdatedAt = now
 		r.groupConfigs[groupID] = existing
 		cp := existing
@@ -297,6 +300,9 @@ func (r *fakeConsoleSubsiteRepo) UpsertGroupDisplay(_ context.Context, subsiteID
 	}
 	if patch.HideDescription != nil {
 		created.HideDescription = *patch.HideDescription
+	}
+	if patch.CCSPreferredModel != nil {
+		created.CCSPreferredModel = *patch.CCSPreferredModel
 	}
 	r.groupConfigs[groupID] = created
 	cp := created
@@ -379,6 +385,10 @@ func (r *fakeConsoleSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int
 	}
 	if input.DocContent != nil {
 		s.DocContent = *input.DocContent
+	}
+	if input.ShowRateChangeHints != nil {
+		v := *input.ShowRateChangeHints
+		s.ShowRateChangeHints = &v
 	}
 	cp := *s
 	return &cp, nil
@@ -1644,4 +1654,52 @@ func TestSubsiteAdminHandler_DisableUserAndReclaim_ReturnsOnlineClawedBackAndReb
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NotContains(t, w.Body.String(), `"online_clawed_back"`)
 	require.NotContains(t, w.Body.String(), `"rebate_reversed"`)
+}
+
+func TestSubsiteAdminHandler_BrandShowRateChangeHintsToggle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	subID := int64(222)
+	ownerID := int64(10771)
+	sub := &service.Subsite{
+		ID:          subID,
+		OwnerUserID: ownerID,
+		Status:      service.SubsiteStatusActive,
+		SiteName:    "aizone",
+	}
+	repo := &fakeConsoleSubsiteRepo{
+		subsites: map[int64]*service.Subsite{subID: sub},
+	}
+	userRepo := &fakeConsoleUserRepo{
+		users: map[int64]*service.User{
+			ownerID: {ID: ownerID, Email: "owner222@example.test", Role: service.RoleUser, Status: service.StatusActive},
+		},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
+	h := NewSubsiteAdminHandler(consoleSvc)
+	r := mountSubsiteAdminTestRouter(h, sub)
+
+	// Default GET /brand returns show_rate_change_hints: true.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/brand", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"show_rate_change_hints":true`)
+
+	// PUT /brand toggles show_rate_change_hints to false.
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/brand", bytes.NewBufferString(`{"show_rate_change_hints":false}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"show_rate_change_hints":false`)
+	require.False(t, repo.subsites[subID].ShouldShowRateChangeHints())
+
+	// PUT /brand toggles back to true.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/subsite-admin/brand", bytes.NewBufferString(`{"show_rate_change_hints":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"show_rate_change_hints":true`)
+	require.True(t, repo.subsites[subID].ShouldShowRateChangeHints())
 }

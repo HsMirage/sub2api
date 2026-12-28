@@ -132,7 +132,7 @@
       <div v-if="account" class="flex justify-between gap-3">
         <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="handleClose" />
         <UButton v-if="isManualInputMethod" :disabled="!canExchangeCode" @click="handleExchangeCode">
-          <UIcon v-if="currentLoading" name="i-lucide-loader-circle" class="size-4 animate-spin" />
+          <UIcon v-if="currentLoading" name="i-kubai-loader-circle" class="size-4 animate-spin" />
           {{
             currentLoading
               ? t('admin.accounts.oauth.verifying')
@@ -433,7 +433,13 @@ const handleExchangeCode = async () => {
     })
     if (!tokenInfo) return
 
-    const credentials = antigravityOAuth.buildCredentials(tokenInfo)
+    // Stored keys missing from the payload are kept; blank these so another Google account's values don't stay.
+    const credentials = {
+      ...antigravityOAuth.buildCredentials(tokenInfo),
+      project_id: tokenInfo.project_id ?? '',
+      email: tokenInfo.email ?? '',
+      plan_type: tokenInfo.plan_type ?? ''
+    }
 
     try {
       const updatedAccount = await adminAPI.accounts.applyOAuthCredentials(props.account.id, {

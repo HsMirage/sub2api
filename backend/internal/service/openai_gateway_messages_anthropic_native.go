@@ -82,6 +82,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	if normalized, changed := NormalizeGLM53AnthropicThinking(body, upstreamModel); changed {
 		body = normalized
 	}
+	if enforcedBody, enforced := enforceMiniMaxToolChoice(account, body, minimaxToolChoiceProtocolMessages); enforced {
+		body = enforcedBody
+	}
 	// 供应商原生 Anthropic 端点也可能代理 Claude 5.x 模型：套用同一条
 	// thinking 协议门（非 Claude 5.x 模型名直接 no-op，不解析 body）。
 	// 改写开关默认关闭：关闭时 body 原样，thinking 一个字节都不动。
@@ -291,6 +294,7 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 
 	if c != nil && c.Request != nil {
 		copyAnthropicSigSelfHeader(req.Header, c.Request.Header)
+		copyEndUserIDHeader(req.Header, c.Request.Header)
 	}
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
@@ -324,15 +328,16 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	if err != nil {
 		if watch.Gone() && !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			base := &OpenAIForwardResult{
-				RequestID:        resp.Header.Get("x-request-id"),
-				UpstreamHeaders:  resp.Header,
-				Model:            originalModel,
-				BillingModel:     billingModel,
-				UpstreamModel:    upstreamModel,
-				UpstreamEndpoint: "/v1/messages",
-				Stream:           false,
-				ReasoningEffort:  reasoningEffort,
-				Duration:         time.Since(startTime),
+				RequestID:            resp.Header.Get("x-request-id"),
+				UpstreamHeaders:      resp.Header,
+				Model:                originalModel,
+				BillingModel:         billingModel,
+				UpstreamModel:        upstreamModel,
+				UpstreamEndpoint:     "/v1/messages",
+				Stream:               false,
+				ReasoningEffort:      reasoningEffort,
+				Duration:             time.Since(startTime),
+				ImageCountUnmeasured: true,
 			}
 			if result := compatBufferedGoneResult(c, account, "native_anthropic_buffered", base, OpenAIUsage{}, nil, err); result != nil {
 				return result, nil
@@ -418,6 +423,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		ReasoningEffort:          reasoningEffort,
 		Duration:                 time.Since(startTime),
 		NonBillableUpstreamError: nonBillable,
+		ImageCountUnmeasured:     true,
 	}, nil
 }
 
@@ -1050,20 +1056,21 @@ func (s *OpenAIGatewayService) nativeAnthropicStreamResult(
 		usage = &ClaudeUsage{}
 	}
 	return &OpenAIForwardResult{
-		RequestID:        resp.Header.Get("x-request-id"),
-		ResponseMsgID:    observedUpstreamResponseMessageID(c),
-		UpstreamHeaders:  resp.Header,
-		Usage:            claudeUsageToOpenAIUsage(usage),
-		SearchCount:      anthropicNativeSearchCount(account, usage.WebSearchRequests),
-		Model:            originalModel,
-		BillingModel:     billingModel,
-		UpstreamModel:    upstreamModel,
-		UpstreamEndpoint: "/v1/messages",
-		Stream:           true,
-		ReasoningEffort:  reasoningEffort,
-		Duration:         time.Since(startTime),
-		FirstTokenMs:     firstTokenMs,
-		ClientDisconnect: clientDisconnect,
+		RequestID:            resp.Header.Get("x-request-id"),
+		ResponseMsgID:        observedUpstreamResponseMessageID(c),
+		UpstreamHeaders:      resp.Header,
+		Usage:                claudeUsageToOpenAIUsage(usage),
+		SearchCount:          anthropicNativeSearchCount(account, usage.WebSearchRequests),
+		Model:                originalModel,
+		BillingModel:         billingModel,
+		UpstreamModel:        upstreamModel,
+		UpstreamEndpoint:     "/v1/messages",
+		Stream:               true,
+		ReasoningEffort:      reasoningEffort,
+		Duration:             time.Since(startTime),
+		FirstTokenMs:         firstTokenMs,
+		ClientDisconnect:     clientDisconnect,
+		ImageCountUnmeasured: true,
 	}
 }
 

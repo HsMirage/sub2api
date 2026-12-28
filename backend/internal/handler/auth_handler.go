@@ -1264,6 +1264,7 @@ func projectCurrentUserResponse(base *currentUserResponse, isolatedHost bool, fr
 	resp := *base
 	if isolatedHost || base.cachedSubsiteID > 0 {
 		resp.TenantIsolated = true
+		resp.EmailPasswordResetEligible = false
 		resp.SubsiteID = nil
 		resp.IsSubsiteUser = nil
 		resp.OwnsSubsite = nil
@@ -1442,6 +1443,9 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 	payload := &currentUserResponse{
 		userProfileResponse: userProfileResponseFromService(user, identities),
 		RunMode:             runMode,
+	}
+	if !isolatedHost && !isSubsiteUser && h.authService != nil {
+		payload.EmailPasswordResetEligible = h.authService.IsOAuthEmailPasswordResetEligible(reqCtx, user)
 	}
 	var tenantProfile *CurrentUserTenantProfile
 	if isSubsiteUser {

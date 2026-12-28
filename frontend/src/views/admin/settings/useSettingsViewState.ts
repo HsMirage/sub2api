@@ -55,6 +55,7 @@ import type {
   AdminUserAffiliateCodeQuota,
 } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { defaultAPIKeyAccountCreateDefaults } from "@/components/account/upstreamBillingDefaults";
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from "@/utils/viewCache";
 import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import { parseTableDefaultPageSizeInput, parseTablePageSizeOptionsInput } from "@/utils/tablePreferences";
@@ -152,16 +153,16 @@ export function useSettingsViewState() {
     { immediate: true, flush: "sync" },
   );
   const settingsTabs = [
-    { key: "general" as SettingsTab, icon: "i-lucide-house" },
-    { key: "appearance" as SettingsTab, icon: "i-lucide-palette" },
-    { key: "agreement" as SettingsTab, icon: "i-lucide-file-text" },
-    { key: "features" as SettingsTab, icon: "i-lucide-zap" },
-    { key: "security" as SettingsTab, icon: "i-lucide-shield" },
-    { key: "users" as SettingsTab, icon: "i-lucide-user" },
-    { key: "gateway" as SettingsTab, icon: "i-lucide-server" },
-    { key: "payment" as SettingsTab, icon: "i-lucide-credit-card" },
-    { key: "email" as SettingsTab, icon: "i-lucide-mail" },
-    { key: "backup" as SettingsTab, icon: "i-lucide-database" },
+    { key: "general" as SettingsTab, icon: "i-kubai-home" },
+    { key: "appearance" as SettingsTab, icon: "i-kubai-palette" },
+    { key: "agreement" as SettingsTab, icon: "i-kubai-file-text" },
+    { key: "features" as SettingsTab, icon: "i-kubai-zap" },
+    { key: "security" as SettingsTab, icon: "i-kubai-shield" },
+    { key: "users" as SettingsTab, icon: "i-kubai-user" },
+    { key: "gateway" as SettingsTab, icon: "i-kubai-server" },
+    { key: "payment" as SettingsTab, icon: "i-kubai-credit-card" },
+    { key: "email" as SettingsTab, icon: "i-kubai-mail" },
+    { key: "backup" as SettingsTab, icon: "i-kubai-database" },
   ];
 
   // UTabs (reka Tabs) owns arrow / Home / End keys and activates on mousedown and focus.
@@ -253,6 +254,7 @@ export function useSettingsViewState() {
   const saving = ref(false);
   const loadedSettingsSnapshot = ref<Record<string, unknown>>({});
   const loadedSettingsPayload = ref<Record<string, unknown>>({});
+  const loadedFieldSignatures = ref<Record<string, string>>(Object.create(null) as Record<string, string>);
   const testingSmtp = ref(false);
   const smtpRelayItems = ref<SmtpRelayFormItem[]>([]);
   const smtpRelayStatuses = ref<import("@/api/admin/settings").SmtpRelayStatus[]>([]);
@@ -368,20 +370,49 @@ export function useSettingsViewState() {
   const newAdminApiKey = ref("");
   const subscriptionGroups = ref<AdminGroup[]>([]);
 
+  // Custom / API-key account creation global defaults (#1256)
+  const apiKeyAccountCreateDefaultsLoading = ref(true);
+  const apiKeyAccountCreateDefaultsSaving = ref(false);
+  const apiKeyAccountCreateDefaultsForm = reactive(defaultAPIKeyAccountCreateDefaults());
+  // UInput coerces numeric fields to number, but clearing the native input emits ''.
+  // Expose an optional numeric model while keeping null as the API's explicit empty value.
+  const normalizeNullableFiniteNumber = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === "") return null;
+    const num = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(num) ? num : null;
+  };
+  const apiKeyAutoPauseThresholdInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold =
+        normalizeNullableFiniteNumber(value);
+    },
+  });
+  const apiKeyRateGuardMaxMultiplierInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier =
+        normalizeNullableFiniteNumber(value);
+    },
+  });
+
   // Upstream billing probe state
   const upstreamBillingProbeLoading = ref(true);
   const upstreamBillingProbeSaving = ref(false);
+  const upstreamBillingProbeApplying = ref(false);
   const upstreamBillingProbeForm = reactive({
     enabled: true,
     interval_minutes: 30,
     balance_interval_minutes: 30,
   });
 
-  // Model whitelist auto-sync global settings (#872)
+  // Model whitelist auto-sync global settings (#872, #1256)
   const modelWhitelistAutoSyncLoading = ref(true);
   const modelWhitelistAutoSyncSaving = ref(false);
+  const modelWhitelistAutoSyncApplying = ref(false);
   const modelWhitelistAutoSyncForm = reactive({
     enabled: true,
+    default_enabled: true,
     default_interval_hours: 1,
   });
 
@@ -411,6 +442,8 @@ export function useSettingsViewState() {
 
   // Panel API Rate Limit 状态
   const panelRateLimitLoading = ref(true);
+  const panelRateLimitLoaded = ref(false);
+  const panelRateLimitLoadError = ref(false);
   const panelRateLimitSaving = ref(false);
   const panelRateLimitForm = reactive({
     enabled: true,
@@ -909,6 +942,8 @@ export function useSettingsViewState() {
     invoice_cny_to_balance_rate: number;
     invoice_default_item: string;
     invoice_min_amount_cny: number;
+    invoice_auto_approve_enabled: boolean;
+    invoice_auto_approve_max_amount_cny: number;
     invoice_webhook_url: string;
     invoice_webhook_secret_configured: boolean;
     smtp_password: string;
@@ -1012,6 +1047,7 @@ export function useSettingsViewState() {
     affiliate_rebate_per_invitee_cap: 0,
     affiliate_admin_recharge_enabled: true,
     affiliate_withdrawal_enabled: false,
+    affiliate_withdrawal_auto_approve: false,
     affiliate_min_withdrawal_amount: 10,
     default_concurrency: 1,
     default_subscriptions: [],
@@ -1065,8 +1101,10 @@ export function useSettingsViewState() {
     invoice_api_key_configured: false,
     invoice_fee_surcharge_percent: 1,
     invoice_cny_to_balance_rate: 0,
-    invoice_default_item: "技术服务费",
+    invoice_default_item: t("admin.settings.invoice.defaultItemDefault"),
     invoice_min_amount_cny: 0.01,
+    invoice_auto_approve_enabled: false,
+    invoice_auto_approve_max_amount_cny: 0,
     invoice_webhook_url: "",
     invoice_webhook_secret_configured: false,
     table_default_page_size: tablePageSizeDefault,
@@ -1312,8 +1350,8 @@ export function useSettingsViewState() {
     affiliate_enabled: false,
     // Teams collaboration feature switch
     teams_enabled: true,
-    // Subsite feature switch
-    subsite_enabled: true,
+    // Subsite feature switch (opt-in, default false)
+    subsite_enabled: false,
     // AI tools & user profile feature switches
     ai_tools_enabled: true,
     personal_api_key_enabled: true,
@@ -1563,12 +1601,27 @@ export function useSettingsViewState() {
   const webSearchHydrated = ref(false);
 
   function stableSettingsValue(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(stableSettingsValue).join(',')}]`;
-    if (value !== null && typeof value === 'object') {
-      const object = value as Record<string, unknown>;
-      return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stableSettingsValue(object[key])}`).join(',')}}`;
+    if (Array.isArray(value)) {
+      return `[${value
+        .map((item) =>
+          item === undefined || typeof item === "function" || typeof item === "symbol"
+            ? "null"
+            : stableSettingsValue(item),
+        )
+        .join(",")}]`;
     }
-    return JSON.stringify(value) ?? 'undefined';
+    if (value !== null && typeof value === "object") {
+      const object = value as Record<string, unknown>;
+      return `{${Object.keys(object)
+        .filter((key) => {
+          const prop = object[key];
+          return prop !== undefined && typeof prop !== "function" && typeof prop !== "symbol";
+        })
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${stableSettingsValue(object[key])}`)
+        .join(",")}}`;
+    }
+    return JSON.stringify(value) ?? "undefined";
   }
 
   const expandedProviders = reactive<Record<number, boolean>>({});
@@ -2484,6 +2537,14 @@ export function useSettingsViewState() {
       settings.payment_auto_refund_max_amount >= 0
         ? settings.payment_auto_refund_max_amount
         : 0;
+    form.invoice_auto_approve_enabled =
+      settings.invoice_auto_approve_enabled === true;
+    form.invoice_auto_approve_max_amount_cny =
+      typeof settings.invoice_auto_approve_max_amount_cny === "number" &&
+      Number.isFinite(settings.invoice_auto_approve_max_amount_cny) &&
+      settings.invoice_auto_approve_max_amount_cny >= 0
+        ? settings.invoice_auto_approve_max_amount_cny
+        : 0;
     form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy(
       settings.zero_output_client_cancel_default_policy,
       "bill_after_accepted",
@@ -2504,6 +2565,7 @@ export function useSettingsViewState() {
     form.max_output_tokens_cap_enabled =
       settings.max_output_tokens_cap_enabled !== false;
     form.affiliate_withdrawal_enabled = Boolean(settings.affiliate_withdrawal_enabled);
+    form.affiliate_withdrawal_auto_approve = Boolean(settings.affiliate_withdrawal_auto_approve);
     form.affiliate_min_withdrawal_amount =
       typeof settings.affiliate_min_withdrawal_amount === "number" &&
       Number.isFinite(settings.affiliate_min_withdrawal_amount) &&
@@ -2670,19 +2732,55 @@ export function useSettingsViewState() {
     }
   }
 
-  function hasUnsavedSettingsEdits(): boolean {
+  function countUnsavedSettingsEdits(): number {
+    if (!hasHydratedSettings.value || loadFailed.value) {
+      return 0;
+    }
+    let count = 0;
     if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
-      return true;
+      count += 1;
     }
     if (registrationEmailSuffixWhitelistDraft.value.trim() !== "") {
-      return true;
+      count += 1;
     }
     const currentPayload = buildSettingsPayload();
-    return Object.entries(currentPayload).some(
-      ([key, value]) =>
+    const baselineSignatures = loadedFieldSignatures.value;
+    for (const [key, value] of Object.entries(currentPayload)) {
+      if (
         stableSettingsValue(value) !==
-        stableSettingsValue(loadedSettingsPayload.value[key]),
-    );
+        (baselineSignatures[key] ?? "undefined")
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function syncLoadedSettingsBaseline(payload: UpdateSettingsRequest): void {
+    const baseline = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+    loadedSettingsPayload.value = baseline;
+    const signatures = Object.create(null) as Record<string, string>;
+    for (const [key, value] of Object.entries(baseline)) {
+      signatures[key] = stableSettingsValue(value);
+    }
+    loadedFieldSignatures.value = signatures;
+  }
+
+  function hasUnsavedSettingsEdits(): boolean {
+    return countUnsavedSettingsEdits() > 0;
+  }
+
+  const unsavedChangesCount = computed(() => countUnsavedSettingsEdits());
+  const hasUnsavedChanges = computed(() => unsavedChangesCount.value > 0);
+
+  function discardSettingsEdits(): void {
+    if (Object.keys(loadedSettingsSnapshot.value).length > 0) {
+      applySettingsToForm(loadedSettingsSnapshot.value as unknown as SystemSettings);
+    }
+    tablePageSizeOptionsInput.value = loadedTablePageSizeOptionsInput.value;
+    registrationEmailSuffixWhitelistDraft.value = "";
+    form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
+    syncLoadedSettingsBaseline(buildSettingsPayload());
   }
 
   async function loadSettings(silent = false) {
@@ -2709,7 +2807,7 @@ export function useSettingsViewState() {
       // (before awaiting loadWebSearchConfig), so edits made while loadWebSearchConfig
       // is pending are never absorbed into loadedSettingsPayload or dropped on save.
       form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
-      loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+      syncLoadedSettingsBaseline(buildSettingsPayload());
       hasHydratedSettings.value = true;
 
       // Load web search emulation config separately
@@ -2849,6 +2947,7 @@ export function useSettingsViewState() {
         affiliate_rebate_per_invitee_cap: Math.max(0, Number(form.affiliate_rebate_per_invitee_cap) || 0),
         affiliate_admin_recharge_enabled: form.affiliate_admin_recharge_enabled,
         affiliate_withdrawal_enabled: Boolean(form.affiliate_withdrawal_enabled),
+        affiliate_withdrawal_auto_approve: Boolean(form.affiliate_withdrawal_auto_approve),
         affiliate_min_withdrawal_amount: Math.min(
           100000,
           Math.max(1, Number(form.affiliate_min_withdrawal_amount) || 10),
@@ -3155,11 +3254,17 @@ export function useSettingsViewState() {
           Number(form.invoice_fee_surcharge_percent) || 0,
         invoice_cny_to_balance_rate:
           Number(form.invoice_cny_to_balance_rate) || 0,
-        invoice_default_item: form.invoice_default_item.trim() || "技术服务费",
+        invoice_default_item: form.invoice_default_item.trim() || t("admin.settings.invoice.defaultItemDefault"),
         invoice_min_amount_cny: Math.max(
           0.01,
           Number(form.invoice_min_amount_cny) || 0.01,
         ),
+        invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
+        invoice_auto_approve_max_amount_cny: Number.isFinite(
+          Number(form.invoice_auto_approve_max_amount_cny),
+        )
+          ? Number(form.invoice_auto_approve_max_amount_cny)
+          : -1,
         openai_low_upstream_rate_priority_enabled:
           form.openai_low_upstream_rate_priority_enabled,
         openai_oauth_scheduling_rate_multiplier:
@@ -3468,10 +3573,11 @@ export function useSettingsViewState() {
       }
       form.payment_auto_refund_max_amount = normalizedAutoRefundMaxAmount;
       const payload = buildSettingsPayload();
+      const baselineSignatures = loadedFieldSignatures.value;
 
       const changedPayload = Object.fromEntries(
         Object.entries(payload).filter(([key, value]) =>
-          stableSettingsValue(value) !== stableSettingsValue(loadedSettingsPayload.value[key]),
+          stableSettingsValue(value) !== (baselineSignatures[key] ?? "undefined"),
         ),
       ) as UpdateSettingsRequest;
       const hasSettingsChanges = Object.keys(changedPayload).length > 0;
@@ -3570,7 +3676,7 @@ export function useSettingsViewState() {
       // failed save can be retried with the same diff instead of sending nothing.
       if (hasSettingsChanges) {
         loadedSettingsSnapshot.value = { ...loadedSettingsSnapshot.value, ...updated };
-        loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+        syncLoadedSettingsBaseline(buildSettingsPayload());
         invalidateViewCache("admin:settings");
       }
 
@@ -3770,6 +3876,59 @@ export function useSettingsViewState() {
       });
   }
 
+  async function loadAPIKeyAccountCreateDefaults() {
+    apiKeyAccountCreateDefaultsLoading.value = true;
+    try {
+      if (typeof adminAPI.accounts.getAPIKeyAccountCreateDefaults === "function") {
+        const loaded = await adminAPI.accounts.getAPIKeyAccountCreateDefaults();
+        Object.assign(apiKeyAccountCreateDefaultsForm, {
+          ...defaultAPIKeyAccountCreateDefaults(),
+          ...loaded,
+        });
+      }
+    } catch (_error: unknown) {
+      // Keep built-in defaults when optional setting fails to load.
+    } finally {
+      apiKeyAccountCreateDefaultsLoading.value = false;
+    }
+  }
+
+  async function saveAPIKeyAccountCreateDefaults() {
+    apiKeyAccountCreateDefaultsSaving.value = true;
+    try {
+      const payload = {
+        ...apiKeyAccountCreateDefaultsForm,
+        upstream_billing_rate_sync_enabled:
+          apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled &&
+          apiKeyAccountCreateDefaultsForm.upstream_billing_rate_sync_enabled,
+        upstream_balance_auto_pause_enabled:
+          apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled &&
+          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled,
+        upstream_balance_auto_pause_threshold: normalizeNullableFiniteNumber(
+          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold,
+        ),
+        upstream_rate_guard_max_rate_multiplier: normalizeNullableFiniteNumber(
+          apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier,
+        ),
+      };
+      const updated = await adminAPI.accounts.updateAPIKeyAccountCreateDefaults(payload);
+      Object.assign(apiKeyAccountCreateDefaultsForm, {
+        ...defaultAPIKeyAccountCreateDefaults(),
+        ...updated,
+      });
+      appStore.showSuccess(t("admin.settings.apiKeyAccountCreateDefaults.saved"));
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.apiKeyAccountCreateDefaults.saveFailed"),
+        ),
+      );
+    } finally {
+      apiKeyAccountCreateDefaultsSaving.value = false;
+    }
+  }
+
   async function loadUpstreamBillingProbeSettings() {
     upstreamBillingProbeLoading.value = true;
     try {
@@ -3810,14 +3969,41 @@ export function useSettingsViewState() {
     }
   }
 
+  async function applyUpstreamBillingProbeDefaultsToExisting() {
+    if (upstreamBillingProbeApplying.value) return;
+    if (!(await confirm(t("admin.settings.upstreamBillingProbe.applyToAllConfirm")))) return;
+    upstreamBillingProbeApplying.value = true;
+    try {
+      const res = await adminAPI.accounts.applyUpstreamBillingProbeDefaults({
+        reset_overrides: true,
+      });
+      appStore.showSuccess(
+        t("admin.settings.upstreamBillingProbe.applyToAllSuccess", {
+          count: res?.affected ?? 0,
+        }),
+      );
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.upstreamBillingProbe.applyToAllFailed"),
+        ),
+      );
+    } finally {
+      upstreamBillingProbeApplying.value = false;
+    }
+  }
+
   async function loadModelWhitelistAutoSyncSettings() {
     modelWhitelistAutoSyncLoading.value = true;
     try {
       if (typeof adminAPI.accounts.getModelWhitelistAutoSyncSettings === "function") {
-        Object.assign(
-          modelWhitelistAutoSyncForm,
-          await adminAPI.accounts.getModelWhitelistAutoSyncSettings(),
-        );
+        const loaded = await adminAPI.accounts.getModelWhitelistAutoSyncSettings();
+        Object.assign(modelWhitelistAutoSyncForm, {
+          enabled: loaded.enabled,
+          default_enabled: loaded.default_enabled !== false,
+          default_interval_hours: loaded.default_interval_hours,
+        });
       }
     } catch (_error: unknown) {
       // Keep defaults when this optional setting cannot be loaded.
@@ -3832,7 +4018,11 @@ export function useSettingsViewState() {
       const updated = await adminAPI.accounts.updateModelWhitelistAutoSyncSettings({
         ...modelWhitelistAutoSyncForm,
       });
-      Object.assign(modelWhitelistAutoSyncForm, updated);
+      Object.assign(modelWhitelistAutoSyncForm, {
+        enabled: updated.enabled,
+        default_enabled: updated.default_enabled !== false,
+        default_interval_hours: updated.default_interval_hours,
+      });
       appStore.showSuccess(t("admin.settings.modelWhitelistAutoSync.saved"));
     } catch (error: unknown) {
       appStore.showError(
@@ -3843,6 +4033,31 @@ export function useSettingsViewState() {
       );
     } finally {
       modelWhitelistAutoSyncSaving.value = false;
+    }
+  }
+
+  async function applyModelWhitelistAutoSyncDefaultsToExisting() {
+    if (modelWhitelistAutoSyncApplying.value) return;
+    if (!(await confirm(t("admin.settings.modelWhitelistAutoSync.applyToAllConfirm")))) return;
+    modelWhitelistAutoSyncApplying.value = true;
+    try {
+      const res = await adminAPI.accounts.applyModelWhitelistAutoSyncDefaults({
+        reset_overrides: true,
+      });
+      appStore.showSuccess(
+        t("admin.settings.modelWhitelistAutoSync.applyToAllSuccess", {
+          count: res?.affected ?? 0,
+        }),
+      );
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.modelWhitelistAutoSync.applyToAllFailed"),
+        ),
+      );
+    } finally {
+      modelWhitelistAutoSyncApplying.value = false;
     }
   }
 
@@ -3914,17 +4129,20 @@ export function useSettingsViewState() {
   // Panel API Rate Limit 方法
   async function loadPanelRateLimitSettings() {
     panelRateLimitLoading.value = true;
+    panelRateLimitLoadError.value = false;
     try {
       const settings = await adminAPI.settings.getPanelRateLimitSettings();
       Object.assign(panelRateLimitForm, settings);
+      panelRateLimitLoaded.value = true;
     } catch (_error: unknown) {
-      // Silent fail - settings will use defaults
+      panelRateLimitLoadError.value = true;
     } finally {
       panelRateLimitLoading.value = false;
     }
   }
 
   async function savePanelRateLimitSettings() {
+    if (!panelRateLimitLoaded.value || panelRateLimitLoading.value) return;
     panelRateLimitSaving.value = true;
     try {
       const updated = await adminAPI.settings.updatePanelRateLimitSettings({
@@ -4323,8 +4541,12 @@ export function useSettingsViewState() {
       invoice_clear_api_key: Boolean(form.invoice_clear_api_key),
       invoice_fee_surcharge_percent: Number(form.invoice_fee_surcharge_percent ?? 1),
       invoice_cny_to_balance_rate: Number(form.invoice_cny_to_balance_rate ?? 0),
-      invoice_default_item: String(form.invoice_default_item || "技术服务费"),
+      invoice_default_item: String(form.invoice_default_item || t("admin.settings.invoice.defaultItemDefault")),
       invoice_min_amount_cny: Number(form.invoice_min_amount_cny ?? 0.01),
+      invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
+      invoice_auto_approve_max_amount_cny: Number(
+        form.invoice_auto_approve_max_amount_cny ?? 0,
+      ),
     }),
     set: (next) => {
       form.invoice_enabled = next.invoice_enabled;
@@ -4335,6 +4557,9 @@ export function useSettingsViewState() {
       form.invoice_cny_to_balance_rate = next.invoice_cny_to_balance_rate;
       form.invoice_default_item = next.invoice_default_item;
       form.invoice_min_amount_cny = next.invoice_min_amount_cny;
+      form.invoice_auto_approve_enabled = next.invoice_auto_approve_enabled;
+      form.invoice_auto_approve_max_amount_cny =
+        next.invoice_auto_approve_max_amount_cny;
     },
   });
 
@@ -4739,7 +4964,7 @@ export function useSettingsViewState() {
   if (cachedInitialSettings) {
     applySettingsToForm(cachedInitialSettings);
     form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
-    loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+    syncLoadedSettingsBaseline(buildSettingsPayload());
     hasHydratedSettings.value = true;
     loading.value = false;
   }
@@ -4751,6 +4976,7 @@ export function useSettingsViewState() {
     }
     loadSubscriptionGroups();
     loadAdminApiKey();
+    loadAPIKeyAccountCreateDefaults();
     loadUpstreamBillingProbeSettings();
     loadModelWhitelistAutoSyncSettings();
     loadOllamaCloudUsageSettings();
@@ -5331,17 +5557,29 @@ export function useSettingsViewState() {
     handleWeChatOpenEnabledChange,
     hasAnyPaymentTypeEnabled,
     hasOpenAIFastPolicyTargetModels,
+    hasUnsavedChanges,
+    unsavedChangesCount,
+    discardSettingsEdits,
     invoiceFormModel,
     isPaymentTypeEnabled,
     isZhLocale,
     linuxdoRedirectUrlSuggestion,
     loadBalanceOptions,
     loadFailed,
+    loadPanelRateLimitSettings,
     loadProviders,
     loading,
     localText,
     loginAgreementRoutePath,
+    apiKeyAccountCreateDefaultsForm,
+    apiKeyAccountCreateDefaultsLoading,
+    apiKeyAccountCreateDefaultsSaving,
+    apiKeyAutoPauseThresholdInput,
+    apiKeyRateGuardMaxMultiplierInput,
+    applyModelWhitelistAutoSyncDefaultsToExisting,
+    applyUpstreamBillingProbeDefaultsToExisting,
     markClaudeOAuthSystemPromptBlockCustom,
+    modelWhitelistAutoSyncApplying,
     modelWhitelistAutoSyncForm,
     modelWhitelistAutoSyncLoading,
     modelWhitelistAutoSyncSaving,
@@ -5370,6 +5608,8 @@ export function useSettingsViewState() {
     overloadCooldownLoading,
     overloadCooldownSaving,
     panelRateLimitForm,
+    panelRateLimitLoadError,
+    panelRateLimitLoaded,
     panelRateLimitLoading,
     panelRateLimitSaving,
     parseSubscribedAt,
@@ -5408,6 +5648,7 @@ export function useSettingsViewState() {
     removeWebSearchProvider,
     resetClaudeOAuthSystemPromptBlocks,
     resetWebSearchUsage,
+    saveAPIKeyAccountCreateDefaults,
     saveAdminAuthProbeSettings,
     saveBetaPolicySettings,
     saveModelWhitelistAutoSyncSettings,
@@ -5458,6 +5699,7 @@ export function useSettingsViewState() {
     toggleClaudeOAuthSystemPromptBlock,
     togglePaymentType,
     toggleProviderExpand,
+    upstreamBillingProbeApplying,
     upstreamBillingProbeForm,
     upstreamBillingProbeLoading,
     upstreamBillingProbeSaving,

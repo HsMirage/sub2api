@@ -12,18 +12,32 @@
             ? 'bg-primary/10 text-primary'
             : 'bg-elevated text-toned'"
         >
-          <UIcon :name="hasKey ? 'i-lucide-circle-check' : 'i-lucide-key-round'" class="size-4" aria-hidden="true" />
+          <UIcon :name="hasKey ? 'i-kubai-circle-check' : 'i-kubai-key-round'" class="size-4" aria-hidden="true" />
         </span>
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="inline-flex min-w-0 items-start gap-2 text-[15px] font-semibold leading-snug text-highlighted">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <h3 class="inline-flex min-w-0 items-center gap-2 text-[15px] font-semibold leading-snug text-highlighted">
               <span
-                class="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                class="h-2 w-2 shrink-0 rounded-full"
                 :class="hasKey ? 'bg-success' : 'bg-warning'"
                 aria-hidden="true"
               />
               <span>{{ hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle') }}</span>
             </h3>
+            <HelpTooltip
+              trigger="auto"
+              :content="
+                hasKey
+                  ? showCcsImport
+                    ? t('docs.agentSetup.keyBarReadyDesc')
+                    : t('docs.agentSetup.keyBarMobileReadyDesc')
+                  : showCcsImport
+                    ? t('docs.agentSetup.keyBarEmptyDesc')
+                    : t('docs.agentSetup.keyBarMobileEmptyDesc')
+              "
+              :aria-label="hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle')"
+              width-class="w-72"
+            />
             <span
               v-if="hasKey && fetchedModelsCount > 0"
               data-testid="docs-apikey-models-badge"
@@ -38,17 +52,6 @@
               {{ t('docs.agentSetup.keyBarModelsLoading') }}
             </span>
           </div>
-          <p class="mt-1 text-[13.5px] leading-6 text-muted">
-            {{
-              hasKey
-                ? showCcsImport
-                  ? t('docs.agentSetup.keyBarReadyDesc')
-                  : t('docs.agentSetup.keyBarMobileReadyDesc')
-                : showCcsImport
-                  ? t('docs.agentSetup.keyBarEmptyDesc')
-                  : t('docs.agentSetup.keyBarMobileEmptyDesc')
-            }}
-          </p>
         </div>
       </div>
 
@@ -61,7 +64,7 @@
             color="primary"
             variant="solid"
             size="md"
-            icon="i-lucide-zap"
+            icon="i-kubai-zap"
             data-testid="docs-apikey-import-ccs-btn"
             class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
             @click="triggerPersistentCcsImport"
@@ -74,7 +77,7 @@
             data-testid="docs-apikey-import-ccs-btn"
             class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
           >
-            <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-zap" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
           </router-link>
         </template>
@@ -86,7 +89,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-btn"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="openCreateModal"
@@ -98,7 +101,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            :icon="masked ? 'i-lucide-eye' : 'i-lucide-eye-off'"
+            :icon="masked ? 'i-kubai-eye' : 'i-kubai-eye-off'"
             data-testid="docs-apikey-toggle-mask"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="emit('update:masked', !masked)"
@@ -110,7 +113,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-x"
+            icon="i-kubai-x"
             data-testid="docs-apikey-clear"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="clearKey"
@@ -134,16 +137,18 @@
           {{ masked ? maskedKeyText : modelValue }}
         </code>
       </div>
-      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 sm:justify-end">
-        <span class="text-[11.5px] text-muted">
-          {{ t('docs.agentSetup.keyBarLocalOnlyNote') }}
-        </span>
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 sm:justify-end">
+        <HelpTooltip
+          trigger="auto"
+          :content="t('docs.agentSetup.keyBarLocalOnlyNote')"
+          :aria-label="t('docs.agentSetup.keyBarLocalOnlyNote')"
+        />
         <UButton
           type="button"
           :color="!showCcsImport ? 'primary' : 'neutral'"
           :variant="!showCcsImport ? 'solid' : 'outline'"
           size="md"
-          :icon="copiedKey ? 'i-lucide-check' : 'i-lucide-copy'"
+          :icon="copiedKey ? 'i-kubai-check' : 'i-kubai-copy'"
           data-testid="docs-apikey-copy-btn"
           class="min-h-10 shrink-0 justify-center rounded-xl px-3.5 text-[13px] font-medium"
           @click="copyActiveKey"
@@ -214,7 +219,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-lock"
+            icon="i-kubai-lock"
             data-testid="docs-apikey-unlock-btn"
             class="h-10 shrink-0 rounded-xl px-3.5 text-[13px] font-medium"
             @click="openUnlockDialog"
@@ -226,7 +231,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-btn"
             class="h-10 shrink-0 rounded-xl px-3.5 text-[13px] font-medium"
             @click="openCreateModal"
@@ -239,15 +244,16 @@
             class="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
           >
             <span>{{ t('docs.agentSetup.keyBarManageLink') }}</span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
+          <HelpTooltip
+            v-if="selectedUserKey && !selectedUserKey.has_sealed_secret"
+            trigger="auto"
+            :content="t('docs.agentSetup.keyBarUnsealedHint')"
+            :aria-label="t('docs.agentSetup.keyBarUnsealedBadge')"
+            width-class="w-72"
+          />
         </div>
-        <p
-          v-if="selectedUserKey && !selectedUserKey.has_sealed_secret"
-          class="text-xs text-muted"
-        >
-          {{ t('docs.agentSetup.keyBarUnsealedHint') }}
-        </p>
       </div>
 
       <!-- Direct paste input (always available for both logged-in & guest users) -->
@@ -295,7 +301,7 @@
           data-testid="docs-apikey-login-cta"
           class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
         >
-          <UIcon name="i-lucide-user" class="size-3.5" aria-hidden="true" />
+          <UIcon name="i-kubai-user" class="size-3.5" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.keyBarLoginBtn') }}</span>
         </router-link>
         <template v-else-if="userKeys.length === 0 && !keysLoading">
@@ -304,7 +310,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-first-cta"
             class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium"
             @click="openCreateModal"
@@ -367,6 +373,7 @@
       :show="showCcsImportModal"
       :api-key="ccsImportSecret"
       :platform="ccsImportPlatform"
+      :preferred-model="ccsImportPreferredModel"
       :base-url="origin"
       :site-name="siteName"
       :default-app="ccsModalDefaultApp"
@@ -382,6 +389,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
 import CreateApiKeyModal, { type CreatedApiKeyPayload } from '@/components/keys/CreateApiKeyModal.vue'
 import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'
@@ -469,6 +477,7 @@ const pendingCcsImport = ref(false)
 const ccsImportSucceeded = ref(false)
 const ccsImportSecret = ref('')
 const ccsImportPlatform = ref<GroupPlatform | null>(null)
+const ccsImportPreferredModel = ref('')
 const ccsImportDefaultOverride = ref<CcSwitchApp | undefined>(undefined)
 const ccsImportAllowedOverride = ref<CcSwitchApp[] | undefined>(undefined)
 
@@ -767,6 +776,7 @@ function onKeyRevealed(secret: string) {
 function openImportCcsModal(options?: {
   secret?: string
   platform?: GroupPlatform | null
+  preferredModel?: string
   defaultApp?: CcSwitchApp
   allowedApps?: CcSwitchApp[]
 }) {
@@ -778,6 +788,9 @@ function openImportCcsModal(options?: {
   ccsImportSecret.value = secret
   ccsImportPlatform.value =
     options?.platform ?? selectedUserKey.value?.group?.platform ?? props.preferredPlatform ?? 'anthropic'
+  ccsImportPreferredModel.value = (
+    options?.preferredModel ?? selectedUserKey.value?.group?.ccs_preferred_model ?? ''
+  ).trim()
   ccsImportDefaultOverride.value = options?.defaultApp
   ccsImportAllowedOverride.value = options?.allowedApps
   showCcsImportModal.value = true
@@ -798,6 +811,7 @@ function onImportCcsFromSecret() {
   openImportCcsModal({
     secret: secretPlaintext.value,
     platform: secretRow.value?.group?.platform ?? props.preferredPlatform ?? 'anthropic',
+    preferredModel: secretRow.value?.group?.ccs_preferred_model,
   })
 }
 

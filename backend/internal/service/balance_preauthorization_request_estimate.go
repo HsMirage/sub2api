@@ -38,19 +38,22 @@ type BalancePreauthorizationTokenEstimate struct {
 // conservative upper bound. The minimum protects small requests without any
 // database lookup; it is a reserve only and is never written as actual usage.
 func EstimateBalancePreauthorizationTokens(body []byte) BalancePreauthorizationTokenEstimate {
-	isStream := gjson.GetBytes(body, "stream").Bool()
+	isStream := gjson.Get(jsonView(body), "stream").Bool()
 	return EstimateBalancePreauthorizationTokensForStream(body, isStream)
 }
 
 // EstimateBalancePreauthorizationTokensForContext uses an explicit transport-level
 // stream hint on ctx when present (e.g. Gemini URL actions :streamGenerateContent
 // vs :generateContent, where JSON "stream" is ignored or spoofable) and otherwise
-// falls back to the JSON body's "stream" boolean.
+// falls back to the JSON body's "stream" boolean. When a calibrated
+// MediaInputTokenFloor is attached to ctx (e.g. from local FFmpeg video bridge
+// expansion), it is added to the raw text token estimate before applying bounds.
 func EstimateBalancePreauthorizationTokensForContext(ctx context.Context, body []byte) BalancePreauthorizationTokenEstimate {
-	if isStream, hasHint := BalancePreauthorizationStreamHintFromContext(ctx); hasHint {
-		return EstimateBalancePreauthorizationTokensForStream(body, isStream)
+	isStream, hasHint := BalancePreauthorizationStreamHintFromContext(ctx)
+	if !hasHint {
+		isStream = gjson.Get(jsonView(body), "stream").Bool()
 	}
-	return EstimateBalancePreauthorizationTokens(body)
+	return estimateBalancePreauthorizationTokensForStreamWithFloor(body, isStream, MediaInputTokenFloorFromContext(ctx))
 }
 
 // EstimateBalancePreauthorizationTokensForStream estimates prompt and initial
@@ -59,7 +62,18 @@ func EstimateBalancePreauthorizationTokensForContext(ctx context.Context, body [
 // tops up the hold mid-stream and aborts on exhaustion; non-streaming requests
 // without an explicit output limit use the conservative 4096-token window.
 func EstimateBalancePreauthorizationTokensForStream(body []byte, isStream bool) BalancePreauthorizationTokenEstimate {
+	return estimateBalancePreauthorizationTokensForStreamWithFloor(body, isStream, 0)
+}
+
+func estimateBalancePreauthorizationTokensForStreamWithFloor(body []byte, isStream bool, mediaInputTokenFloor int) BalancePreauthorizationTokenEstimate {
 	inputTokens := estimateBalancePreauthorizationInputTokens(body)
+	if mediaInputTokenFloor > 0 {
+		if mediaInputTokenFloor > maxIncompleteInputTokens-inputTokens {
+			inputTokens = maxIncompleteInputTokens
+		} else {
+			inputTokens += mediaInputTokenFloor
+		}
+	}
 	if inputTokens < DefaultBalancePreauthorizationInputTokens {
 		inputTokens = DefaultBalancePreauthorizationInputTokens
 	}
@@ -86,14 +100,23 @@ func estimateBalancePreauthorizationInputTokens(body []byte) int {
 	if len(body) == 0 {
 		return 0
 	}
-	// Use the single-pass structural estimator that folds inline base64 blobs
-	// (screenshots, files, encrypted reasoning payloads) and clamps estimates
-	// against the model's physical context ceiling. Counting raw base64 bytes
-	// via tiktoken BPE both burns seconds of CPU on multimodal requests and
-	// inflates preauthorization holds by 1000x+, causing spurious 429
-	// insufficient_quota rejections for funded accounts.
-	if estimated := estimateRequestInputTokensForProtocol(body, incompleteProtocolAuto); estimated > 0 {
-		return estimated
+	// Use the zero-allocation calibrated fast estimator shared with incomplete-
+	// request billing (incomplete_request_usage.go), bypassing the disconnect-
+	// billing cap-clamp so preauthorization neither pollutes
+	// gateway.input_estimate_hit_cap metrics nor downgrades >=2M payloads on
+	// unknown model aliases down to 200k. Unlike estimateRequestInputTokensRaw,
+	// it handles multimodal/array tool outputs without falling back to full-JSON
+	// tiktoken, skips opaque encrypted_content blobs, and folds base64 media data
+	// URIs so long Codex / multimodal sessions are neither delayed by multi-second
+	// tokenization nor falsely rejected with spend_limit_reached (issue #1343).
+	// Unrecognized request shapes still return 0 and fall back to len(body).
+	if spans, ok := scanIncompleteRequestSpans(body); ok {
+		if estimated := estimateRequestInputTokensFromSpansForProtocol(body, spans, incompleteProtocolAuto); estimated > 0 {
+			if estimated > maxIncompleteInputTokens {
+				return maxIncompleteInputTokens
+			}
+			return estimated
+		}
 	}
 
 	// Unrecognized request shape fallback: bound oversized opaque payloads by
@@ -106,7 +129,7 @@ func estimateBalancePreauthorizationInputTokens(body []byte) int {
 }
 
 func requestedBalancePreauthorizationOutputTokens(body []byte, defaultOutputWindow int) int {
-	root := gjson.ParseBytes(body)
+	root := gjson.Parse(jsonView(body))
 	hasContents, hasInput, hasMessages := detectPreauthProtocolShapes(root)
 	shapes := boolToInt(hasContents) + boolToInt(hasInput) + boolToInt(hasMessages)
 

@@ -182,6 +182,7 @@ var (
 	ErrSubsiteUSDTNetworkInvalid              = infraerrors.BadRequest("SUBSITE_USDT_NETWORK_INVALID", "invalid USDT network")
 	ErrSubsiteUSDTAddressInvalid              = infraerrors.BadRequest("SUBSITE_USDT_ADDRESS_INVALID", "invalid USDT wallet address")
 	ErrSubsiteAlipayQRTooLarge                = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_TOO_LARGE", "Alipay QR image must be 2MB or smaller")
+	ErrSubsiteAlipayQRDimensionsTooLarge      = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_DIMENSIONS_TOO_LARGE", "Alipay QR image dimensions must be 4096x4096 or smaller")
 	ErrSubsiteAlipayQRUnsupported             = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_UNSUPPORTED", "only PNG, JPEG, WebP, or GIF images are supported")
 	ErrSubsiteAlipayQRInvalid                 = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_INVALID", "invalid or corrupted Alipay QR image")
 	ErrSubsiteAlipayQRNotFound                = infraerrors.NotFound("SUBSITE_ALIPAY_QR_NOT_FOUND", "Alipay QR image not found")
@@ -192,7 +193,7 @@ var (
 	ErrSubsiteWithdrawalDebtExists            = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_DEBT_EXISTS", "cannot withdraw while commission debt balance is non-zero")
 	ErrSubsiteWithdrawalAmountTooLow          = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_TOO_LOW", "withdrawal amount is below minimum threshold")
 	ErrSubsiteWithdrawalAmountInvalid         = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_INVALID", "invalid withdrawal amount")
-	ErrSubsiteWithdrawalAmountPrecision       = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount supports at most 2 decimal places")
+	ErrSubsiteWithdrawalAmountPrecision       = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount must be a whole integer")
 	ErrSubsiteWithdrawalRejectReasonRequired  = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_REJECT_REASON_REQUIRED", "reject reason is required")
 	ErrSubsiteWithdrawalIdempotencyInvalid    = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_IDEMPOTENCY_INVALID", "idempotency key contains unsupported characters or exceeds max length")
 	ErrSubsiteWithdrawalIdempotencyConflict   = infraerrors.Conflict("SUBSITE_WITHDRAWAL_IDEMPOTENCY_CONFLICT", "idempotency key already used with different withdrawal parameters")
@@ -257,6 +258,7 @@ type SubsiteTenant struct {
 	ModelPlazaDescription     string   `json:"model_plaza_description"`
 	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
 	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
+	ShowRateChangeHints       *bool    `json:"show_rate_change_hints,omitempty"`
 	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
 	PhoneEnabled              *bool    `json:"phone_enabled,omitempty"`
 	RebateMode                string   `json:"rebate_mode"`
@@ -267,15 +269,6 @@ type SubsiteTenant struct {
 	DailyTransferLimit        float64  `json:"daily_transfer_limit"`
 }
 
-// ShouldShowMainAnnouncements reports whether main-site announcements marked
-// show_on_subsites=true may be shown on this subsite (defaults to true when unset).
-func (t *SubsiteTenant) ShouldShowMainAnnouncements() bool {
-	if t == nil || t.ShowMainAnnouncements == nil {
-		return true
-	}
-	return *t.ShowMainAnnouncements
-}
-
 // ShouldShowSelfOperatedMonitor reports whether this subsite's self-operated
 // channels are displayed on the customer-facing /monitor page (defaults to true when unset).
 func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
@@ -283,6 +276,15 @@ func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
 		return true
 	}
 	return *t.ShowSelfOperatedMonitor
+}
+
+// ShouldShowRateChangeHints reports whether this subsite exposes recent 48h
+// group rate-change hints (↑/↓ delta) to end-users (defaults to true when unset).
+func (t *SubsiteTenant) ShouldShowRateChangeHints() bool {
+	if t == nil || t.ShowRateChangeHints == nil {
+		return true
+	}
+	return *t.ShowRateChangeHints
 }
 
 // ShouldEnableUsageRankingPublic reports whether this subsite allows customers

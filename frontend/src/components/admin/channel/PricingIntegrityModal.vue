@@ -2,33 +2,30 @@
   <BaseDialog
     :show="show"
     :title="t('admin.channels.billingDiagnostics.integrityTitle', 'Pricing Integrity Audit')"
+    :help="t('admin.channels.billingDiagnostics.integrityDescription', 'Audits active groups, channels, pricing cards, and account model mappings to surface missing prices, empty cards, and dangling mapping targets before enabling Reject mode.')"
+    help-width-class="w-72"
     width="extra-wide"
     @close="emit('close')"
   >
     <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="text-sm text-muted">
-          {{ t('admin.channels.billingDiagnostics.integrityDescription', 'Audits active groups, channels, pricing cards, and account model mappings to surface missing prices, empty cards, and dangling mapping targets before enabling Reject mode.') }}
-        </p>
-        <div class="flex items-center gap-2">
-          <Select
-            v-model="selectedPlatform"
-            :options="platformOptions"
-            :searchable="false"
-            class="w-40"
-            data-testid="pricing-integrity-platform-select"
-            @change="loadReport"
-          />
-          <UButton
-            icon="i-lucide-refresh-cw"
-            color="neutral"
-            variant="outline"
-            :loading="loading"
-            :label="t('common.refresh', 'Refresh')"
-            data-testid="pricing-integrity-refresh-btn"
-            @click="loadReport"
-          />
-        </div>
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <Select
+          v-model="selectedPlatform"
+          :options="platformOptions"
+          :searchable="false"
+          class="w-40"
+          data-testid="pricing-integrity-platform-select"
+          @change="loadReport"
+        />
+        <UButton
+          icon="i-kubai-rotate-cw"
+          color="neutral"
+          variant="outline"
+          :loading="loading"
+          :label="t('common.refresh', 'Refresh')"
+          data-testid="pricing-integrity-refresh-btn"
+          @click="loadReport"
+        />
       </div>
 
       <!-- Degraded Catalog Warning -->
@@ -36,7 +33,7 @@
         v-if="report?.catalog_degraded"
         class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-default"
       >
-        <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+        <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
         <span>{{ t('admin.channels.billingDiagnostics.catalogDegradedWarn', 'Pricing catalog is currently degraded or empty. Reject mode automatically fails open until the catalog recovers.') }}</span>
       </div>
 
@@ -64,7 +61,7 @@
       </div>
 
       <!-- Results Table -->
-      <div class="max-h-[52vh] overflow-auto rounded-xl border border-default">
+      <div class="max-h-[52vh] overflow-x-auto overflow-y-auto rounded-xl border border-default">
         <div v-if="loading && !report" class="flex items-center justify-center py-12 text-sm text-muted">
           {{ t('common.loading', 'Loading...') }}
         </div>
