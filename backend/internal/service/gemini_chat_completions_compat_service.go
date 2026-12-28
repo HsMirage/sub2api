@@ -1043,25 +1043,25 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	var streamErrSignal geminiResponseSignal
 	var streamErrRaw []byte
 
-	processLine := func(line string) (*geminiStreamResult, error, bool, bool) {
+	processLine := func(line string) (*geminiStreamResult, bool, bool, error) {
 		if len(line) == 0 {
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		trimmed := strings.TrimRight(line, "\r\n")
 		if trimmed == "" {
 			currentEventType = ""
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		if strings.HasPrefix(trimmed, "event:") {
 			currentEventType = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		if !strings.HasPrefix(trimmed, "data:") {
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
 		if payload == "" || payload == "[DONE]" {
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		rawBytes := []byte(payload)
 		if isOAuth {
@@ -1078,7 +1078,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				if u := counters.observe(rawBytes); u != nil {
 					usage = *u
 				}
-				return nil, nil, false, true
+				return nil, false, true, nil
 			case geminiSignalPromptBlocked:
 				policyRefusalBilled = true
 				sawPolicyRefusal = true
@@ -1090,7 +1090,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 
 		var geminiResp map[string]any
 		if err := json.Unmarshal(rawBytes, &geminiResp); err != nil {
-			return nil, nil, false, false
+			return nil, false, false, nil
 		}
 		if firstChunk {
 			firstChunk = false
@@ -1124,17 +1124,17 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						if delta != "" {
 							sawContent = true
 							if ensureStreamStarted() {
-								return disconnectedResult(), nil, true, false
+								return disconnectedResult(), true, false, nil
 							}
 							if openToolIndex >= 0 {
 								if closeOpenTool() {
-									return disconnectedResult(), nil, true, false
+									return disconnectedResult(), true, false, nil
 								}
 							}
 							meter.addText(delta)
 							if openBlockType != "thinking" {
 								if closeOpenBlock() {
-									return disconnectedResult(), nil, true, false
+									return disconnectedResult(), true, false, nil
 								}
 								idx := nextBlockIndex
 								nextBlockIndex++
@@ -1148,7 +1148,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 										Thinking: "",
 									},
 								}) {
-									return disconnectedResult(), nil, true, false
+									return disconnectedResult(), true, false, nil
 								}
 							}
 							if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
@@ -1158,11 +1158,11 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 									Thinking: delta,
 								},
 							}) {
-								return disconnectedResult(), nil, true, false
+								return disconnectedResult(), true, false, nil
 							}
 							if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
 								res, abortErr := balanceAbortResult(topUpErr)
-								return res, abortErr, true, false
+								return res, true, false, abortErr
 							}
 						}
 					}
@@ -1171,12 +1171,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				if thoughtText != "" {
 					sawContent = true
 					if ensureStreamStarted() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 					meter.addText(thoughtText)
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
 						res, abortErr := balanceAbortResult(topUpErr)
-						return res, abortErr, true, false
+						return res, true, false, abortErr
 					}
 				}
 				continue
@@ -1189,17 +1189,17 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				}
 				sawContent = true
 				if ensureStreamStarted() {
-					return disconnectedResult(), nil, true, false
+					return disconnectedResult(), true, false, nil
 				}
 				if openToolIndex >= 0 {
 					if closeOpenTool() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 				}
 				meter.addText(delta)
 				if openBlockType != "text" {
 					if closeOpenBlock() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 					idx := nextBlockIndex
 					nextBlockIndex++
@@ -1213,7 +1213,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							Text: "",
 						},
 					}) {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 				}
 				if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
@@ -1223,11 +1223,11 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 						Text: delta,
 					},
 				}) {
-					return disconnectedResult(), nil, true, false
+					return disconnectedResult(), true, false, nil
 				}
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
 					res, abortErr := balanceAbortResult(topUpErr)
-					return res, abortErr, true, false
+					return res, true, false, abortErr
 				}
 				continue
 			}
@@ -1235,18 +1235,18 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
 				sawContent = true
 				if ensureStreamStarted() {
-					return disconnectedResult(), nil, true, false
+					return disconnectedResult(), true, false, nil
 				}
 				name, _ := fc["name"].(string)
 				if strings.TrimSpace(name) == "" {
 					name = "tool"
 				}
 				if closeOpenBlock() {
-					return disconnectedResult(), nil, true, false
+					return disconnectedResult(), true, false, nil
 				}
 				if openToolIndex >= 0 && openToolName != name {
 					if closeOpenTool() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 				}
 				observedToolBytes := 0
@@ -1268,7 +1268,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							Input: json.RawMessage(`{}`),
 						},
 					}) {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 				}
 
@@ -1295,13 +1295,13 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 							PartialJSON: delta,
 						},
 					}) {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 				}
 				if observedToolBytes > 0 {
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, observedToolBytes); topUpErr != nil {
 						res, abortErr := balanceAbortResult(topUpErr)
-						return res, abortErr, true, false
+						return res, true, false, abortErr
 					}
 				}
 			}
@@ -1309,12 +1309,12 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				if code, ok := ec["code"].(string); ok && code != "" {
 					sawContent = true
 					if ensureStreamStarted() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 					meter.addText(code)
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(code)); topUpErr != nil {
 						res, abortErr := balanceAbortResult(topUpErr)
-						return res, abortErr, true, false
+						return res, true, false, abortErr
 					}
 				}
 			}
@@ -1322,17 +1322,17 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 				if output, ok := cer["output"].(string); ok && output != "" {
 					sawContent = true
 					if ensureStreamStarted() {
-						return disconnectedResult(), nil, true, false
+						return disconnectedResult(), true, false, nil
 					}
 					meter.addText(output)
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(output)); topUpErr != nil {
 						res, abortErr := balanceAbortResult(topUpErr)
-						return res, abortErr, true, false
+						return res, true, false, abortErr
 					}
 				}
 			}
 		}
-		return nil, nil, false, false
+		return nil, false, false, nil
 	}
 
 streamLoop:
@@ -1375,7 +1375,7 @@ streamLoop:
 			}
 			line := string(ev.Line)
 			pump.Release(ev)
-			res, err, stop, breakLoop := processLine(line)
+			res, stop, breakLoop, err := processLine(line)
 			if stop {
 				return res, err
 			}
