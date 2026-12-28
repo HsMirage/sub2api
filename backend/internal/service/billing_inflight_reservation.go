@@ -121,17 +121,34 @@ type InflightReservation struct {
 // inflightRenewer 续期回调；返回 false 表示该维度的预留已不存在，停止续期它。
 type inflightRenewer func(ctx context.Context) (bool, error)
 
-// Amount 预留金额（含尚未释放的附加增量预留）。
+// Amount 返回统一口径的预留金额（含尚未释放的附加增量预留）。
+// 同时存在余额与配额维度时与主预留口径保持一致，优先汇总余额维度，
+// 避免将受 MaxReservationUSD 封顶的余额金额与仅配额补差直接混加。
 func (r *InflightReservation) Amount() float64 {
+	balanceTotal, quotaTotal, fallbackTotal := r.reservationTotals()
+	if balanceTotal > 0 {
+		return balanceTotal
+	}
+	if quotaTotal > 0 {
+		return quotaTotal
+	}
+	return fallbackTotal
+}
+
+func (r *InflightReservation) reservationTotals() (balanceTotal, quotaTotal, fallbackTotal float64) {
 	if r == nil {
-		return 0
+		return 0, 0, 0
 	}
 	r.mu.Lock()
 	if r.released {
 		r.mu.Unlock()
-		return 0
+		return 0, 0, 0
 	}
-	total := r.amount
+	balanceTotal = r.balanceAmount
+	quotaTotal = r.quotaAmount
+	if balanceTotal == 0 && quotaTotal == 0 {
+		fallbackTotal = r.amount
+	}
 	var extras []*InflightReservation
 	if len(r.extras) > 0 {
 		extras = make([]*InflightReservation, len(r.extras))
@@ -139,9 +156,12 @@ func (r *InflightReservation) Amount() float64 {
 	}
 	r.mu.Unlock()
 	for _, extra := range extras {
-		total += extra.Amount()
+		eb, eq, ef := extra.reservationTotals()
+		balanceTotal += eb
+		quotaTotal += eq
+		fallbackTotal += ef
 	}
-	return total
+	return balanceTotal, quotaTotal, fallbackTotal
 }
 
 // QuotaAmount 返回在 key 配额维度实际预占的金额。

@@ -1224,4 +1224,34 @@ func TestPerSecondReferenceVideoSecondPricesAndDefaultDuration(t *testing.T) {
 		require.True(t, ok)
 		require.InDelta(t, 1.30, estModeT2V, 1e-8)
 	})
+
+	t.Run("InflightReservation Amount aggregates by consistent dimension", func(t *testing.T) {
+		// Balance capped at 3.00 + quota-only delta 4.80 must report 3.00 (not 7.80).
+		cappedPrimary := &InflightReservation{amount: 3.00, balanceAmount: 3.00, quotaAmount: 3.25}
+		cappedPrimary.refs.Store(1)
+		quotaOnlyDelta := &InflightReservation{amount: 4.80, balanceAmount: 0, quotaAmount: 4.80}
+		quotaOnlyDelta.refs.Store(1)
+		cappedPrimary.Attach(quotaOnlyDelta)
+		require.InDelta(t, 3.00, cappedPrimary.Amount(), 1e-9)
+		cappedPrimary.Detach(quotaOnlyDelta)
+		require.InDelta(t, 3.00, cappedPrimary.Amount(), 1e-9)
+
+		// Uncapped balance + matching balance delta aggregates cleanly.
+		balPrimary := &InflightReservation{amount: 3.25, balanceAmount: 3.25, quotaAmount: 3.25}
+		balPrimary.refs.Store(1)
+		balDelta := &InflightReservation{amount: 4.80, balanceAmount: 4.80, quotaAmount: 4.80}
+		balDelta.refs.Store(1)
+		balPrimary.Attach(balDelta)
+		require.InDelta(t, 8.05, balPrimary.Amount(), 1e-9)
+		balPrimary.Detach(balDelta)
+		require.InDelta(t, 3.25, balPrimary.Amount(), 1e-9)
+
+		// Quota-only primary + quota-only delta aggregates quota dimension.
+		qPrimary := &InflightReservation{amount: 3.25, quotaAmount: 3.25}
+		qPrimary.refs.Store(1)
+		qDelta := &InflightReservation{amount: 4.80, quotaAmount: 4.80}
+		qDelta.refs.Store(1)
+		qPrimary.Attach(qDelta)
+		require.InDelta(t, 8.05, qPrimary.Amount(), 1e-9)
+	})
 }
