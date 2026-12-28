@@ -124,6 +124,7 @@ func ParseSeedanceRequest(body []byte) (GrokMediaRequestInfo, error) {
 	if info.DurationSeconds <= 0 && flagDur > 0 {
 		info.DurationSeconds = flagDur
 	}
+	info.DurationOmitted = info.DurationSeconds <= 0
 	info.VideoMode = InferVideoMode(
 		gjson.GetBytes(body, "mode").String(),
 		len(info.InputImageURLs),

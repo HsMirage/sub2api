@@ -202,3 +202,112 @@ func TestWebSearch_RejectsWhenInflightExceedsBalance(t *testing.T) {
 	require.Contains(t, w.Body.String(), "balance")
 	require.Equal(t, 1, cache.count(), "rejected request must not leave a reservation behind")
 }
+
+type refDurationEstimator struct {
+	calls     int
+	lastRef   int
+	baseCost  float64
+	refPerSec float64
+}
+
+func (e *refDurationEstimator) EstimateInflightReservation(_ context.Context, _ *service.APIKey, req service.InflightEstimateRequest) (float64, bool) {
+	e.calls++
+	e.lastRef = req.VideoReferenceDurationSeconds
+	return e.baseCost + float64(req.VideoReferenceDurationSeconds)*e.refPerSec, true
+}
+
+func (m *handlerInflightCache) totalReserved() float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sum := 0.0
+	for _, v := range m.res {
+		sum += v
+	}
+	return sum
+}
+
+func TestTopUpInflightReservationForVideoReference(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Billing.InflightReservation = config.InflightReservationConfig{Enabled: true, TTLSeconds: 60}
+	apiKey := &service.APIKey{User: &service.User{ID: 88, Balance: 10}}
+
+	// refDurationSeconds == 0 is a strict no-op.
+	cache := newHandlerInflightCache(10)
+	billing := service.NewBillingCacheService(cache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	est := &refDurationEstimator{baseCost: 3.25, refPerSec: 0.60}
+	c := newInflightTestGinContext()
+	done, err := reserveInflightBalance(c, billing, est, apiKey, nil, service.InflightEstimateRequest{
+		Model: "vid", Kind: service.InflightEstimateVideo, VideoDurationSeconds: 5,
+	})
+	require.NoError(t, err)
+	defer done()
+	require.Equal(t, 1, est.calls)
+	require.InDelta(t, 3.25, cache.totalReserved(), 1e-9)
+
+	_, rbNoop, err := topUpInflightReservationForVideoReference(c.Request.Context(), c, billing, est, apiKey, nil, 0)
+	require.NoError(t, err)
+	require.Nil(t, rbNoop)
+	require.Equal(t, 1, est.calls)
+
+	// refDurationSeconds == 8 tops up delta (8.05 - 3.25 = 4.80), and rollback releases delta cleanly.
+	_, rb, err := topUpInflightReservationForVideoReference(c.Request.Context(), c, billing, est, apiKey, nil, 8)
+	require.NoError(t, err)
+	require.NotNil(t, rb)
+	require.Equal(t, 8, est.lastRef)
+	require.InDelta(t, 8.05, cache.totalReserved(), 1e-9)
+	require.InDelta(t, 8.05, service.InflightReservationFromContext(c.Request.Context()).Amount(), 1e-9)
+
+	rb()
+	require.InDelta(t, 3.25, cache.totalReserved(), 1e-9)
+	require.InDelta(t, 3.25, service.InflightReservationFromContext(c.Request.Context()).Amount(), 1e-9)
+	rawState, ok := c.Get(inflightRouteReservationStateKey)
+	require.True(t, ok)
+	state, ok := rawState.(*inflightRouteReservationState)
+	require.True(t, ok)
+	require.Equal(t, 0, state.req.VideoReferenceDurationSeconds)
+	require.InDelta(t, 3.25, state.reservedBalance, 1e-9)
+
+	// Insufficient balance for the reference surcharge rejects with ErrInsufficientBalance.
+	lowCache := newHandlerInflightCache(5.0)
+	lowBilling := service.NewBillingCacheService(lowCache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(lowBilling.Stop)
+	cLow := newInflightTestGinContext()
+	lowKey := &service.APIKey{User: &service.User{ID: 89, Balance: 5.0}}
+	doneLow, err := reserveInflightBalance(cLow, lowBilling, est, lowKey, nil, service.InflightEstimateRequest{
+		Model: "vid", Kind: service.InflightEstimateVideo, VideoDurationSeconds: 5,
+	})
+	require.NoError(t, err)
+	defer doneLow()
+	_, _, err = topUpInflightReservationForVideoReference(cLow.Request.Context(), cLow, lowBilling, est, lowKey, nil, 8)
+	require.ErrorIs(t, err, service.ErrInsufficientBalance)
+	require.InDelta(t, 3.25, lowCache.totalReserved(), 1e-9)
+
+	// When initial reservation had no primary handle, top-up installs delta as primary and syncs request context;
+	// rollback restores both c.Request and UsageInflightRequestContextKey so snapshots do not expose released handles.
+	emptyCache := newHandlerInflightCache(10)
+	emptyBilling := service.NewBillingCacheService(emptyCache, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(emptyBilling.Stop)
+	cEmpty := newInflightTestGinContext()
+	cEmpty.Set(inflightRouteReservationStateKey, &inflightRouteReservationState{
+		req: service.InflightEstimateRequest{Model: "vid", Kind: service.InflightEstimateVideo, VideoDurationSeconds: 5},
+	})
+	_, rbEmpty, err := topUpInflightReservationForVideoReference(cEmpty.Request.Context(), cEmpty, emptyBilling, est, apiKey, nil, 8)
+	require.NoError(t, err)
+	require.NotNil(t, rbEmpty)
+	require.InDelta(t, 8.05, emptyCache.totalReserved(), 1e-9)
+	require.NotNil(t, service.InflightReservationFromContext(cEmpty.Request.Context()))
+	usageCtxRaw, ok := cEmpty.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	usageCtx, ok := usageCtxRaw.(context.Context)
+	require.True(t, ok)
+	require.InDelta(t, 8.05, service.InflightReservationFromContext(usageCtx).Amount(), 1e-9)
+	rbEmpty()
+	require.InDelta(t, 0, emptyCache.totalReserved(), 1e-9)
+	require.Nil(t, service.InflightReservationFromContext(cEmpty.Request.Context()))
+	usageCtxAfter, ok := cEmpty.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	usageCtxAfterVal, ok := usageCtxAfter.(context.Context)
+	require.True(t, ok)
+	require.Nil(t, service.InflightReservationFromContext(usageCtxAfterVal))
+}

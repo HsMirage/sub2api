@@ -211,6 +211,38 @@ func adjustInflightReservationForKeyRoute(
 	selected *service.APIKey,
 	subscription *service.UserSubscription,
 ) (context.Context, func(), error) {
+	return adjustInflightReservation(ctx, c, billing, estimator, selected, subscription, nil, false)
+}
+
+// topUpInflightReservationForVideoReference 在探测到参考视频时长后、创建计费任务与转发前，
+// 按包含参考视频时长的估算原子补足在途余额/配额预留差额。无参考视频时直接 no-op。
+func topUpInflightReservationForVideoReference(
+	ctx context.Context,
+	c *gin.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	selected *service.APIKey,
+	subscription *service.UserSubscription,
+	refDurationSeconds int,
+) (context.Context, func(), error) {
+	if refDurationSeconds <= 0 {
+		return ctx, nil, nil
+	}
+	return adjustInflightReservation(ctx, c, billing, estimator, selected, subscription, func(req *service.InflightEstimateRequest) {
+		req.VideoReferenceDurationSeconds = refDurationSeconds
+	}, true)
+}
+
+func adjustInflightReservation(
+	ctx context.Context,
+	c *gin.Context,
+	billing *service.BillingCacheService,
+	estimator inflightReservationEstimator,
+	selected *service.APIKey,
+	subscription *service.UserSubscription,
+	mutateReq func(*service.InflightEstimateRequest),
+	syncContextOnPrimary bool,
+) (context.Context, func(), error) {
 	if c == nil || billing == nil || estimator == nil || selected == nil || selected.User == nil {
 		return ctx, nil, nil
 	}
@@ -238,10 +270,15 @@ func adjustInflightReservationForKeyRoute(
 		state.mu.Unlock()
 		return ctx, nil, nil
 	}
+	prevReq := state.req
 	req := state.req
 	prevQuota := state.reservedQuota
 	prevBalance := state.reservedBalance
 	state.mu.Unlock()
+
+	if mutateReq != nil {
+		mutateReq(&req)
+	}
 
 	estimate, priced := estimator.EstimateInflightReservation(ctx, selected, req)
 	if !priced {
@@ -290,6 +327,9 @@ func adjustInflightReservationForKeyRoute(
 	}
 	state.reservedQuota += addedQuota
 	state.reservedBalance += addedBalance
+	if mutateReq != nil {
+		state.req = req
+	}
 	if state.primary == nil {
 		state.primary = deltaRes
 		installedAsPrimary = true
@@ -298,12 +338,29 @@ func adjustInflightReservationForKeyRoute(
 	}
 	state.mu.Unlock()
 
+	var (
+		prevReqCtx  context.Context
+		prevUsage   any
+		hadUsageCtx bool
+		syncedCtx   bool
+	)
 	if installedAsPrimary {
 		ctx = service.WithInflightReservation(ctx, deltaRes)
+		if syncContextOnPrimary && c.Request != nil {
+			prevReqCtx = c.Request.Context()
+			prevUsage, hadUsageCtx = c.Get(service.UsageInflightRequestContextKey)
+			reqCtx := service.WithInflightReservation(prevReqCtx, deltaRes)
+			c.Request = c.Request.WithContext(reqCtx)
+			c.Set(service.UsageInflightRequestContextKey, reqCtx)
+			syncedCtx = true
+		}
 	}
 
 	rollback := func() {
-		deltaRes.Release()
+		var (
+			primaryToDetach *service.InflightReservation
+			restoredPrimary bool
+		)
 		state.mu.Lock()
 		if state.reservedQuota >= addedQuota {
 			state.reservedQuota -= addedQuota
@@ -315,10 +372,29 @@ func adjustInflightReservationForKeyRoute(
 		} else {
 			state.reservedBalance = 0
 		}
+		if mutateReq != nil {
+			state.req = prevReq
+		}
 		if installedAsPrimary && state.primary == deltaRes {
 			state.primary = nil
+			restoredPrimary = true
+		} else if !installedAsPrimary && state.primary != nil && state.primary != deltaRes {
+			primaryToDetach = state.primary
 		}
 		state.mu.Unlock()
+
+		if primaryToDetach != nil {
+			primaryToDetach.Detach(deltaRes)
+		}
+		deltaRes.Release()
+		if restoredPrimary && syncedCtx && c.Request != nil {
+			c.Request = c.Request.WithContext(prevReqCtx)
+			if hadUsageCtx {
+				c.Set(service.UsageInflightRequestContextKey, prevUsage)
+			} else {
+				c.Set(service.UsageInflightRequestContextKey, prevReqCtx)
+			}
+		}
 	}
 	return ctx, rollback, nil
 }
@@ -344,6 +420,7 @@ func grokMediaInflightEstimate(endpoint service.GrokMediaEndpoint, model string,
 			Units:                1,
 			VideoProvider:        endpoint.VideoProvider(),
 			VideoResolution:      info.Resolution,
+			VideoMode:            info.VideoMode,
 			VideoDurationSeconds: videoDuration,
 			VideoWithAudio:       info.WithAudio,
 		}

@@ -426,9 +426,17 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 	}
 	defer releaseRouteProbe()
 
+	var refTopUpRollback func()
+	rollbackRefTopUp := func() {
+		if refTopUpRollback != nil {
+			refTopUpRollback()
+			refTopUpRollback = nil
+		}
+	}
 	for {
 		releaseAccount()
 		releaseRouteProbe()
+		rollbackRefTopUp()
 		if failoverClientGone(c) {
 			return
 		}
@@ -718,6 +726,20 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				refVideoSeconds = probedSec
 			}
+			if refVideoSeconds > 0 {
+				var topUpErr error
+				requestCtx, refTopUpRollback, topUpErr = topUpInflightReservationForVideoReference(
+					requestCtx, c, h.billingCacheService, h.gatewayService, apiKey, subscription, refVideoSeconds,
+				)
+				if topUpErr != nil {
+					status, code, message, retryAfter := billingErrorDetails(topUpErr)
+					if retryAfter > 0 {
+						c.Header("Retry-After", strconv.Itoa(retryAfter))
+					}
+					h.errorResponse(c, status, code, message)
+					return
+				}
+			}
 			pendingDuration := requestInfo.DurationSeconds
 			if requestInfo.DurationOmitted && miniMaxH3BaseCost == nil {
 				// Freeze the create-time effective default duration (card override or
@@ -725,6 +747,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				// tasks on either durable or non-durable completion paths.
 				if vp != nil && vp.DefaultDurationSeconds > 0 {
 					pendingDuration = vp.DefaultDurationSeconds
+				} else if vp != nil && !h.gatewayService.AsyncVideoTokenBilled(requestCtx, provider, routingModel, apiKey) {
+					pendingDuration = service.NormalizeVideoBillingDurationSecondsForProvider(provider, 0)
 				}
 			}
 			pending := &service.GrokVideoPendingBilling{
@@ -744,6 +768,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				ChannelUsageFields: service.ChannelUsageFields{OriginalModel: pending.OriginalModel, ChannelMappedModel: routingModel},
 			}, *pending)
 			if err != nil {
+				rollbackRefTopUp()
 				h.handlePreauthorizationError(c, err, false)
 				return
 			}
@@ -1187,6 +1212,12 @@ func prepareGrokVideoCompletionBilling(
 		}
 		if pending.VideoWithAudio {
 			merged.VideoWithAudio = true
+		}
+		if strings.TrimSpace(merged.VideoMode) == "" {
+			merged.VideoMode = pending.VideoMode
+		}
+		if merged.VideoReferenceDurationSeconds <= 0 {
+			merged.VideoReferenceDurationSeconds = pending.VideoReferenceDurationSeconds
 		}
 		if strings.TrimSpace(merged.ResponseID) == "" {
 			merged.ResponseID = taskRequestID

@@ -240,6 +240,7 @@ func ParseMiniMaxH3RequestWithOptions(contentType string, body []byte, maxSecond
 		return info, err
 	}
 	info.Model, info.Prompt, info.DurationSeconds = strings.TrimSpace(model.String()), prompt.String(), duration
+	info.DurationOmitted = duration <= 0
 	info.Size = strings.TrimSpace(gjson.GetBytes(body, "size").String())
 	if extended {
 		if res := strings.TrimSpace(gjson.GetBytes(body, "resolution").String()); res != "" {
@@ -572,6 +573,7 @@ func parseMiniMaxH3MultipartRequestWithOptions(boundary string, body []byte, max
 		return info, fmt.Errorf("MiniMax-H3 supports one video per request")
 	}
 	info.Model, info.Prompt, info.DurationSeconds, info.Size = modelVal, promptVal, duration, sizeVal
+	info.DurationOmitted = duration <= 0
 	if extended {
 		if resolutionVal != "" {
 			info.Resolution = resolutionVal

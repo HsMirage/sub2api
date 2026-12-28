@@ -121,12 +121,47 @@ type InflightReservation struct {
 // inflightRenewer 续期回调；返回 false 表示该维度的预留已不存在，停止续期它。
 type inflightRenewer func(ctx context.Context) (bool, error)
 
-// Amount 预留金额。
+// Amount 返回统一口径的预留金额（含尚未释放的附加增量预留）。
+// 同时存在余额与配额维度时与主预留口径保持一致，优先汇总余额维度，
+// 避免将受 MaxReservationUSD 封顶的余额金额与仅配额补差直接混加。
 func (r *InflightReservation) Amount() float64 {
-	if r == nil {
-		return 0
+	balanceTotal, quotaTotal, fallbackTotal := r.reservationTotals()
+	if balanceTotal > 0 {
+		return balanceTotal
 	}
-	return r.amount
+	if quotaTotal > 0 {
+		return quotaTotal
+	}
+	return fallbackTotal
+}
+
+func (r *InflightReservation) reservationTotals() (balanceTotal, quotaTotal, fallbackTotal float64) {
+	if r == nil {
+		return 0, 0, 0
+	}
+	r.mu.Lock()
+	if r.released {
+		r.mu.Unlock()
+		return 0, 0, 0
+	}
+	balanceTotal = r.balanceAmount
+	quotaTotal = r.quotaAmount
+	if balanceTotal == 0 && quotaTotal == 0 {
+		fallbackTotal = r.amount
+	}
+	var extras []*InflightReservation
+	if len(r.extras) > 0 {
+		extras = make([]*InflightReservation, len(r.extras))
+		copy(extras, r.extras)
+	}
+	r.mu.Unlock()
+	for _, extra := range extras {
+		eb, eq, ef := extra.reservationTotals()
+		balanceTotal += eb
+		quotaTotal += eq
+		fallbackTotal += ef
+	}
+	return balanceTotal, quotaTotal, fallbackTotal
 }
 
 // QuotaAmount 返回在 key 配额维度实际预占的金额。
@@ -169,6 +204,21 @@ func (r *InflightReservation) Attach(extra *InflightReservation) {
 	if stopExtraRenewal {
 		extra.stopRenewalTree()
 	}
+}
+
+// Detach 从主预留中移除指定的附加增量预留（用于补差回滚）。
+func (r *InflightReservation) Detach(extra *InflightReservation) {
+	if r == nil || extra == nil {
+		return
+	}
+	r.mu.Lock()
+	for i, existing := range r.extras {
+		if existing == extra {
+			r.extras = append(r.extras[:i], r.extras[i+1:]...)
+			break
+		}
+	}
+	r.mu.Unlock()
 }
 
 func (r *InflightReservation) snapshotExtras() []*InflightReservation {
@@ -468,11 +518,13 @@ type InflightEstimateRequest struct {
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
 	SearchCalls int
-	// 视频：提供方、分辨率、时长（秒）与音频开关。
-	VideoProvider        string
-	VideoResolution      string
-	VideoDurationSeconds int
-	VideoWithAudio       bool
+	// 视频：提供方、分辨率、模式、时长（秒）、参考视频时长（秒）与音频开关。
+	VideoProvider                 string
+	VideoResolution               string
+	VideoMode                     string
+	VideoDurationSeconds          int
+	VideoReferenceDurationSeconds int
+	VideoWithAudio                bool
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
@@ -743,18 +795,20 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				}
 				dur := NormalizeVideoBillingDurationSecondsForProvider(durationProvider, resolveCardDefaultVideoDuration(req.VideoDurationSeconds, resolved))
 				if b, err := d.billing.CalculateCostUnified(CostInput{
-					Ctx:                  ctx,
-					Model:                model,
-					GroupID:              apiKey.GroupID,
-					Group:                apiKey.Group,
-					RequestCount:         units,
-					UsageUnits:           float64(units * dur),
-					SizeTier:             resolveCardDefaultVideoResolution(model, req.VideoResolution, resolved),
-					VideoDurationSeconds: dur,
-					VideoWithAudio:       req.VideoWithAudio,
-					RateMultiplier:       videoRate,
-					Resolver:             d.resolver,
-					Resolved:             resolved,
+					Ctx:                           ctx,
+					Model:                         model,
+					GroupID:                       apiKey.GroupID,
+					Group:                         apiKey.Group,
+					RequestCount:                  units,
+					UsageUnits:                    float64(units * dur),
+					SizeTier:                      resolveCardDefaultVideoResolution(model, req.VideoResolution, resolved),
+					VideoMode:                     req.VideoMode,
+					VideoDurationSeconds:          dur,
+					VideoReferenceDurationSeconds: req.VideoReferenceDurationSeconds,
+					VideoWithAudio:                req.VideoWithAudio,
+					RateMultiplier:                videoRate,
+					Resolver:                      d.resolver,
+					Resolved:                      resolved,
 				}); err == nil && b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	middleware "github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -17,6 +18,7 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 		key.GroupID == nil || *key.GroupID != pending.GroupID {
 		return nil
 	}
+	billingModel := firstNonEmptyString(pending.BillingModel, pending.Model)
 	if provider == service.VideoProviderMiniMaxH3 && pending.MiniMaxH3BaseCost == nil {
 		return nil
 	}
@@ -27,12 +29,19 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 		}
 	}
 	merged := *result
-	merged.Model, merged.BillingModel = pending.Model, firstNonEmptyString(pending.BillingModel, pending.Model)
+	merged.VideoProvider = provider
+	merged.Model, merged.BillingModel = pending.Model, billingModel
 	merged.UpstreamModel = firstNonEmptyString(pending.UpstreamModel, result.UpstreamModel)
 	merged.RequestID, merged.ResponseID = service.StableGrokVideoBillingRequestID(taskID), taskID
 	merged.Duration = service.GrokVideoE2EDuration(pending.CreatedAt, time.Now())
 	if pending.VideoWithAudio {
 		merged.VideoWithAudio = true
+	}
+	if strings.TrimSpace(merged.VideoMode) == "" {
+		merged.VideoMode = pending.VideoMode
+	}
+	if merged.VideoReferenceDurationSeconds <= 0 {
+		merged.VideoReferenceDurationSeconds = pending.VideoReferenceDurationSeconds
 	}
 	if provider == service.VideoProviderMiniMaxH3 {
 		merged.VideoResolution, merged.VideoDurationSeconds = pending.VideoResolution, pending.VideoDurationSeconds
@@ -43,8 +52,10 @@ func prepareVideoProviderCompletionBilling(ctx context.Context, h *OpenAIGateway
 		// decides whether tokens, a fixed per-task price, or a per-second price is
 		// the billable unit (#436). This legacy path has no frozen snapshot, so
 		// resolve the mode from the same group/channel pricing the charge uses.
-		tokenBilled := h.gatewayService.AsyncVideoTokenBilled(ctx, provider,
-			firstNonEmptyString(pending.BillingModel, pending.Model), key)
+		if strings.TrimSpace(merged.VideoResolution) == "" {
+			merged.VideoResolution = pending.VideoResolution
+		}
+		tokenBilled := h.gatewayService.AsyncVideoTokenBilled(ctx, provider, billingModel, key)
 		merged.VideoTokenBilling = tokenBilled
 		if !tokenBilled && merged.VideoDurationSeconds <= 0 {
 			merged.VideoDurationSeconds = pending.VideoDurationSeconds
