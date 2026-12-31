@@ -470,6 +470,32 @@ func TestPassthroughCacheCreationSplitBailian(t *testing.T) {
 	require.Equal(t, 120, turn.CacheCreation1hTokens)
 }
 
+func TestPassthroughCacheCreationSplitPartialTerminal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, final, cached string
+		input, output, read int
+	}{
+		{"only output", `"output_tokens":60`, "", 1000, 60, 100},
+		{"only input", `"input_tokens":900`, "", 900, 40, 100},
+		{"only output zero", `"output_tokens":0`, "", 1000, 0, 100},
+		{"explicit zero", `"input_tokens":300,"output_tokens":0`, `"cached_tokens":0,`, 300, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &relayState{}
+			const initial = `{"usage":{"input_tokens":1000,"output_tokens":40,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":200}}}`
+			parseUsageAndAccumulate(state, []byte(initial), "response.in_progress", nil)
+			final := `{"usage":{` + tc.final + `,"input_tokens_details":{` + tc.cached + `"cache_write_tokens_details":{"ttl_5m_tokens":0,"ttl_1h_tokens":200}}}}`
+			parseUsageAndAccumulate(state, []byte(final), "response.completed", nil)
+			turn := finalizeRelayTurnUsage(state)
+			require.Equal(t, tc.input, turn.InputTokens)
+			require.Equal(t, tc.output, turn.OutputTokens)
+			require.Equal(t, tc.read, turn.CacheReadInputTokens)
+			require.Equal(t, 200, turn.CacheCreation1hTokens)
+		})
+	}
+}
+
 func TestPassthroughCacheCreationSplitPerTurnUsage(t *testing.T) {
 	t.Parallel()
 	state := &relayState{}

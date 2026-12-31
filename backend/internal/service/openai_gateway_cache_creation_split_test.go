@@ -98,6 +98,22 @@ func TestOpenAICacheCreationSplitBailian(t *testing.T) {
 	})
 }
 
+func TestOpenAICacheCreationSplitMixedProtocolHeaders(t *testing.T) {
+	// Chat has no split. The Responses fields must not prevent use of the
+	// Chat headers, while the same body on a Responses endpoint keeps its split.
+	const body = `{"usage":{"prompt_tokens_details":{"cache_write_tokens":200,"cache_creation":{}},"input_tokens_details":{"cache_write_tokens":200,"cache_write_tokens_details":{"ttl_5m_tokens":0,"ttl_1h_tokens":200}}}}`
+	headers := mshHeaders("80", "120")
+	chat := InjectChatCompletionCacheCreation([]byte(body), headers)
+	usage, ok := extractOpenAIChatUsageFromJSONBytes(chat)
+	require.True(t, ok)
+	require.Equal(t, 120, usage.CacheCreation1hTokens)
+	require.Equal(t, "data: "+string(chat), InjectChatCompletionCacheCreationIntoSSELine("data: "+body, 80, 120))
+	stream := extractCCStreamUsageFromRoot(gjson.Parse(body), headers)
+	require.NotNil(t, stream)
+	require.Equal(t, 120, stream.CacheCreation1hTokens)
+	require.Equal(t, []byte(body), InjectResponsesCacheCreation([]byte(body), headers))
+}
+
 func TestOpenAICacheCreationSplitPartialBuckets(t *testing.T) {
 	for _, tc := range []struct {
 		name               string

@@ -1147,8 +1147,9 @@ func parseUsageAndAccumulate(
 	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(usageResult)
 	fiveMinute, oneHour := apicompat.CacheCreationBucketsFromUsage(usageResult, false)
 	// A terminal cache-only correction is still authoritative for that turn.
-	hasCacheDetails := fiveMinute.Exists() || oneHour.Exists() || usageResult.Get("cache_creation").IsObject()
-	requireTotals := isTerminalEvent(strings.TrimSpace(eventType)) && !cacheCreationPresent && !hasCacheDetails
+	hasCacheUpdate := cacheCreationPresent || fiveMinute.Exists() || oneHour.Exists() || usageResult.Get("cache_creation").IsObject()
+	terminal := isTerminalEvent(strings.TrimSpace(eventType))
+	requireTotals := terminal && !hasCacheUpdate
 	inputTokens, inputOK := parseUsageIntField(inputResult, requireTotals)
 	outputTokens, outputOK := parseUsageIntField(outputResult, requireTotals)
 	cachedTokens, cachedOK := parseUsageIntField(cachedResult, false)
@@ -1182,9 +1183,24 @@ func parseUsageAndAccumulate(
 		ImageOutputTokens:            int(imageTokens),
 	}
 
-	if isTerminalEvent(strings.TrimSpace(eventType)) {
+	if terminal {
 		mergeRelayCacheCreationUsage(&state.turnUsage, parsedUsage)
-		if relayUsageHasTokens(parsedUsage) || !relayUsageHasTokens(state.turnUsage) {
+		// A partial cache correction may explicitly clear just one count.
+		// An empty terminal snapshot without corrections keeps the prior usage.
+		partial := hasCacheUpdate && (!inputResult.Exists() || !outputResult.Exists())
+		if partial || relayUsageHasTokens(parsedUsage) || !relayUsageHasTokens(state.turnUsage) {
+			if !inputResult.Exists() {
+				parsedUsage.InputTokens = state.turnUsage.InputTokens
+			}
+			if !outputResult.Exists() {
+				parsedUsage.OutputTokens = state.turnUsage.OutputTokens
+			}
+			if hasCacheUpdate && !cachedResult.Exists() {
+				parsedUsage.CacheReadInputTokens = state.turnUsage.CacheReadInputTokens
+			}
+			if partial && !usageResult.Get("output_tokens_details.image_tokens").Exists() && !usageResult.Get("completion_tokens_details.image_tokens").Exists() {
+				parsedUsage.ImageOutputTokens = state.turnUsage.ImageOutputTokens
+			}
 			parsedUsage.CacheCreationInputTokens = state.turnUsage.CacheCreationInputTokens
 			parsedUsage.CacheCreation5mTokens = state.turnUsage.CacheCreation5mTokens
 			parsedUsage.CacheCreation1hTokens = state.turnUsage.CacheCreation1hTokens
