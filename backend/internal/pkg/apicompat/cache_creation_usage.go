@@ -1,6 +1,7 @@
 package apicompat
 
 import (
+	"bytes"
 	"math"
 
 	"github.com/tidwall/gjson"
@@ -57,6 +58,53 @@ func CacheCreationTokensFromUsageWithPreference(value gjson.Result, preferChatFi
 		}
 	}
 	return 0, present
+}
+
+// CacheCreationBucketsFromUsage reads one 5m/1h split, preserving absent
+// versus explicit-zero fields for streaming corrections. The aggregate is
+// accounted for separately, even when the upstream reports multiple formats.
+func CacheCreationBucketsFromUsage(usage gjson.Result, preferChatFields bool) (gjson.Result, gjson.Result) {
+	if cc := usage.Get("cache_creation"); cc.IsObject() {
+		return cc.Get("ephemeral_5m_input_tokens"), cc.Get("ephemeral_1h_input_tokens")
+	}
+
+	// Bailian uses different names for Chat Completions and Responses. Keep
+	// both counts from the same protocol, including when a relay mixes fields.
+	chat := usage.Get("prompt_tokens_details.cache_creation")
+	resp := usage.Get("input_tokens_details.cache_write_tokens_details")
+	var five, hour gjson.Result
+	if chat.IsObject() && (preferChatFields || !resp.IsObject()) {
+		five, hour = chat.Get("ephemeral_5m_input_tokens"), chat.Get("ephemeral_1h_input_tokens")
+	} else if resp.IsObject() {
+		five, hour = resp.Get("ttl_5m_tokens"), resp.Get("ttl_1h_tokens")
+	}
+	for _, field := range [...]gjson.Result{five, hour} {
+		if field.Exists() && (field.Type != gjson.Number || field.Int() < 0 || float64(field.Int()) != field.Float()) {
+			return gjson.Result{}, gjson.Result{}
+		}
+	}
+	return five, hour
+}
+
+// The typed Responses bridge also feeds billing on converted streams.
+func nestedResponsesCacheCreation(data []byte) *AnthropicCacheCreation {
+	if !bytes.Contains(data, []byte(`"cache_write_tokens_details"`)) {
+		return nil
+	}
+	five, hour := CacheCreationBucketsFromUsage(gjson.ParseBytes(data), false)
+	if !five.Exists() && !hour.Exists() {
+		return nil
+	}
+	cc := &AnthropicCacheCreation{}
+	if five.Exists() {
+		n := int(five.Int())
+		cc.Ephemeral5mInputTokens = &n
+	}
+	if hour.Exists() {
+		n := int(hour.Int())
+		cc.Ephemeral1hInputTokens = &n
+	}
+	return cc
 }
 
 // CapCacheCreationBreakdown keeps TTL details from billing more tokens than a

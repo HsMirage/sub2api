@@ -2739,6 +2739,7 @@ func openAIUsageFromGJSONWithPreference(value gjson.Result, preferChatFields boo
 	}
 	cacheReadTokens := clampNonNegativeInt(openAICacheReadTokensFromUsageWithPreference(value, preferChatFields))
 	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsageWithPreference(value, preferChatFields)
+	fiveMinute, oneHour := apicompat.CacheCreationBucketsFromUsage(value, preferChatFields)
 	cacheCreationTokens = clampNonNegativeInt(cacheCreationTokens)
 	cache30m, cache12h, cacheTTLPresent := openAICacheCreationTTLTokensFromUsageWithPreference(value, cacheCreationTokens, preferChatFields)
 	cache30m = clampNonNegativeInt(cache30m)
@@ -2771,13 +2772,13 @@ func openAIUsageFromGJSONWithPreference(value gjson.Result, preferChatFields boo
 		ImageInputTokens:               imageInputTokens,
 		OutputTokens:                   outputTokens,
 		CacheCreationInputTokens:       cacheCreationTokens,
-		CacheCreation5mTokens:          max(int(value.Get("cache_creation.ephemeral_5m_input_tokens").Int()), 0),
-		CacheCreation1hTokens:          max(int(value.Get("cache_creation.ephemeral_1h_input_tokens").Int()), 0),
+		CacheCreation5mTokens:          max(int(fiveMinute.Int()), 0),
+		CacheCreation1hTokens:          max(int(oneHour.Int()), 0),
 		CacheCreation30mInputTokens:    cache30m,
 		CacheCreation12hInputTokens:    cache12h,
 		cacheCreationInputTokensZero:   cacheCreationPresent && cacheCreationTokens == 0,
-		cacheCreation5mTokensZero:      value.Get("cache_creation.ephemeral_5m_input_tokens").Exists() && value.Get("cache_creation.ephemeral_5m_input_tokens").Int() <= 0,
-		cacheCreation1hTokensZero:      value.Get("cache_creation.ephemeral_1h_input_tokens").Exists() && value.Get("cache_creation.ephemeral_1h_input_tokens").Int() <= 0,
+		cacheCreation5mTokensZero:      fiveMinute.Exists() && fiveMinute.Int() <= 0,
+		cacheCreation1hTokensZero:      oneHour.Exists() && oneHour.Int() <= 0,
 		cacheCreationTTLDetailsPresent: cacheTTLPresent,
 		CacheReadInputTokens:           cacheReadTokens,
 		ImageOutputTokens:              imageOutputTokens,

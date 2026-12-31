@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -202,9 +203,19 @@ func cacheCreationBucketsJSON(fiveMinute, oneHour int) []byte {
 	))
 }
 
-func injectCacheCreationAtUsagePathBytes(body []byte, usagePath string, fiveMinute, oneHour int) ([]byte, bool) {
+// Do not synthesize a competing top-level split from relay headers when
+// the upstream already supplied the TTLs inside its token details.
+func hasBodyCacheCreationBuckets(usage gjson.Result, preferChatFields bool) bool {
+	if usage.Get("cache_creation").IsObject() {
+		return true
+	}
+	five, hour := apicompat.CacheCreationBucketsFromUsage(usage, preferChatFields)
+	return five.Exists() || hour.Exists()
+}
+
+func injectCacheCreationAtUsagePathBytes(body []byte, usagePath string, fiveMinute, oneHour int, preferChatFields bool) ([]byte, bool) {
 	usage := gjson.GetBytes(body, usagePath)
-	if !usage.IsObject() || usage.Get("cache_creation").IsObject() {
+	if !usage.IsObject() || hasBodyCacheCreationBuckets(usage, preferChatFields) {
 		return body, false
 	}
 	next, err := sjson.SetRawBytes(body, usagePath+".cache_creation", cacheCreationBucketsJSON(fiveMinute, oneHour))
@@ -226,7 +237,7 @@ func injectCacheCreationAtFirstUsagePathBytes(body []byte, paths []string, fiveM
 		if !usage.IsObject() {
 			continue
 		}
-		if usage.Get("cache_creation").IsObject() {
+		if hasBodyCacheCreationBuckets(usage, false) {
 			return body, false
 		}
 		next, err := sjson.SetRawBytes(body, path+".cache_creation", cacheCreationBucketsJSON(fiveMinute, oneHour))
@@ -248,7 +259,7 @@ func InjectChatCompletionCacheCreation(body []byte, h http.Header) []byte {
 	if !ok || len(body) == 0 {
 		return body
 	}
-	next, _ := injectCacheCreationAtUsagePathBytes(body, "usage", fiveMinute, oneHour)
+	next, _ := injectCacheCreationAtUsagePathBytes(body, "usage", fiveMinute, oneHour, true)
 	return next
 }
 
@@ -293,7 +304,7 @@ func InjectAnthropicMessageStartCacheCreationIntoDataBytes(data []byte, fiveMinu
 	if len(data) == 0 || !bytes.Contains(data, []byte("usage")) || !gjson.ValidBytes(data) {
 		return data, false
 	}
-	return injectCacheCreationAtUsagePathBytes(data, "message.usage", fiveMinute, oneHour)
+	return injectCacheCreationAtUsagePathBytes(data, "message.usage", fiveMinute, oneHour, false)
 }
 
 // InjectChatCompletionCacheCreationIntoSSELine is the streaming counterpart: one
@@ -308,7 +319,7 @@ func InjectChatCompletionCacheCreationIntoSSELine(line string, fiveMinute, oneHo
 	if payload == "" || payload == "[DONE]" || !jsonMayContainText(payload, "usage") || !gjson.Valid(payload) {
 		return line
 	}
-	if !gjson.Get(payload, "usage").IsObject() || gjson.Get(payload, "usage.cache_creation").IsObject() {
+	if usage := gjson.Get(payload, "usage"); !usage.IsObject() || hasBodyCacheCreationBuckets(usage, true) {
 		return line
 	}
 	next, err := sjson.SetRaw(payload, "usage.cache_creation", string(cacheCreationBucketsJSON(fiveMinute, oneHour)))
