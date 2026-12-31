@@ -1145,8 +1145,10 @@ func parseUsageAndAccumulate(
 	}
 
 	cacheCreationTokens, cacheCreationPresent := apicompat.CacheCreationTokensFromUsage(usageResult)
+	fiveMinute, oneHour := apicompat.CacheCreationBucketsFromUsage(usageResult, false)
 	// A terminal cache-only correction is still authoritative for that turn.
-	requireTotals := isTerminalEvent(strings.TrimSpace(eventType)) && !cacheCreationPresent && !usageResult.Get("cache_creation").IsObject()
+	hasCacheDetails := fiveMinute.Exists() || oneHour.Exists() || usageResult.Get("cache_creation").IsObject()
+	requireTotals := isTerminalEvent(strings.TrimSpace(eventType)) && !cacheCreationPresent && !hasCacheDetails
 	inputTokens, inputOK := parseUsageIntField(inputResult, requireTotals)
 	outputTokens, outputOK := parseUsageIntField(outputResult, requireTotals)
 	cachedTokens, cachedOK := parseUsageIntField(cachedResult, false)
@@ -1167,8 +1169,6 @@ func parseUsageAndAccumulate(
 			int64(inputTokens), int64(outputTokens), usageResult.Get("total_tokens").Int(), reasoningTokens,
 		))
 	}
-	fiveMinute := usageResult.Get("cache_creation.ephemeral_5m_input_tokens")
-	oneHour := usageResult.Get("cache_creation.ephemeral_1h_input_tokens")
 	parsedUsage := Usage{
 		InputTokens:                  inputTokens,
 		OutputTokens:                 outputTokens,

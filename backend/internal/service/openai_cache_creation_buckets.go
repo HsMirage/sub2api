@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -202,9 +203,19 @@ func cacheCreationBucketsJSON(fiveMinute, oneHour int) []byte {
 	))
 }
 
+// Do not synthesize a competing top-level split from relay headers when
+// the upstream already supplied the TTLs inside its token details.
+func hasBodyCacheCreationBuckets(usage gjson.Result) bool {
+	if usage.Get("cache_creation").IsObject() {
+		return true
+	}
+	five, hour := apicompat.CacheCreationBucketsFromUsage(usage, false)
+	return five.Exists() || hour.Exists()
+}
+
 func injectCacheCreationAtUsagePathBytes(body []byte, usagePath string, fiveMinute, oneHour int) ([]byte, bool) {
 	usage := gjson.GetBytes(body, usagePath)
-	if !usage.IsObject() || usage.Get("cache_creation").IsObject() {
+	if !usage.IsObject() || hasBodyCacheCreationBuckets(usage) {
 		return body, false
 	}
 	next, err := sjson.SetRawBytes(body, usagePath+".cache_creation", cacheCreationBucketsJSON(fiveMinute, oneHour))
@@ -226,7 +237,7 @@ func injectCacheCreationAtFirstUsagePathBytes(body []byte, paths []string, fiveM
 		if !usage.IsObject() {
 			continue
 		}
-		if usage.Get("cache_creation").IsObject() {
+		if hasBodyCacheCreationBuckets(usage) {
 			return body, false
 		}
 		next, err := sjson.SetRawBytes(body, path+".cache_creation", cacheCreationBucketsJSON(fiveMinute, oneHour))
@@ -308,7 +319,7 @@ func InjectChatCompletionCacheCreationIntoSSELine(line string, fiveMinute, oneHo
 	if payload == "" || payload == "[DONE]" || !jsonMayContainText(payload, "usage") || !gjson.Valid(payload) {
 		return line
 	}
-	if !gjson.Get(payload, "usage").IsObject() || gjson.Get(payload, "usage.cache_creation").IsObject() {
+	if usage := gjson.Get(payload, "usage"); !usage.IsObject() || hasBodyCacheCreationBuckets(usage) {
 		return line
 	}
 	next, err := sjson.SetRaw(payload, "usage.cache_creation", string(cacheCreationBucketsJSON(fiveMinute, oneHour)))

@@ -459,6 +459,17 @@ func TestObserveUpstreamMessageBareErrorBeforeNextCompletedKeepsBothTurns(t *tes
 	require.Equal(t, Usage{InputTokens: 8, OutputTokens: 3}, state.usage)
 }
 
+func TestPassthroughCacheCreationSplitBailian(t *testing.T) {
+	t.Parallel()
+	state := &relayState{}
+	const raw = `{"type":"response.completed","response":{"usage":{"input_tokens":256,"output_tokens":1,"input_tokens_details":{"cache_write_tokens":200,"cache_write_tokens_details":{"ttl_5m_tokens":80,"ttl_1h_tokens":120}}}}}`
+	parseUsageAndAccumulate(state, []byte(raw), "response.completed", nil)
+	turn := finalizeRelayTurnUsage(state)
+	require.Equal(t, 200, turn.CacheCreationInputTokens)
+	require.Equal(t, 80, turn.CacheCreation5mTokens)
+	require.Equal(t, 120, turn.CacheCreation1hTokens)
+}
+
 func TestPassthroughCacheCreationSplitPerTurnUsage(t *testing.T) {
 	t.Parallel()
 	state := &relayState{}
@@ -517,6 +528,7 @@ func TestPassthroughCacheCreationSplitTerminalPresence(t *testing.T) {
 		{"missing cache fields", `"input_tokens":1000,"output_tokens":2`, 0, 200, 200},
 		{"missing total with 5m correction", `"input_tokens":1000,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":0}`, 200, 0, 200},
 		{"cache-only terminal correction", `"cache_creation":{"ephemeral_5m_input_tokens":200,"ephemeral_1h_input_tokens":0}`, 200, 0, 200},
+		{"nested cache-only correction", `"input_tokens_details":{"cache_write_tokens_details":{"ttl_5m_tokens":200,"ttl_1h_tokens":0}}`, 200, 0, 200},
 		{"cache-only terminal zero", `"cache_creation_input_tokens":0`, 0, 0, 0},
 		{"explicit total zero", `"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":0`, 0, 0, 0},
 	} {

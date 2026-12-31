@@ -81,3 +81,29 @@ func TestNormalizeCacheCreationBreakdown(t *testing.T) {
 		})
 	}
 }
+
+func TestCacheCreationBucketsFromUsage(t *testing.T) {
+	const mixed = `{"prompt_tokens_details":{"cache_creation":{"ephemeral_5m_input_tokens":20,"ephemeral_1h_input_tokens":80}},"input_tokens_details":{"cache_write_tokens_details":{"ttl_5m_tokens":0,"ttl_1h_tokens":100}}}`
+	for _, tt := range []struct {
+		name       string
+		raw        string
+		chat       bool
+		five, hour string
+	}{
+		{"chat prefers prompt details", mixed, true, "20", "80"},
+		{"responses prefers input details", mixed, false, "0", "100"},
+		{"missing vs zero", `{"prompt_tokens_details":{"cache_creation":{"ephemeral_1h_input_tokens":0}}}`, true, "", "0"},
+		{"explicit top-level split", `{"cache_creation":{"ephemeral_1h_input_tokens":0},"input_tokens_details":{"cache_write_tokens_details":{"ttl_1h_tokens":100}}}`, false, "", "0"},
+		{"different lifetimes", `{"input_tokens_details":{"cache_write_tokens_details":{"ttl_30m_tokens":0,"ttl_12h_tokens":100}}}`, false, "", ""},
+		{"negative", `{"input_tokens_details":{"cache_write_tokens_details":{"ttl_5m_tokens":-1,"ttl_1h_tokens":101}}}`, false, "", ""},
+		{"fraction", `{"prompt_tokens_details":{"cache_creation":{"ephemeral_1h_input_tokens":1.5}}}`, true, "", ""},
+		{"string", `{"input_tokens_details":{"cache_write_tokens_details":{"ttl_1h_tokens":"30"}}}`, false, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			five, hour := CacheCreationBucketsFromUsage(gjson.Parse(tt.raw), tt.chat)
+			if five.Raw != tt.five || hour.Raw != tt.hour {
+				t.Fatalf("got (%q, %q), want (%q, %q)", five.Raw, hour.Raw, tt.five, tt.hour)
+			}
+		})
+	}
+}

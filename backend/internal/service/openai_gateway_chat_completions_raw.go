@@ -2110,7 +2110,7 @@ func extractCCStreamUsageFromRootWithBuckets(root gjson.Result, fiveMinute, oneH
 	if !ok {
 		return nil
 	}
-	if bucketsOK && !usageResult.Get("cache_creation").IsObject() {
+	if bucketsOK && !hasBodyCacheCreationBuckets(usageResult) {
 		u.CacheCreation5mTokens = fiveMinute
 		u.CacheCreation1hTokens = oneHour
 	}

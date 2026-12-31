@@ -17,6 +17,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func recordCacheCreationSplitForTest(t *testing.T, usage OpenAIUsage) *UsageLog {
@@ -35,6 +36,66 @@ func recordCacheCreationSplitForTest(t *testing.T, usage OpenAIUsage) *UsageLog 
 	}))
 	require.NotNil(t, repo.lastLog)
 	return repo.lastLog
+}
+
+func TestOpenAICacheCreationSplitBailian(t *testing.T) {
+	const chat = `{"usage":{"prompt_tokens":2304,"completion_tokens":128,"prompt_tokens_details":{"cache_write_tokens":2048,"cache_creation_input_tokens":2048,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":2048}}}}`
+	const responses = `{"usage":{"input_tokens":2304,"output_tokens":128,"input_tokens_details":{"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_5m_tokens":0,"ttl_1h_tokens":2048}}}}`
+	const completed = `{"type":"response.completed","response":` + responses + `}`
+
+	check := func(t *testing.T, usage OpenAIUsage) {
+		t.Helper()
+		log := recordCacheCreationSplitForTest(t, usage)
+		require.Equal(t, 256, log.InputTokens)
+		require.Equal(t, 2048, log.CacheCreationTokens)
+		require.Zero(t, log.CacheCreation5mTokens)
+		require.Equal(t, 2048, log.CacheCreation1hTokens)
+		require.InDelta(t, 2048*4e-6, log.CacheCreationCost, 1e-12)
+	}
+	t.Run("chat", func(t *testing.T) {
+		body := InjectChatCompletionCacheCreation([]byte(chat), mshHeaders("2048", "0"))
+		require.JSONEq(t, chat, string(body))
+		usage, ok := extractOpenAIChatUsageFromJSONBytes(body)
+		require.True(t, ok)
+		check(t, usage)
+	})
+	t.Run("chat stream", func(t *testing.T) {
+		usage := extractCCStreamUsageFromRoot(gjson.Parse(chat), mshHeaders("2048", "0"))
+		require.NotNil(t, usage)
+		check(t, *usage)
+	})
+	t.Run("responses", func(t *testing.T) {
+		body := InjectResponsesCacheCreation([]byte(responses), mshHeaders("2048", "0"))
+		require.JSONEq(t, responses, string(body))
+		usage, ok := extractOpenAIUsageFromJSONBytes(body)
+		require.True(t, ok)
+		check(t, usage)
+	})
+	t.Run("responses stream", func(t *testing.T) {
+		var usage OpenAIUsage
+		(&OpenAIGatewayService{}).parseSSEUsage(completed, &usage)
+		check(t, usage)
+	})
+	t.Run("converted responses", func(t *testing.T) {
+		var response apicompat.ResponsesResponse
+		require.NoError(t, json.Unmarshal([]byte(responses), &response))
+		check(t, copyOpenAIUsageFromResponsesUsage(response.Usage))
+	})
+	t.Run("stream correction", func(t *testing.T) {
+		var usage OpenAIUsage
+		svc := &OpenAIGatewayService{}
+		svc.parseSSEUsage(strings.Replace(completed, "response.completed", "response.in_progress", 1), &usage)
+		svc.parseSSEUsage(`{"type":"response.completed","response":{"usage":{"input_tokens":2304,"input_tokens_details":{"cache_write_tokens":2048,"cache_write_tokens_details":{"ttl_5m_tokens":2048,"ttl_1h_tokens":0}}}}}`, &usage)
+		log := recordCacheCreationSplitForTest(t, usage)
+		require.Equal(t, 2048, log.CacheCreation5mTokens)
+		require.Zero(t, log.CacheCreation1hTokens)
+		require.InDelta(t, 2048*2.5e-6, log.CacheCreationCost, 1e-12)
+	})
+	t.Run("responses websocket", func(t *testing.T) {
+		var usage OpenAIUsage
+		parseOpenAIWSResponseUsageFromCompletedEvent([]byte(completed), &usage)
+		check(t, usage)
+	})
 }
 
 func TestOpenAICacheCreationSplitPartialBuckets(t *testing.T) {
